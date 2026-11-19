@@ -29,7 +29,11 @@ impl McpFileSpec {
     /// 转 MCP 池规格（同一结构，零映射成本——S4 预留的 `args` 在此开放）。
     #[must_use]
     pub fn into_pool_spec(self) -> crate::mcp::McpServerSpec {
-        crate::mcp::McpServerSpec { name: self.name, path: self.path, args: self.args }
+        crate::mcp::McpServerSpec {
+            name: self.name,
+            path: self.path,
+            args: self.args,
+        }
     }
 }
 
@@ -43,7 +47,10 @@ pub struct McpConfigError {
 
 impl McpConfigError {
     fn zh(field: impl Into<String>, key: Key, args: &[&str]) -> Self {
-        Self { field: field.into(), reason: key.render(Lang::Zh, args) }
+        Self {
+            field: field.into(),
+            reason: key.render(Lang::Zh, args),
+        }
     }
 }
 
@@ -69,9 +76,8 @@ impl std::fmt::Display for McpConfigError {
 /// 任何形态违规 ⇒ [`McpConfigError`]（字段定位；多条错误取首个——fail-fast 逐轮修）。
 #[must_use]
 pub fn parse_mcp_json(raw: &str) -> Result<Vec<McpFileSpec>, McpConfigError> {
-    let v: Value = serde_json::from_str(raw).map_err(|e| {
-        McpConfigError::zh("<root>", Key::MpkReasonJsonParse, &[&e.to_string()])
-    })?;
+    let v: Value = serde_json::from_str(raw)
+        .map_err(|e| McpConfigError::zh("<root>", Key::MpkReasonJsonParse, &[&e.to_string()]))?;
     let servers = v
         .get("servers")
         .ok_or_else(|| McpConfigError::zh("servers", Key::MpkReasonServersMissing, &[]))?
@@ -92,24 +98,36 @@ pub fn parse_mcp_json(raw: &str) -> Result<Vec<McpFileSpec>, McpConfigError> {
         })?;
         let path = obj
             .get("path")
-            .ok_or_else(|| McpConfigError::zh(format!("servers.{name}.path"), Key::MpkReasonMissing, &[]))?
+            .ok_or_else(|| {
+                McpConfigError::zh(format!("servers.{name}.path"), Key::MpkReasonMissing, &[])
+            })?
             .as_str()
-            .ok_or_else(|| McpConfigError::zh(format!("servers.{name}.path"), Key::MpkReasonNotString, &[]))?;
+            .ok_or_else(|| {
+                McpConfigError::zh(format!("servers.{name}.path"), Key::MpkReasonNotString, &[])
+            })?;
         if path.trim().is_empty() {
-            return Err(McpConfigError::zh(format!("servers.{name}.path"), Key::MpkReasonEmpty, &[]));
+            return Err(McpConfigError::zh(
+                format!("servers.{name}.path"),
+                Key::MpkReasonEmpty,
+                &[],
+            ));
         }
         let args = match obj.get("args") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(items)) => {
                 let mut parsed = Vec::with_capacity(items.len());
                 for (i, item) in items.iter().enumerate() {
-                    parsed.push(item.as_str().ok_or_else(|| {
-                        McpConfigError::zh(
-                            format!("servers.{name}.args[{i}]"),
-                            Key::MpkReasonNotStringArray,
-                            &[],
-                        )
-                    })?.to_string());
+                    parsed.push(
+                        item.as_str()
+                            .ok_or_else(|| {
+                                McpConfigError::zh(
+                                    format!("servers.{name}.args[{i}]"),
+                                    Key::MpkReasonNotStringArray,
+                                    &[],
+                                )
+                            })?
+                            .to_string(),
+                    );
                 }
                 parsed
             }
@@ -121,7 +139,11 @@ pub fn parse_mcp_json(raw: &str) -> Result<Vec<McpFileSpec>, McpConfigError> {
                 ));
             }
         };
-        out.push(McpFileSpec { name: name.clone(), path: path.to_string(), args });
+        out.push(McpFileSpec {
+            name: name.clone(),
+            path: path.to_string(),
+            args,
+        });
     }
     // map 形天然无重名；按 name 排序保证加载顺序确定（跨平台 JSON 序不一致——确定性优先）。
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -132,15 +154,16 @@ pub fn parse_mcp_json(raw: &str) -> Result<Vec<McpFileSpec>, McpConfigError> {
 ///
 /// `--no-mcp` 在调用方（`build_mcp_pool`）短路——不进本函数。
 #[must_use]
-pub fn merge_specs(file: Vec<McpFileSpec>, flags: Vec<McpFileSpec>) -> (Vec<McpFileSpec>, Vec<String>) {
+pub fn merge_specs(
+    file: Vec<McpFileSpec>,
+    flags: Vec<McpFileSpec>,
+) -> (Vec<McpFileSpec>, Vec<String>) {
     let mut warnings = Vec::new();
     let mut merged: Vec<McpFileSpec> = file;
     for f in flags {
         if let Some(existing) = merged.iter_mut().find(|s| s.name == f.name) {
-            warnings.push(Key::MpkFlagOverride.render(
-                Lang::Zh,
-                &[&f.name, &existing.path, &f.path],
-            ));
+            warnings
+                .push(Key::MpkFlagOverride.render(Lang::Zh, &[&f.name, &existing.path, &f.path]));
             *existing = f;
         } else {
             merged.push(f);
@@ -174,10 +197,8 @@ mod tests {
     #[test]
     fn tc_ac1_3_unknown_fields_ignored() {
         // 前瞻兼容：注释性未知字段忽略不报错（schema 只增不改）。
-        let specs = parse_mcp_json(
-            r#"{"servers":{"a":{"path":"/x","note":"foo","version":2}}}"#,
-        )
-        .expect("未知字段忽略");
+        let specs = parse_mcp_json(r#"{"servers":{"a":{"path":"/x","note":"foo","version":2}}}"#)
+            .expect("未知字段忽略");
         assert_eq!(specs.len(), 1);
     }
 
@@ -201,19 +222,22 @@ mod tests {
 
     #[test]
     fn tc_ac1_7_bad_name_locates_field() {
-        let e = parse_mcp_json(r#"{"servers":{"bad name!":{"path":"/x"}}}"#).expect_err("fail-closed");
+        let e =
+            parse_mcp_json(r#"{"servers":{"bad name!":{"path":"/x"}}}"#).expect_err("fail-closed");
         assert_eq!(e.field, "servers.bad name!");
     }
 
     #[test]
     fn tc_ac1_8_bad_args_type_locates_field() {
-        let e = parse_mcp_json(r#"{"servers":{"a":{"path":"/x","args":"--v"}}}"#).expect_err("fail-closed");
+        let e = parse_mcp_json(r#"{"servers":{"a":{"path":"/x","args":"--v"}}}"#)
+            .expect_err("fail-closed");
         assert_eq!(e.field, "servers.a.args");
     }
 
     #[test]
     fn tc_ac1_9_nonstring_arg_locates_indexed_field() {
-        let e = parse_mcp_json(r#"{"servers":{"a":{"path":"/x","args":["ok",3]}}}"#).expect_err("fail-closed");
+        let e = parse_mcp_json(r#"{"servers":{"a":{"path":"/x","args":["ok",3]}}}"#)
+            .expect_err("fail-closed");
         assert_eq!(e.field, "servers.a.args[1]");
     }
 
@@ -225,8 +249,16 @@ mod tests {
 
     #[test]
     fn tc_ac2_1_flag_overrides_same_name_with_warning() {
-        let file = vec![McpFileSpec { name: "w".into(), path: "/old".into(), args: vec![] }];
-        let flags = vec![McpFileSpec { name: "w".into(), path: "/new".into(), args: vec!["-v".into()] }];
+        let file = vec![McpFileSpec {
+            name: "w".into(),
+            path: "/old".into(),
+            args: vec![],
+        }];
+        let flags = vec![McpFileSpec {
+            name: "w".into(),
+            path: "/new".into(),
+            args: vec!["-v".into()],
+        }];
         let (merged, warnings) = merge_specs(file, flags);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].path, "/new");
@@ -235,8 +267,16 @@ mod tests {
 
     #[test]
     fn tc_ac2_2_disjoint_names_union() {
-        let file = vec![McpFileSpec { name: "a".into(), path: "/a".into(), args: vec![] }];
-        let flags = vec![McpFileSpec { name: "b".into(), path: "/b".into(), args: vec![] }];
+        let file = vec![McpFileSpec {
+            name: "a".into(),
+            path: "/a".into(),
+            args: vec![],
+        }];
+        let flags = vec![McpFileSpec {
+            name: "b".into(),
+            path: "/b".into(),
+            args: vec![],
+        }];
         let (merged, warnings) = merge_specs(file, flags);
         assert_eq!(merged.len(), 2);
         assert!(warnings.is_empty());

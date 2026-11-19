@@ -90,12 +90,7 @@ impl BgTaskRegistry {
         sandbox_root: PathBuf,
         max_concurrent: usize,
     ) -> Self {
-        Self::with_config(
-            output_dir,
-            sandbox_root,
-            max_concurrent,
-            DEFAULT_TIMEOUT,
-        )
+        Self::with_config(output_dir, sandbox_root, max_concurrent, DEFAULT_TIMEOUT)
     }
 
     /// 构造（全显式；#174 P0-3：`timeout` 来源于 `BashConfig`）。
@@ -125,11 +120,7 @@ impl BgTaskRegistry {
 
     /// 从 `BashConfig` 构造（#174 P0-3：**单一真源**——`bash` 与 `bash_bg` 共用一个超时口径）。
     #[must_use]
-    pub fn from_bash_config(
-        output_dir: PathBuf,
-        sandbox_root: PathBuf,
-        cfg: &BashConfig,
-    ) -> Self {
+    pub fn from_bash_config(output_dir: PathBuf, sandbox_root: PathBuf, cfg: &BashConfig) -> Self {
         Self::with_config(output_dir, sandbox_root, 4, cfg.timeout)
     }
 
@@ -149,10 +140,9 @@ impl BgTaskRegistry {
         tasks: &mut HashMap<String, BgTask>,
     ) -> Result<(), String> {
         // #174 P0-1：自成进程组 + stdin 置空（与 bash 执行核同口径）。
-        let mut child = spawn_shell(command, &self.sandbox_root)
-            .map_err(|e| {
-                crate::i18n::Key::AgBgSpawnFailed.render(crate::i18n::Lang::Zh, &[&e.to_string()])
-            })?;
+        let mut child = spawn_shell(command, &self.sandbox_root).map_err(|e| {
+            crate::i18n::Key::AgBgSpawnFailed.render(crate::i18n::Lang::Zh, &[&e.to_string()])
+        })?;
         let pid = child.id();
         let out_path = self.output_dir.join(format!("{task_id}.out"));
         let task_id_clone = task_id.to_string();
@@ -215,10 +205,8 @@ impl BgTaskRegistry {
                 text.push_str(&String::from_utf8_lossy(&err));
             }
             if timed_out {
-                let head = crate::i18n::Key::AgBgTimeout.render(
-                    crate::i18n::Lang::Zh,
-                    &[&timeout.as_secs().to_string()],
-                );
+                let head = crate::i18n::Key::AgBgTimeout
+                    .render(crate::i18n::Lang::Zh, &[&timeout.as_secs().to_string()]);
                 text.insert_str(0, &head);
             }
             let exit_code = if timed_out {
@@ -272,13 +260,10 @@ impl BgTaskRegistry {
 
         if tasks.len() >= self.max_concurrent {
             // 并发满 → 入队等待（不报错、不拒绝）。
-            self.pending.borrow_mut().push_back((
-                task_id.clone(),
-                command.to_string(),
-                timeout,
-            ));
-            *self.last_queued.borrow_mut() =
-                Some((task_id.clone(), command.to_string()));
+            self.pending
+                .borrow_mut()
+                .push_back((task_id.clone(), command.to_string(), timeout));
+            *self.last_queued.borrow_mut() = Some((task_id.clone(), command.to_string()));
             return Ok(RegisterOutcome::Queued { task_id });
         }
 
@@ -319,7 +304,9 @@ impl BgTaskRegistry {
         drop(pending);
         // 把提升的推入 last_started，agent loop 逐个 take_started 派发。
         if !promoted.is_empty() {
-            self.last_started.borrow_mut().extend(promoted.iter().cloned());
+            self.last_started
+                .borrow_mut()
+                .extend(promoted.iter().cloned());
         }
         promoted
     }
@@ -633,12 +620,8 @@ mod tests {
         let dir = std::env::temp_dir().join("bg-p01-test");
         let _ = fs::remove_dir_all(&dir);
         let pid_file = dir.join("grandchild.pid");
-        let reg = BgTaskRegistry::with_config(
-            dir.clone(),
-            dir.clone(),
-            4,
-            Duration::from_millis(600),
-        );
+        let reg =
+            BgTaskRegistry::with_config(dir.clone(), dir.clone(), 4, Duration::from_millis(600));
         let _id = match reg
             .register(&format!(
                 "sh -c 'echo $$ > {}; sleep 60' & wait",
@@ -687,7 +670,11 @@ mod tests {
             timeout: Duration::from_secs(7),
         };
         let reg = BgTaskRegistry::from_bash_config(dir.clone(), dir.clone(), &cfg);
-        assert_eq!(reg.timeout(), Duration::from_secs(7), "必须与 BashConfig 同源");
+        assert_eq!(
+            reg.timeout(),
+            Duration::from_secs(7),
+            "必须与 BashConfig 同源"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

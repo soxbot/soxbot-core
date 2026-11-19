@@ -823,7 +823,8 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         let total = cands.len();
         let sel = ctx.completion.sel.unwrap_or(0).min(total.saturating_sub(1));
         let start = if sel >= vis { sel + 1 - vis } else { 0 };
-        cands.iter()
+        cands
+            .iter()
             .enumerate()
             .skip(start)
             .take(vis)
@@ -861,9 +862,13 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // **业主需求（2026-11-04）**：current events 行（输入框下方，最多 3 行）。
     let events_lines = ctx.events;
     let events_reserved = events_lines.len();
-    let reserved_total =
-        reserved + completions.len() + spacer + bg_reserved + tree_reserved + hint_reserved
-            + events_reserved;
+    let reserved_total = reserved
+        + completions.len()
+        + spacer
+        + bg_reserved
+        + tree_reserved
+        + hint_reserved
+        + events_reserved;
     let body_lines = height.saturating_sub(reserved_total).max(1);
     // 未提交流式块（ctx.text = pending，会话层按行水位切分后的尾部）：取尾 body_lines 行。
     // 行数可变（draw 从 height-n 起画 ⇒ 状态区恒钉屏底）；无 pending ⇒ 活动区=状态区。
@@ -1665,9 +1670,15 @@ mod tests {
         // 连续 tab 各自推进到下一个制表位。
         assert_eq!(expand_tabs("\t\tx", 0), "                x");
         // 无 tab：原样（含 SGR）。
-        assert_eq!(expand_tabs("\u{1b}[1mab\u{1b}[0m", 0), "\u{1b}[1mab\u{1b}[0m");
+        assert_eq!(
+            expand_tabs("\u{1b}[1mab\u{1b}[0m", 0),
+            "\u{1b}[1mab\u{1b}[0m"
+        );
         // SGR 零宽：不参与列推进（`\u{1b}[1m` 后 a 仍在第 0 列起算）。
-        assert_eq!(expand_tabs("\u{1b}[1ma\tb\u{1b}[0m", 0), "\u{1b}[1ma       b\u{1b}[0m");
+        assert_eq!(
+            expand_tabs("\u{1b}[1ma\tb\u{1b}[0m", 0),
+            "\u{1b}[1ma       b\u{1b}[0m"
+        );
         // CJK 占 2 列：`中` 到第 2 列，tab 推进到 8 ⇒ 补 6 空格。
         assert_eq!(expand_tabs("中\t", 0), "中      ");
         // APC（ESC _ … BEL）零宽整体放行，不参与列推进。
@@ -2661,10 +2672,7 @@ mod tui3_border_tests {
     fn frame_top_and_bottom_border_same_visible_width() {
         let f = build_frame(&ctx("", 80, 24));
         let lines: Vec<&str> = f.split("\r\n").collect();
-        let top = lines
-            .iter()
-            .find(|l| l.contains('─'))
-            .expect("上边框存在");
+        let top = lines.iter().find(|l| l.contains('─')).expect("上边框存在");
         // 下边框 = 倒数第 3 行（footer 2 行之前）；直接按位置取更稳。
         let bottom = &lines[lines.len() - 3];
         assert_eq!(

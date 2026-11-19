@@ -9,9 +9,9 @@ use soxbot_cli::tui_session::{
     TuiSessionArgs, pick_session_interactive, resolve_session_target, session_ref_dir,
 };
 use soxbot_cli::{
-    BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, RuntimeSub,
-    AuthSub,
-    UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap, version_line,
+    AuthSub, BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport,
+    RuntimeSub, UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap,
+    version_line,
 };
 use soxbot_core::i18n::{Key, Lang};
 use soxbot_runtime::config_ops;
@@ -190,7 +190,10 @@ fn cmd_list_models(search: Option<String>) {
     ) {
         Ok(m) => m,
         Err(e) => {
-            let lang = soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths.root()).as_deref()).lang;
+            let lang = soxbot_core::i18n::resolve_lang(
+                soxbot_cli::args::peek_lang(paths.root()).as_deref(),
+            )
+            .lang;
             eprintln!(
                 "soxbot: {}",
                 soxbot_core::i18n::Key::ErrModelsLoadFailed.render(lang, &[&e.message(lang)])
@@ -345,9 +348,12 @@ fn build_mcp_pool(
     let mcp_path = root.join("mcp.json");
     let mut specs: Vec<soxbot_core::mcp::McpServerSpec> = Vec::new();
     if mcp_path.exists() {
-        let raw = std::fs::read_to_string(&mcp_path)
-            .map_err(|e| soxbot_core::i18n::Key::ErrMcpConfigRead.render(lang, &[&mcp_path.display().to_string(), &e.to_string()]))?;
-        let file_specs = soxbot_core::mcp_config::parse_mcp_json(&raw).map_err(|e| e.to_string())?;
+        let raw = std::fs::read_to_string(&mcp_path).map_err(|e| {
+            soxbot_core::i18n::Key::ErrMcpConfigRead
+                .render(lang, &[&mcp_path.display().to_string(), &e.to_string()])
+        })?;
+        let file_specs =
+            soxbot_core::mcp_config::parse_mcp_json(&raw).map_err(|e| e.to_string())?;
         for s in file_specs {
             specs.push(s.into_pool_spec());
         }
@@ -366,24 +372,29 @@ fn build_mcp_pool(
     }
     // 合并语义（AC-2）：文件基线 + 旗标同名覆盖 + 告警。文件空且旗标空 ⇒ None（零变化）。
     let (merged, merge_warnings) = soxbot_core::mcp_config::merge_specs(
-        specs.into_iter().map(|s| soxbot_core::mcp_config::McpFileSpec { name: s.name, path: s.path, args: s.args }).collect(),
+        specs
+            .into_iter()
+            .map(|s| soxbot_core::mcp_config::McpFileSpec {
+                name: s.name,
+                path: s.path,
+                args: s.args,
+            })
+            .collect(),
         flag_specs,
     );
     if merged.is_empty() {
         return Ok(None);
     }
     for w in &merge_warnings {
-        eprintln!(
-            "{}",
-            soxbot_core::i18n::Key::McpWarnLine.render(lang, &[w])
-        );
+        eprintln!("{}", soxbot_core::i18n::Key::McpWarnLine.render(lang, &[w]));
     }
     let pool_specs: Vec<soxbot_core::mcp::McpServerSpec> = merged
         .into_iter()
         .map(soxbot_core::mcp_config::McpFileSpec::into_pool_spec)
         .collect();
-    let (pool, warnings) = soxbot_core::mcp::McpPool::spawn_all(&pool_specs)
-        .map_err(|e| soxbot_core::i18n::Key::ErrMcpConnectFailed.render(lang, &[&e.message(lang)]))?;
+    let (pool, warnings) = soxbot_core::mcp::McpPool::spawn_all(&pool_specs).map_err(|e| {
+        soxbot_core::i18n::Key::ErrMcpConnectFailed.render(lang, &[&e.message(lang)])
+    })?;
     for w in &warnings {
         eprintln!(
             "{}",
@@ -491,12 +502,14 @@ fn cmd_run_print(
     // （`peek_lang`：读不到 ⇒ 走 locale 判定链），因为它必须在 `Config::load` 之前。
     emit_warnings(&warnings, paths.root());
     // #169 T4-D：`e` 是 `RuntimeError`（**已整链入表**）⇒ 按生效语言取词，不再恒中文。
-    let lang = soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths.root()).as_deref()).lang;
+    let lang =
+        soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths.root()).as_deref()).lang;
     let mut config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
         Ok(c) => c,
         Err(e) => {
-            let out = soxbot_runtime::run::failure_contract(&soxbot_core::i18n::Key::CliConfigLoadFailed
-                .render(lang, &[&e.message(lang)]));
+            let out = soxbot_runtime::run::failure_contract(
+                &soxbot_core::i18n::Key::CliConfigLoadFailed.render(lang, &[&e.message(lang)]),
+            );
             println!("{}", out.contract);
             std::process::exit(1);
         }
@@ -576,7 +589,7 @@ fn cmd_run_print(
         model_spec: None,
         // ADR-033 M2：CLI 主面恒 false（缺省 ⇒ 现状字节级不变；派生链经 clone 后置 true）。
         skip_recover: false,
-        steer_inbox: None, // CLI 主面：无 /send 排水口（TUI 派生链专属）
+        steer_inbox: None,  // CLI 主面：无 /send 排水口（TUI 派生链专属）
         origin_label: None, // CLI 主面 origin 如实为 spawn/send 语义；chain 标签由 /chain 入口自带
     };
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
@@ -609,8 +622,9 @@ fn cmd_run_print(
         if hooks_path.exists() {
             match std::fs::read_to_string(&hooks_path)
                 .map_err(|e| e.to_string())
-                .and_then(|raw| soxbot_core::hooks::parse_hooks_json(&raw).map_err(|e| e.to_string()))
-            {
+                .and_then(|raw| {
+                    soxbot_core::hooks::parse_hooks_json(&raw).map_err(|e| e.to_string())
+                }) {
                 Ok(specs) if !specs.is_empty() => {
                     let sink: soxbot_core::hooks::InjectSink =
                         std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -639,27 +653,59 @@ fn cmd_run_print(
         if let Some(hr) = &hooks_runner {
             match ev {
                 soxbot_runtime::run::RunEvent::RoundStarted(n) => {
-                    hr.dispatch_async(soxbot_core::hooks::HookEventName::RoundStarted, serde_json::json!({ "round": n }));
+                    hr.dispatch_async(
+                        soxbot_core::hooks::HookEventName::RoundStarted,
+                        serde_json::json!({ "round": n }),
+                    );
                 }
                 soxbot_runtime::run::RunEvent::ToolStarted { name, args } => {
-                    hr.dispatch_async(soxbot_core::hooks::HookEventName::ToolStarted, serde_json::json!({ "name": name, "args": args }));
+                    hr.dispatch_async(
+                        soxbot_core::hooks::HookEventName::ToolStarted,
+                        serde_json::json!({ "name": name, "args": args }),
+                    );
                 }
-                soxbot_runtime::run::RunEvent::ToolFinished { name, ok, summary, duration_ms } => {
+                soxbot_runtime::run::RunEvent::ToolFinished {
+                    name,
+                    ok,
+                    summary,
+                    duration_ms,
+                } => {
                     hr.dispatch_async(soxbot_core::hooks::HookEventName::ToolFinished, serde_json::json!({ "name": name, "ok": ok, "duration_ms": duration_ms, "summary_len": summary.len() }));
                 }
-                soxbot_runtime::run::RunEvent::NodeStarted { node_id, done, total } => {
-                    hr.dispatch_async(soxbot_core::hooks::HookEventName::NodeStarted, serde_json::json!({ "node_id": node_id, "done": done, "total": total }));
+                soxbot_runtime::run::RunEvent::NodeStarted {
+                    node_id,
+                    done,
+                    total,
+                } => {
+                    hr.dispatch_async(
+                        soxbot_core::hooks::HookEventName::NodeStarted,
+                        serde_json::json!({ "node_id": node_id, "done": done, "total": total }),
+                    );
                 }
-                soxbot_runtime::run::RunEvent::NodeFinished { node_id, ok, done, total } => {
+                soxbot_runtime::run::RunEvent::NodeFinished {
+                    node_id,
+                    ok,
+                    done,
+                    total,
+                } => {
                     hr.dispatch_async(soxbot_core::hooks::HookEventName::NodeFinished, serde_json::json!({ "node_id": node_id, "ok": ok, "done": done, "total": total }));
                 }
                 soxbot_runtime::run::RunEvent::Finished(o) => {
                     let (ok, detail) = match o {
-                        soxbot_core::agent::RunOutcome::Succeeded => (true, "succeeded".to_string()),
-                        soxbot_core::agent::RunOutcome::Cancelled => (false, "cancelled".to_string()),
-                        soxbot_core::agent::RunOutcome::Failed(d) => (false, format!("failed: {d}")),
+                        soxbot_core::agent::RunOutcome::Succeeded => {
+                            (true, "succeeded".to_string())
+                        }
+                        soxbot_core::agent::RunOutcome::Cancelled => {
+                            (false, "cancelled".to_string())
+                        }
+                        soxbot_core::agent::RunOutcome::Failed(d) => {
+                            (false, format!("failed: {d}"))
+                        }
                     };
-                    hr.dispatch_async(soxbot_core::hooks::HookEventName::RunFinished, serde_json::json!({ "ok": ok, "outcome": detail }));
+                    hr.dispatch_async(
+                        soxbot_core::hooks::HookEventName::RunFinished,
+                        serde_json::json!({ "ok": ok, "outcome": detail }),
+                    );
                 }
                 _ => {}
             }
@@ -1080,7 +1126,10 @@ fn cmd_auth(sub: AuthSub) {
     }
     if let AuthSub::Check = sub {
         if missing > 0 {
-            eprintln!("{}", doc(Key::DocCredMissingSummary, &[&missing.to_string()]));
+            eprintln!(
+                "{}",
+                doc(Key::DocCredMissingSummary, &[&missing.to_string()])
+            );
             std::process::exit(1);
         }
     }
@@ -1200,7 +1249,9 @@ fn run_tui_round(
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
-    let reload_lang = soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths_r.root()).as_deref()).lang;
+    let reload_lang =
+        soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths_r.root()).as_deref())
+            .lang;
     let mut loaded = soxbot_runtime::config::Config::load(&paths_r.root().join("config.json"))
         .map_err(|e| {
             soxbot_core::i18n::Key::CliConfigReloadFailed
@@ -1429,10 +1480,8 @@ fn cmd_tui(
     emit_warnings(&warnings, paths.root());
     // config 校验（与 -p 同源）：失败 ⇒ 还原终端后早退（fail-closed）。
     // #169 T4-D：`e` 是 `RuntimeError`（已整链入表）⇒ 按生效语言取词。
-    let boot_lang = soxbot_core::i18n::resolve_lang(
-        soxbot_cli::args::peek_lang(paths.root()).as_deref(),
-    )
-    .lang;
+    let boot_lang =
+        soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths.root()).as_deref()).lang;
     let mut config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
         Ok(c) => c,
         Err(e) => {
@@ -1627,20 +1676,20 @@ fn cmd_tui(
         paths.root().to_path_buf(),
         soxbot_cli::intercom::peer_socket_path(paths.root()),
         Some(soxbot_cli::intercom::intercom_executor(
-            &config,
-            &paths,
-            &workspace,
+            &config, &paths, &workspace,
         )),
     ) {
         Ok(ic) => Some(ic),
         Err(e) => {
-            eprintln!("{}", soxbot_core::i18n::Key::CliIntercomDisabled.render(soxbot_core::i18n::Lang::Zh, &[&e]));
+            eprintln!(
+                "{}",
+                soxbot_core::i18n::Key::CliIntercomDisabled
+                    .render(soxbot_core::i18n::Lang::Zh, &[&e])
+            );
             None
         }
     };
-    let intercom_steer_r = intercom
-        .as_ref()
-        .map(|ic| std::sync::Arc::clone(&ic.steer));
+    let intercom_steer_r = intercom.as_ref().map(|ic| std::sync::Arc::clone(&ic.steer));
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = {
         let cell_r = std::sync::Arc::clone(&cell_r);
         let intercom_steer = intercom_steer_r.clone();

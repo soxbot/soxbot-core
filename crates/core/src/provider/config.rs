@@ -424,7 +424,7 @@ pub fn default_models_path(home: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::provider::keychain::{
-        CredentialStore, KeychainError, MemoryKeychain, SecurityFailure, SERVICE_DEFAULT,
+        CredentialStore, KeychainError, MemoryKeychain, SERVICE_DEFAULT, SecurityFailure,
     };
 
     /// TC-C2-2（#101 AC-2/C-1）：ENV > keychain 优先级 + fail-loud + M1a 零变化。
@@ -676,7 +676,11 @@ mod tests {
             } } } }"#;
         let c = ModelsConfig::parse(raw, Path::new("models.json")).expect("解析");
         let models = &c.providers["p"].models;
-        assert_eq!(models["legacy"].thinking_mode, ThinkingMode::Budget, "缺省 = budget");
+        assert_eq!(
+            models["legacy"].thinking_mode,
+            ThinkingMode::Budget,
+            "缺省 = budget"
+        );
         assert_eq!(models["adaptive"].thinking_mode, ThinkingMode::Adaptive);
 
         let bad = r#"{ "providers": { "p": {
@@ -711,8 +715,7 @@ mod tests {
             "apiKey": "$AZURE_KEY",
             "models": { "gpt-4o": { "reasoning": false, "contextWindow": 128000, "maxTokens": 16384 } }
         } } }"#;
-        let err =
-            ModelsConfig::parse(raw_no_v, Path::new("t.json")).expect_err("缺 apiVersion");
+        let err = ModelsConfig::parse(raw_no_v, Path::new("t.json")).expect_err("缺 apiVersion");
         assert!(err.to_string().contains("apiVersion"), "{err}");
         // c) 非 azure provider 携带 apiVersion ⇒ 容忍、忽略（前向兼容，未知键风格）。
         let raw_extra = r#"{ "providers": { "p": {

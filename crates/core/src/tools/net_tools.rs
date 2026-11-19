@@ -139,13 +139,21 @@ pub fn host_of(url: &str) -> Result<String, ToolError> {
 /// [`host_of`] 的显式语种变体（#169 T5-E）。
 pub fn host_of_with(url: &str, lang: crate::i18n::Lang) -> Result<String, ToolError> {
     let bad = |m: &str| {
-        ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::UrlInvalidDetail { reason: m.to_string() })
+        ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::UrlInvalidDetail {
+                reason: m.to_string(),
+            },
+        )
     };
     let after_scheme = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
         .ok_or_else(|| {
-            ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::UrlSchemeInvalid)
+            ToolError::new(
+                ToolErrorCode::InvalidParams,
+                ToolErrorKind::UrlSchemeInvalid,
+            )
         })?;
     let authority = after_scheme
         .split(['/', '?', '#'])
@@ -186,11 +194,17 @@ pub fn fetch_with(
     lang: crate::i18n::Lang,
 ) -> Result<String, ToolError> {
     if !cfg.enabled {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::NetDisabled));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::NetDisabled,
+        ));
     }
     let url = p.url.trim().to_string();
     if url.is_empty() {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::UrlEmpty));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::UrlEmpty,
+        ));
     }
     let text = http_get(cfg, gate, &url, lang)?;
     // 输出截断（防上下文爆炸；保留头部）。
@@ -201,7 +215,8 @@ pub fn fetch_with(
             .nth(MAX_OUT / 4)
             .map(|(i, _)| i)
             .unwrap_or(MAX_OUT);
-        return Ok(crate::i18n::Key::TlNetTruncated.render(lang, &[&text[..cut], &text.chars().count().to_string()]));
+        return Ok(crate::i18n::Key::TlNetTruncated
+            .render(lang, &[&text[..cut], &text.chars().count().to_string()]));
     }
     Ok(text)
 }
@@ -217,14 +232,24 @@ fn http_get(
     let host = host_of_with(url, lang)?;
     // 第二层：域名策略（先于审批，省一次交互）。
     if cfg.denies(&host) {
-        return Err(ToolError::new(ToolErrorCode::DomainDenied, ToolErrorKind::DomainDenied { host: host.to_string() }));
+        return Err(ToolError::new(
+            ToolErrorCode::DomainDenied,
+            ToolErrorKind::DomainDenied {
+                host: host.to_string(),
+            },
+        ));
     }
     // 审批闸门：**仅当 `requireApproval=true`**（ADR-019 缺省免审批——只读外发不设闸门）。
     // 域名策略（上方）**始终**生效，是缺省姿态下的唯一防线。
     if cfg.require_approval
         && let Decision::Deny { reason } = gate.approve_net(&host, url)
     {
-        return Err(ToolError::new(ToolErrorCode::NetDenied, ToolErrorKind::NetDenied { reason: reason.to_string() }));
+        return Err(ToolError::new(
+            ToolErrorCode::NetDenied,
+            ToolErrorKind::NetDenied {
+                reason: reason.to_string(),
+            },
+        ));
     }
     let config = ureq::config::Config::builder()
         .http_status_as_error(false)
@@ -249,11 +274,23 @@ fn http_get(
     let resp = match resp {
         Some(r) => r,
         None => {
-            return Err(ToolError::new(ToolErrorCode::NetFailed, ToolErrorKind::NetRetryExhausted { retries: cfg.max_retries.to_string(), last_err: last_err.to_string() }));
+            return Err(ToolError::new(
+                ToolErrorCode::NetFailed,
+                ToolErrorKind::NetRetryExhausted {
+                    retries: cfg.max_retries.to_string(),
+                    last_err: last_err.to_string(),
+                },
+            ));
         }
     };
     if !(200..300).contains(&resp.status().as_u16()) {
-        return Err(ToolError::new(ToolErrorCode::NetFailed, ToolErrorKind::HttpStatusAbnormal { status: resp.status().to_string(), url: url.to_string() }));
+        return Err(ToolError::new(
+            ToolErrorCode::NetFailed,
+            ToolErrorKind::HttpStatusAbnormal {
+                status: resp.status().to_string(),
+                url: url.to_string(),
+            },
+        ));
     }
     // 限长读取：max+1 探测越界（AC-7 上限语义）；status 已检，此后消费 body。
     use std::io::Read;
@@ -262,9 +299,22 @@ fn http_get(
         .into_reader()
         .take(cfg.max_body_bytes as u64 + 1)
         .read_to_end(&mut buf)
-        .map_err(|e| ToolError::new(ToolErrorCode::NetFailed, ToolErrorKind::BodyReadFailed { source: e.to_string() }))?;
+        .map_err(|e| {
+            ToolError::new(
+                ToolErrorCode::NetFailed,
+                ToolErrorKind::BodyReadFailed {
+                    source: e.to_string(),
+                },
+            )
+        })?;
     if buf.len() > cfg.max_body_bytes {
-        return Err(ToolError::new(ToolErrorCode::NetFailed, ToolErrorKind::BodyTooLarge { count: buf.len().to_string(), limit: cfg.max_body_bytes.to_string() }));
+        return Err(ToolError::new(
+            ToolErrorCode::NetFailed,
+            ToolErrorKind::BodyTooLarge {
+                count: buf.len().to_string(),
+                limit: cfg.max_body_bytes.to_string(),
+            },
+        ));
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
@@ -307,7 +357,12 @@ pub fn provider_for(id: &str) -> Result<Box<dyn SearchProvider>, ToolError> {
     match id {
         "ddg" => Ok(Box::new(DuckDuckGoHtml)),
         "searxng" => Ok(Box::new(SearxngJson)),
-        other => Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::SearchProviderUnknown { other: other.to_string() })),
+        other => Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::SearchProviderUnknown {
+                other: other.to_string(),
+            },
+        )),
     }
 }
 
@@ -352,7 +407,10 @@ impl SearchProvider for SearxngJson {
         top_n: usize,
     ) -> Result<Vec<SearchHit>, ToolError> {
         let base = cfg.search.base_url.as_deref().ok_or_else(|| {
-            ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::SearxngNeedsBaseUrl)
+            ToolError::new(
+                ToolErrorCode::InvalidParams,
+                ToolErrorKind::SearxngNeedsBaseUrl,
+            )
         })?;
         let url = format!(
             "{}/search?q={}&format=json",
@@ -361,7 +419,12 @@ impl SearchProvider for SearxngJson {
         );
         let body = http_get(cfg, gate, &url, crate::i18n::Lang::Zh)?;
         let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
-            ToolError::new(ToolErrorCode::NetFailed, ToolErrorKind::SearxngNotJson { source: e.to_string() })
+            ToolError::new(
+                ToolErrorCode::NetFailed,
+                ToolErrorKind::SearxngNotJson {
+                    source: e.to_string(),
+                },
+            )
         })?;
         let rows = v
             .get("results")
@@ -397,17 +460,28 @@ impl SearchProvider for SearxngJson {
 /// AC-7 降级：无结果/解析异常/provider 失败 ⇒ 明确错误，不编造。
 pub fn web(cfg: &NetConfig, gate: &dyn ApprovalGate, p: WebParams) -> Result<String, ToolError> {
     if !cfg.enabled {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::NetDisabled));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::NetDisabled,
+        ));
     }
     let q = p.query.trim();
     if q.is_empty() {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::QueryEmpty));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::QueryEmpty,
+        ));
     }
     let top_n = cfg.search.top_n.unwrap_or(5).min(MAX_TOP_N);
     let provider = provider_for(&cfg.search.provider)?;
     let hits = provider.search(cfg, gate, q, top_n)?;
     if hits.is_empty() {
-        return Err(ToolError::new(ToolErrorCode::NetFailed, ToolErrorKind::WebNoResults { provider: provider.id().to_string() }));
+        return Err(ToolError::new(
+            ToolErrorCode::NetFailed,
+            ToolErrorKind::WebNoResults {
+                provider: provider.id().to_string(),
+            },
+        ));
     }
     let mut out = String::new();
     for (i, h) in hits.iter().enumerate() {
@@ -558,9 +632,17 @@ mod tests {
             },
         )
         .expect_err("禁用必须拒");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("未启用"), "{}", e);
+        assert!(
+            e.message.message(crate::i18n::Lang::Zh).contains("未启用"),
+            "{}",
+            e
+        );
         let e2 = web(&cfg, &gate, WebParams { query: "x".into() }).expect_err("禁用必须拒");
-        assert!(e2.message.message(crate::i18n::Lang::Zh).contains("未启用"), "{}", e2);
+        assert!(
+            e2.message.message(crate::i18n::Lang::Zh).contains("未启用"),
+            "{}",
+            e2
+        );
         // 注册过滤判定：禁用时两工具都不进 prompt。
         assert!(is_net_tool("fetch") && is_net_tool("web") && !is_net_tool("bash"));
     }
@@ -591,7 +673,13 @@ mod tests {
             },
         )
         .expect_err("本域必须拒");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("域名被策略拒绝"), "{}", e);
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("域名被策略拒绝"),
+            "{}",
+            e
+        );
         let e2 = fetch(
             &cfg,
             &gate,
@@ -600,7 +688,13 @@ mod tests {
             },
         )
         .expect_err("子域必须拒");
-        assert!(e2.message.message(crate::i18n::Lang::Zh).contains("域名被策略拒绝"), "{}", e2);
+        assert!(
+            e2.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("域名被策略拒绝"),
+            "{}",
+            e2
+        );
         // 审批拒绝（第二层拦截）。
         struct DenyNetGate;
         impl ApprovalGate for DenyNetGate {
@@ -631,7 +725,13 @@ mod tests {
             },
         )
         .expect_err("审批拒绝必须生效");
-        assert!(e3.message.message(crate::i18n::Lang::Zh).contains("网络外发被审批拒绝"), "{}", e3);
+        assert!(
+            e3.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("网络外发被审批拒绝"),
+            "{}",
+            e3
+        );
         // URL fail-closed：scheme 白名单 + host 空。
         for bad_url in ["ftp://x/y", "https:///path", "notaurl"] {
             let e4 = fetch(
@@ -642,7 +742,12 @@ mod tests {
                 },
             )
             .expect_err(bad_url);
-            assert!(e4.message.message(crate::i18n::Lang::Zh).contains("URL 非法"), "{bad_url}: {e4}");
+            assert!(
+                e4.message
+                    .message(crate::i18n::Lang::Zh)
+                    .contains("URL 非法"),
+                "{bad_url}: {e4}"
+            );
         }
         // InteractiveGate：net 走同一提示语义（Deny 分支）。
         let answered = AtomicBool::new(false);
@@ -656,7 +761,13 @@ mod tests {
             },
         )
         .expect_err("交互拒绝必须生效");
-        assert!(e5.message.message(crate::i18n::Lang::Zh).contains("网络外发被审批拒绝"), "{}", e5);
+        assert!(
+            e5.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("网络外发被审批拒绝"),
+            "{}",
+            e5
+        );
     }
 
     /// ADR-019：net **缺省免审批**（`requireApproval=false`）——搜索/抓取是只读外发；
@@ -682,7 +793,13 @@ mod tests {
             },
         )
         .expect_err("域名策略必须仍生效");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("域名被策略拒绝"), "{}", e);
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("域名被策略拒绝"),
+            "{}",
+            e
+        );
     }
 
     /// host_of 解析矩阵（userinfo/端口/IPv6/大小写）。
@@ -760,7 +877,8 @@ mod tests {
         };
         assert_eq!(e.code, ToolErrorCode::InvalidParams);
         assert!(
-            e.message.message(crate::i18n::Lang::Zh).contains("ddg") && e.message.message(crate::i18n::Lang::Zh).contains("searxng"),
+            e.message.message(crate::i18n::Lang::Zh).contains("ddg")
+                && e.message.message(crate::i18n::Lang::Zh).contains("searxng"),
             "{e}"
         );
     }
@@ -800,7 +918,10 @@ mod tests {
         )
         .expect_err("0 结果必报");
         assert_eq!(e.code, ToolErrorCode::NetFailed);
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("无结果"), "{e}");
+        assert!(
+            e.message.message(crate::i18n::Lang::Zh).contains("无结果"),
+            "{e}"
+        );
     }
 
     /// #119 TC-AC6-1：响应非 JSON ⇒ 明确错误（不静默空）。
@@ -813,7 +934,10 @@ mod tests {
             WebParams { query: "x".into() },
         )
         .expect_err("非 JSON 必报");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("非 JSON"), "{e}");
+        assert!(
+            e.message.message(crate::i18n::Lang::Zh).contains("非 JSON"),
+            "{e}"
+        );
     }
 
     /// #119 TC-AC4-1：provider 5xx ⇒ NetFailed（不编造）。
@@ -850,7 +974,10 @@ mod tests {
         let e =
             web(&cfg, &AllowAllGate, WebParams { query: "x".into() }).expect_err("缺 baseUrl 必拒");
         assert_eq!(e.code, ToolErrorCode::InvalidParams);
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("baseUrl"), "{e}");
+        assert!(
+            e.message.message(crate::i18n::Lang::Zh).contains("baseUrl"),
+            "{e}"
+        );
     }
 
     /// #119：topN 上限钐制（解析层）。
@@ -965,12 +1092,28 @@ mod tests {
             FetchParams { url: "   ".into() },
         )
         .expect_err("空 url 拒");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("url 不能为空"), "{}", e);
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("url 不能为空"),
+            "{}",
+            e
+        );
         // host_of：authority 缺失 ⇒「缺少 host」；authority 在但 host 段空 ⇒「host 为空」。
         let e = host_of("https:///x").expect_err("无 authority 拒");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("缺少 host"), "{e:?}");
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("缺少 host"),
+            "{e:?}"
+        );
         let e = host_of("https://:8080/x").expect_err("空 host 拒");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("host 为空"), "{e:?}");
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("host 为空"),
+            "{e:?}"
+        );
         // parse_ddg_results：段=标记之间文本 ⇒ 畸形尾段逐一 continue（不 panic、不计入）。
         let m = r#"class="result__a""#;
         let malformed = format!(
@@ -1014,7 +1157,13 @@ mod tests {
             },
         )
         .expect_err("必须降级");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("重试 2 次"), "{}", e);
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("重试 2 次"),
+            "{}",
+            e
+        );
         // b) 404 ⇒ 状态异常即时降级、不重试（hits==1）。
         let (addr, hits) = spawn_http(|_n, st| {
             read_request(st);
@@ -1028,7 +1177,13 @@ mod tests {
             },
         )
         .expect_err("404 必须降级");
-        assert!(e2.message.message(crate::i18n::Lang::Zh).contains("HTTP 状态异常：404"), "{}", e2);
+        assert!(
+            e2.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("HTTP 状态异常：404"),
+            "{}",
+            e2
+        );
         assert_eq!(hits.load(AO::SeqCst), 1, "状态异常不得重试");
         // c) 永不响应 ⇒ 超时重试（hits==3 = 1 初次 + 2 重试）。
         let (addr3, hits3) = spawn_http(|_n, _st| {
@@ -1042,7 +1197,13 @@ mod tests {
             },
         )
         .expect_err("超时必须降级");
-        assert!(e3.message.message(crate::i18n::Lang::Zh).contains("重试 2 次"), "{}", e3);
+        assert!(
+            e3.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("重试 2 次"),
+            "{}",
+            e3
+        );
         assert_eq!(hits3.load(AO::SeqCst), 3, "超时应重试 2 次（1+2）");
         // d) 体超限 ⇒ 即时降级不重试（hits==1）。
         let big = vec![b'x'; 3_000_000];
@@ -1060,7 +1221,11 @@ mod tests {
             },
         )
         .expect_err("超限必须降级");
-        assert!(e4.message.message(crate::i18n::Lang::Zh).contains("超上限"), "{}", e4);
+        assert!(
+            e4.message.message(crate::i18n::Lang::Zh).contains("超上限"),
+            "{}",
+            e4
+        );
         assert_eq!(hits4.load(AO::SeqCst), 1, "超限不得重试");
         // e) 200 成功路径。
         let (addr5, hits5) = spawn_http(|_n, st| {
@@ -1110,7 +1275,11 @@ mod tests {
             },
         )
         .expect_err("不可路由必须降级");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("重试"), "{}", e);
+        assert!(
+            e.message.message(crate::i18n::Lang::Zh).contains("重试"),
+            "{}",
+            e
+        );
         assert!(
             started.elapsed() < std::time::Duration::from_secs(15),
             "不得挂死"

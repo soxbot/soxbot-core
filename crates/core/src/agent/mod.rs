@@ -14,14 +14,14 @@
 pub const NAME: &str = "agent";
 
 pub mod advisor;
-/// ADR-033 M4 slice 1：council 顾问团（`council` 工具 + N 路 advisor 并行）。
-pub mod council;
-pub mod classifier;
-/// #173 M4：子 agent 委派（`delegate` 工具 + 交接 seam）。
-pub mod delegate;
 pub mod bg_registry;
+pub mod classifier;
 pub mod compact;
 pub mod contract;
+/// ADR-033 M4 slice 1：council 顾问团（`council` 工具 + N 路 advisor 并行）。
+pub mod council;
+/// #173 M4：子 agent 委派（`delegate` 工具 + 交接 seam）。
+pub mod delegate;
 pub mod events;
 pub mod report;
 pub mod run;

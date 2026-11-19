@@ -41,7 +41,12 @@ impl Matcher {
                 pattern.to_string()
             };
             let re = regex::Regex::new(&pat).map_err(|e| {
-                ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::RegexInvalid { source: e.to_string() })
+                ToolError::new(
+                    ToolErrorCode::InvalidParams,
+                    ToolErrorKind::RegexInvalid {
+                        source: e.to_string(),
+                    },
+                )
             })?;
             Ok(Self::Regex(Box::new(re)))
         } else {
@@ -141,15 +146,33 @@ pub(crate) fn glob_match(pattern: &str, rel_path: &str) -> bool {
 /// workspace 内递归收集（不进沙箱校验——入口已 ensure_inside）。
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ToolError> {
     let rd = std::fs::read_dir(dir).map_err(|e| {
-        ToolError::new(ToolErrorCode::Io, ToolErrorKind::WalkFailed { dir: dir.display().to_string(), source: e.to_string() })
+        ToolError::new(
+            ToolErrorCode::Io,
+            ToolErrorKind::WalkFailed {
+                dir: dir.display().to_string(),
+                source: e.to_string(),
+            },
+        )
     })?;
     for entry in rd {
         let entry = entry.map_err(|e| {
-            ToolError::new(ToolErrorCode::Io, ToolErrorKind::WalkFailed { dir: dir.display().to_string(), source: e.to_string() })
+            ToolError::new(
+                ToolErrorCode::Io,
+                ToolErrorKind::WalkFailed {
+                    dir: dir.display().to_string(),
+                    source: e.to_string(),
+                },
+            )
         })?;
         let p = entry.path();
         let ft = entry.file_type().map_err(|e| {
-            ToolError::new(ToolErrorCode::Io, ToolErrorKind::WalkFailed { dir: dir.display().to_string(), source: e.to_string() })
+            ToolError::new(
+                ToolErrorCode::Io,
+                ToolErrorKind::WalkFailed {
+                    dir: dir.display().to_string(),
+                    source: e.to_string(),
+                },
+            )
         })?;
         if ft.is_dir() {
             walk(&p, out)?;
@@ -171,7 +194,10 @@ pub fn grep(
     lang: crate::i18n::Lang,
 ) -> Result<String, ToolError> {
     if p.pattern.is_empty() {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::PatternEmpty));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::PatternEmpty,
+        ));
     }
     let matcher = Matcher::compile(&p.pattern, p.regex, p.case_insensitive)?;
     let base = sandbox.ensure_inside(Path::new(&p.path))?;
@@ -195,7 +221,12 @@ pub fn grep(
             if base.is_dir() {
                 continue; // 目录扫描跳过二进制
             }
-            return Err(ToolError::new(ToolErrorCode::NotUtf8, ToolErrorKind::NotUtf8M1a { path: f.display().to_string() }));
+            return Err(ToolError::new(
+                ToolErrorCode::NotUtf8,
+                ToolErrorKind::NotUtf8M1a {
+                    path: f.display().to_string(),
+                },
+            ));
         };
         for (i, line) in text.lines().enumerate() {
             if matcher.is_match(line) {
@@ -213,17 +244,14 @@ pub fn grep(
         } else {
             crate::i18n::Key::TlSearchModeLiteral.get(lang)
         };
-        return Ok(crate::i18n::Key::TlSearchNoMatch.render(
-            lang,
-            &[&p.pattern, &base.display().to_string(), mode],
-        ));
+        return Ok(crate::i18n::Key::TlSearchNoMatch
+            .render(lang, &[&p.pattern, &base.display().to_string(), mode]));
     }
     let mut out = hits.join("\n");
     if truncated {
-        out.push_str(&crate::i18n::Key::TlSearchTruncated.render(
-            lang,
-            &[&RESULTS_LIMIT.to_string()],
-        ));
+        out.push_str(
+            &crate::i18n::Key::TlSearchTruncated.render(lang, &[&RESULTS_LIMIT.to_string()]),
+        );
     }
     Ok(out)
 }
@@ -235,7 +263,10 @@ pub fn find(
     lang: crate::i18n::Lang,
 ) -> Result<String, ToolError> {
     if p.pattern.is_empty() || p.pattern.contains('/') {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::FindPatternHint));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::FindPatternHint,
+        ));
     }
     let base = sandbox.ensure_inside(Path::new(&p.path))?;
     let mut files: Vec<PathBuf> = Vec::new();
@@ -273,7 +304,10 @@ pub fn glob(
     if base.is_dir() {
         walk(&base, &mut files)?;
     } else {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::GlobPathNotDir));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::GlobPathNotDir,
+        ));
     }
     let mut hits: Vec<String> = Vec::new();
     let mut truncated = false;
@@ -301,17 +335,14 @@ fn finish_list(
     lang: crate::i18n::Lang,
 ) -> Result<String, ToolError> {
     if hits.is_empty() {
-        return Ok(crate::i18n::Key::TlSearchNoMatch2.render(
-            lang,
-            &[pattern, &base.display().to_string()],
-        ));
+        return Ok(crate::i18n::Key::TlSearchNoMatch2
+            .render(lang, &[pattern, &base.display().to_string()]));
     }
     let mut out = hits.join("\n");
     if truncated {
-        out.push_str(&crate::i18n::Key::TlSearchTruncated.render(
-            lang,
-            &[&RESULTS_LIMIT.to_string()],
-        ));
+        out.push_str(
+            &crate::i18n::Key::TlSearchTruncated.render(lang, &[&RESULTS_LIMIT.to_string()]),
+        );
     }
     Ok(out)
 }
@@ -326,7 +357,13 @@ mod tests {
         let mut out = Vec::new();
         let e = walk(std::path::Path::new("/nonexistent-soxbot-t8-zz"), &mut out)
             .expect_err("不存在目录必须拒");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("遍历失败"), "{}", e);
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("遍历失败"),
+            "{}",
+            e
+        );
     }
 
     /// #108-T8 波10：walk 候选上限早停（防失控：候选 >= 2000 即返）。

@@ -50,7 +50,14 @@ pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
     args: &serde_json::Value,
 ) -> Result<T, ToolError> {
     serde_json::from_value(args.clone()).map_err(|e| {
-        ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::ParamsInvalid { tool: tool.to_string(), source: e.to_string(), shape: shape.to_string() })
+        ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::ParamsInvalid {
+                tool: tool.to_string(),
+                source: e.to_string(),
+                shape: shape.to_string(),
+            },
+        )
     })
 }
 
@@ -102,14 +109,26 @@ pub fn read_rich_with(
                 Some(kind.to_string()),
                 Some(p.path.clone()),
             );
-            return Err(ToolError::new(ToolErrorCode::ImageRejected, ToolErrorKind::ImageReadFrom { source: e, path: path.display().to_string() }));
+            return Err(ToolError::new(
+                ToolErrorCode::ImageRejected,
+                ToolErrorKind::ImageReadFrom {
+                    source: e,
+                    path: path.display().to_string(),
+                },
+            ));
         }
         // 本来就不是图片 ⇒ 照常按文本读（AC-2 零回归）。
         return render_text(&bytes, &p, &path, lang).map(ToolOutput::from);
     }
     let decoded =
         crate::tools::decode::decode_input(&bytes, Some(&p.path), auto_resize).map_err(|e| {
-            ToolError::new(ToolErrorCode::ImageRejected, ToolErrorKind::ImageReadFrom { source: e, path: path.display().to_string() })
+            ToolError::new(
+                ToolErrorCode::ImageRejected,
+                ToolErrorKind::ImageReadFrom {
+                    source: e,
+                    path: path.display().to_string(),
+                },
+            )
         })?;
     // T3.6：降采样**必须告知**，且只走 stderr（stdout 是交付契约通道，不得污染）。
     if let Some(notice) = decoded.notice(lang) {
@@ -120,12 +139,23 @@ pub fn read_rich_with(
         decoded.image.height.unwrap_or(0),
     );
     let note = if decoded.resampled {
-        crate::i18n::Key::FsReadResampledNote.render(lang, &[&decoded.original.0.to_string(), &decoded.original.1.to_string(), &w.to_string(), &h.to_string()])
+        crate::i18n::Key::FsReadResampledNote.render(
+            lang,
+            &[
+                &decoded.original.0.to_string(),
+                &decoded.original.1.to_string(),
+                &w.to_string(),
+                &h.to_string(),
+            ],
+        )
     } else {
         String::new()
     };
     Ok(ToolOutput::with_blocks(
-        crate::i18n::Key::FsReadImageBlock.render(lang, &[&decoded.image.mime, &w.to_string(), &h.to_string(), &note]),
+        crate::i18n::Key::FsReadImageBlock.render(
+            lang,
+            &[&decoded.image.mime, &w.to_string(), &h.to_string(), &note],
+        ),
         vec![crate::provider::client::ContentBlock::Image(decoded.image)],
     ))
 }
@@ -134,13 +164,30 @@ pub fn read_rich_with(
 fn read_bytes(sandbox: &PathSandbox, p: &ReadParams) -> Result<(PathBuf, Vec<u8>), ToolError> {
     let path = sandbox.ensure_inside(Path::new(&p.path))?;
     if path.is_dir() {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::ReadPathIsDir { path: p.path.to_string() }));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::ReadPathIsDir {
+                path: p.path.to_string(),
+            },
+        ));
     }
     let bytes = std::fs::read(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::FileNotFoundWithWorkspace { path: path.display().to_string(), path2: p.path.to_string() })
+            ToolError::new(
+                ToolErrorCode::NotFound,
+                ToolErrorKind::FileNotFoundWithWorkspace {
+                    path: path.display().to_string(),
+                    path2: p.path.to_string(),
+                },
+            )
         } else {
-            ToolError::new(ToolErrorCode::Io, ToolErrorKind::ReadFailed { path: path.display().to_string(), source: e.to_string() })
+            ToolError::new(
+                ToolErrorCode::Io,
+                ToolErrorKind::ReadFailed {
+                    path: path.display().to_string(),
+                    source: e.to_string(),
+                },
+            )
         }
     })?;
     Ok((path, bytes))
@@ -154,13 +201,21 @@ fn render_text(
     lang: crate::i18n::Lang,
 ) -> Result<String, ToolError> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
-        ToolError::new(ToolErrorCode::NotUtf8, ToolErrorKind::NotUtf8M1a { path: path.display().to_string() })
+        ToolError::new(
+            ToolErrorCode::NotUtf8,
+            ToolErrorKind::NotUtf8M1a {
+                path: path.display().to_string(),
+            },
+        )
     })?;
     // 无定位参数 ⇒ 现行为（全文 ≤256KB，逐字节兼容）。
     if p.offset.is_none() && p.limit.is_none() {
         let (head, truncated) = truncate_utf8(bytes, READ_LIMIT);
         return Ok(if truncated {
-            crate::i18n::Key::FsReadTruncated.render(lang, &[&head, &READ_LIMIT.to_string(), &READ_LIMIT.to_string()])
+            crate::i18n::Key::FsReadTruncated.render(
+                lang,
+                &[&head, &READ_LIMIT.to_string(), &READ_LIMIT.to_string()],
+            )
         } else {
             head
         });
@@ -177,7 +232,14 @@ fn read_slice(text: &str, offset: usize, limit: Option<usize>, lang: crate::i18n
         return crate::i18n::Key::FsReadEmpty.get(lang).to_string();
     }
     if offset >= total {
-        return crate::i18n::Key::FsReadOffsetOob.render(lang, &[&offset.to_string(), &total.to_string(), &(total - 1).to_string()]);
+        return crate::i18n::Key::FsReadOffsetOob.render(
+            lang,
+            &[
+                &offset.to_string(),
+                &total.to_string(),
+                &(total - 1).to_string(),
+            ],
+        );
     }
     let requested = limit.unwrap_or(MAX_LINES);
     let effective = requested.min(MAX_LINES);
@@ -185,14 +247,25 @@ fn read_slice(text: &str, offset: usize, limit: Option<usize>, lang: crate::i18n
     let mut body = lines[offset..end].join("\n");
     if body.len() > READ_LIMIT {
         let (cut, _) = truncate_utf8(body.as_bytes(), READ_LIMIT);
-        body = crate::i18n::Key::FsReadRangeTruncated.render(lang, &[&cut, &READ_LIMIT.to_string()]);
+        body =
+            crate::i18n::Key::FsReadRangeTruncated.render(lang, &[&cut, &READ_LIMIT.to_string()]);
     }
     let mut notes = Vec::new();
     if requested > MAX_LINES {
-        notes.push(crate::i18n::Key::FsReadLimitClamped.render(lang, &[&MAX_LINES.to_string(), &requested.to_string()]));
+        notes.push(
+            crate::i18n::Key::FsReadLimitClamped
+                .render(lang, &[&MAX_LINES.to_string(), &requested.to_string()]),
+        );
     }
     if end > offset {
-        notes.push(crate::i18n::Key::FsReadRange.render(lang, &[&total.to_string(), &offset.to_string(), &(end - 1).to_string()]));
+        notes.push(crate::i18n::Key::FsReadRange.render(
+            lang,
+            &[
+                &total.to_string(),
+                &offset.to_string(),
+                &(end - 1).to_string(),
+            ],
+        ));
     } else {
         notes.push(crate::i18n::Key::FsReadRangeEmpty.render(lang, &[&total.to_string()]));
     }
@@ -230,13 +303,28 @@ pub fn write_with(
     let path = sandbox.ensure_inside(Path::new(&p.path))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
-            ToolError::new(ToolErrorCode::Io, ToolErrorKind::CreateParentDirFailed { parent: parent.display().to_string(), source: e.to_string() })
+            ToolError::new(
+                ToolErrorCode::Io,
+                ToolErrorKind::CreateParentDirFailed {
+                    parent: parent.display().to_string(),
+                    source: e.to_string(),
+                },
+            )
         })?;
     }
     std::fs::write(&path, p.content.as_bytes()).map_err(|e| {
-        ToolError::new(ToolErrorCode::Io, ToolErrorKind::WriteFailed { path: path.display().to_string(), source: e.to_string() })
+        ToolError::new(
+            ToolErrorCode::Io,
+            ToolErrorKind::WriteFailed {
+                path: path.display().to_string(),
+                source: e.to_string(),
+            },
+        )
     })?;
-    Ok(crate::i18n::Key::FsWriteDone.render(lang, &[&p.content.len().to_string(), &path.display().to_string()]))
+    Ok(crate::i18n::Key::FsWriteDone.render(
+        lang,
+        &[&p.content.len().to_string(), &path.display().to_string()],
+    ))
 }
 
 /// fs_edit：old_text **唯一匹配**替换（裁定 #3：0 匹配 ⇒ EditNotFound，多处 ⇒ EditNotUnique）。
@@ -253,27 +341,58 @@ pub fn edit_with(
     lang: crate::i18n::Lang,
 ) -> Result<String, ToolError> {
     if p.old_text.is_empty() {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::EditOldTextEmpty));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::EditOldTextEmpty,
+        ));
     }
     let path = sandbox.ensure_inside(Path::new(&p.path))?;
     let content = std::fs::read_to_string(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::FileNotFound { path: path.display().to_string() })
+            ToolError::new(
+                ToolErrorCode::NotFound,
+                ToolErrorKind::FileNotFound {
+                    path: path.display().to_string(),
+                },
+            )
         } else {
-            ToolError::new(ToolErrorCode::Io, ToolErrorKind::ReadFailed { path: path.display().to_string(), source: e.to_string() })
+            ToolError::new(
+                ToolErrorCode::Io,
+                ToolErrorKind::ReadFailed {
+                    path: path.display().to_string(),
+                    source: e.to_string(),
+                },
+            )
         }
     })?;
     let count = content.matches(&p.old_text).count();
     match count {
-        0 => Err(ToolError::new(ToolErrorCode::EditNotFound, ToolErrorKind::EditNoMatch { path: path.display().to_string() })),
+        0 => Err(ToolError::new(
+            ToolErrorCode::EditNotFound,
+            ToolErrorKind::EditNoMatch {
+                path: path.display().to_string(),
+            },
+        )),
         1 => {
             let updated = content.replacen(&p.old_text, &p.new_text, 1);
             std::fs::write(&path, updated).map_err(|e| {
-                ToolError::new(ToolErrorCode::Io, ToolErrorKind::WriteBackFailed { path: path.display().to_string(), source: e.to_string() })
+                ToolError::new(
+                    ToolErrorCode::Io,
+                    ToolErrorKind::WriteBackFailed {
+                        path: path.display().to_string(),
+                        source: e.to_string(),
+                    },
+                )
             })?;
             Ok(crate::i18n::Key::FsPatchOne.render(lang, &[&path.display().to_string()]))
         }
-        n => Err(ToolError::new(ToolErrorCode::EditNotUnique, ToolErrorKind::EditNotUnique { path: path.display().to_string(), count: n.to_string() })),
+        n => Err(ToolError::new(
+            ToolErrorCode::EditNotUnique,
+            ToolErrorKind::EditNotUnique {
+                path: path.display().to_string(),
+                count: n.to_string(),
+            },
+        )),
     }
 }
 
@@ -294,17 +413,40 @@ pub fn list_with(
     let mut entries: Vec<(String, u64)> = Vec::new();
     let rd = std::fs::read_dir(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::DirNotFound { path: path.display().to_string() })
+            ToolError::new(
+                ToolErrorCode::NotFound,
+                ToolErrorKind::DirNotFound {
+                    path: path.display().to_string(),
+                },
+            )
         } else {
-            ToolError::new(ToolErrorCode::Io, ToolErrorKind::ListDirFailed { path: path.display().to_string(), source: e.to_string() })
+            ToolError::new(
+                ToolErrorCode::Io,
+                ToolErrorKind::ListDirFailed {
+                    path: path.display().to_string(),
+                    source: e.to_string(),
+                },
+            )
         }
     })?;
     for entry in rd {
         let entry = entry.map_err(|e| {
-            ToolError::new(ToolErrorCode::Io, ToolErrorKind::ListDirFailed { path: path.display().to_string(), source: e.to_string() })
+            ToolError::new(
+                ToolErrorCode::Io,
+                ToolErrorKind::ListDirFailed {
+                    path: path.display().to_string(),
+                    source: e.to_string(),
+                },
+            )
         })?;
         let ft = entry.file_type().map_err(|e| {
-            ToolError::new(ToolErrorCode::Io, ToolErrorKind::ReadEntryTypeFailed { path: path.display().to_string(), source: e.to_string() })
+            ToolError::new(
+                ToolErrorCode::Io,
+                ToolErrorKind::ReadEntryTypeFailed {
+                    path: path.display().to_string(),
+                    source: e.to_string(),
+                },
+            )
         })?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let kind = if ft.is_dir() {
@@ -367,10 +509,19 @@ pub fn patch_with(
     lang: crate::i18n::Lang,
 ) -> Result<String, ToolError> {
     if p.edits.is_empty() {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::EditsEmpty));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::EditsEmpty,
+        ));
     }
     if p.edits.len() > MAX_EDITS {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::EditsTooMany { count: p.edits.len().to_string(), max_edits: MAX_EDITS.to_string() }));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::EditsTooMany {
+                count: p.edits.len().to_string(),
+                max_edits: MAX_EDITS.to_string(),
+            },
+        ));
     }
     // ── 阶段 1：全量校验（不改盘）──
     let mut order: Vec<std::path::PathBuf> = Vec::new();
@@ -379,7 +530,12 @@ pub fn patch_with(
     let mut resolved: Vec<(std::path::PathBuf, String)> = Vec::new();
     for (i, e) in p.edits.iter().enumerate() {
         if e.old_text.is_empty() {
-            return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::EditsOldTextEmpty { index: i.to_string() }));
+            return Err(ToolError::new(
+                ToolErrorCode::InvalidParams,
+                ToolErrorKind::EditsOldTextEmpty {
+                    index: i.to_string(),
+                },
+            ));
         }
         let path = sandbox.ensure_inside(Path::new(&e.path))?;
         if !groups.contains_key(&path) {
@@ -392,10 +548,21 @@ pub fn patch_with(
     for path in &order {
         let idxs = groups.get(path).expect("分组");
         let bytes = std::fs::read(path).map_err(|err| {
-            ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::ReadFailed { path: path.display().to_string(), source: err.to_string() })
+            ToolError::new(
+                ToolErrorCode::NotFound,
+                ToolErrorKind::ReadFailed {
+                    path: path.display().to_string(),
+                    source: err.to_string(),
+                },
+            )
         })?;
         let original = String::from_utf8(bytes).map_err(|_| {
-            ToolError::new(ToolErrorCode::NotUtf8, ToolErrorKind::NotUtf8 { path: path.display().to_string() })
+            ToolError::new(
+                ToolErrorCode::NotUtf8,
+                ToolErrorKind::NotUtf8 {
+                    path: path.display().to_string(),
+                },
+            )
         })?;
         // 每个 hunk 在原内容中定位（唯一匹配）。
         let mut spans: Vec<(usize, usize, String)> = Vec::new();
@@ -403,10 +570,22 @@ pub fn patch_with(
             let e = &p.edits[i];
             let mut hits = original.match_indices(e.old_text.as_str());
             let Some((start, _)) = hits.next() else {
-                return Err(ToolError::new(ToolErrorCode::EditNotFound, ToolErrorKind::EditsNoMatch { index: i.to_string(), path: path.display().to_string() }));
+                return Err(ToolError::new(
+                    ToolErrorCode::EditNotFound,
+                    ToolErrorKind::EditsNoMatch {
+                        index: i.to_string(),
+                        path: path.display().to_string(),
+                    },
+                ));
             };
             if hits.next().is_some() {
-                return Err(ToolError::new(ToolErrorCode::EditNotUnique, ToolErrorKind::EditsMatchMany { index: i.to_string(), path: path.display().to_string() }));
+                return Err(ToolError::new(
+                    ToolErrorCode::EditNotUnique,
+                    ToolErrorKind::EditsMatchMany {
+                        index: i.to_string(),
+                        path: path.display().to_string(),
+                    },
+                ));
             }
             spans.push((start, start + e.old_text.len(), e.new_text.clone()));
         }
@@ -414,7 +593,12 @@ pub fn patch_with(
         spans.sort_by_key(|s| s.0);
         for w in spans.windows(2) {
             if w[0].1 > w[1].0 {
-                return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::HunkOverlap { path: path.display().to_string() }));
+                return Err(ToolError::new(
+                    ToolErrorCode::InvalidParams,
+                    ToolErrorKind::HunkOverlap {
+                        path: path.display().to_string(),
+                    },
+                ));
             }
         }
         let mut updated = String::with_capacity(original.len());
@@ -456,7 +640,14 @@ pub fn patch_with(
             for d in done.iter().rev() {
                 let _ = std::fs::write(&d.path, d.original.as_bytes());
             }
-            return Err(ToolError::new(ToolErrorCode::Io, ToolErrorKind::CommitFailedRolledBack { path: f.path.display().to_string(), source: e.to_string(), count: done.len().to_string() }));
+            return Err(ToolError::new(
+                ToolErrorCode::Io,
+                ToolErrorKind::CommitFailedRolledBack {
+                    path: f.path.display().to_string(),
+                    source: e.to_string(),
+                    count: done.len().to_string(),
+                },
+            ));
         }
         done.push(f);
     }
@@ -570,7 +761,12 @@ mod tests {
         )
         .expect_err("目录不可读");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs_list"), "{err}");
+        assert!(
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("fs_list"),
+            "{err}"
+        );
     }
 
     /// TC-AC5-2：fs_write 越界（绝对路径逃逸）⇒ 结构化拒绝。
@@ -645,7 +841,12 @@ mod tests {
         )
         .expect_err("无匹配");
         assert_eq!(err.code, ToolErrorCode::EditNotFound);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs_read"), "文案应指引先读：{err}");
+        assert!(
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("fs_read"),
+            "文案应指引先读：{err}"
+        );
         let err = edit(
             &s,
             EditParams {
@@ -656,7 +857,10 @@ mod tests {
         )
         .expect_err("多处匹配");
         assert_eq!(err.code, ToolErrorCode::EditNotUnique);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("3 处"), "{err}");
+        assert!(
+            err.message.message(crate::i18n::Lang::Zh).contains("3 处"),
+            "{err}"
+        );
         let err = edit(
             &s,
             EditParams {
@@ -726,7 +930,12 @@ mod tests {
         )
         .expect_err("不存在");
         assert_eq!(err.code, ToolErrorCode::NotFound);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("nope.txt"), "{err}");
+        assert!(
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("nope.txt"),
+            "{err}"
+        );
     }
 
     /// parse_params：缺字段 ⇒ InvalidParams + 形状提示。
@@ -739,8 +948,18 @@ mod tests {
         )
         .expect_err("缺 path");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs_read"), "{err}");
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("期望形状"), "{err}");
+        assert!(
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("fs_read"),
+            "{err}"
+        );
+        assert!(
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("期望形状"),
+            "{err}"
+        );
     }
 
     /// Io 分支（EISDIR）：fs_write 目标是已存在目录 ⇒ Io 结构化错误。
@@ -1083,7 +1302,10 @@ mod tests {
             },
         )
         .expect_err("重叠必拒");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("重叠"), "{e}");
+        assert!(
+            e.message.message(crate::i18n::Lang::Zh).contains("重叠"),
+            "{e}"
+        );
     }
 
     /// #121 TC-AC6-1：越界 path ⇒ 拒 + 零写入。
@@ -1109,7 +1331,12 @@ mod tests {
         let (d, s) = fixture();
         seed3(d.path());
         let e = patch(&s, PatchParams { edits: vec![] }).expect_err("空 edits 拒");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("不能为空"), "{e}");
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("不能为空"),
+            "{e}"
+        );
         let e2 = patch(
             &s,
             PatchParams {
@@ -1117,12 +1344,22 @@ mod tests {
             },
         )
         .expect_err("空 old_text 拒");
-        assert!(e2.message.message(crate::i18n::Lang::Zh).contains("old_text 不能为空"), "{e2}");
+        assert!(
+            e2.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("old_text 不能为空"),
+            "{e2}"
+        );
         let many: Vec<PatchEdit> = (0..=MAX_EDITS)
             .map(|i| pe("a.txt", "x", &i.to_string()))
             .collect();
         let e3 = patch(&s, PatchParams { edits: many }).expect_err("超上限拒");
-        assert!(e3.message.message(crate::i18n::Lang::Zh).contains("edits 过多"), "{e3}");
+        assert!(
+            e3.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("edits 过多"),
+            "{e3}"
+        );
     }
 
     /// #121：单文件读取失败 ⇒ NotFound（含路径）。
@@ -1223,7 +1460,9 @@ mod tests {
         let e = read_rich(&sb, rp("a.bmp"), true).expect_err("必须拒");
         assert_eq!(e.code, ToolErrorCode::ImageRejected);
         assert!(
-            e.message.message(crate::i18n::Lang::Zh).contains("image/png"),
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("image/png"),
             "文案须列出支持类型：{e}"
         );
 
@@ -1233,7 +1472,13 @@ mod tests {
         std::fs::write(d.path().join("bad.png"), bad).expect("写");
         let e = read_rich(&sb, rp("bad.png"), true).expect_err("必须拒");
         assert_eq!(e.code, ToolErrorCode::ImageRejected);
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("损坏或截断"), "{}", e);
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("损坏或截断"),
+            "{}",
+            e
+        );
     }
 
     /// DEC 层拒绝的错误码映射：超硬上限 ⇒ `ImageRejected`，文案报明确上限。
@@ -1287,7 +1532,9 @@ mod i121_io_rollback_tests {
         let err = patch(&sandbox, params).expect_err("IO 故障须报错");
         assert!(matches!(err.code, ToolErrorCode::Io), "Io 错误码：{err:?}");
         assert!(
-            err.message.message(crate::i18n::Lang::Zh).contains("已回滚 1 个已写文件"),
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("已回滚 1 个已写文件"),
             "回滚计数须如实：{err:?}"
         );
         // a 已写后被回滚 ⇒ 内容回到原文；b 从未落盘 ⇒ 原文。

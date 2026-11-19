@@ -82,7 +82,8 @@ pub fn format_elapsed_secs(ms: u64) -> String {
 }
 
 /// 取字符串参数（pi `str()`：非字符串 ⇒ `None` = 参数非法；缺省/`null` ⇒ `Some("")`）。
-fn s(args: &Value, key: &str) -> Option<String> {    match args.get(key) {
+fn s(args: &Value, key: &str) -> Option<String> {
+    match args.get(key) {
         None => Some(String::new()),
         Some(Value::Null) => Some(String::new()),
         Some(Value::String(v)) => Some(v.clone()),
@@ -552,9 +553,17 @@ mod tests {
     #[test]
     fn str_arg_four_arms() {
         assert_eq!(s(&json!({}), "k"), Some(String::new()), "缺省 ⇒ 空串");
-        assert_eq!(s(&json!({"k": serde_json::Value::Null}), "k"), Some(String::new()), "null ⇒ 空串");
+        assert_eq!(
+            s(&json!({"k": serde_json::Value::Null}), "k"),
+            Some(String::new()),
+            "null ⇒ 空串"
+        );
         assert_eq!(s(&json!({"k": "v"}), "k"), Some("v".into()), "字符串直取");
-        assert_eq!(s(&json!({"k": 42}), "k"), None, "非字符串 ⇒ None（参数非法）");
+        assert_eq!(
+            s(&json!({"k": 42}), "k"),
+            None,
+            "非字符串 ⇒ None（参数非法）"
+        );
     }
 
     /// 去工具块标记（#136 TUI-5：标记只供缩进层识别，不进终端也不计列）。
@@ -570,7 +579,15 @@ mod tests {
         let _g = crate::tui_style::test_lock_globals();
         // 降级态（默认）：无任何转义码。
         crate::tui_style::set_enabled(false);
-        let plain = render_block("fs_read", &json!({"path": "a"}), None, 40, false, None, None);
+        let plain = render_block(
+            "fs_read",
+            &json!({"path": "a"}),
+            None,
+            40,
+            false,
+            None,
+            None,
+        );
         assert!(!plain.contains('\u{1b}'), "NO_COLOR 零回退：{plain:?}");
 
         // 启用 + truecolor：`fs_read` 段用 accent、参数段回 Title 色。
@@ -579,15 +596,32 @@ mod tests {
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
         let accent = crate::tui_style::tok_fg("accent");
         assert!(!accent.is_empty(), "dark 主题必须有 accent token");
-        let colored =
-            render_block("fs_read", &json!({"path": "src/a.rs"}), None, 40, false, None, None);
+        let colored = render_block(
+            "fs_read",
+            &json!({"path": "src/a.rs"}),
+            None,
+            40,
+            false,
+            None,
+            None,
+        );
         let title_sgr = format!("1;{}", crate::tui_style::tok_fg("toolTitle"));
         assert!(
-            colored.contains(&format!("\u{1b}[{accent}mfs_read\u{1b}[{title_sgr}m src/a.rs")),
+            colored.contains(&format!(
+                "\u{1b}[{accent}mfs_read\u{1b}[{title_sgr}m src/a.rs"
+            )),
             "工具名 accent + 参数回 Title：{colored:?}"
         );
         // `$ cmd`（bash）同样高亮首 token `$`。
-        let bash = render_block("bash", &json!({"command": "pwd"}), None, 40, false, None, None);
+        let bash = render_block(
+            "bash",
+            &json!({"command": "pwd"}),
+            None,
+            40,
+            false,
+            None,
+            None,
+        );
         assert!(
             bash.contains(&format!("\u{1b}[{accent}m$\u{1b}[{title_sgr}m pwd")),
             "$ 前缀 accent：{bash:?}"
@@ -849,14 +883,38 @@ mod tests {
             summary: &body,
             duration_ms: 0,
         };
-        let ls = render_block("fs_list", &json!({"path": "."}), Some(&o), 60, false, None, None);
+        let ls = render_block(
+            "fs_list",
+            &json!({"path": "."}),
+            Some(&o),
+            60,
+            false,
+            None,
+            None,
+        );
         assert!(ls.contains("... (10 more lines, ctrl+o to expand)"), "{ls}");
-        let sh = render_block("bash", &json!({"command": "x"}), Some(&o), 60, false, None, None);
+        let sh = render_block(
+            "bash",
+            &json!({"command": "x"}),
+            Some(&o),
+            60,
+            false,
+            None,
+            None,
+        );
         assert!(
             sh.contains("... (25 earlier lines, ctrl+o to expand)"),
             "{sh}"
         );
-        let ex = render_block("bash", &json!({"command": "x"}), Some(&o), 60, true, None, None);
+        let ex = render_block(
+            "bash",
+            &json!({"command": "x"}),
+            Some(&o),
+            60,
+            true,
+            None,
+            None,
+        );
         assert!(!ex.contains("more lines"), "{ex}");
         assert!(ex.contains("行30"), "{ex}");
     }
@@ -949,7 +1007,15 @@ mod tests {
             summary: &long,
             duration_ms: 0,
         };
-        let block = render_block("web", &json!({"query": "q"}), Some(&o), 30, false, None, None);
+        let block = render_block(
+            "web",
+            &json!({"query": "q"}),
+            Some(&o),
+            30,
+            false,
+            None,
+            None,
+        );
         let lines: Vec<&str> = block.split('\n').collect();
         assert!(lines.len() >= 3, "{block}");
         for l in &lines {
@@ -1162,8 +1228,14 @@ mod tc_obs_tests {
             None,
         );
         let plain = unmark(&done);
-        assert!(!plain.contains("已运行"), "终态不得残留运行中读数：{plain:?}");
-        assert!(!plain.contains("0.0s"), "duration_ms=0 ⇒ 不显示耗时：{plain:?}");
+        assert!(
+            !plain.contains("已运行"),
+            "终态不得残留运行中读数：{plain:?}"
+        );
+        assert!(
+            !plain.contains("0.0s"),
+            "duration_ms=0 ⇒ 不显示耗时：{plain:?}"
+        );
         // 终态有值时用 pi 口径（一位小数），不是整秒读数。
         let o2 = ToolOutcome {
             ok: true,
@@ -1218,15 +1290,19 @@ mod tc_obs_tests {
             // ① `ToolRunningFor`：运行中（out=None + running_for 有值）。
             outs.push(call_text("fs_list", &json!({"path": "."}), None) + "|");
             outs.push(
-                render_block("fs_list", &json!({"path": "."}), None, 40, false, None, Some(65_000))
-                    .clone(),
+                render_block(
+                    "fs_list",
+                    &json!({"path": "."}),
+                    None,
+                    40,
+                    false,
+                    None,
+                    Some(65_000),
+                )
+                .clone(),
             );
             // ② `ToolFsPatchCount`。
-            outs.push(call_text(
-                "fs_patch",
-                &json!({"edits": [{}, {}, {}]}),
-                None,
-            ));
+            outs.push(call_text("fs_patch", &json!({"edits": [{}, {}, {}]}), None));
             // ③④ `ToolGrepIgnoreCase` / `ToolGrepRegex`（两者同时置位，一次覆盖两键）。
             outs.push(call_text(
                 "search_grep",
@@ -1246,8 +1322,16 @@ mod tc_obs_tests {
         // ① zh 面逐字冻结（AC-10）——与迁移前的字面量逐条对照。
         let zh = &seen[0].1;
         assert!(zh[1].contains("已运行 1m 5s"), "zh 运行中冻结：{:?}", zh[1]);
-        assert!(zh[2].contains("fs_patch 3 处"), "zh patch 数冻结：{:?}", zh[2]);
-        assert!(zh[3].contains(" (忽略大小写)"), "zh 忽略大小写冻结：{:?}", zh[3]);
+        assert!(
+            zh[2].contains("fs_patch 3 处"),
+            "zh patch 数冻结：{:?}",
+            zh[2]
+        );
+        assert!(
+            zh[3].contains(" (忽略大小写)"),
+            "zh 忽略大小写冻结：{:?}",
+            zh[3]
+        );
         assert!(zh[3].contains(" (正则)"), "zh 正则冻结：{:?}", zh[3]);
 
         // ② 三面互不相同 + ③ en 面零 CJK。
@@ -1273,7 +1357,11 @@ mod tc_obs_tests {
         let ja = &seen[2].1;
         assert!(ja[1].contains("実行中"), "ja 运行中应为日文：{:?}", ja[1]);
         assert!(ja[2].contains("箇所"), "ja patch 数应为日文：{:?}", ja[2]);
-        assert!(ja[3].contains("大文字小文字を無視"), "ja 忽略大小写应为日文：{:?}", ja[3]);
+        assert!(
+            ja[3].contains("大文字小文字を無視"),
+            "ja 忽略大小写应为日文：{:?}",
+            ja[3]
+        );
         assert!(ja[3].contains("正規表現"), "ja 正则应为日文：{:?}", ja[3]);
     }
 

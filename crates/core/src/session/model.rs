@@ -53,7 +53,10 @@ impl Role {
             "assistant" => Ok(Self::Assistant),
             "system" => Ok(Self::System),
             "tool" => Ok(Self::Tool),
-            other => Err(crate::i18n::Key::SesMdlUnknownRole.render(crate::i18n::Lang::Zh, &[&format!("{other:?}", other = other)])),
+            other => Err(crate::i18n::Key::SesMdlUnknownRole.render(
+                crate::i18n::Lang::Zh,
+                &[&format!("{other:?}", other = other)],
+            )),
         }
     }
 }
@@ -94,7 +97,10 @@ impl RunState {
             "cancelled" => Ok(Self::Cancelled),
             "failed" => Ok(Self::Failed),
             "interrupted" => Ok(Self::Interrupted),
-            other => Err(crate::i18n::Key::SesMdlUnknownRunState.render(crate::i18n::Lang::Zh, &[&format!("{other:?}", other = other)])),
+            other => Err(crate::i18n::Key::SesMdlUnknownRunState.render(
+                crate::i18n::Lang::Zh,
+                &[&format!("{other:?}", other = other)],
+            )),
         }
     }
 
@@ -128,7 +134,10 @@ impl SessionStatus {
         match s {
             "active" => Ok(Self::Active),
             "archived" => Ok(Self::Archived),
-            other => Err(crate::i18n::Key::SesMdlUnknownSesState.render(crate::i18n::Lang::Zh, &[&format!("{other:?}", other = other)])),
+            other => Err(crate::i18n::Key::SesMdlUnknownSesState.render(
+                crate::i18n::Lang::Zh,
+                &[&format!("{other:?}", other = other)],
+            )),
         }
     }
 }

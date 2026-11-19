@@ -15,8 +15,8 @@ use std::sync::atomic::AtomicBool;
 
 use crate::graph::RunGraph;
 use soxbot_core::agent::contract::format_contract;
-use soxbot_core::i18n::{Key, Lang};
 use soxbot_core::agent::{AgentLoop, RunOutcome};
+use soxbot_core::i18n::{Key, Lang};
 use soxbot_core::mcp::McpPool;
 use soxbot_core::prompt::{SkillLibrary, SkillRoots};
 use soxbot_core::provider::client::{
@@ -285,8 +285,10 @@ fn make_journal_sink(
                 exit_code,
                 summary,
             } => {
-                let body =
-                    rtzh(soxbot_core::i18n::Key::RtRunBgTaskFinished, &[task_id, &exit_code.to_string(), summary]);
+                let body = rtzh(
+                    soxbot_core::i18n::Key::RtRunBgTaskFinished,
+                    &[task_id, &exit_code.to_string(), summary],
+                );
                 if store
                     .append_message_provenance(
                         &session_id,
@@ -456,13 +458,28 @@ fn execute_delegate_subagent(
     // ── D5 护栏①：累计总数（fail-closed；Err = 模型面文本入 tool_result）。
     let acquired = budget.try_acquire(dcfg.max_subagents, dcfg.max_concurrent);
     if let Err(e) = acquired {
-        return Err(budget_reject_text(e, dcfg.max_subagents, dcfg.max_concurrent));
+        return Err(budget_reject_text(
+            e,
+            dcfg.max_subagents,
+            dcfg.max_concurrent,
+        ));
     }
     // RAII：任何提前返回（role 装载失败 / run_once Err）都必须释放并发计数。
     let _budget_guard = BudgetGuard(budget);
     let child = run_delegate_child(
-        config, paths, workspace, goal, policy, cancel, on_ask, skills, mcp, overrides,
-        child_role, None, ChildEventSink::Direct(on_event),
+        config,
+        paths,
+        workspace,
+        goal,
+        policy,
+        cancel,
+        on_ask,
+        skills,
+        mcp,
+        overrides,
+        child_role,
+        None,
+        ChildEventSink::Direct(on_event),
     )?;
     // ── D5 护栏收尾：预算超限诚实交付（ADR-018 不静默）。判定所需信息由
     // `run_delegate_child` 经 `ChildRunGuard` 带回（墙钟起算点 + token 计数）。
@@ -490,13 +507,12 @@ fn execute_delegate_subagent(
         .sessions_dir
         .clone()
         .unwrap_or_else(|| paths.root().join("sessions"));
-    let journal_store: Option<std::sync::Arc<soxbot_core::session::SessionStore>> =
-        match store {
-            Some(s) => Some(std::sync::Arc::clone(s)),
-            None => soxbot_core::session::SessionStore::open_skip_recover(&sessions_dir, None)
-                .ok()
-                .map(std::sync::Arc::new),
-        };
+    let journal_store: Option<std::sync::Arc<soxbot_core::session::SessionStore>> = match store {
+        Some(s) => Some(std::sync::Arc::clone(s)),
+        None => soxbot_core::session::SessionStore::open_skip_recover(&sessions_dir, None)
+            .ok()
+            .map(std::sync::Arc::new),
+    };
     if let Some(child_store) = journal_store {
         if !child.session_id.is_empty() {
             let spawned = child_store.append_event(
@@ -709,7 +725,11 @@ fn execute_delegate_batch(
                 )
                 .is_err()
         {
-            warn_line(Key::RtRunDelegateJournalFailed, lang, &[&cr.child_session_id]);
+            warn_line(
+                Key::RtRunDelegateJournalFailed,
+                lang,
+                &[&cr.child_session_id],
+            );
         }
         if !parent_session_id.is_empty()
             && store
@@ -798,8 +818,19 @@ pub fn run_delegate_spawn(
         }
     };
     let child = match run_delegate_child(
-        config, paths, workspace, goal, policy, cancel, on_ask, skills, mcp, overrides,
-        child_role, steer_inbox, ChildEventSink::Direct(&mut fwd),
+        config,
+        paths,
+        workspace,
+        goal,
+        policy,
+        cancel,
+        on_ask,
+        skills,
+        mcp,
+        overrides,
+        child_role,
+        steer_inbox,
+        ChildEventSink::Direct(&mut fwd),
     ) {
         Ok(c) => c,
         Err(e) => {
@@ -924,7 +955,12 @@ pub fn run_council_manual(
     });
     let main = if let Some(kc) = kc_main {
         models
-            .select_with_store(&config.default_provider, &config.default_model, &env, Some(&kc))
+            .select_with_store(
+                &config.default_provider,
+                &config.default_model,
+                &env,
+                Some(&kc),
+            )
             .map_err(|e| rtzh(Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     } else {
         models
@@ -935,7 +971,10 @@ pub fn run_council_manual(
     let advisor = resolve_advisor(config, &models, &RunOverrides::default())
         .ok_or_else(|| rtzh(soxbot_core::i18n::Key::RtCouncilNoAdvisor, &[]))?;
     if let Err(reason) = check_advisor_rank(&main, &advisor) {
-        return Err(rtzh(soxbot_core::i18n::Key::RtCouncilRankRejected, &[&reason]));
+        return Err(rtzh(
+            soxbot_core::i18n::Key::RtCouncilRankRejected,
+            &[&reason],
+        ));
     }
     // 门控③：父会话存在 + 历史装载（council 成员看全量会话，无会话 = 无语境可评审）。
     let sessions_dir = paths.root().join("sessions");
@@ -948,28 +987,25 @@ pub fn run_council_manual(
         return Err(rtzh(soxbot_core::i18n::Key::RtCouncilNoContext, &[]));
     }
     // transport 按 advisor api 选型（advisor 单轮请求全走它；主 transport 不需要）。
-    let advisor_transport: Box<dyn soxbot_core::provider::ChatTransport> =
-        match advisor.api {
-            soxbot_core::provider::config::Api::OpenAiCompletions => Box::new(
-                OpenAiCompletions::with_budget(timeout_budget(config)),
-            ),
-            soxbot_core::provider::config::Api::AnthropicMessages => Box::new(
-                AnthropicMessages::with_budget(timeout_budget(config)),
-            ),
-            soxbot_core::provider::config::Api::AzureOpenai => Box::new(
-                AzureOpenai::with_budget(
-                    timeout_budget(config),
-                    advisor.api_version.clone().unwrap_or_default(),
-                ),
-            ),
-            soxbot_core::provider::config::Api::Bedrock
-            | soxbot_core::provider::config::Api::Vertex => {
-                return Err(rtzh(
-                    Key::RtRunTransportNotImplemented,
-                    &[&advisor.provider, &advisor.api.api_str()],
-                ));
-            }
-        };
+    let advisor_transport: Box<dyn soxbot_core::provider::ChatTransport> = match advisor.api {
+        soxbot_core::provider::config::Api::OpenAiCompletions => {
+            Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::AnthropicMessages => {
+            Box::new(AnthropicMessages::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::AzureOpenai => Box::new(AzureOpenai::with_budget(
+            timeout_budget(config),
+            advisor.api_version.clone().unwrap_or_default(),
+        )),
+        soxbot_core::provider::config::Api::Bedrock
+        | soxbot_core::provider::config::Api::Vertex => {
+            return Err(rtzh(
+                Key::RtRunTransportNotImplemented,
+                &[&advisor.provider, &advisor.api.api_str()],
+            ));
+        }
+    };
     // N 路（MAX 钳制在 core `run_council` 由调用方做——此处对 MAX 钳制一次）。
     let n = (config.delegate.council_members as usize)
         .min(soxbot_core::agent::council::MAX_COUNCIL_MEMBERS);
@@ -981,7 +1017,9 @@ pub fn run_council_manual(
         cancel,
         &soxbot_core::agent::RETRY_BACKOFF,
     );
-    Ok(soxbot_core::agent::council::assemble_report(question, &members))
+    Ok(soxbot_core::agent::council::assemble_report(
+        question, &members,
+    ))
 }
 
 /**
@@ -1011,7 +1049,12 @@ pub fn run_intercom_ask(
     let main = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
         models
-            .select_with_store(&config.default_provider, &config.default_model, &env, Some(&kc))
+            .select_with_store(
+                &config.default_provider,
+                &config.default_model,
+                &env,
+                Some(&kc),
+            )
             .map_err(|e| rtzh(Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     } else {
         models
@@ -1045,7 +1088,8 @@ pub fn run_intercom_ask(
             timeout_budget(config),
             main.api_version.clone().unwrap_or_default(),
         )),
-        soxbot_core::provider::config::Api::Bedrock | soxbot_core::provider::config::Api::Vertex => {
+        soxbot_core::provider::config::Api::Bedrock
+        | soxbot_core::provider::config::Api::Vertex => {
             return Err(rtzh(
                 Key::RtRunTransportNotImplemented,
                 &[&main.provider, &main.api.api_str()],
@@ -1108,8 +1152,10 @@ pub fn run_intercom_handover(
     )?;
     // 双向留痕：本侧新会话 `handover.received`（fail-open 同 delegate 判例）。
     if !outcome.session_id.is_empty()
-        && let Ok(store) =
-            soxbot_core::session::SessionStore::open_skip_recover(&paths.root().join("sessions"), None)
+        && let Ok(store) = soxbot_core::session::SessionStore::open_skip_recover(
+            &paths.root().join("sessions"),
+            None,
+        )
         && store
             .append_event(
                 &outcome.session_id,
@@ -1122,7 +1168,11 @@ pub fn run_intercom_handover(
             )
             .is_err()
     {
-        warn_line(Key::RtRunDelegateJournalFailed, lang, &[&outcome.session_id]);
+        warn_line(
+            Key::RtRunDelegateJournalFailed,
+            lang,
+            &[&outcome.session_id],
+        );
     }
     if outcome.ok {
         Ok(outcome.model_text.clone())
@@ -1164,8 +1214,8 @@ pub fn run_delegate_resume(
     // role 面重载（fail-closed 同 spawn：未知/坏 sidecar ⇒ Err 文本）。
     let (child_role_prompt, child_role_policy, preferred) = match child_role {
         Some(rn) => {
-            let prompt = soxbot_core::prompt::load_role(paths.root(), rn)
-                .map_err(|e| e.message(lang))?;
+            let prompt =
+                soxbot_core::prompt::load_role(paths.root(), rn).map_err(|e| e.message(lang))?;
             let pol = soxbot_core::prompt::load_role_policy(paths.root(), rn)
                 .map_err(|e| e.message(lang))?;
             let pref = soxbot_core::prompt::load_role_preferred(paths.root(), rn)
@@ -1396,15 +1446,37 @@ pub fn run_delegate_chain(
         }
         let out = if i == 0 {
             run_delegate_spawn(
-                config, paths, workspace, step, child_role, parent_session_id, policy, cancel,
-                on_ask.clone(), skills, mcp, &chain_overrides,
-                steer_inbox.as_ref().cloned(), on_event,
+                config,
+                paths,
+                workspace,
+                step,
+                child_role,
+                parent_session_id,
+                policy,
+                cancel,
+                on_ask.clone(),
+                skills,
+                mcp,
+                &chain_overrides,
+                steer_inbox.as_ref().cloned(),
+                on_event,
             )
         } else {
             run_delegate_resume(
-                config, paths, workspace, &last_session_id, step, child_role, policy, cancel,
-                on_ask.clone(), skills, mcp, &chain_overrides,
-                steer_inbox.as_ref().cloned(), on_event,
+                config,
+                paths,
+                workspace,
+                &last_session_id,
+                step,
+                child_role,
+                policy,
+                cancel,
+                on_ask.clone(),
+                skills,
+                mcp,
+                &chain_overrides,
+                steer_inbox.as_ref().cloned(),
+                on_event,
             )
         };
         step_outcomes.push(match out {
@@ -1413,10 +1485,18 @@ pub fn run_delegate_chain(
                     last_session_id = o.session_id.clone();
                 }
                 let ok = o.ok;
-                let text = if ok { o.model_text.clone() } else { o.contract.clone() };
+                let text = if ok {
+                    o.model_text.clone()
+                } else {
+                    o.contract.clone()
+                };
                 if i > 0 {
                     on_event(&soxbot_core::agent::RunEvent::SubagentFinished {
-                        id: if last_session_id.is_empty() { step_id.clone() } else { last_session_id.clone() },
+                        id: if last_session_id.is_empty() {
+                            step_id.clone()
+                        } else {
+                            last_session_id.clone()
+                        },
                         ok,
                         duration_ms: started_at.elapsed().as_millis() as u64,
                     });
@@ -1508,7 +1588,8 @@ impl ChildRunInfo {
     fn reason_text(&self) -> String {
         budget_reason_text(
             self.tokens_cap,
-            self.token_counter.load(std::sync::atomic::Ordering::Relaxed),
+            self.token_counter
+                .load(std::sync::atomic::Ordering::Relaxed),
             self.timeout_secs,
         )
     }
@@ -1585,8 +1666,8 @@ fn run_delegate_child(
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let (child_role_prompt, child_role_policy, preferred) = match child_role {
         Some(rn) => {
-            let prompt = soxbot_core::prompt::load_role(paths.root(), rn)
-                .map_err(|e| e.message(lang))?;
+            let prompt =
+                soxbot_core::prompt::load_role(paths.root(), rn).map_err(|e| e.message(lang))?;
             let pol = soxbot_core::prompt::load_role_policy(paths.root(), rn)
                 .map_err(|e| e.message(lang))?;
             let pref = soxbot_core::prompt::load_role_preferred(paths.root(), rn)
@@ -1596,7 +1677,14 @@ fn run_delegate_child(
         None => (None, None, None),
     };
     let mut child_overrides = overrides.clone();
-    child_overrides.session_title = Some(goal.lines().next().unwrap_or(goal).chars().take(30).collect());
+    child_overrides.session_title = Some(
+        goal.lines()
+            .next()
+            .unwrap_or(goal)
+            .chars()
+            .take(30)
+            .collect(),
+    );
     child_overrides.model_spec = preferred;
     // C4（ADR-033 M2）：派生链一律 skip_recover（并行 open 时 recover 会误杀兄弟 Run）。
     child_overrides.skip_recover = true;
@@ -1757,11 +1845,7 @@ impl Drop for BudgetGuard<'_> {
 }
 
 /// D5 护栏拒绝的模型面文本（纯函数：判据进 `DelegateBudgetError`，文案单一出口）。
-fn budget_reject_text(
-    err: DelegateBudgetError,
-    max_subagents: u32,
-    max_concurrent: u32,
-) -> String {
+fn budget_reject_text(err: DelegateBudgetError, max_subagents: u32, max_concurrent: u32) -> String {
     match err {
         DelegateBudgetError::CountExceeded => rtzh(
             soxbot_core::i18n::Key::RtRunDelegateBudgetCountExceeded,
@@ -1818,7 +1902,11 @@ fn resolve_advisor(
     match r {
         Ok(a) => Some(a),
         Err(e) => {
-            warn_line(Key::RtRunAdvisorSelectFailed, lang, &[spec, &e.message(lang)]);
+            warn_line(
+                Key::RtRunAdvisorSelectFailed,
+                lang,
+                &[spec, &e.message(lang)],
+            );
             None
         }
     }
@@ -1833,7 +1921,10 @@ fn resolve_classifier(
 ) -> Option<SelectedModel> {
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let env = |name: &str| std::env::var(name).ok();
-    let spec = config.classifier_model.as_deref().filter(|s| !s.is_empty())?;
+    let spec = config
+        .classifier_model
+        .as_deref()
+        .filter(|s| !s.is_empty())?;
     let (prov, mdl) = match spec.split_once('/') {
         Some((p, m)) => (p.to_string(), m.to_string()),
         None => (config.default_provider.clone(), spec.to_string()),
@@ -1847,7 +1938,11 @@ fn resolve_classifier(
     match r {
         Ok(a) => Some(a),
         Err(e) => {
-            warn_line(Key::RtRunClassifierSelectFailed, lang, &[spec, &e.message(lang)]);
+            warn_line(
+                Key::RtRunClassifierSelectFailed,
+                lang,
+                &[spec, &e.message(lang)],
+            );
             None
         }
     }
@@ -1855,9 +1950,7 @@ fn resolve_classifier(
 
 /// #176 T4：分类器专用的 models.json 加载（加载失败 ⇒ 空配置 + 告警——分类器
 /// 是增强面，不因它的配置坏而炸主干会话）。
-fn load_models_for_classifier(
-    soxbot_home: &Path,
-) -> soxbot_core::provider::config::ModelsConfig {
+fn load_models_for_classifier(soxbot_home: &Path) -> soxbot_core::provider::config::ModelsConfig {
     soxbot_core::provider::config::ModelsConfig::load(&soxbot_home.join("models.json"))
         .unwrap_or_default()
 }
@@ -1896,13 +1989,21 @@ fn check_advisor_rank(main: &SelectedModel, advisor: &SelectedModel) -> Result<(
 /// 显式路径读失败（不存在/权限/非 UTF-8）、或目标存在但读失败。
 pub fn resolve_prompt_value(flag: &str, raw: &str) -> Result<String, String> {
     if let Some(rest) = raw.strip_prefix('@') {
-        return std::fs::read_to_string(rest)
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunFlagReadFailed, &[flag, rest, &e.to_string()]));
+        return std::fs::read_to_string(rest).map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunFlagReadFailed,
+                &[flag, rest, &e.to_string()],
+            )
+        });
     }
     let path = std::path::Path::new(raw);
     if path.is_file() {
-        return std::fs::read_to_string(path)
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunFlagReadFailed, &[flag, raw, &e.to_string()]));
+        return std::fs::read_to_string(path).map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunFlagReadFailed,
+                &[flag, raw, &e.to_string()],
+            )
+        });
     }
     Ok(raw.to_string())
 }
@@ -1944,9 +2045,17 @@ pub fn read_stdin_capped<R: Read>(
     // 多读 1 字节 ⇒ 能**判定**超限，而不是静默截断。
     r.take(limit as u64 + 1)
         .read_to_end(&mut buf)
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunStdinReadFailed, &[&e.to_string()]))?;
+        .map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunStdinReadFailed,
+                &[&e.to_string()],
+            )
+        })?;
     if buf.len() > limit {
-        return Err(rtzh(soxbot_core::i18n::Key::RtRunStdinTooLarge, &[&limit.to_string()]));
+        return Err(rtzh(
+            soxbot_core::i18n::Key::RtRunStdinTooLarge,
+            &[&limit.to_string()],
+        ));
     }
     if buf.is_empty() {
         return Ok(None);
@@ -1983,11 +2092,17 @@ pub fn assemble_first_message(
         });
     }
     for raw in &first.attachments {
-        let path = sandbox
-            .ensure_inside(Path::new(raw))
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunAttachRejected, &[raw, &e.message.message(soxbot_core::i18n::Lang::Zh)]))?;
+        let path = sandbox.ensure_inside(Path::new(raw)).map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunAttachRejected,
+                &[raw, &e.message.message(soxbot_core::i18n::Lang::Zh)],
+            )
+        })?;
         let bytes = std::fs::read(&path).map_err(|e| {
-            rtzh(soxbot_core::i18n::Key::RtRunAttachReadFailed, &[&path.display().to_string(), &e.to_string(), raw])
+            rtzh(
+                soxbot_core::i18n::Key::RtRunAttachReadFailed,
+                &[&path.display().to_string(), &e.to_string(), raw],
+            )
         })?;
         if soxbot_core::tools::decode::sniff_mime(&bytes).is_none() {
             if let Some(kind) = soxbot_core::tools::decode::sniff_unsupported_image(&bytes) {
@@ -2050,9 +2165,12 @@ fn first_message_for_session(
         image_auto_resize,
     )?;
     if let Some(m) = &msg {
-        store
-            .append_chat_message(session_id, m)
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunAttachPersistFailed, &[&e.to_string()]))?;
+        store.append_chat_message(session_id, m).map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunAttachPersistFailed,
+                &[&e.to_string()],
+            )
+        })?;
     }
     Ok(msg)
 }
@@ -2112,8 +2230,12 @@ pub fn run_once(
     // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     // models.json 与 --init 同源：SOXBOT_HOME（T5 裁定 #8），非 workspace 本地。
-    let models = ModelsConfig::load(&paths.root().join("models.json"))
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
+    let models = ModelsConfig::load(&paths.root().join("models.json")).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunModelsLoadFailed,
+            &[&e.to_string()],
+        )
+    })?;
     let env = |name: &str| match &overrides.api_key {
         Some(k) => Some(k.clone()),
         None => std::env::var(name).ok(),
@@ -2126,17 +2248,30 @@ pub fn run_once(
             Some((p, m)) => (p.to_string(), m.to_string()),
             None => (config.default_provider.clone(), spec.to_string()),
         },
-        _ => (config.default_provider.clone(), config.default_model.clone()),
+        _ => (
+            config.default_provider.clone(),
+            config.default_model.clone(),
+        ),
     };
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
         models
             .select_with_store(&sel_provider, &sel_model, &env, Some(&kc))
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunModelSelectFailed,
+                    &[&e.to_string()],
+                )
+            })?
     } else {
         models
             .select(&sel_provider, &sel_model, &env)
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunModelSelectFailed,
+                    &[&e.to_string()],
+                )
+            })?
     };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
@@ -2153,7 +2288,8 @@ pub fn run_once(
         )),
         // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
         // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
-        soxbot_core::provider::config::Api::Bedrock | soxbot_core::provider::config::Api::Vertex => {
+        soxbot_core::provider::config::Api::Bedrock
+        | soxbot_core::provider::config::Api::Vertex => {
             return Err(rtzh(
                 soxbot_core::i18n::Key::RtRunTransportNotImplemented,
                 &[sel.provider.as_str(), sel.api.api_str()],
@@ -2206,20 +2342,21 @@ pub fn run_once(
     // C4：父 Run 会话库句柄槽（与 parent_slot 同款 late-fill 语义；no-session 路径恒空
     // ⇒ 批量 seam fail-closed 拒批量）。`RefCell<Option<Arc<…>>>` 单线程借用线性，
     // 与既有 parent_slot 同纪律；批量 worker 经 `Arc::clone` 取走，无悬垂。
-    let parent_store_slot: std::cell::RefCell<Option<std::sync::Arc<soxbot_core::session::SessionStore>>> =
-        std::cell::RefCell::new(None);
+    let parent_store_slot: std::cell::RefCell<
+        Option<std::sync::Arc<soxbot_core::session::SessionStore>>,
+    > = std::cell::RefCell::new(None);
     // ADR-033 D5：父 Run 级预算状态（单 Run 生命周期；多次 delegate 调用共享）。
     // 护栏显式关闭（0）⇒ 启动告警（ADR-018 不静默：成本放大器无上限须显式可见）。
     // 仅 `can_delegate` 成立时告警——无 seam 时护栏不参与执行，告警即噪音。
-    if can_delegate
-        && (config.delegate.max_subagents == 0 || config.delegate.timeout_secs == 0)
-    {
+    if can_delegate && (config.delegate.max_subagents == 0 || config.delegate.timeout_secs == 0) {
         warn_line(
             Key::RtRunDelegateBudgetDisabled,
             lang,
-            &[
-                if config.delegate.max_subagents == 0 { "maxSubagents" } else { "timeoutSecs" },
-            ],
+            &[if config.delegate.max_subagents == 0 {
+                "maxSubagents"
+            } else {
+                "timeoutSecs"
+            }],
         );
     }
     let budget_state = DelegateBudgetState {
@@ -2345,7 +2482,12 @@ pub fn run_once(
         soxbot_core::session::SessionStore::open(&sessions_dir, None)
     } {
         Ok(s) => s,
-        Err(e) => return Ok(failure_contract(&rtzh(soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))),
+        Err(e) => {
+            return Ok(failure_contract(&rtzh(
+                soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed,
+                &[&e.to_string()],
+            )));
+        }
     };
     let title: String = overrides.session_title.clone().unwrap_or_else(|| {
         goal.lines()
@@ -2360,11 +2502,11 @@ pub fn run_once(
     let meta = match store.create_session_in(&title, Some(&scope)) {
         Ok(m) => m,
         Err(e) => {
-                return Ok(failure_contract(&rtzh(
-                    soxbot_core::i18n::Key::RtRunSessionCreateFailed,
-                    &[&e.to_string()],
-                )));
-            }
+            return Ok(failure_contract(&rtzh(
+                soxbot_core::i18n::Key::RtRunSessionCreateFailed,
+                &[&e.to_string()],
+            )));
+        }
     };
     let store = std::sync::Arc::new(store);
     // #173 M4（AC-5）：parent id 回填（delegate 执行核落 `delegate.spawned` 用）；
@@ -2383,7 +2525,10 @@ pub fn run_once(
         Err(e) => return Ok(failure_contract(&e)),
     };
     if let Err(e) = store.append_message(&meta.id, soxbot_core::session::model::Role::User, goal) {
-        return Ok(failure_contract(&rtzh(soxbot_core::i18n::Key::RtRunUserMsgPersistFailed, &[&e.to_string()])));
+        return Ok(failure_contract(&rtzh(
+            soxbot_core::i18n::Key::RtRunUserMsgPersistFailed,
+            &[&e.to_string()],
+        )));
     }
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut sink = make_journal_sink(store.clone(), meta.id.clone(), dropped.clone());
@@ -2418,7 +2563,11 @@ pub fn run_once(
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
         if n > 0 {
-            warn_line(Key::RtRunJournalWriteFailed, lang, &[&n.to_string(), &meta.id]);
+            warn_line(
+                Key::RtRunJournalWriteFailed,
+                lang,
+                &[&n.to_string(), &meta.id],
+            );
         }
     }
     // 助手侧落盘（#128a）：**模型原文**进会话记忆；契约只在 stdout 展示。
@@ -2455,8 +2604,12 @@ pub fn run_once_in_session(
 ) -> Result<RunOnceOutcome, String> {
     // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
-    let models = ModelsConfig::load(&paths.root().join("models.json"))
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
+    let models = ModelsConfig::load(&paths.root().join("models.json")).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunModelsLoadFailed,
+            &[&e.to_string()],
+        )
+    })?;
     let env = |name: &str| match &overrides.api_key {
         Some(k) => Some(k.clone()),
         None => std::env::var(name).ok(),
@@ -2470,22 +2623,30 @@ pub fn run_once_in_session(
             Some((p, m)) => (p.to_string(), m.to_string()),
             None => (config.default_provider.clone(), spec.to_string()),
         },
-        _ => (config.default_provider.clone(), config.default_model.clone()),
+        _ => (
+            config.default_provider.clone(),
+            config.default_model.clone(),
+        ),
     };
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
         models
-            .select_with_store(
-                &sel_provider,
-                &sel_model,
-                &env,
-                Some(&kc),
-            )
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+            .select_with_store(&sel_provider, &sel_model, &env, Some(&kc))
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunModelSelectFailed,
+                    &[&e.to_string()],
+                )
+            })?
     } else {
         models
             .select(&sel_provider, &sel_model, &env)
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunModelSelectFailed,
+                    &[&e.to_string()],
+                )
+            })?
     };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
@@ -2502,7 +2663,8 @@ pub fn run_once_in_session(
         )),
         // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
         // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
-        soxbot_core::provider::config::Api::Bedrock | soxbot_core::provider::config::Api::Vertex => {
+        soxbot_core::provider::config::Api::Bedrock
+        | soxbot_core::provider::config::Api::Vertex => {
             return Err(rtzh(
                 soxbot_core::i18n::Key::RtRunTransportNotImplemented,
                 &[sel.provider.as_str(), sel.api.api_str()],
@@ -2537,15 +2699,26 @@ pub fn run_once_in_session(
         } else {
             soxbot_core::session::SessionStore::open(&sessions_dir, None)
         }
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))?,
+        .map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed,
+                &[&e.to_string()],
+            )
+        })?,
     );
     // 存在性校验（fail-closed）+ 历史装载（ADR-032：装配后历史——压缩标记已应用）。
-    store
-        .get(session_id)
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionOpenFailed, &[&e.to_string()]))?;
-    let history = store
-        .load_assembled_history(session_id)
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunHistoryLoadFailed, &[&e.to_string()]))?;
+    store.get(session_id).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunSessionOpenFailed,
+            &[&e.to_string()],
+        )
+    })?;
+    let history = store.load_assembled_history(session_id).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunHistoryLoadFailed,
+            &[&e.to_string()],
+        )
+    })?;
     // #132 T4.2/T4.4：附件消息先落盘（续跑时图片仍在）+ 本次前置。
     let first_msg = match first_message_for_session(
         &store,
@@ -2603,7 +2776,12 @@ pub fn run_once_in_session(
                 if let Err(e) = store.append_event(
                     session_id,
                     "compact.params",
-                    compact_params_event_payload(&sel.provider, &sel.model, &compact_params, "auto"),
+                    compact_params_event_payload(
+                        &sel.provider,
+                        &sel.model,
+                        &compact_params,
+                        "auto",
+                    ),
                 ) {
                     warn_line(Key::RtRunCompactMarkWriteFailed, lang, &[&e.to_string()]);
                 }
@@ -2616,9 +2794,12 @@ pub fn run_once_in_session(
                     compact_cost_tokens: result.compact_cost_tokens,
                 });
                 // 重新装载压缩后的历史。
-                let compacted_history = store
-                    .load_assembled_history(session_id)
-                    .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunPostCompactLoadFailed, &[&e.to_string()]))?;
+                let compacted_history = store.load_assembled_history(session_id).map_err(|e| {
+                    rtzh(
+                        soxbot_core::i18n::Key::RtRunPostCompactLoadFailed,
+                        &[&e.to_string()],
+                    )
+                })?;
                 hist = first_msg.iter().cloned().collect();
                 hist.extend(compacted_history);
             }
@@ -2630,7 +2811,10 @@ pub fn run_once_in_session(
     }
     if let Err(e) = store.append_message(session_id, soxbot_core::session::model::Role::User, goal)
     {
-        return Ok(failure_contract(&rtzh(soxbot_core::i18n::Key::RtRunUserMsgPersistFailed, &[&e.to_string()])));
+        return Ok(failure_contract(&rtzh(
+            soxbot_core::i18n::Key::RtRunUserMsgPersistFailed,
+            &[&e.to_string()],
+        )));
     }
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut sink = make_journal_sink(store.clone(), session_id.to_string(), dropped.clone());
@@ -2661,14 +2845,18 @@ pub fn run_once_in_session(
         mcp,
         paths.root(),
         advisor.as_ref(),
-        None, // delegate seam（续跑面待后续接线——B 批 resume 设计）
-        None, // 批量 seam 同上（续跑面待后续接线）
+        None,               // delegate seam（续跑面待后续接线——B 批 resume 设计）
+        None,               // 批量 seam 同上（续跑面待后续接线）
         steer_inj.as_ref(), // **ADR-033 D2**：子代理 resume 的插话排水口（None = 现状）
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
         if n > 0 {
-            warn_line(Key::RtRunJournalWriteFailed, lang, &[&n.to_string(), session_id]);
+            warn_line(
+                Key::RtRunJournalWriteFailed,
+                lang,
+                &[&n.to_string(), session_id],
+            );
         }
     }
     // 助手侧落盘（#128a）：同 `run_once` 单一真源。
@@ -2694,8 +2882,12 @@ pub fn compact_now(
     session_id: &str,
     cancel: &AtomicBool,
 ) -> Result<soxbot_core::agent::compact::CompactResult, String> {
-    let models = ModelsConfig::load(&paths.root().join("models.json"))
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
+    let models = ModelsConfig::load(&paths.root().join("models.json")).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunModelsLoadFailed,
+            &[&e.to_string()],
+        )
+    })?;
     let env = |name: &str| std::env::var(name).ok();
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
@@ -2706,11 +2898,21 @@ pub fn compact_now(
                 &env,
                 Some(&kc),
             )
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunModelSelectFailed,
+                    &[&e.to_string()],
+                )
+            })?
     } else {
         models
             .select(&config.default_provider, &config.default_model, &env)
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunModelSelectFailed,
+                    &[&e.to_string()],
+                )
+            })?
     };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
@@ -2727,7 +2929,8 @@ pub fn compact_now(
         )),
         // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
         // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
-        soxbot_core::provider::config::Api::Bedrock | soxbot_core::provider::config::Api::Vertex => {
+        soxbot_core::provider::config::Api::Bedrock
+        | soxbot_core::provider::config::Api::Vertex => {
             return Err(rtzh(
                 soxbot_core::i18n::Key::RtRunTransportNotImplemented,
                 &[sel.provider.as_str(), sel.api.api_str()],
@@ -2736,12 +2939,19 @@ pub fn compact_now(
     };
     let sessions_dir = paths.root().join("sessions");
     let store = std::sync::Arc::new(
-        soxbot_core::session::SessionStore::open(&sessions_dir, None)
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))?,
+        soxbot_core::session::SessionStore::open(&sessions_dir, None).map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed,
+                &[&e.to_string()],
+            )
+        })?,
     );
-    store
-        .get(session_id)
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionOpenFailed, &[&e.to_string()]))?;
+    store.get(session_id).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunSessionOpenFailed,
+            &[&e.to_string()],
+        )
+    })?;
     let compact_params = config.compact.params_for(&sel.provider, &sel.model);
     let result = soxbot_core::agent::compact::compact(
         transport.as_ref(),
@@ -2764,7 +2974,10 @@ pub fn compact_now(
         result.est_tokens_after,
         result.compact_cost_tokens,
     ) {
-        return Err(rtzh(soxbot_core::i18n::Key::RtRunCompactMarkPersistFailed, &[&e.to_string()]));
+        return Err(rtzh(
+            soxbot_core::i18n::Key::RtRunCompactMarkPersistFailed,
+            &[&e.to_string()],
+        ));
     }
     // #175 T3（AC-4）：参数来源旁路 Event（手动压缩来源 = "manual"）。
     store
@@ -2773,10 +2986,14 @@ pub fn compact_now(
             "compact.params",
             compact_params_event_payload(&sel.provider, &sel.model, &compact_params, "manual"),
         )
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunCompactMarkPersistFailed, &[&e.to_string()]))?;
+        .map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunCompactMarkPersistFailed,
+                &[&e.to_string()],
+            )
+        })?;
     Ok(result)
 }
-
 
 /// **#175 T3（AC-4）**：Compact 标记旁路的参数来源 Event payload。
 ///
@@ -2828,8 +3045,12 @@ pub fn context_snapshot(
     paths: &RuntimePaths,
     session_id: &str,
 ) -> Result<ContextSnapshot, String> {
-    let models = ModelsConfig::load(&paths.root().join("models.json"))
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
+    let models = ModelsConfig::load(&paths.root().join("models.json")).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunModelsLoadFailed,
+            &[&e.to_string()],
+        )
+    })?;
     let env = |name: &str| std::env::var(name).ok();
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
@@ -2840,28 +3061,51 @@ pub fn context_snapshot(
                 &env,
                 Some(&kc),
             )
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunModelSelectFailed,
+                    &[&e.to_string()],
+                )
+            })?
     } else {
         models
             .select(&config.default_provider, &config.default_model, &env)
-            .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunModelSelectFailed, &[&e.to_string()]))?
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunModelSelectFailed,
+                    &[&e.to_string()],
+                )
+            })?
     };
     let sessions_dir = paths.root().join("sessions");
-    let store = soxbot_core::session::SessionStore::open(&sessions_dir, None)
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed, &[&e.to_string()]))?;
-    store
-        .get(session_id)
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunSessionOpenFailed, &[&e.to_string()]))?;
-    let history = store
-        .load_assembled_history(session_id)
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunHistoryLoadFailed, &[&e.to_string()]))?;
+    let store = soxbot_core::session::SessionStore::open(&sessions_dir, None).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed,
+            &[&e.to_string()],
+        )
+    })?;
+    store.get(session_id).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunSessionOpenFailed,
+            &[&e.to_string()],
+        )
+    })?;
+    let history = store.load_assembled_history(session_id).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunHistoryLoadFailed,
+            &[&e.to_string()],
+        )
+    })?;
     let est_texts: Vec<&str> = history.iter().map(|m| m.text_ref()).collect();
     let est_tokens = soxbot_core::provider::capability::estimate_tokens(&est_texts);
     // #175 T2：取参走单一真源（热切换后按当前 sel 生效）。
     let params = config.compact.params_for(&sel.provider, &sel.model);
-    let last_compact = store
-        .last_compact_info(session_id)
-        .map_err(|e| rtzh(soxbot_core::i18n::Key::RtRunCompactMarkReadFailed, &[&e.to_string()]))?;
+    let last_compact = store.last_compact_info(session_id).map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunCompactMarkReadFailed,
+            &[&e.to_string()],
+        )
+    })?;
     Ok(ContextSnapshot {
         context_window: sel.caps.context_window,
         est_tokens,
@@ -3043,7 +3287,11 @@ pub fn advisor_for_view(
     let advisor = match r {
         Ok(a) => a,
         Err(e) => {
-            warn_line(Key::RtRunAdvisorSelectFailedView, lang, &[&spec, &e.message(lang)]);
+            warn_line(
+                Key::RtRunAdvisorSelectFailedView,
+                lang,
+                &[&spec, &e.message(lang)],
+            );
             return None;
         }
     };
@@ -3085,8 +3333,7 @@ pub fn system_prompt_view_with(
     // 非法档位值：实发链是前置失败；视图是展示面 ⇒ 同样 fail-loud（`Err`），不静默全量。
     let exposure = exposure_config_from(tools_cfg).map_err(|e| e.to_string())?;
     let (registry, warnings) = assemble_registry(mcp, &exposure);
-    let mut all_defs: Vec<soxbot_core::prompt::ToolDef> =
-        registry.defs().into_iter().collect();
+    let mut all_defs: Vec<soxbot_core::prompt::ToolDef> = registry.defs().into_iter().collect();
     // #151 F-1：注入点③（与 ①② 同模式——输入侧 push；配置 ⇒ 三面同现，未配置 ⇒ 三面同步无）。
     if advisor.is_some() {
         all_defs.push(soxbot_core::agent::advisor::tool_def());
@@ -3487,8 +3734,7 @@ pub fn run_once_with_prompt(
     // #106-T6 角色 + #107-T5 技能段 + #111-D2 六段整合：assemble 单一真源
     // （registry 已在其上装配——工具定义进层 2 能力段，MCP 条目同源）。
     let skill_lib = SkillLibrary::discover(skills);
-    let mut all_defs: Vec<soxbot_core::prompt::ToolDef> =
-        registry.defs().into_iter().collect();
+    let mut all_defs: Vec<soxbot_core::prompt::ToolDef> = registry.defs().into_iter().collect();
     // #151 F8：advisor 注入点②（系统提示工具段；与注入点①同模式 ⇒ #115 三判定点同源）。
     if advisor.is_some() {
         all_defs.push(soxbot_core::agent::advisor::tool_def());
@@ -3520,14 +3766,20 @@ pub fn run_once_with_prompt(
     // 非法值 ⇒ 前置失败 fail-loud（不把「配置写错」静默当成 off）。
     let thinking = match resolve_thinking_level(None, None, &config.default_thinking_level) {
         Ok(level) => level,
-        Err(e) => return failure_contract(&rtzh(
-            soxbot_core::i18n::Key::RtRunThinkingLevelInvalid,
-            &[&e.to_string()],
-        )),
+        Err(e) => {
+            return failure_contract(&rtzh(
+                soxbot_core::i18n::Key::RtRunThinkingLevelInvalid,
+                &[&e.to_string()],
+            ));
+        }
     };
     // 模型不支持推理 ⇒ 档位不生效：**显式告警**（ADR-018 教训：宁可吵，不静默假装已生效）。
     if !thinking.is_off() && !sel.caps.reasoning {
-        warn_line(Key::RtRunThinkingTierInactive, lang, &[&sel.model, thinking.as_str()]);
+        warn_line(
+            Key::RtRunThinkingTierInactive,
+            lang,
+            &[&sel.model, thinking.as_str()],
+        );
     }
     let loop_ = AgentLoop::new(
         &prefix,
@@ -3653,7 +3905,11 @@ fn persist_turn(
         )
     };
     if let Err(e) = store.append_message(session_id, role, &text) {
-        warn_line(Key::RtRunJournalTurnFailed, Lang::Zh, &[session_id, &e.to_string()]);
+        warn_line(
+            Key::RtRunJournalTurnFailed,
+            Lang::Zh,
+            &[session_id, &e.to_string()],
+        );
     }
 }
 
@@ -3863,10 +4119,8 @@ fn run_graph_impl(
             break;
         }
         let Some(node) = graph.node(&id) else {
-            terminal = RunOutcome::Failed(rtzh(
-                soxbot_core::i18n::Key::RtRunNodeNotInGraph,
-                &[&id],
-            ));
+            terminal =
+                RunOutcome::Failed(rtzh(soxbot_core::i18n::Key::RtRunNodeNotInGraph, &[&id]));
             break;
         };
         node_events(&RunEvent::NodeStarted {
@@ -4061,15 +4315,28 @@ mod tests {
         assert!(t.contains("8"), "总数文案含上限：{t}");
         assert!(t.contains("maxSubagents"), "文案指向配置键：{t}");
         // 并发超限：文案含当前运行数与并发键。
-        let t = budget_reject_text(DelegateBudgetError::ConcurrencyExceeded { running: 3 }, 8, 2);
-        assert!(t.contains("3") && t.contains("2"), "并发文案含运行数与上限：{t}");
+        let t = budget_reject_text(
+            DelegateBudgetError::ConcurrencyExceeded { running: 3 },
+            8,
+            2,
+        );
+        assert!(
+            t.contains("3") && t.contains("2"),
+            "并发文案含运行数与上限：{t}"
+        );
         assert!(t.contains("maxConcurrent"), "文案指向配置键：{t}");
         // token 超限优先于墙钟（更具体的原因先讲）。
         let t = budget_reason_text(100, 200, 600);
-        assert!(t.contains("100") && t.contains("maxTokens"), "token 原因：{t}");
+        assert!(
+            t.contains("100") && t.contains("maxTokens"),
+            "token 原因：{t}"
+        );
         // 无 token 超限 ⇒ 墙钟原因。
         let t = budget_reason_text(100, 50, 600);
-        assert!(t.contains("600") && t.contains("timeoutSecs"), "墙钟原因：{t}");
+        assert!(
+            t.contains("600") && t.contains("timeoutSecs"),
+            "墙钟原因：{t}"
+        );
     }
 
     /// #174：exposure 配置解析面——合法值域/非法定位/默认空。
@@ -4079,9 +4346,18 @@ mod tests {
         t.exposure.insert("fetch".into(), "deferred".into());
         t.exposure.insert("web".into(), "disabled".into());
         let cfg = exposure_config_from(&t).expect("合法");
-        assert_eq!(cfg.exposure_of("fetch"), soxbot_core::exposure::Exposure::Deferred);
-        assert_eq!(cfg.exposure_of("web"), soxbot_core::exposure::Exposure::Disabled);
-        assert_eq!(cfg.exposure_of("bash"), soxbot_core::exposure::Exposure::Full);
+        assert_eq!(
+            cfg.exposure_of("fetch"),
+            soxbot_core::exposure::Exposure::Deferred
+        );
+        assert_eq!(
+            cfg.exposure_of("web"),
+            soxbot_core::exposure::Exposure::Disabled
+        );
+        assert_eq!(
+            cfg.exposure_of("bash"),
+            soxbot_core::exposure::Exposure::Full
+        );
         // 非法值域 ⇒ 配置错误（fail-closed）。
         let mut bad = crate::config::ToolsExposureConfig::default();
         bad.exposure.insert("fetch".into(), "sometimes".into());
@@ -4098,7 +4374,10 @@ mod tests {
         // 全量内建工具段（实测约 8-10KB）压到 200 字符阈值 ⇒ 必超限。
         cfg.tools.prompt_chars_limit = 200;
         let model = sel();
-        let transport = Scripted { rounds: vec![], served: AtomicUsize::new(0) };
+        let transport = Scripted {
+            rounds: vec![],
+            served: AtomicUsize::new(0),
+        };
         let ws = tempfile::tempdir().expect("tmpdir");
         let cancel = AtomicBool::new(false);
         let mut on_event = |_: &RunEvent| {};
@@ -4144,13 +4423,18 @@ mod tests {
         );
         // 把除 bash 外全部降 deferred，再设一个「高于收敛段、低于全量段」的阈值。
         for n in native.iter().filter(|n| **n != "bash") {
-            cfg.tools.exposure.insert((*n).to_string(), "deferred".into());
+            cfg.tools
+                .exposure
+                .insert((*n).to_string(), "deferred".into());
         }
         let shrunk = native_chars / 4;
         assert!(shrunk > 0);
         cfg.tools.prompt_chars_limit = shrunk as u64;
         let model = sel();
-        let transport = Scripted { rounds: vec![], served: AtomicUsize::new(0) };
+        let transport = Scripted {
+            rounds: vec![],
+            served: AtomicUsize::new(0),
+        };
         let ws = tempfile::tempdir().expect("tmpdir");
         let cancel = AtomicBool::new(false);
         let mut on_event = |_: &RunEvent| {};
@@ -4173,9 +4457,7 @@ mod tests {
             None,
         );
         // 脚本耗尽 ⇒ Failed（Network）——但**不是**阈值前置失败（前缀不超限才走得到模型）。
-        let refused_by_limit = out
-            .contract
-            .contains("promptCharsLimit");
+        let refused_by_limit = out.contract.contains("promptCharsLimit");
         assert!(
             !refused_by_limit,
             "deferred 降档后段收敛 ⇒ 阈值守卫放行（不得前置失败）：{}",
@@ -4236,7 +4518,15 @@ mod tests {
         t3.exposure.insert("fetch".into(), "sometimes".into());
         assert!(
             system_prompt_view(
-                &paths, ws.path(), None, &SkillRoots::default(), None, &net, None, None, &t3,
+                &paths,
+                ws.path(),
+                None,
+                &SkillRoots::default(),
+                None,
+                &net,
+                None,
+                None,
+                &t3,
             )
             .is_err(),
             "非法档位 ⇒ Err"
@@ -4278,25 +4568,27 @@ mod tests {
                 args: vec![],
             })
             .collect();
-        let (pool, warnings) =
-            McpPool::spawn_all(&specs).expect("三 server 全连");
+        let (pool, warnings) = McpPool::spawn_all(&specs).expect("三 server 全连");
         assert!(warnings.is_empty());
         let pool = std::sync::Arc::new(pool);
 
         // 前置：全量（exposure 空）——36 条 MCP + 原生 + tool_search 进段。
-        let (reg_full, _) = assemble_registry(
-            Some(&pool),
-            &soxbot_core::exposure::ExposureConfig::new(),
-        );
+        let (reg_full, _) =
+            assemble_registry(Some(&pool), &soxbot_core::exposure::ExposureConfig::new());
         let defs_full = reg_full.defs();
-        let mcp_count = defs_full.iter().filter(|d| d.name.starts_with("mcp_")).count();
+        let mcp_count = defs_full
+            .iter()
+            .filter(|d| d.name.starts_with("mcp_"))
+            .count();
         assert_eq!(mcp_count, 36, "3 server × 12 工具");
         let chars_full = soxbot_core::prompt::tools_section_bytes(&defs_full);
 
         // 后置：治理——36 条 MCP 全 deferred（只进 tool_search 索引）。
         let mut exposure = soxbot_core::exposure::ExposureConfig::new();
         for d in defs_full.iter().filter(|d| d.name.starts_with("mcp_")) {
-            exposure.overrides.insert(d.name.clone(), soxbot_core::exposure::Exposure::Deferred);
+            exposure
+                .overrides
+                .insert(d.name.clone(), soxbot_core::exposure::Exposure::Deferred);
         }
         let (reg_gov, _) = assemble_registry(Some(&pool), &exposure);
         let defs_gov = reg_gov.defs();
@@ -4351,11 +4643,9 @@ mod tests {
         cfg.delegate.timeout_secs = 0; // 无墙钟（拒绝路径不进 run_once）
         let ws = std::env::temp_dir().join("soxbot-m2-rej-ws");
         std::fs::create_dir_all(&ws).expect("建 workspace");
-        let store = soxbot_core::session::SessionStore::open_skip_recover(
-            root.join("sessions"),
-            None,
-        )
-        .expect("开库");
+        let store =
+            soxbot_core::session::SessionStore::open_skip_recover(root.join("sessions"), None)
+                .expect("开库");
         let store = std::sync::Arc::new(store);
         let meta = store.create_session("批量拒绝直测").expect("建会话");
         let budget = DelegateBudgetState {
@@ -4365,8 +4655,14 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut on_event = |_: &RunEvent| {};
         let tasks = vec![
-            DelegateTask { goal: "任务甲".into(), role: Some("ghost".into()) }, // 未知 role ⇒ 装载失败臂
-            DelegateTask { goal: "任务乙".into(), role: Some("ghost".into()) }, // 同上（双 ghost = 结果与 worker 抢序无关——原 role=None 版本在乙先抢到预算时会进真跑臂，flake 已钉）
+            DelegateTask {
+                goal: "任务甲".into(),
+                role: Some("ghost".into()),
+            }, // 未知 role ⇒ 装载失败臂
+            DelegateTask {
+                goal: "任务乙".into(),
+                role: Some("ghost".into()),
+            }, // 同上（双 ghost = 结果与 worker 抢序无关——原 role=None 版本在乙先抢到预算时会进真跑臂，flake 已钉）
         ];
         let probe_ids = vec!["sub-1-1".into(), "sub-1-2".into()];
         let out = execute_delegate_batch(
@@ -4810,7 +5106,11 @@ mod tests {
             to: "medium".into(),
             note: "zh-note".into(),
         });
-        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 0, "零丢弃");
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "零丢弃"
+        );
         let events = soxbot_core::session::journal::SessionJournal::open(journal_path)
             .expect("开 journal")
             .events();
@@ -4840,11 +5140,9 @@ mod tests {
         let mut sink =
             make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
         sink(&RunEvent::Notices {
-            notices: vec![
-                soxbot_core::provider::capability::Notice::ToolsDowngraded {
-                    model: "glm-4.6".into(),
-                },
-            ],
+            notices: vec![soxbot_core::provider::capability::Notice::ToolsDowngraded {
+                model: "glm-4.6".into(),
+            }],
         });
         assert_eq!(
             dropped.load(std::sync::atomic::Ordering::SeqCst),
@@ -4859,7 +5157,10 @@ mod tests {
             .find(|e| e.kind == "run.notices")
             .expect("run.notices 必须落盘");
         // 存的是**结构**（键名 + 载荷），不是渲染后的句子 —— 换语言回放不会半翻译。
-        assert_eq!(hit.payload["notices"][0]["key"], "ProvNoticeToolsDowngraded");
+        assert_eq!(
+            hit.payload["notices"][0]["key"],
+            "ProvNoticeToolsDowngraded"
+        );
         assert_eq!(hit.payload["notices"][0]["model"], "glm-4.6");
         let raw = hit.payload.to_string();
         assert!(
@@ -4996,8 +5297,9 @@ mod tests {
             max_output_tokens: 1024,
             thinking: soxbot_core::provider::thinking::ThinkingLevel::Off,
         };
-        let r = OpenAiCompletions::with_budget(soxbot_core::provider::client::TimeoutBudget::default())
-            .stream(&sel, &req, false);
+        let r =
+            OpenAiCompletions::with_budget(soxbot_core::provider::client::TimeoutBudget::default())
+                .stream(&sel, &req, false);
         match &r {
             Ok(_) => println!("probe: transport ok"),
             Err(e) => println!("probe: transport err={e}"),
@@ -5084,13 +5386,11 @@ data: [DONE]\n\n";
         let t2 = texts.clone();
         let t3 = tool_calls.clone();
         let t4 = usages.clone();
-        let mut on_event = move |e: &RunEvent| {
-            match e {
-                RunEvent::TextDelta(t) => t2.lock().expect("锁").push(t.clone()),
-                RunEvent::ToolStarted { name, .. } => t3.lock().expect("锁").push(name.clone()),
-                RunEvent::Usage { .. } => *t4.lock().expect("锁") += 1,
-                _ => {}
-            }
+        let mut on_event = move |e: &RunEvent| match e {
+            RunEvent::TextDelta(t) => t2.lock().expect("锁").push(t.clone()),
+            RunEvent::ToolStarted { name, .. } => t3.lock().expect("锁").push(name.clone()),
+            RunEvent::Usage { .. } => *t4.lock().expect("锁") += 1,
+            _ => {}
         };
         let r = run_once(
             &cfg,
@@ -5141,46 +5441,46 @@ data: [DONE]\n\n";
                         break;
                     }
                     match listener.accept() {
-                    Ok((mut s, _)) => {
-                        s.set_nonblocking(false).ok();
-                        let mut got = Vec::new();
-                        let mut tmp = [0u8; 4096];
-                        loop {
-                            match s.read(&mut tmp) {
-                                Ok(n) if n > 0 => {
-                                    got.extend_from_slice(&tmp[..n]);
-                                    if got.windows(4).any(|w| w == b"\r\n\r\n") {
-                                        break;
+                        Ok((mut s, _)) => {
+                            s.set_nonblocking(false).ok();
+                            let mut got = Vec::new();
+                            let mut tmp = [0u8; 4096];
+                            loop {
+                                match s.read(&mut tmp) {
+                                    Ok(n) if n > 0 => {
+                                        got.extend_from_slice(&tmp[..n]);
+                                        if got.windows(4).any(|w| w == b"\r\n\r\n") {
+                                            break;
+                                        }
                                     }
+                                    _ => break,
                                 }
-                                _ => break,
                             }
-                        }
-                        // wire 断言点①：URL = deployments 形态；②api-key 头。
-                        let head = String::from_utf8_lossy(&got);
-                        assert!(
+                            // wire 断言点①：URL = deployments 形态；②api-key 头。
+                            let head = String::from_utf8_lossy(&got);
+                            assert!(
                             head.contains("POST /openai/deployments/az-dep/chat/completions?api-version=2024-10-21"),
                             "Azure URL 形态：{head}"
                         );
-                        assert!(
-                            head.to_lowercase().contains("api-key: az-key"),
-                            "api-key 头：{head}"
-                        );
-                        assert!(
-                            !head.to_lowercase().contains("authorization"),
-                            "Azure 不走 Bearer：{head}"
-                        );
-                        let _ = s.write_all(sse.as_bytes());
-                        // 单连接即完成本测断言面（run_once 无重试即成功）⇒ 立即收线，
-                        // 不空转 deadline（否则测试贴 30s 上限）。
-                        break 'accept;
+                            assert!(
+                                head.to_lowercase().contains("api-key: az-key"),
+                                "api-key 头：{head}"
+                            );
+                            assert!(
+                                !head.to_lowercase().contains("authorization"),
+                                "Azure 不走 Bearer：{head}"
+                            );
+                            let _ = s.write_all(sse.as_bytes());
+                            // 单连接即完成本测断言面（run_once 无重试即成功）⇒ 立即收线，
+                            // 不空转 deadline（否则测试贴 30s 上限）。
+                            break 'accept;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(_) => break,
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    Err(_) => break,
                 }
-            }
             } // 'accept
         });
         let root = std::env::temp_dir().join(format!("soxbot-176-t3-{}", std::process::id()));
@@ -5253,9 +5553,8 @@ data: [DONE]\n\n";
             r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"http://127.0.0.1:9","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#,
         )
         .expect("写 models.json");
-        let models =
-            soxbot_core::provider::config::ModelsConfig::load(&root.join("models.json"))
-                .expect("加载");
+        let models = soxbot_core::provider::config::ModelsConfig::load(&root.join("models.json"))
+            .expect("加载");
         cfg.classifier_model = Some("m1".into());
         let sel = resolve_classifier(&cfg, &models).expect("短名 resolve");
         assert_eq!(sel.provider, "mock");
@@ -5521,11 +5820,16 @@ data: [DONE]\n\n"
         );
         let out = r.expect("主 run 应成功");
         assert!(out.ok, "主 run 成功：{}", out.contract);
-        assert!(out.model_text.contains("主线完成"), "主 run 二轮收尾：{}", out.model_text);
+        assert!(
+            out.model_text.contains("主线完成"),
+            "主 run 二轮收尾：{}",
+            out.model_text
+        );
         // 派生链实证：父 journal `delegate.finished` + 子 journal `delegate.spawned`。
         let sessions = root.join("sessions");
-        let parent_raw = std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
-            .expect("父 journal 在盘");
+        let parent_raw =
+            std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
+                .expect("父 journal 在盘");
         assert!(
             parent_raw.contains("delegate.finished"),
             "父 journal 留痕：{parent_raw}"
@@ -5536,16 +5840,18 @@ data: [DONE]\n\n"
         let child_id = parent_raw
             .lines()
             .find_map(|l| {
-                l.contains("delegate.finished")
-                    .then(|| {
-                        l.split("\"childSessionId\":\"").nth(1)?
-                            .split('"').next().map(str::to_string)
-                    })
+                l.contains("delegate.finished").then(|| {
+                    l.split("\"childSessionId\":\"")
+                        .nth(1)?
+                        .split('"')
+                        .next()
+                        .map(str::to_string)
+                })
             })
             .flatten()
             .expect("childSessionId 在父 journal");
-        let child_raw =
-            std::fs::read_to_string(sessions.join(format!("{child_id}.jsonl"))).expect("子 journal");
+        let child_raw = std::fs::read_to_string(sessions.join(format!("{child_id}.jsonl")))
+            .expect("子 journal");
         eprintln!("=== CHILD JOURNAL ===\n{child_raw}\n=== END ===");
         assert!(
             child_raw.contains("delegate.spawned"),
@@ -5562,7 +5868,8 @@ data: [DONE]\n\n"
             soxbot_core::prompt::load_role_preferred(paths.root(), "senior").expect("preferred");
         assert_eq!(pref.as_deref(), Some("mock/m2"));
         assert!(
-            soxbot_core::prompt::load_role_can_delegate(paths.root(), "senior").expect("can_delegate"),
+            soxbot_core::prompt::load_role_can_delegate(paths.root(), "senior")
+                .expect("can_delegate"),
         );
         server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
@@ -5660,7 +5967,9 @@ data: [DONE]\n\n"
             }
         });
         // 临时 HOME：models.json 单模型 m1；**不建 roles/**——全局开关形态无角色。
-        let root = std::env::temp_dir().join(format!("soxbot-delegate-enabled-{}", std::process::id()));        std::fs::create_dir_all(&root).expect("建临时根");
+        let root =
+            std::env::temp_dir().join(format!("soxbot-delegate-enabled-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
         std::fs::write(
             root.join("models.json"),
             format!(
@@ -5706,11 +6015,16 @@ data: [DONE]\n\n"
         );
         let out = r.expect("主 run 应成功");
         assert!(out.ok, "主 run 成功：{}", out.contract);
-        assert!(out.model_text.contains("主线完成"), "主 run 二轮收尾：{}", out.model_text);
+        assert!(
+            out.model_text.contains("主线完成"),
+            "主 run 二轮收尾：{}",
+            out.model_text
+        );
         // 派生链实证：父 journal `delegate.finished` + 子 journal `delegate.spawned`。
         let sessions = root.join("sessions");
-        let parent_raw = std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
-            .expect("父 journal 在盘");
+        let parent_raw =
+            std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
+                .expect("父 journal 在盘");
         assert!(
             parent_raw.contains("delegate.finished"),
             "父 journal 留痕：{parent_raw}"
@@ -5718,16 +6032,18 @@ data: [DONE]\n\n"
         let child_id = parent_raw
             .lines()
             .find_map(|l| {
-                l.contains("delegate.finished")
-                    .then(|| {
-                        l.split("\"childSessionId\":\"").nth(1)?
-                            .split('"').next().map(str::to_string)
-                    })
+                l.contains("delegate.finished").then(|| {
+                    l.split("\"childSessionId\":\"")
+                        .nth(1)?
+                        .split('"')
+                        .next()
+                        .map(str::to_string)
+                })
             })
             .flatten()
             .expect("childSessionId 在父 journal");
-        let child_raw =
-            std::fs::read_to_string(sessions.join(format!("{child_id}.jsonl"))).expect("子 journal");
+        let child_raw = std::fs::read_to_string(sessions.join(format!("{child_id}.jsonl")))
+            .expect("子 journal");
         assert!(
             child_raw.contains("delegate.spawned"),
             "子 journal 留痕：{child_raw}"
@@ -5756,7 +6072,10 @@ data: [DONE]\n\n"
     #[test]
     fn delegate_default_disabled_zero_change() {
         let cfg = config();
-        assert!(!cfg.delegate.enabled, "缺省 enabled=false（零配置零变化，AC-6）");
+        assert!(
+            !cfg.delegate.enabled,
+            "缺省 enabled=false（零配置零变化，AC-6）"
+        );
         // 黄金配置不写 delegate 段 ⇒ 反序列化后仍 false（serde(default) 钉板）。
         let cfg2 = Config::from_json_validated(
             r#"{
@@ -5772,7 +6091,10 @@ data: [DONE]\n\n"
 }"#,
         )
         .expect("部分 delegate 段合法");
-        assert!(!cfg2.delegate.enabled, "写 delegate 段但不写 enabled ⇒ 仍 false");
+        assert!(
+            !cfg2.delegate.enabled,
+            "写 delegate 段但不写 enabled ⇒ 仍 false"
+        );
     }
 
     /// **ADR-033 M2（fanout，路线甲）**：`tasks` 数组端到端——真并发 + C4 留痕 +
@@ -5833,20 +6155,19 @@ data: [DONE]\n\n"
                                 }
                                 buf.extend_from_slice(&tmp[..n]);
                                 if header_end == 0
-                                    && let Some(pos) =
-                                        buf.windows(4).position(|w| w == b"\r\n\r\n")
-                                    {
-                                        header_end = pos + 4;
-                                        let head = String::from_utf8_lossy(&buf[..pos]);
-                                        body_len = head
-                                            .lines()
-                                            .find_map(|l| {
-                                                let (k, v) = l.split_once(':')?;
-                                                k.eq_ignore_ascii_case("content-length")
-                                                    .then(|| v.trim().parse::<usize>().ok())?
-                                            })
-                                            .unwrap_or(0);
-                                    }
+                                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                {
+                                    header_end = pos + 4;
+                                    let head = String::from_utf8_lossy(&buf[..pos]);
+                                    body_len = head
+                                        .lines()
+                                        .find_map(|l| {
+                                            let (k, v) = l.split_once(':')?;
+                                            k.eq_ignore_ascii_case("content-length")
+                                                .then(|| v.trim().parse::<usize>().ok())?
+                                        })
+                                        .unwrap_or(0);
+                                }
                                 if header_end > 0 && buf.len() >= header_end + body_len {
                                     break;
                                 }
@@ -5932,7 +6253,11 @@ data: [DONE]\n\n"
         let elapsed = started.elapsed();
         let out = r.expect("主 run 应成功");
         assert!(out.ok, "主 run 成功：{}", out.contract);
-        assert!(out.model_text.contains("主线收尾"), "主 run 收尾：{}", out.model_text);
+        assert!(
+            out.model_text.contains("主线收尾"),
+            "主 run 收尾：{}",
+            out.model_text
+        );
         // **真并发判定**：两子任务各延迟 1.5s；串行 ≥3s，并行（2 worker）<3s。
         assert!(
             elapsed < std::time::Duration::from_secs(3),
@@ -5940,8 +6265,9 @@ data: [DONE]\n\n"
         );
         // 派生链留痕：父 journal 两条 delegate.finished（带 fanoutIndex）+ 两条子 spawned。
         let sessions = root.join("sessions");
-        let parent_raw = std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
-            .expect("父 journal 在盘");
+        let parent_raw =
+            std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
+                .expect("父 journal 在盘");
         let finished_count = parent_raw.matches("delegate.finished").count();
         assert_eq!(finished_count, 2, "每子任务一条 finished：{parent_raw}");
         assert!(
@@ -5963,7 +6289,10 @@ data: [DONE]\n\n"
                 .expect("子会话 id 存在");
             let child_raw = std::fs::read_to_string(sessions.join(format!("{child_id}.jsonl")))
                 .expect("子 journal");
-            assert!(child_raw.contains("delegate.spawned"), "子 spawned 留痕：{child_raw}");
+            assert!(
+                child_raw.contains("delegate.spawned"),
+                "子 spawned 留痕：{child_raw}"
+            );
             assert!(child_raw.contains("子任务完成"), "子 run 完成：{child_raw}");
         }
         // C4 实证：子 runs 未被并行 open 误标 Interrupted（runs 表无写路径 ⇒ 这里以
@@ -6009,8 +6338,7 @@ data: [DONE]\n\n"
     /// （毫秒级、无网络）⇒ `Err` 直传。TUI busy 臂的计时依据。
     #[test]
     fn spawn_direct_entry_bad_preferred_model_fails_fast() {
-        let root =
-            std::env::temp_dir().join(format!("soxbot-spawn-sel-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("soxbot-spawn-sel-{}", std::process::id()));
         std::fs::create_dir_all(root.join("roles")).expect("建临时根");
         std::fs::write(
             root.join("models.json"),
@@ -6086,7 +6414,11 @@ data: [DONE]\n\n"
         // ③ 有 advisor 但会话不存在 ⇒ 历史装载失败拒（fail-closed）。
         cfg.advisor_model = Some("mock/m1".into());
         let r = run_council_manual(&cfg, &paths, "no-such-sess", "问题", &cancel);
-        assert!(r.is_err(), "会话不存在必拒（历史装载 fail-closed）：{:?}", r);
+        assert!(
+            r.is_err(),
+            "会话不存在必拒（历史装载 fail-closed）：{:?}",
+            r
+        );
         // ④ rank 拒绝：advisor rank < 主模型 rank（与 advisor 挂载同判，手动面不放宽）。
         std::fs::write(
             root.join("models.json"),
@@ -6187,14 +6519,24 @@ data: [DONE]\n\n"
             .expect("开 store");
         let sid = store.create_session("council-e2e").expect("建会话").id;
         store
-            .append_message(&sid, soxbot_core::session::model::Role::User, "评审背景：选 A。")
+            .append_message(
+                &sid,
+                soxbot_core::session::model::Role::User,
+                "评审背景：选 A。",
+            )
             .expect("写历史");
         let cancel = std::sync::atomic::AtomicBool::new(false);
-        let report = run_council_manual(&cfg, &paths, &sid, "选 A 还是 B", &cancel)
-            .expect("council 应成功");
+        let report =
+            run_council_manual(&cfg, &paths, &sid, "选 A 还是 B", &cancel).expect("council 应成功");
         assert!(report.contains("Council of 3"), "拼装头：{report}");
-        assert!(report.contains("correctness") && report.contains("simplicity"), "视角标注：{report}");
-        assert!(report.contains("成员1意见") && report.contains("成员3意见"), "成员正文回传：{report}");
+        assert!(
+            report.contains("correctness") && report.contains("simplicity"),
+            "视角标注：{report}"
+        );
+        assert!(
+            report.contains("成员1意见") && report.contains("成员3意见"),
+            "成员正文回传：{report}"
+        );
         let served = server.join().expect("mock 线程");
         assert_eq!(served, 3, "三个成员请求都被服务");
         std::fs::remove_dir_all(&root).ok();
@@ -6209,8 +6551,7 @@ data: [DONE]\n\n"
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let root =
-            std::env::temp_dir().join(format!("soxbot-chain-e2e-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("soxbot-chain-e2e-{}", std::process::id()));
         std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
         let paths = RuntimePaths::from_root(&root);
         let mut cfg = config();
@@ -6304,7 +6645,11 @@ data: [DONE]\n\n"
         assert!(!out.session_id.is_empty(), "子会话 id 回填");
         let texts: Vec<&str> = out.steps.iter().map(|s| s.text.as_str()).collect();
         assert!(texts[0].contains("第1棒完成"), "棒1 文本：{}", texts[0]);
-        assert!(texts[1].contains("第2棒完成"), "棒2 文本（resume 同子会话）：{}", texts[1]);
+        assert!(
+            texts[1].contains("第2棒完成"),
+            "棒2 文本（resume 同子会话）：{}",
+            texts[1]
+        );
         assert!(texts[2].contains("第3棒完成"), "棒3 文本：{}", texts[2]);
         // journal：子会话 delegate.spawned + delegate.resumed，origin = tui:/chain。
         let child_journal = soxbot_core::session::journal::SessionJournal::open(
@@ -6313,19 +6658,26 @@ data: [DONE]\n\n"
         .expect("开子会话 journal");
         let events_child = child_journal.events();
         assert!(
-            events_child.iter().any(|e| e.kind == "delegate.spawned"
-                && e.payload.to_string().contains("tui:/chain")),
+            events_child
+                .iter()
+                .any(|e| e.kind == "delegate.spawned"
+                    && e.payload.to_string().contains("tui:/chain")),
             "spawned 留痕 origin=tui:/chain：{:?}",
             events_child.iter().map(|e| &e.kind).collect::<Vec<_>>()
         );
         assert!(
-            events_child.iter().any(|e| e.kind == "delegate.resumed"
-                && e.payload.to_string().contains("tui:/chain")),
+            events_child
+                .iter()
+                .any(|e| e.kind == "delegate.resumed"
+                    && e.payload.to_string().contains("tui:/chain")),
             "resumed 留痕 origin=tui:/chain"
         );
         // 事件面：Started/Finished 齐全（Finished ok=true ×3——每棒一发）。
         let evs = events.lock().expect("事件锁");
-        assert!(evs.iter().any(|e| matches!(e, RunEvent::SubagentStarted { .. })));
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, RunEvent::SubagentStarted { .. }))
+        );
         let finished_ok = evs
             .iter()
             .filter(|e| matches!(e, RunEvent::SubagentFinished { ok: true, .. }))
@@ -6345,8 +6697,7 @@ data: [DONE]\n\n"
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let root =
-            std::env::temp_dir().join(format!("soxbot-chain-pf-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("soxbot-chain-pf-{}", std::process::id()));
         std::fs::create_dir_all(root.join("sessions")).expect("建临时根");
         let paths = RuntimePaths::from_root(&root);
         let mut cfg = config();
@@ -6367,39 +6718,43 @@ data: [DONE]\n\n"
             // 只服务棒1（成功）；服务完即删 role 文件 ⇒ 棒2/棒3 resume 的 load_role
             // fail-closed Err（链 Err 臂真覆盖：观测面 Finished(ok=false) 走 resume-Err
             // 路径；两棒都 Err ⇒ 时序确定无竞态）。
-            let Ok((mut s, _)) = listener.accept() else { return };
-                let mut buf = vec![0u8; 65536];
-                let mut raw = Vec::new();
-                loop {
-                    let n = match s.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
-                    raw.extend_from_slice(&buf[..n]);
-                    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n");
-                    if let Some(h) = header_end {
-                        let cl = String::from_utf8_lossy(&raw[..h])
-                            .lines()
-                            .find_map(|l| {
-                                let l = l.to_ascii_lowercase();
-                                l.strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().ok())
-                            })
-                            .flatten()
-                            .unwrap_or(0);
-                        if raw.len() >= h + 4 + cl {
-                            break;
-                        }
+            let Ok((mut s, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = vec![0u8; 65536];
+            let mut raw = Vec::new();
+            loop {
+                let n = match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                raw.extend_from_slice(&buf[..n]);
+                let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n");
+                if let Some(h) = header_end {
+                    let cl = String::from_utf8_lossy(&raw[..h])
+                        .lines()
+                        .find_map(|l| {
+                            let l = l.to_ascii_lowercase();
+                            l.strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .flatten()
+                        .unwrap_or(0);
+                    if raw.len() >= h + 4 + cl {
+                        break;
                     }
                 }
-                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"棒1完成\"}}]}\n\ndata: [DONE]\n\n".as_bytes();
-                let _ = std::fs::remove_file(root_for_server.join("roles").join("worker.md"));
-                let http = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = s.write_all(http.as_bytes());
-                let _ = s.write_all(body);
+            }
+            let body =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"棒1完成\"}}]}\n\ndata: [DONE]\n\n"
+                    .as_bytes();
+            let _ = std::fs::remove_file(root_for_server.join("roles").join("worker.md"));
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(http.as_bytes());
+            let _ = s.write_all(body);
         });
         let store = soxbot_core::session::SessionStore::open(&root.join("sessions"), None)
             .expect("开 store");
@@ -6465,16 +6820,40 @@ data: [DONE]\n\n"
         // ① 空棒 ⇒ Err。
         let steps = vec!["a".to_string(), "   ".to_string()];
         let r = run_delegate_chain(
-            &cfg, &paths, &root, &steps, None, "", ApprovalPolicy::Deny, &cancel, None,
-            &SkillRoots::default(), None, &RunOverrides::default(), None, &mut on_event,
+            &cfg,
+            &paths,
+            &root,
+            &steps,
+            None,
+            "",
+            ApprovalPolicy::Deny,
+            &cancel,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None,
+            &mut on_event,
         );
         assert!(r.is_err(), "空棒必拒");
         // ② 预取消 ⇒ Err(cancelled)。
         let cancel2 = std::sync::atomic::AtomicBool::new(true);
         let steps = vec!["a".to_string(), "b".to_string()];
         let r = run_delegate_chain(
-            &cfg, &paths, &root, &steps, None, "", ApprovalPolicy::Deny, &cancel2, None,
-            &SkillRoots::default(), None, &RunOverrides::default(), None, &mut on_event,
+            &cfg,
+            &paths,
+            &root,
+            &steps,
+            None,
+            "",
+            ApprovalPolicy::Deny,
+            &cancel2,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None,
+            &mut on_event,
         );
         let e = r.expect_err("预取消必 Err");
         assert!(e.contains("cancelled"), "{e}");
@@ -6482,24 +6861,32 @@ data: [DONE]\n\n"
         // 如实给「无子会话」原因（OQ-14 透传；不静默走空 id 语义）。
         let steps = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         let out = run_delegate_chain(
-            &cfg, &paths, &root, &steps, Some("no-such-role"), "", ApprovalPolicy::Deny, &cancel,
-            None, &SkillRoots::default(), None, &RunOverrides::default(), None, &mut on_event,
+            &cfg,
+            &paths,
+            &root,
+            &steps,
+            Some("no-such-role"),
+            "",
+            ApprovalPolicy::Deny,
+            &cancel,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None,
+            &mut on_event,
         )
         .expect("链不外抛（OQ-14 透传）");
         assert_eq!(out.ran, 3);
         assert_eq!(out.failed, 3);
         assert!(!out.steps[0].ok, "棒1 Err：{}", out.steps[0].text);
         assert!(
-            out.steps[1]
-                .text
-                .contains("no child session"),
+            out.steps[1].text.contains("no child session"),
             "棒2 守卫文案：{}",
             out.steps[1].text
         );
         assert!(
-            out.steps[2]
-                .text
-                .contains("no child session"),
+            out.steps[2].text.contains("no child session"),
             "棒3 守卫文案：{}",
             out.steps[2].text
         );
@@ -6513,8 +6900,20 @@ data: [DONE]\n\n"
             sink.lock().expect("事件锁").push(ev.clone());
         };
         let _ = run_delegate_chain(
-            &cfg, &paths, &root, &steps, Some("no-such-role"), "", ApprovalPolicy::Deny, &cancel,
-            None, &SkillRoots::default(), None, &RunOverrides::default(), None, &mut on_event2,
+            &cfg,
+            &paths,
+            &root,
+            &steps,
+            Some("no-such-role"),
+            "",
+            ApprovalPolicy::Deny,
+            &cancel,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None,
+            &mut on_event2,
         );
         let evs = seen.lock().expect("事件锁");
         let started = evs
@@ -6525,7 +6924,10 @@ data: [DONE]\n\n"
             .iter()
             .filter(|e| matches!(e, RunEvent::SubagentFinished { ok: false, .. }))
             .count();
-        assert_eq!(started, finished, "首棒 Err 也必须 Started/Finished 配对：{evs:?}");
+        assert_eq!(
+            started, finished,
+            "首棒 Err 也必须 Started/Finished 配对：{evs:?}"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -6757,8 +7159,7 @@ data: [DONE]\n\n";
         let ws = std::env::temp_dir().join("soxbot-spawn-e2e-ws");
         std::fs::create_dir_all(&ws).expect("建 workspace");
         let cancel = std::sync::atomic::AtomicBool::new(false);
-        let events: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> =
-            std::sync::Arc::default();
+        let events: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = std::sync::Arc::default();
         let ev_sink = std::sync::Arc::clone(&events);
         let mut on_event = move |ev: &RunEvent| {
             ev_sink.lock().expect("事件锁").push(ev.clone());
@@ -6766,8 +7167,8 @@ data: [DONE]\n\n";
         // 父会话：手工建一个真 journal（parent_session_id 非空 ⇒ 父会话 delegate.finished 留痕臂）。
         let sessions_dir = root.join("sessions");
         std::fs::create_dir_all(&sessions_dir).expect("建 sessions 目录");
-        let parent_store = soxbot_core::session::SessionStore::open(&sessions_dir, None)
-            .expect("父 store");
+        let parent_store =
+            soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("父 store");
         let parent_id = parent_store
             .create_session("spawn-e2e-父")
             .expect("父会话创建")
@@ -6817,9 +7218,9 @@ data: [DONE]\n\n";
             _ => None,
         });
         // Progress 透传臂：子 run 的 bash 工具活动 → SubagentProgress。
-        let progressed = evs.iter().any(|ev| {
-            matches!(ev, RunEvent::SubagentProgress { tool, .. } if tool == "bash")
-        });
+        let progressed = evs
+            .iter()
+            .any(|ev| matches!(ev, RunEvent::SubagentProgress { tool, .. } if tool == "bash"));
         assert!(progressed, "子 run 工具活动经 Progress 透传：{evs:?}");
         let (fid, fok) = finished.expect("SubagentFinished 事件");
         assert!(fok);
@@ -6827,20 +7228,26 @@ data: [DONE]\n\n";
         let _ = pid;
         // 留痕面：子 journal delegate.spawned 带 origin=tui:/spawn。
         let child_raw = std::fs::read_to_string(
-            root.join("sessions").join(format!("{}.jsonl", out.session_id)),
+            root.join("sessions")
+                .join(format!("{}.jsonl", out.session_id)),
         )
         .expect("子 journal 在盘");
-        assert!(child_raw.contains("delegate.spawned"), "子 spawned 留痕：{child_raw}");
+        assert!(
+            child_raw.contains("delegate.spawned"),
+            "子 spawned 留痕：{child_raw}"
+        );
         assert!(
             child_raw.contains("\"origin\":\"tui:/spawn\""),
             "origin 留痕：{child_raw}"
         );
         // 父会话留痕：delegate.finished（origin + childSessionId + ok）。
-        let parent_raw = std::fs::read_to_string(
-            root.join("sessions").join(format!("{parent_id}.jsonl")),
-        )
-        .expect("父 journal 在盘");
-        assert!(parent_raw.contains("delegate.finished"), "父 finished 留痕：{parent_raw}");
+        let parent_raw =
+            std::fs::read_to_string(root.join("sessions").join(format!("{parent_id}.jsonl")))
+                .expect("父 journal 在盘");
+        assert!(
+            parent_raw.contains("delegate.finished"),
+            "父 finished 留痕：{parent_raw}"
+        );
         assert!(
             parent_raw.contains("\"origin\":\"tui:/spawn\"") && parent_raw.contains("tui:/spawn"),
             "父 origin 留痕：{parent_raw}"
@@ -6885,11 +7292,10 @@ data: [DONE]\n\n";
                         break;
                     }
                     buf.extend_from_slice(&tmp[..n]);
-                    let head_end = buf
-                        .windows(4)
-                        .position(|w| w == b"\r\n\r\n")
-                        .map(|p| p + 4);
-                    if content_len.is_none() && let Some(h) = head_end {
+                    let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                    if content_len.is_none()
+                        && let Some(h) = head_end
+                    {
                         let head = String::from_utf8_lossy(&buf[..h]).to_lowercase();
                         content_len = head.lines().find_map(|l| {
                             l.strip_prefix("content-length:")
@@ -6906,7 +7312,9 @@ data: [DONE]\n\n";
                         break;
                     }
                 }
-                cap2.lock().expect("cap 锁").push(String::from_utf8_lossy(&buf).to_string());
+                cap2.lock()
+                    .expect("cap 锁")
+                    .push(String::from_utf8_lossy(&buf).to_string());
                 let _ = sock.write_all(sse.as_bytes());
                 let _ = sock.flush();
             }
@@ -6995,7 +7403,10 @@ data: [DONE]\n\n";
         let caps = captured.lock().expect("cap 锁");
         let resume_req = caps.last().expect("resume 轮请求被捕获");
         if std::env::var("SOXBOT_DEBUG_RESUME").is_ok() {
-            eprintln!("RESUME_REQ_HEAD: {}", &resume_req[..resume_req.len().min(3000)]);
+            eprintln!(
+                "RESUME_REQ_HEAD: {}",
+                &resume_req[..resume_req.len().min(3000)]
+            );
         }
         assert!(
             resume_req.contains("补一条约束：只讲结论"),
@@ -7012,7 +7423,8 @@ data: [DONE]\n\n";
         );
         // 留痕：子 journal delegate.resumed 带 origin=tui:/send。
         let child_raw = std::fs::read_to_string(
-            root.join("sessions").join(format!("{}.jsonl", out1.session_id)),
+            root.join("sessions")
+                .join(format!("{}.jsonl", out1.session_id)),
         )
         .expect("子 journal 在盘");
         assert!(
@@ -7052,7 +7464,12 @@ data: {\"choices\":[{\"delta\":{\"content\":\"无角色续跑回复\"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n";
         let server = std::thread::spawn(move || {
-            for sse in [sse_spawn.to_string(), sse_finish.to_string(), sse_resume.to_string(), sse_final.to_string()] {
+            for sse in [
+                sse_spawn.to_string(),
+                sse_finish.to_string(),
+                sse_resume.to_string(),
+                sse_final.to_string(),
+            ] {
                 let Ok((mut sock, _)) = listener.accept() else {
                     return;
                 };
@@ -7175,9 +7592,12 @@ data: [DONE]\n\n";
             "resume 轮 SubagentProgress（ToolStarted ⇒ bash）：{evs2:?}"
         );
         // 留痕：delegate.resumed（无 role 变体也留痕）。
-        let child_raw =
-            std::fs::read_to_string(sessions_dir.join(format!("{sess_id}.jsonl"))).expect("journal");
-        assert!(child_raw.contains("delegate.resumed"), "resume 留痕：{child_raw}");
+        let child_raw = std::fs::read_to_string(sessions_dir.join(format!("{sess_id}.jsonl")))
+            .expect("journal");
+        assert!(
+            child_raw.contains("delegate.resumed"),
+            "resume 留痕：{child_raw}"
+        );
         server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
     }
@@ -8293,7 +8713,11 @@ data: [DONE]\n\n";
         );
         assert!(!out.ok);
         assert!(out.contract.contains("Run 失败："), "{out:?}");
-        assert!(!out.contract.contains("① "), "①②③ 标记已移除：{}", out.contract);
+        assert!(
+            !out.contract.contains("① "),
+            "①②③ 标记已移除：{}",
+            out.contract
+        );
     }
 
     /// 前置失败契约：env key 缺失等 ⇒ 失败契约（不触网、不失约）。
@@ -8815,7 +9239,8 @@ data: [DONE]\n\n";
         .expect("连接");
         assert!(warnings.is_empty());
         let pool = std::sync::Arc::new(pool);
-        let (reg, w2) = assemble_registry(Some(&pool), &soxbot_core::exposure::ExposureConfig::new());
+        let (reg, w2) =
+            assemble_registry(Some(&pool), &soxbot_core::exposure::ExposureConfig::new());
         assert!(w2.is_empty());
         assert_eq!(reg.defs().len(), tool_names().len() + 1);
         assert!(reg.get("mcp_srv_echo").is_some());
@@ -9007,8 +9432,7 @@ data: [DONE]\n\n";
     fn t173_config_lang_reaches_the_assembled_prefix() {
         use soxbot_core::prompt::{SkillLibrary, SkillRoots};
         let lib = SkillLibrary::discover(&SkillRoots::default());
-        let ws = tempfile::tempdir().expect("tmp")
-;
+        let ws = tempfile::tempdir().expect("tmp");
         let home = tempfile::tempdir().expect("tmp");
         let defs = soxbot_core::tools::registry::tool_defs();
         for (lang, sentence) in [
@@ -9398,8 +9822,7 @@ data: [DONE]\n\n";
             // 问题进了上下文：body 含问题文本（ask 语义钉板——不是复述历史）。
             let req_body = String::from_utf8_lossy(&raw).to_string();
             assert!(req_body.contains("跨进程问题"), "问题进上下文：{req_body}");
-            let resp =
-                "data: {\"choices\":[{\"delta\":{\"content\":\"ask 应答：选 A。\"}}]}\n\ndata: [DONE]\n\n";
+            let resp = "data: {\"choices\":[{\"delta\":{\"content\":\"ask 应答：选 A。\"}}]}\n\ndata: [DONE]\n\n";
             let body = resp.as_bytes();
             let http = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -9413,7 +9836,11 @@ data: [DONE]\n\n";
             .expect("开 store");
         let sid = store.create_session("ask-peer").expect("建会话").id;
         store
-            .append_message(&sid, soxbot_core::session::model::Role::User, "背景：A 与 B 二选一。")
+            .append_message(
+                &sid,
+                soxbot_core::session::model::Role::User,
+                "背景：A 与 B 二选一。",
+            )
             .expect("写历史");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let answer = run_intercom_ask(&cfg, &paths, &sid, "跨进程问题：选哪个？", &cancel)
@@ -9441,8 +9868,7 @@ data: [DONE]\n\n";
             .expect("开 store");
         let sid = store.create_session("empty-peer").expect("建会话").id;
         let cancel = std::sync::atomic::AtomicBool::new(false);
-        let e = run_intercom_ask(&cfg, &paths, &sid, "问", &cancel)
-            .expect_err("空历史必拒");
+        let e = run_intercom_ask(&cfg, &paths, &sid, "问", &cancel).expect_err("空历史必拒");
         assert!(
             e.contains("上下文") || e.contains("context") || e.contains("会话为空"),
             "拒文案：{e}"
@@ -9501,7 +9927,10 @@ data: [DONE]\n\n";
                 }
             }
             let req_body = String::from_utf8_lossy(&raw).to_string();
-            assert!(req_body.contains("移交的任务"), "payload 进承接 run：{req_body}");
+            assert!(
+                req_body.contains("移交的任务"),
+                "payload 进承接 run：{req_body}"
+            );
             let resp = "data: {\"choices\":[{\"delta\":{\"content\":\"承接完成。\"}}]}\n\ndata: [DONE]\n\n";
             let body = resp.as_bytes();
             let http = format!(
@@ -9514,7 +9943,13 @@ data: [DONE]\n\n";
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut on_event = |_ev: &RunEvent| {};
         let answer = run_intercom_handover(
-            &cfg, &paths, &root, "peer-sess-1", "移交的任务：把 A 方案收尾。", &cancel, &mut on_event,
+            &cfg,
+            &paths,
+            &root,
+            "peer-sess-1",
+            "移交的任务：把 A 方案收尾。",
+            &cancel,
+            &mut on_event,
         )
         .expect("handover 应成功");
         assert!(answer.contains("承接完成"), "承接文本透传：{answer}");
@@ -9536,7 +9971,6 @@ data: [DONE]\n\n";
         assert!(received, "handover.received 留痕必达");
         std::fs::remove_dir_all(&root).ok();
     }
-
 }
 
 // ═══ #165：journal sink 后台任务双行落盘测试 ═══
@@ -9680,13 +10114,18 @@ mod t5c_tests {
         // 只取生产区（去掉测试模块之后的部分），避免测试自身文本命中
         let cut = src.find("mod t5c_tests").unwrap_or(src.len());
         let prod = &src[..cut];
+        // 空白归一化后再匹配：判据是「显式 Lang::Zh」这一语义，不随 rustfmt 折行而假红
+        let norm: String = prod.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            prod.contains("warn_line(Key::RtRunJournalTurnFailed, Lang::Zh,"),
+            norm.contains("warn_line( Key::RtRunJournalTurnFailed, Lang::Zh,"),
             "persist_turn 的 journal 告警必须显式恒 zh（持久化面判例）"
         );
         // 反向对照：其余 10 处诊断行按 `lang` 走（不是恒 zh）
         let zh_count = prod.matches("RtRunJournalTurnFailed").count();
-        assert_eq!(zh_count, 1, "RtRunJournalTurnFailed 只应在 persist_turn 一处");
+        assert_eq!(
+            zh_count, 1,
+            "RtRunJournalTurnFailed 只应在 persist_turn 一处"
+        );
         // 反向对照：其余诊断行按 `lang` 取词（结构收缩后统一走 `warn_line(key, lang, args)`）
         let per_lang = prod.matches("warn_line(").count() - 1; // 减去定义处
         assert!(
@@ -9797,9 +10236,13 @@ mod t5e_attach_err_tests {
         let outside_file = outside.path().join("secret.txt");
         std::fs::write(&outside_file, "top secret").expect("write");
         let sb = sandbox(tmp.path());
-        let err = assemble_first_message(&sb, &first(&[outside_file.to_str().expect("utf8")]), false)
-            .expect_err("outside-sandbox must error");
-        assert!(err.contains("附件"), "须命中 RtRunAttachRejected zh 面：{err}");
+        let err =
+            assemble_first_message(&sb, &first(&[outside_file.to_str().expect("utf8")]), false)
+                .expect_err("outside-sandbox must error");
+        assert!(
+            err.contains("附件"),
+            "须命中 RtRunAttachRejected zh 面：{err}"
+        );
     }
 
     /// 4：PNG 魔数正确但数据截断 ⇒ `decode_input` Err ⇒ 562–566（`DecodeAttachTag`）。
@@ -9808,12 +10251,20 @@ mod t5e_attach_err_tests {
         let tmp = tempfile::tempdir().expect("tmpdir");
         let bad = tmp.path().join("trunc.png");
         // 魔数 8 字节 + IHDR 长度前缀 4 字节即止 ⇒ IHDR 缺失 ⇒ 解码失败。
-        std::fs::write(&bad, [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D])
-            .expect("write trunc png");
+        std::fs::write(
+            &bad,
+            [
+                0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D,
+            ],
+        )
+        .expect("write trunc png");
         let sb = sandbox(tmp.path());
         let err = assemble_first_message(&sb, &first(&[bad.to_str().expect("utf8")]), false)
             .expect_err("truncated png must error");
-        assert!(err.contains("（附件："), "须命中 DecodeAttachTag zh 面：{err}");
+        assert!(
+            err.contains("（附件："),
+            "须命中 DecodeAttachTag zh 面：{err}"
+        );
     }
 
     /// 6：`run_once_in_session` 顶层互斥防御（903：`--no-session` × 续跑）⇒ fail-loud 行走亮。
@@ -9879,4 +10330,3 @@ mod t5e_attach_err_tests {
         );
     }
 }
-

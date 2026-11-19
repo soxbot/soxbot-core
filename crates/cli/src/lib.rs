@@ -91,7 +91,11 @@ mod tests {
         // 无注入（测试环境无 SOXBOT_BUILD_HASH）⇒ 回落形态；正则双形态（AC-1 判据同源）。
         assert!(!has_build_hash());
         assert!(
-            version_line().split(' ').nth(1).unwrap().starts_with(&format!("{PLACEHOLDER_VERSION}"))
+            version_line()
+                .split(' ')
+                .nth(1)
+                .unwrap()
+                .starts_with(&format!("{PLACEHOLDER_VERSION}"))
         );
         // 完整版正则：`x.y.z-{hash}`（AGENTS.md §5）。
         let full = format!("soxbot {PLACEHOLDER_VERSION}-deadbeef");

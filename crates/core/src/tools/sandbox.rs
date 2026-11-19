@@ -24,10 +24,21 @@ impl PathSandbox {
     /// root 必须真实存在且为目录，否则 `InvalidParams`。
     pub fn new(root: &Path) -> Result<Self, ToolError> {
         let canon = std::fs::canonicalize(root).map_err(|e| {
-            ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::WorkspaceRootUnresolved { root: root.display().to_string(), source: e.to_string() })
+            ToolError::new(
+                ToolErrorCode::InvalidParams,
+                ToolErrorKind::WorkspaceRootUnresolved {
+                    root: root.display().to_string(),
+                    source: e.to_string(),
+                },
+            )
         })?;
         if !canon.is_dir() {
-            return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::WorkspaceRootNotDir { root: root.display().to_string() }));
+            return Err(ToolError::new(
+                ToolErrorCode::InvalidParams,
+                ToolErrorKind::WorkspaceRootNotDir {
+                    root: root.display().to_string(),
+                },
+            ));
         }
         Ok(Self { root: canon })
     }
@@ -42,7 +53,13 @@ impl PathSandbox {
         let abs = self.lexically_absolute(path)?;
         let resolved = self.resolve_through_existing_ancestors(&abs)?;
         if !resolved.starts_with(&self.root) {
-            return Err(ToolError::new(ToolErrorCode::PathOutsideWorkspace, ToolErrorKind::PathOutsideWorkspace { path: path.display().to_string(), root: self.root.display().to_string() }));
+            return Err(ToolError::new(
+                ToolErrorCode::PathOutsideWorkspace,
+                ToolErrorKind::PathOutsideWorkspace {
+                    path: path.display().to_string(),
+                    root: self.root.display().to_string(),
+                },
+            ));
         }
         Ok(resolved)
     }
@@ -60,7 +77,13 @@ impl PathSandbox {
                 std::path::Component::CurDir => {}
                 std::path::Component::ParentDir => {
                     if stack.pop().is_none() {
-                        return Err(ToolError::new(ToolErrorCode::PathOutsideWorkspace, ToolErrorKind::PathDotDotEscapes { path: path.display().to_string(), root: self.root.display().to_string() }));
+                        return Err(ToolError::new(
+                            ToolErrorCode::PathOutsideWorkspace,
+                            ToolErrorKind::PathDotDotEscapes {
+                                path: path.display().to_string(),
+                                root: self.root.display().to_string(),
+                            },
+                        ));
                     }
                 }
                 std::path::Component::Normal(c) => stack.push(c.to_os_string()),
@@ -92,7 +115,12 @@ impl PathSandbox {
                 }
                 Err(_) => {
                     let last = probe.file_name().ok_or_else(|| {
-                        ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::PathUnresolved { abs: abs.display().to_string() })
+                        ToolError::new(
+                            ToolErrorCode::NotFound,
+                            ToolErrorKind::PathUnresolved {
+                                abs: abs.display().to_string(),
+                            },
+                        )
                     })?;
                     tail.push(last.to_os_string());
                     probe = probe
@@ -140,7 +168,10 @@ mod tests {
             .ensure_inside(Path::new("/etc/passwd"))
             .expect_err("越界必拒");
         assert_eq!(err.code, ToolErrorCode::PathOutsideWorkspace);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("bash"), "文案应指引 bash 通道：{err}");
+        assert!(
+            err.message.message(crate::i18n::Lang::Zh).contains("bash"),
+            "文案应指引 bash 通道：{err}"
+        );
     }
 
     /// TC-AC5-2：`..` 词法逃逸被拒（无需碰盘）。

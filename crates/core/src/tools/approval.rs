@@ -954,10 +954,7 @@ mod tests {
             }
             // en 面不得含 CJK（半翻译）
             let en = k.get(crate::i18n::Lang::En);
-            assert!(
-                !has_cjk(en),
-                "{k:?} 的 en 面含汉字（半翻译）：{en}"
-            );
+            assert!(!has_cjk(en), "{k:?} 的 en 面含汉字（半翻译）：{en}");
         }
     }
 
@@ -1025,7 +1022,10 @@ mod tests {
             "用户在审批提示中拒绝了该网络外发（换方案或明确上报）"
         );
         // 376-379（模式名）
-        assert_eq!(ApprovalMode::Interactive.label(), "交互模式（bash 内联审批）");
+        assert_eq!(
+            ApprovalMode::Interactive.label(),
+            "交互模式（bash 内联审批）"
+        );
         assert_eq!(
             ApprovalMode::AutoApprove.label(),
             "bash 自动允许（缺省，对齐 pi；-a 显式同义）"
@@ -1034,7 +1034,10 @@ mod tests {
             ApprovalMode::DenyBash.label(),
             "bash 一律拒绝（--no-approve / --approval-policy deny）"
         );
-        assert_eq!(ApprovalMode::DenyReadonly.label(), "只读模式（写类拒绝；判定表 T3）");
+        assert_eq!(
+            ApprovalMode::DenyReadonly.label(),
+            "只读模式（写类拒绝；判定表 T3）"
+        );
         // 434（契约行：拼接结果逐字节一致）
         let st = ApprovalStack::new(ApprovalMode::DenyBash, |_s: &str| PromptAnswer::Deny);
         let _ = st.gate().approve_bash("ls");
@@ -1055,8 +1058,16 @@ mod tests {
             ApprovalMode::DenyReadonly,
         ] {
             assert_eq!(m.label_in(Lang::Zh), m.label(), "zh 面必须等于生产取词结果");
-            assert_ne!(m.label_in(Lang::En), m.label(), "{m:?} 的 en 面与 zh 面相同");
-            assert_ne!(m.label_in(Lang::Ja), m.label(), "{m:?} 的 ja 面与 zh 面相同");
+            assert_ne!(
+                m.label_in(Lang::En),
+                m.label(),
+                "{m:?} 的 en 面与 zh 面相同"
+            );
+            assert_ne!(
+                m.label_in(Lang::Ja),
+                m.label(),
+                "{m:?} 的 ja 面与 zh 面相同"
+            );
         }
     }
 }

@@ -127,7 +127,10 @@ pub enum ConfigErrorKind {
     /// 整体无 `providers`。
     NoProviders,
     /// 未知 provider（可用清单**已渲染好**：分隔符随语种）。
-    UnknownProvider { provider: String, available: Vec<String> },
+    UnknownProvider {
+        provider: String,
+        available: Vec<String>,
+    },
     /// provider 下未知模型。
     UnknownModel {
         provider: String,
@@ -245,10 +248,8 @@ impl ProviderError {
                         provider,
                         model,
                         value,
-                    } => Key::ProvErrConfigInvalidThinkingMode.render(
-                        lang,
-                        &[&p, provider, model, value],
-                    ),
+                    } => Key::ProvErrConfigInvalidThinkingMode
+                        .render(lang, &[&p, provider, model, value]),
                     ConfigErrorKind::MissingBaseUrl { provider } => {
                         Key::ProvErrConfigMissingBaseUrl.render(lang, &[&p, provider])
                     }
@@ -258,7 +259,10 @@ impl ProviderError {
                     ConfigErrorKind::NoProviders => {
                         Key::ProvErrConfigNoProviders.render(lang, &[&p])
                     }
-                    ConfigErrorKind::UnknownProvider { provider, available } => {
+                    ConfigErrorKind::UnknownProvider {
+                        provider,
+                        available,
+                    } => {
                         let list = Self::join_names(available, lang);
                         Key::ProvErrConfigUnknownProvider.render(lang, &[&p, provider, &list])
                     }
@@ -268,10 +272,7 @@ impl ProviderError {
                         available,
                     } => {
                         let list = Self::join_names(available, lang);
-                        Key::ProvErrConfigUnknownModel.render(
-                            lang,
-                            &[&p, provider, model, &list],
-                        )
+                        Key::ProvErrConfigUnknownModel.render(lang, &[&p, provider, model, &list])
                     }
                 }
             }
@@ -279,10 +280,8 @@ impl ProviderError {
                 path,
                 provider,
                 len,
-            } => Key::ProvErrCredentialRefused.render(
-                lang,
-                &[&path.render(lang), provider, &len.to_string()],
-            ),
+            } => Key::ProvErrCredentialRefused
+                .render(lang, &[&path.render(lang), provider, &len.to_string()]),
             ProviderError::EnvVarMissing { var, provider } => {
                 Key::ProvErrEnvVarMissing.render(lang, &[var, provider])
             }
@@ -292,20 +291,16 @@ impl ProviderError {
                         var,
                         provider,
                         reason,
-                    } => Key::ProvErrKeychainLookup.render(
-                        lang,
-                        &[var, provider, &reason.message(lang)],
-                    ),
+                    } => Key::ProvErrKeychainLookup
+                        .render(lang, &[var, provider, &reason.message(lang)]),
                     KeychainContext::Other(d) => d.clone(),
                 };
                 Key::ProvErrKeychain.render(lang, &[&inner])
             }
             ProviderError::Capability { model, kind } => match kind {
                 CapabilityErrorKind::MaxOutput { requested, limit } => {
-                    Key::ProvErrCapabilityMaxOutput.render(
-                        lang,
-                        &[model, &requested.to_string(), &limit.to_string()],
-                    )
+                    Key::ProvErrCapabilityMaxOutput
+                        .render(lang, &[model, &requested.to_string(), &limit.to_string()])
                 }
                 CapabilityErrorKind::ContextWindow {
                     input_est,
@@ -694,7 +689,11 @@ mod tests {
             ),
         ];
         for (err, want) in cases {
-            assert_eq!(err.message(Lang::Zh), want, "zh 面必须与迁移前逐字一致：{err:?}");
+            assert_eq!(
+                err.message(Lang::Zh),
+                want,
+                "zh 面必须与迁移前逐字一致：{err:?}"
+            );
             // `Display` 必须与 `message(Zh)` 同源（否则「无参形态 = zh 面」是空话）。
             assert_eq!(err.to_string(), want, "Display 必须等于 zh 面：{err:?}");
         }

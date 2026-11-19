@@ -64,9 +64,7 @@ impl ArtifactError {
     pub fn message(&self, lang: crate::i18n::Lang) -> String {
         use crate::i18n::Key;
         match self {
-            Self::BadScheme(s) => {
-                Key::SesArtBadScheme.render(lang, &[&format!("{s:?}")])
-            }
+            Self::BadScheme(s) => Key::SesArtBadScheme.render(lang, &[&format!("{s:?}")]),
             Self::BadShape(s) => Key::SesArtBadSegments.render(lang, &[&format!("{s:?}")]),
             Self::BadSegment { segment } => {
                 Key::SesArtBadSegment.render(lang, &[&format!("{segment:?}")])
@@ -208,8 +206,11 @@ impl ArtifactStore {
         }
         let text = std::fs::read_to_string(path)
             .map_err(|e| ArtifactError::Io(format!("{}: {e}", path.display())))?;
-        let entries: Vec<ArtifactEntry> = serde_json::from_str(&text)
-            .map_err(|e| ArtifactError::Io(crate::i18n::Key::SesArtIndexParse.render(crate::i18n::Lang::Zh, &[&e.to_string()])))?;
+        let entries: Vec<ArtifactEntry> = serde_json::from_str(&text).map_err(|e| {
+            ArtifactError::Io(
+                crate::i18n::Key::SesArtIndexParse.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
+            )
+        })?;
         let mut store = Self {
             by_ref: HashMap::with_capacity(entries.len()),
             entries: Vec::with_capacity(entries.len()),
@@ -226,8 +227,11 @@ impl ArtifactStore {
     /// # Errors
     /// IO 失败。
     pub fn save(&self, path: &Path) -> Result<(), ArtifactError> {
-        let text = serde_json::to_string_pretty(&self.entries)
-            .map_err(|e| ArtifactError::Io(crate::i18n::Key::SesArtIndexSer.render(crate::i18n::Lang::Zh, &[&e.to_string()])))?;
+        let text = serde_json::to_string_pretty(&self.entries).map_err(|e| {
+            ArtifactError::Io(
+                crate::i18n::Key::SesArtIndexSer.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
+            )
+        })?;
         std::fs::write(path, text)
             .map_err(|e| ArtifactError::Io(format!("{}: {e}", path.display())))
     }

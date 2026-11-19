@@ -291,10 +291,9 @@ impl Logger {
             }
         }
         let line = record.to_string();
-        let mut guard = self
-            .file
-            .lock()
-            .map_err(|_| RuntimeError::io_bare(IoOp::LogLockPoisoned, std::io::Error::other("poisoned")))?;
+        let mut guard = self.file.lock().map_err(|_| {
+            RuntimeError::io_bare(IoOp::LogLockPoisoned, std::io::Error::other("poisoned"))
+        })?;
         if let Some(f) = guard.as_mut() {
             f.write_all(line.as_bytes())
                 .and_then(|_| f.write_all(b"\n"))

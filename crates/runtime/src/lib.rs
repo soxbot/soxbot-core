@@ -29,12 +29,12 @@ pub mod run;
 pub use graph::{GraphError, RunGraph};
 pub use run::ApprovalPolicy;
 pub mod server;
+/// #171 T2:状态读取族(GetState / GetMessages 分页;游标 = journal seq)。
+pub mod state;
 /// #171 T1:steer / follow_up 两臂队列(高优先级臂 + FIFO 臂;契约钉板见模块文档)。
 pub mod steer;
 /// **ADR-033 D2（B 批次）**:进程内子代理注册表(`/send` 三态路由 / `/wait` / `/subagents`)。
 pub mod subagent;
-/// #171 T2:状态读取族(GetState / GetMessages 分页;游标 = journal seq)。
-pub mod state;
 /// #171 T3:模型 / 思考级热切换(config_ops::set 单一真源;失败不变)。
 pub mod switch;
 

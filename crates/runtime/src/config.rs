@@ -199,7 +199,9 @@ pub struct IntercomConfig {
 
 impl Default for IntercomConfig {
     fn default() -> Self {
-        Self { auto_run: intercom_default_auto_run() }
+        Self {
+            auto_run: intercom_default_auto_run(),
+        }
     }
 }
 
@@ -349,7 +351,11 @@ impl CompactConfig {
     /// 命中最具体覆盖（同一优先级内后条胜出——配置语义「后写的覆盖先写的」）；
     /// 未命中 ⇒ 基础段原样产出（AC-2 / AC-3）。热切换后以当前 `sel` 调用即生效。
     #[must_use]
-    pub fn params_for(&self, provider: &str, model: &str) -> soxbot_core::agent::compact::CompactParams {
+    pub fn params_for(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> soxbot_core::agent::compact::CompactParams {
         let base = soxbot_core::agent::compact::CompactParams {
             threshold: self.threshold,
             keep_ratio: self.keep_ratio,
@@ -396,12 +402,8 @@ impl CompactConfig {
         soxbot_core::agent::compact::CompactParams {
             threshold: ov.threshold.unwrap_or(self.threshold),
             keep_ratio: ov.keep_ratio.unwrap_or(self.keep_ratio),
-            max_summary_tokens: ov
-                .max_summary_tokens
-                .unwrap_or(self.max_summary_tokens),
-            min_keep_messages: ov
-                .min_keep_messages
-                .unwrap_or(self.min_keep_messages),
+            max_summary_tokens: ov.max_summary_tokens.unwrap_or(self.max_summary_tokens),
+            min_keep_messages: ov.min_keep_messages.unwrap_or(self.min_keep_messages),
             reserve_tokens: ov
                 .reserve_tokens
                 .map_or(base.reserve_tokens, |v| v.max(0) as u64),
@@ -583,7 +585,11 @@ impl Config {
     /// # Errors
     /// JSON 语法错误 / 必需键缺失 / 枚举值非法 ⇒ [`RuntimeError::Config`]。
     pub fn from_json(json: &str) -> Result<Self, RuntimeError> {
-        serde_json::from_str(json).map_err(|e| RuntimeError::config(ConfigKind::JsonParse { source: e.to_string() }))
+        serde_json::from_str(json).map_err(|e| {
+            RuntimeError::config(ConfigKind::JsonParse {
+                source: e.to_string(),
+            })
+        })
     }
 
     /// 从文件读取并解析。
@@ -609,7 +615,9 @@ impl Config {
         match raw.trim().to_ascii_lowercase().as_str() {
             "0" | "false" | "off" => Ok(Some(false)),
             "1" | "true" | "on" => Ok(Some(true)),
-            other => Err(RuntimeError::config(ConfigKind::NetEnabledEnvInvalid { raw: other.to_string() })),
+            other => Err(RuntimeError::config(ConfigKind::NetEnabledEnvInvalid {
+                raw: other.to_string(),
+            })),
         }
     }
 
@@ -632,7 +640,9 @@ impl Config {
     /// `schema_version != 1`、并发值 < 1 ⇒ [`RuntimeError::Config`]。
     pub fn validate(&self) -> Result<(), RuntimeError> {
         if self.schema_version != 1 {
-            return Err(RuntimeError::config(ConfigKind::SchemaVersion { got: self.schema_version }));
+            return Err(RuntimeError::config(ConfigKind::SchemaVersion {
+                got: self.schema_version,
+            }));
         }
         if self.default_provider.trim().is_empty() {
             return Err(RuntimeError::config(ConfigKind::DefaultProviderEmpty));
@@ -647,7 +657,10 @@ impl Config {
             return Err(RuntimeError::config(ConfigKind::PerSessionMaxZero));
         }
         if self.concurrency.per_session_max > self.concurrency.max_concurrent_runs {
-            return Err(RuntimeError::config(ConfigKind::PerSessionExceedsGlobal { per_session: self.concurrency.per_session_max, global: self.concurrency.max_concurrent_runs }));
+            return Err(RuntimeError::config(ConfigKind::PerSessionExceedsGlobal {
+                per_session: self.concurrency.per_session_max,
+                global: self.concurrency.max_concurrent_runs,
+            }));
         }
         // #174：tools.exposure 档位值域 fail-closed（同 lang 判例——写配置即拒）。
         for (name, lit) in &self.tools.exposure {
@@ -663,35 +676,32 @@ impl Config {
         // serde 对 u64/usize 的负输入只给行列号，不定位字段，故数值字段用 i64 承接后校验）。
         {
             const NON_NEG: &str = ">= 0";
-            let check_i64 =
-                |field: &str, got: i64| -> Result<(), RuntimeError> {
-                    if got < 0 {
-                        return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
-                            field: field.to_string(),
-                            got: got.to_string(),
-                            domain: NON_NEG.to_string(),
-                        }));
-                    }
-                    Ok(())
-                };
-            let check_ratio =
-                |field: &str, got: f64| -> Result<(), RuntimeError> {
-                    if !(0.0..=1.0).contains(&got) {
-                        return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
-                            field: field.to_string(),
-                            got: got.to_string(),
-                            domain: "0.0 ..= 1.0".to_string(),
-                        }));
-                    }
-                    Ok(())
-                };
+            let check_i64 = |field: &str, got: i64| -> Result<(), RuntimeError> {
+                if got < 0 {
+                    return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                        field: field.to_string(),
+                        got: got.to_string(),
+                        domain: NON_NEG.to_string(),
+                    }));
+                }
+                Ok(())
+            };
+            let check_ratio = |field: &str, got: f64| -> Result<(), RuntimeError> {
+                if !(0.0..=1.0).contains(&got) {
+                    return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                        field: field.to_string(),
+                        got: got.to_string(),
+                        domain: "0.0 ..= 1.0".to_string(),
+                    }));
+                }
+                Ok(())
+            };
             if let Some(t) = &self.compact.branch_summary.thinking {
                 if soxbot_core::provider::thinking::ThinkingLevel::parse(t).is_err() {
                     return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
                         field: "compact.branchSummary.thinking".to_string(),
                         got: t.clone(),
-                        domain: soxbot_core::provider::thinking::THINKING_LEVELS
-                            .join(" | "),
+                        domain: soxbot_core::provider::thinking::THINKING_LEVELS.join(" | "),
                     }));
                 }
             }
@@ -728,9 +738,13 @@ impl Config {
         if let Some(raw) = &self.lang
             && soxbot_core::i18n::Lang::parse(raw).is_none()
         {
-            return Err(RuntimeError::config(ConfigKind::LangInvalid { raw: raw.to_string(), supported: soxbot_core::i18n::Lang::ALL
+            return Err(RuntimeError::config(ConfigKind::LangInvalid {
+                raw: raw.to_string(),
+                supported: soxbot_core::i18n::Lang::ALL
                     .map(soxbot_core::i18n::Lang::tag)
-                    .join(" ").to_string() }));
+                    .join(" ")
+                    .to_string(),
+            }));
         }
         // #101-T4（AC-3）：net 段 fail-closed 校验（字段路径进错误文案）。
         if self.net.enabled {
@@ -738,27 +752,40 @@ impl Config {
                 return Err(RuntimeError::config(ConfigKind::NetTimeoutZero));
             }
             if self.net.max_retries > 2 {
-                return Err(RuntimeError::config(ConfigKind::NetMaxRetries { got: self.net.max_retries }));
+                return Err(RuntimeError::config(ConfigKind::NetMaxRetries {
+                    got: self.net.max_retries,
+                }));
             }
             for d in &self.net.deny_domains {
                 if d.is_empty() || d.contains(|c: char| c.is_whitespace() || c == '/' || c == '\\')
                 {
-                    return Err(RuntimeError::config(ConfigKind::NetDenyDomainInvalid { entry: d.to_string() }));
+                    return Err(RuntimeError::config(ConfigKind::NetDenyDomainInvalid {
+                        entry: d.to_string(),
+                    }));
                 }
             }
             // #119：检索 provider fail-closed 校验（未知 provider / searxng 缺 baseUrl /
             // 明文凭据一律拒启）。
             let sp = &self.net.search.provider;
             if !soxbot_core::tools::net_tools::SEARCH_PROVIDERS.contains(&sp.as_str()) {
-                return Err(RuntimeError::config(ConfigKind::NetSearchProviderUnknown { provider: sp.to_string(), available: soxbot_core::tools::net_tools::SEARCH_PROVIDERS.join(" ").to_string() }));
+                return Err(RuntimeError::config(ConfigKind::NetSearchProviderUnknown {
+                    provider: sp.to_string(),
+                    available: soxbot_core::tools::net_tools::SEARCH_PROVIDERS
+                        .join(" ")
+                        .to_string(),
+                }));
             }
             if sp == "searxng" && self.net.search.base_url.is_none() {
-                return Err(RuntimeError::config(ConfigKind::NetSearchSearxngNeedsBaseUrl));
+                return Err(RuntimeError::config(
+                    ConfigKind::NetSearchSearxngNeedsBaseUrl,
+                ));
             }
             if let Some(r) = &self.net.search.api_key_ref
                 && !(r.starts_with('$') || r.starts_with("keychain://"))
             {
-                return Err(RuntimeError::config(ConfigKind::NetSearchApiKeyRefInvalid { raw: r.to_string() }));
+                return Err(RuntimeError::config(
+                    ConfigKind::NetSearchApiKeyRefInvalid { raw: r.to_string() },
+                ));
             }
         }
         Ok(())
@@ -801,14 +828,18 @@ impl Config {
     pub fn from_json_with_warnings(
         json: &str,
     ) -> Result<(Self, Vec<crate::error::RuntimeWarning>), RuntimeError> {
-        let value: serde_json::Value = serde_json::from_str(json)
-            .map_err(|e| RuntimeError::config(ConfigKind::JsonParse { source: e.to_string() }))?;
+        let value: serde_json::Value = serde_json::from_str(json).map_err(|e| {
+            RuntimeError::config(ConfigKind::JsonParse {
+                source: e.to_string(),
+            })
+        })?;
         let mut warnings = Vec::new();
         let known = Self::known_keys();
         if let Some(obj) = value.as_object() {
             for k in obj.keys() {
                 if !known.contains_key(k) {
-                    warnings.push(crate::error::RuntimeWarning::ConfigUnknownKey { key: k.clone() });
+                    warnings
+                        .push(crate::error::RuntimeWarning::ConfigUnknownKey { key: k.clone() });
                 }
             }
         }
@@ -948,13 +979,28 @@ mod tests {
         assert_eq!(c.session_dir_raw(), "~/.soxbot/sessions");
         // ADR-033 D5：用户未写 `delegate` 段 ⇒ 缺省保守护栏（8/1/600s/0）。
         assert_eq!(c.delegate.max_subagents, 8, "缺省 maxSubagents = 8");
-        assert_eq!(c.delegate.max_concurrent, 1, "缺省 maxConcurrent = 1（现状串行）");
+        assert_eq!(
+            c.delegate.max_concurrent, 1,
+            "缺省 maxConcurrent = 1（现状串行）"
+        );
         assert_eq!(c.delegate.timeout_secs, 600, "缺省 timeoutSecs = 600");
         assert_eq!(c.delegate.max_tokens, 0, "缺省 maxTokens = 0（关闭）");
-        assert!(c.delegate.intercom.auto_run, "缺省 intercom.autoRun = true（Q1）");
-        assert_eq!(c.delegate.council_members, 3, "缺省 councilMembers = 3（OQ-10）");
-        assert_eq!(c.delegate.chain_max_steps, 16, "缺省 chainMaxSteps = 16（OQ-11/14）");
-        assert!(!c.delegate.enabled, "缺省 enabled = false（零配置零变化，AC-6）");
+        assert!(
+            c.delegate.intercom.auto_run,
+            "缺省 intercom.autoRun = true（Q1）"
+        );
+        assert_eq!(
+            c.delegate.council_members, 3,
+            "缺省 councilMembers = 3（OQ-10）"
+        );
+        assert_eq!(
+            c.delegate.chain_max_steps, 16,
+            "缺省 chainMaxSteps = 16（OQ-11/14）"
+        );
+        assert!(
+            !c.delegate.enabled,
+            "缺省 enabled = false（零配置零变化，AC-6）"
+        );
     }
 
     /// ADR-033 M4（OQ-10）：`councilMembers` 显式配置生效；`0` = council 关闭。
@@ -996,7 +1042,10 @@ mod tests {
         assert_eq!(c.delegate.max_tokens, 50_000);
         assert!(c.delegate.enabled, "enabled=true 显式生效（全局派生开关）");
         // schema 登记面（config set / 未知键告警的对照面）。
-        assert!(Config::known_keys().contains_key("delegate"), "delegate 必须在 known_keys");
+        assert!(
+            Config::known_keys().contains_key("delegate"),
+            "delegate 必须在 known_keys"
+        );
     }
 
     /// 前向兼容：未知键**保留不报错**（不得加 deny_unknown_fields）。
@@ -1121,7 +1170,8 @@ mod tests {
             .validate()
             .expect_err("负值必须拒");
         assert!(
-            e.to_string().contains("compact.modelOverrides[0].reserveTokens"),
+            e.to_string()
+                .contains("compact.modelOverrides[0].reserveTokens"),
             "{}",
             e
         );
@@ -1164,8 +1214,14 @@ mod tests {
         // 命中条目2 ⇒ threshold 0.9、reserve 落回基础 100。
         // 语义：覆盖条目**整体替换**，不做字段级合并。
         let p = cc.params_for("jingyuan", "other-model");
-        assert!((p.threshold - 0.9).abs() < f64::EPSILON, "命中条目2（provider 精确）");
-        assert_eq!(p.reserve_tokens, 100, "条目3 model 不匹配未命中 ⇒ reserve 落基础");
+        assert!(
+            (p.threshold - 0.9).abs() < f64::EPSILON,
+            "命中条目2（provider 精确）"
+        );
+        assert_eq!(
+            p.reserve_tokens, 100,
+            "条目3 model 不匹配未命中 ⇒ reserve 落基础"
+        );
         // provider 通配（rank 1）⇒ threshold 0.7。
         let p = cc.params_for("other-provider", "glm-5.3");
         assert!((p.threshold - 0.7).abs() < f64::EPSILON);
@@ -1489,11 +1545,13 @@ mod tests {
                 "\"sessionDir\"",
                 &format!("\"lang\": \"{bad}\",\"sessionDir\""),
             );
-            let err = Config::from_json_validated(&json)
-                .expect_err(&format!("{bad} 必须被拒绝"));
+            let err = Config::from_json_validated(&json).expect_err(&format!("{bad} 必须被拒绝"));
             let msg = err.to_string();
             assert!(msg.contains("lang"), "{msg}");
-            assert!(msg.contains("zh") && msg.contains("ja"), "文案须列值域：{msg}");
+            assert!(
+                msg.contains("zh") && msg.contains("ja"),
+                "文案须列值域：{msg}"
+            );
         }
     }
 

@@ -257,10 +257,7 @@ fn strip_frontmatter(content: &str) -> &str {
     }
     // 偏移 = 已跳过行的累计长度；闭合 `---` 行**自身**也须跳过（T5-D 实测：
     // 旧实现把闭合行留在正文里——消费方恰好不匹配 `#`/`**用途**` 才未暴露）。
-    let mut offset = content
-        .lines()
-        .next()
-        .map_or(0, |l| l.len() + 1); // 跳过首行 `---`
+    let mut offset = content.lines().next().map_or(0, |l| l.len() + 1); // 跳过首行 `---`
     for line in content.lines().skip(1) {
         let hit = line.trim() == "---";
         offset += line.len() + 1; // 行 + '\n'
@@ -355,7 +352,10 @@ fn scan_root(root: &Path, source: SkillSource, scan: &mut Scan) {
     let entries = match fs::read_dir(root) {
         Ok(rd) => rd,
         Err(err) => {
-            scan.errors.push(crate::i18n::Key::SklRootUnreadable.render(crate::i18n::Lang::Zh, &[&root.display().to_string(), &err.to_string()]));
+            scan.errors.push(crate::i18n::Key::SklRootUnreadable.render(
+                crate::i18n::Lang::Zh,
+                &[&root.display().to_string(), &err.to_string()],
+            ));
             return;
         }
     };
@@ -367,19 +367,28 @@ fn scan_root(root: &Path, source: SkillSource, scan: &mut Scan) {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         if !path.is_dir() {
-            scan.errors.push(crate::i18n::Key::SklNotDir.render(crate::i18n::Lang::Zh, &[&path.display().to_string()]));
+            scan.errors.push(
+                crate::i18n::Key::SklNotDir
+                    .render(crate::i18n::Lang::Zh, &[&path.display().to_string()]),
+            );
             continue;
         }
         let skill_md = path.join(SKILL_FILE);
         if !skill_md.is_file() {
-            scan.errors.push(crate::i18n::Key::SklNotFile.render(crate::i18n::Lang::Zh, &[&skill_md.display().to_string()]));
+            scan.errors.push(
+                crate::i18n::Key::SklNotFile
+                    .render(crate::i18n::Lang::Zh, &[&skill_md.display().to_string()]),
+            );
             continue;
         }
         match fs::read_to_string(&skill_md) {
             Ok(content) => scan
                 .skills
                 .push(Skill::from_content(id, source, skill_md, content)),
-            Err(err) => scan.errors.push(crate::i18n::Key::SklReadSkipped.render(crate::i18n::Lang::Zh, &[&skill_md.display().to_string(), &err.to_string()])),
+            Err(err) => scan.errors.push(crate::i18n::Key::SklReadSkipped.render(
+                crate::i18n::Lang::Zh,
+                &[&skill_md.display().to_string(), &err.to_string()],
+            )),
         }
     }
 }
@@ -1073,7 +1082,9 @@ mod tests {
         );
         let text = segment_content(&[user_skill, ws_skill], true);
         assert!(
-            text.starts_with("Skills: 2 total (builtin 0 + user 1 + workspace/extra 1; /reload hot-reloads)"),
+            text.starts_with(
+                "Skills: 2 total (builtin 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
+            ),
             "{text}"
         );
         // 索引三件套：frontmatter name/description + `skill:<id>` 位置。
@@ -1257,7 +1268,10 @@ mod tests {
         assert_eq!(strip_quotes("\"unclosed"), "\"unclosed");
         // strip_frontmatter：闭合截断 / 无闭合兜底 / 无 frontmatter 原样
         assert_eq!(strip_frontmatter("---\nx: 1\n---\nBODY"), "BODY");
-        assert_eq!(strip_frontmatter("---\nx: 1\nnever-closed"), "---\nx: 1\nnever-closed");
+        assert_eq!(
+            strip_frontmatter("---\nx: 1\nnever-closed"),
+            "---\nx: 1\nnever-closed"
+        );
         assert_eq!(strip_frontmatter("plain text"), "plain text");
         // workspace 根与 user 同径 ⇒ 去重（338 行分支）
         let same = Path::new("/same/.soxbot/skills");

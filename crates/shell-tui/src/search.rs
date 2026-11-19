@@ -462,7 +462,10 @@ pub fn render_box(v: &BoxView<'_>) -> (Vec<String>, BoxSpans) {
     let mut body = String::from(" ");
     if v.query.is_empty() {
         // M2/F3：空查询 = 占位提示（暗色不反显，仅提示语义；计数区保持空）。
-        body.push_str(&truncate_cols(crate::strs::SEARCH_PLACEHOLDER.current(), qmax));
+        body.push_str(&truncate_cols(
+            crate::strs::SEARCH_PLACEHOLDER.current(),
+            qmax,
+        ));
     } else {
         // M2/F3：框内光标。光标可见列 → 字符边界，拆前缀/光标字符/后缀三段；
         // 光标字符反显（pi 搜索框同款）。前缀超宽（光标被截掉）⇒ 退化整段截断。

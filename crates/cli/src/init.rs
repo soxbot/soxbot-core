@@ -493,8 +493,8 @@ mod tests {
             soxbot_core::prompt::list_roles(paths.root()).is_empty(),
             "示例不得出现在角色清单里"
         );
-        let err = soxbot_core::prompt::load_role(paths.root(), "EXAMPLE")
-            .expect_err("示例不得冒充角色");
+        let err =
+            soxbot_core::prompt::load_role(paths.root(), "EXAMPLE").expect_err("示例不得冒充角色");
         assert!(
             matches!(err, soxbot_core::prompt::RoleError::NotFound { .. }),
             "应为 NotFound：{err:?}"
@@ -625,12 +625,16 @@ mod tests {
         assert!(models_s.contains("\"$PI_VAR\""), "密钥引用透传");
         assert!(models_s.contains("\"M One\""), "数组→对象按 id");
         use soxbot_runtime::error::RuntimeWarning;
-        assert!(warnings
-            .iter()
-            .any(|w| matches!(w, RuntimeWarning::PiBaseUrlStripped { .. })));
-        assert!(warnings
-            .iter()
-            .any(|w| matches!(w, RuntimeWarning::PiCompatDropped { .. })));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| matches!(w, RuntimeWarning::PiBaseUrlStripped { .. }))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| matches!(w, RuntimeWarning::PiCompatDropped { .. }))
+        );
         drop(dir);
     }
 
@@ -648,9 +652,11 @@ mod tests {
         .expect("写 models");
         let (_report, warnings) = migrate_from_pi(&paths, &pi, false).expect("migrate 走通");
         use soxbot_runtime::error::RuntimeWarning;
-        assert!(warnings
-            .iter()
-            .any(|w| matches!(w, RuntimeWarning::PiApiKeySkipped { .. })));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| matches!(w, RuntimeWarning::PiApiKeySkipped { .. }))
+        );
         let models_s = std::fs::read_to_string(paths.root().join("models.json")).expect("读");
         assert!(!models_s.contains("sk-literal"));
         // pi 缺失。

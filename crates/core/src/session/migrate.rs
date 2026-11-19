@@ -77,29 +77,35 @@ pub(crate) fn migrate_schema(
         r.get::<_, i64>(0)
     });
     let backup_path = backup_backup_name(db_path, from_version);
-    std::fs::copy(db_path, &backup_path)
-        .map_err(|e| SessionError::io(SessionIoOp::Migrate(&crate::i18n::Key::SesMgBackup), db_path, e))?;
+    std::fs::copy(db_path, &backup_path).map_err(|e| {
+        SessionError::io(
+            SessionIoOp::Migrate(&crate::i18n::Key::SesMgBackup),
+            db_path,
+            e,
+        )
+    })?;
 
     // 3) 事务内逐步迁移。
     let outcome = (|| -> Result<(), String> {
-        conn.execute_batch("BEGIN IMMEDIATE;")
-            .map_err(|e| crate::i18n::Key::SesMgTxBegin.render(crate::i18n::Lang::Zh, &[&e.to_string()]))?;
+        conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e| {
+            crate::i18n::Key::SesMgTxBegin.render(crate::i18n::Lang::Zh, &[&e.to_string()])
+        })?;
         for step in &chain {
             (step.apply)(&conn).map_err(|e| {
-            crate::i18n::Key::SesMgStepFailed.render(
-                crate::i18n::Lang::Zh,
-                &[&step.name, &e],
-            )
-        })?;
+                crate::i18n::Key::SesMgStepFailed.render(crate::i18n::Lang::Zh, &[&step.name, &e])
+            })?;
         }
         conn.execute(
             "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [CURRENT_DB_SCHEMA_VERSION.to_string()],
         )
-        .map_err(|e| crate::i18n::Key::SesMgVersionWrite.render(crate::i18n::Lang::Zh, &[&e.to_string()]))?;
-        conn.execute_batch("COMMIT;")
-            .map_err(|e| crate::i18n::Key::SesMgTxCommit.render(crate::i18n::Lang::Zh, &[&e.to_string()]))?;
+        .map_err(|e| {
+            crate::i18n::Key::SesMgVersionWrite.render(crate::i18n::Lang::Zh, &[&e.to_string()])
+        })?;
+        conn.execute_batch("COMMIT;").map_err(|e| {
+            crate::i18n::Key::SesMgTxCommit.render(crate::i18n::Lang::Zh, &[&e.to_string()])
+        })?;
         Ok(())
     })();
 
@@ -107,8 +113,13 @@ pub(crate) fn migrate_schema(
         // 4) 回滚：关闭连接 → 清 db/-wal/-shm → 备份还原。
         drop(conn);
         cleanup_db_files(db_path);
-        std::fs::rename(&backup_path, db_path)
-            .map_err(|e| SessionError::io(SessionIoOp::Migrate(&crate::i18n::Key::SesMgRestore), &backup_path, e))?;
+        std::fs::rename(&backup_path, db_path).map_err(|e| {
+            SessionError::io(
+                SessionIoOp::Migrate(&crate::i18n::Key::SesMgRestore),
+                &backup_path,
+                e,
+            )
+        })?;
         return Err(SessionError::MigrationFailed {
             from: from_version,
             to: CURRENT_DB_SCHEMA_VERSION,
@@ -160,7 +171,13 @@ fn write_migration_log(
     chain: &[&MigrationStep],
     backup: &Path,
 ) -> Result<(), SessionError> {
-    std::fs::create_dir_all(logs_dir).map_err(|e| SessionError::io(SessionIoOp::Migrate(&crate::i18n::Key::SesMgMkdirLog), logs_dir, e))?;
+    std::fs::create_dir_all(logs_dir).map_err(|e| {
+        SessionError::io(
+            SessionIoOp::Migrate(&crate::i18n::Key::SesMgMkdirLog),
+            logs_dir,
+            e,
+        )
+    })?;
     let path = logs_dir.join("migrations.jsonl");
     let entry = serde_json::json!({
         "ts_ms": now_ms(),
@@ -175,10 +192,22 @@ fn write_migration_log(
         .create(true)
         .append(true)
         .open(&path)
-        .map_err(|e| SessionError::io(SessionIoOp::Migrate(&crate::i18n::Key::SesMgOpenLog), &path, e))?;
+        .map_err(|e| {
+            SessionError::io(
+                SessionIoOp::Migrate(&crate::i18n::Key::SesMgOpenLog),
+                &path,
+                e,
+            )
+        })?;
     writeln!(f, "{entry}")
         .and_then(|()| f.flush())
-        .map_err(|e| SessionError::io(SessionIoOp::Migrate(&crate::i18n::Key::SesMgWriteLog), &path, e))
+        .map_err(|e| {
+            SessionError::io(
+                SessionIoOp::Migrate(&crate::i18n::Key::SesMgWriteLog),
+                &path,
+                e,
+            )
+        })
 }
 
 #[cfg(test)]

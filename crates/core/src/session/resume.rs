@@ -87,9 +87,8 @@ impl ResumeError {
             Self::UnknownEvent { kind, seq } => {
                 Key::SesRsmUnknownKind.render(lang, &[&format!("{kind:?}"), &seq.to_string()])
             }
-            Self::BadPayload { kind, seq, detail } => {
-                Key::SesRsmPayloadMalformed.render(lang, &[&format!("{kind:?}"), &seq.to_string(), detail])
-            }
+            Self::BadPayload { kind, seq, detail } => Key::SesRsmPayloadMalformed
+                .render(lang, &[&format!("{kind:?}"), &seq.to_string(), detail]),
         }
     }
 }
@@ -159,7 +158,12 @@ pub fn replay(events: &[EventRecord]) -> Result<ResumeState, ResumeError> {
                     .payload
                     .get("ok")
                     .and_then(serde_json::Value::as_bool)
-                    .ok_or_else(|| bad(ev, crate::i18n::Key::SesRsmMissingOk.get(crate::i18n::Lang::Zh)))?;
+                    .ok_or_else(|| {
+                        bad(
+                            ev,
+                            crate::i18n::Key::SesRsmMissingOk.get(crate::i18n::Lang::Zh),
+                        )
+                    })?;
                 let result = ev
                     .payload
                     .get("contract")
@@ -232,7 +236,12 @@ fn node_id_of(ev: &EventRecord) -> Result<String, ResumeError> {
         .get("node_id")
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| bad(ev, crate::i18n::Key::SesRsmMissingNodeId.get(crate::i18n::Lang::Zh)))
+        .ok_or_else(|| {
+            bad(
+                ev,
+                crate::i18n::Key::SesRsmMissingNodeId.get(crate::i18n::Lang::Zh),
+            )
+        })
 }
 
 fn bad(ev: &EventRecord, detail: &str) -> ResumeError {

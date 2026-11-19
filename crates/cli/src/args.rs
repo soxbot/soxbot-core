@@ -2114,7 +2114,10 @@ mod tests {
             panic!("应 TUI")
         };
         let e = ui.theme_name().expect_err("应拒");
-        assert!(e.message(Lang::Zh).contains("--theme") && e.message(Lang::Zh).contains("--use-theme"), "{e:?}");
+        assert!(
+            e.message(Lang::Zh).contains("--theme") && e.message(Lang::Zh).contains("--use-theme"),
+            "{e:?}"
+        );
         // 缺值 ⇒ 拒
         assert!(parse_args(["--use-theme"]).is_err());
     }
@@ -2828,10 +2831,18 @@ mod tests {
         assert!(role.is_none());
         assert_eq!(warnings.len(), 1, "覆盖必须有告警：{warnings:?}");
         // 告警携带**目录键**（不是提前拼好的字符串）⇒ 三语各自渲染，不会半翻译。
-        assert_eq!(warnings, vec![ParseWarning::Policy(Key::WarnPolicyExplicitOverridesApprove)]);
+        assert_eq!(
+            warnings,
+            vec![ParseWarning::Policy(
+                Key::WarnPolicyExplicitOverridesApprove
+            )]
+        );
         let rendered = warnings[0].message(Lang::En);
         assert!(
-            rendered.contains("-a") && !rendered.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            rendered.contains("-a")
+                && !rendered
+                    .chars()
+                    .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
             "en 面须为纯英文且点名被覆盖的旗：{rendered}"
         );
         assert!(matches!(
@@ -2852,7 +2863,10 @@ mod tests {
             "deny",
         ])
         .expect("重复取先应成");
-        let Command::RunPrint { policy, warnings, .. } = cmd else {
+        let Command::RunPrint {
+            policy, warnings, ..
+        } = cmd
+        else {
             panic!("应 RunPrint");
         };
         assert_eq!(policy, ApprovalPolicy::Auto, "取先出现者");
@@ -2908,7 +2922,10 @@ mod tests {
             "--approval-policy=deny",
         ])
         .expect("= 形重复取先应成");
-        let Command::RunPrint { policy, warnings, .. } = cmd else {
+        let Command::RunPrint {
+            policy, warnings, ..
+        } = cmd
+        else {
             panic!("应 RunPrint");
         };
         assert_eq!(policy, ApprovalPolicy::Auto, "取先出现者");
@@ -3012,10 +3029,16 @@ mod tests {
         assert!(e.message(Lang::Zh).contains("值域违规"), "{e:?}");
         // 互斥：先 --mcp 后 --no-mcp。
         let e = parse_args(["--mcp", "a=/p", "--no-mcp"]).expect_err("互斥拒");
-        assert!(e.message(Lang::Zh).contains("--no-mcp 与 --mcp 互斥"), "{e:?}");
+        assert!(
+            e.message(Lang::Zh).contains("--no-mcp 与 --mcp 互斥"),
+            "{e:?}"
+        );
         // 互斥：先 --no-mcp 后 --mcp。
         let e = parse_args(["--no-mcp", "--mcp", "a=/p"]).expect_err("互斥拒");
-        assert!(e.message(Lang::Zh).contains("--mcp 与 --no-mcp 互斥"), "{e:?}");
+        assert!(
+            e.message(Lang::Zh).contains("--mcp 与 --no-mcp 互斥"),
+            "{e:?}"
+        );
     }
 
     /// #108-T8：缺值/未知旗/=-形/-重复 七臂矩阵（双面）。
@@ -3345,7 +3368,11 @@ mod tests {
         // `Invalid` 变体文案**不得**带「未知参数」前缀（与 UnknownFlag 区分）。
         // `Invalid` 是**结构化**的（键 + 参数）⇒ 文案按语言取（不再是裸字符串）。
         let e = ArgsError::Invalid(Key::ErrThemeAliasConflict, vec!["a".into(), "b".into()]);
-        assert!(e.message(Lang::Zh).contains("--theme"), "{}", e.message(Lang::Zh));
+        assert!(
+            e.message(Lang::Zh).contains("--theme"),
+            "{}",
+            e.message(Lang::Zh)
+        );
     }
 
     /// glob 回滚分支（`star != usize::MAX`）与引号/边界形状。
@@ -3705,7 +3732,10 @@ mod tests {
             ArgsError::BadThinkingLevel("bogus".into()),
             ArgsError::Invalid(Key::ErrMcpConflictMcpFirst, vec![]),
             ArgsError::Invalid(Key::ErrFlagNeedsValue, vec!["--role".into()]),
-            ArgsError::Invalid(Key::ErrToolUnknown, vec!["-t".into(), "nope".into(), "bash".into()]),
+            ArgsError::Invalid(
+                Key::ErrToolUnknown,
+                vec!["-t".into(), "nope".into(), "bash".into()],
+            ),
         ];
         for e in &cases {
             let zh = e.message(Lang::Zh);
@@ -3809,7 +3839,10 @@ mod tests {
         let en = w.message(Lang::En);
         let ja = w.message(Lang::Ja);
         assert!(zh.contains("--role") && zh.contains('b'), "{zh}");
-        assert!(en.contains("--role") && en.contains('b') && !en.contains("重复"), "{en}");
+        assert!(
+            en.contains("--role") && en.contains('b') && !en.contains("重复"),
+            "{en}"
+        );
         assert_ne!(zh, en);
         assert_ne!(zh, ja);
         for m in [&zh, &en, &ja] {

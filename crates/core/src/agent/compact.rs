@@ -76,8 +76,7 @@ impl CompactParams {
     /// **#175**：reserve 后的保留段预算（token 数）。
     #[must_use]
     pub fn keep_budget(&self, context_window: u64) -> u64 {
-        ((self.keep_ratio * context_window as f64) as u64)
-            .saturating_sub(self.reserve_tokens)
+        ((self.keep_ratio * context_window as f64) as u64).saturating_sub(self.reserve_tokens)
     }
 }
 
@@ -119,10 +118,11 @@ impl CompactError {
         match self {
             Self::ProviderError(e) => Key::AgCompactProviderErr.render(lang, &[&e.to_string()]),
             Self::EmptyOutput => Key::AgCompactEmptySummary.get(lang).to_string(),
-            Self::StillOverLimit { est_after, context_window } => Key::AgCompactStillOver.render(
-                lang,
-                &[&est_after.to_string(), &context_window.to_string()],
-            ),
+            Self::StillOverLimit {
+                est_after,
+                context_window,
+            } => Key::AgCompactStillOver
+                .render(lang, &[&est_after.to_string(), &context_window.to_string()]),
         }
     }
 }
@@ -276,9 +276,11 @@ pub fn compact(
     cancel: &AtomicBool,
 ) -> Result<CompactResult, CompactError> {
     let context_window = sel.caps.context_window;
-    let messages = store
-        .load_raw_messages_with_seq(session_id)
-        .map_err(|e| CompactError::ProviderError(crate::i18n::Key::AgCompactHistoryRead.render(crate::i18n::Lang::Zh, &[&e.to_string()])))?;
+    let messages = store.load_raw_messages_with_seq(session_id).map_err(|e| {
+        CompactError::ProviderError(
+            crate::i18n::Key::AgCompactHistoryRead.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
+        )
+    })?;
 
     // 全量装配估算（system + history + goal，与 plan_request 口径一致）。
     let est_texts: Vec<&str> = std::iter::once(system_prompt)
@@ -418,7 +420,10 @@ fn send_summarize(
     let prompt = compact_prompt(history_text);
     let request = ChatRequest {
         messages: vec![
-            ChatMessage::new(Role::System, "You are a conversation compactor; output a structured summary."),
+            ChatMessage::new(
+                Role::System,
+                "You are a conversation compactor; output a structured summary.",
+            ),
             ChatMessage::new(Role::User, prompt),
         ],
         tools: Vec::new(),
@@ -432,7 +437,11 @@ fn send_summarize(
     let mut usage: Option<StreamUsage> = None;
     for ev in stream {
         if cancel.load(Ordering::SeqCst) {
-            return Err(CompactError::ProviderError(crate::i18n::Key::AgCompactCancelled.get(crate::i18n::Lang::Zh).to_string()));
+            return Err(CompactError::ProviderError(
+                crate::i18n::Key::AgCompactCancelled
+                    .get(crate::i18n::Lang::Zh)
+                    .to_string(),
+            ));
         }
         match ev {
             Ok(StreamEvent::TextDelta(t)) => text.push_str(&t),
@@ -551,7 +560,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -594,7 +603,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -645,7 +654,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -670,7 +679,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "g", &params, &cancel,
         )
@@ -709,7 +718,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "g", &params, &cancel,
         )
@@ -759,7 +768,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -803,7 +812,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         // 超长摘要 + 小窗口 ⇒ 压缩后仍超窗。
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
@@ -860,7 +869,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -901,7 +910,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         let err = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -941,7 +950,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         let result = compact(
             &transport, &sel, &store, &meta.id, "", "goal", &params, &cancel,
         )
@@ -973,7 +982,7 @@ mod tests {
             reserve_tokens: 0,
             keep_recent_tokens: 0,
             summary: SummaryParams::default(),
-};
+        };
         // 8000 < 8000（阈值 0.8 × 10000）⇒ 不触发。
         assert!(!should_compact(7999, 10000, &params));
         // 8000 ≥ 8000 ⇒ 触发。
@@ -1113,7 +1122,11 @@ mod tests {
         // #173：模板英文；摘要标记与 store 侧识别标记同源（单一真源）。
         assert!(p.contains(SUMMARY_MARKER));
         assert_eq!(SUMMARY_MARKER, "[conversation summary]");
-        assert_eq!(p.matches(SUMMARY_MARKER).count(), 1, "标记只出现一次（避免误判嵌套）");
+        assert_eq!(
+            p.matches(SUMMARY_MARKER).count(),
+            1,
+            "标记只出现一次（避免误判嵌套）"
+        );
         assert!(
             !p.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
             "压缩 prompt 必须全英文（prompt 面统一英文）：{p}"

@@ -35,10 +35,15 @@ pub fn switch_model(
         });
     }
     // 复验(models.json 真值;provider 空 ⇒ 用盘上当前 defaultProvider)。
-    let models = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
-        .map_err(|e| SwitchError { message: e.to_string() })?;
-    let current = crate::config::Config::load(&config_ops::config_path(paths))
-        .map_err(|e| SwitchError { message: e.to_string() })?;
+    let models =
+        soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
+            .map_err(|e| SwitchError {
+                message: e.to_string(),
+            })?;
+    let current =
+        crate::config::Config::load(&config_ops::config_path(paths)).map_err(|e| SwitchError {
+            message: e.to_string(),
+        })?;
     let effective_provider = if provider.is_empty() {
         current.default_provider.clone()
     } else {
@@ -47,7 +52,9 @@ pub fn switch_model(
     let env = |name: &str| std::env::var(name).ok();
     models
         .select(&effective_provider, model, &env)
-        .map_err(|e| SwitchError { message: e.to_string() })?;
+        .map_err(|e| SwitchError {
+            message: e.to_string(),
+        })?;
     // provider 显式给出且 ≠ 盘上当前 ⇒ 先换 provider(与 TUI 同序)。
     if !provider.is_empty() && provider != current.default_provider {
         config_ops::set(paths, "defaultProvider", provider).map_err(|e| SwitchError {

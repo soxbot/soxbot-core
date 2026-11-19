@@ -218,7 +218,11 @@ pub fn truncate_tool_text(text: &str) -> String {
     }
     crate::i18n::Key::AgEventTruncated.render(
         crate::i18n::Lang::Zh,
-        &[&text[..end], &text.len().to_string(), &TOOL_EVENT_TEXT_LIMIT_BYTES.to_string()],
+        &[
+            &text[..end],
+            &text.len().to_string(),
+            &TOOL_EVENT_TEXT_LIMIT_BYTES.to_string(),
+        ],
     )
 }
 

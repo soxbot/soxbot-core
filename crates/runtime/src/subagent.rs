@@ -189,10 +189,7 @@ impl SubagentRegistry {
 
     /// steer inbox 克隆（resume 后继续投递——同一 inbox 贯穿子代理生命周期）。
     #[must_use]
-    pub fn inbox_of(
-        &self,
-        handle: &str,
-    ) -> Option<Arc<Mutex<crate::steer::SteerQueue>>> {
+    pub fn inbox_of(&self, handle: &str) -> Option<Arc<Mutex<crate::steer::SteerQueue>>> {
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -357,10 +354,13 @@ mod tests {
         assert_eq!(r.role_of(&h), Some("review".into()));
         assert_eq!(r.role_of("ghost"), None);
         let inbox = r.inbox_of(&h).expect("inbox 可取");
-        inbox.lock().unwrap().push_steer(crate::steer::QueuedMessage {
-            session_id: h.clone(),
-            text: "via inbox_of".into(),
-        });
+        inbox
+            .lock()
+            .unwrap()
+            .push_steer(crate::steer::QueuedMessage {
+                session_id: h.clone(),
+                text: "via inbox_of".into(),
+            });
         assert_eq!(r.snapshot()[0].steered, 1, "inbox_of 取到的是同一 Arc");
         assert!(r.inbox_of("ghost").is_none());
         // transition 对未知 handle = 无操作（孤儿回执不放大故障——130 行守卫臂）。
@@ -370,6 +370,10 @@ mod tests {
         let (h2, _) = r.register(None, "g2".into());
         r.transition(&h2, SubagentState::Idle, "", "");
         assert_eq!(r.state_of(&h2), Some(SubagentState::Idle));
-        assert_eq!(r.session_id_of(&h2), None, "空 session_id 不回填 ⇒ 不可 resume");
+        assert_eq!(
+            r.session_id_of(&h2),
+            None,
+            "空 session_id 不回填 ⇒ 不可 resume"
+        );
     }
 }

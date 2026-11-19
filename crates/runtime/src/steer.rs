@@ -73,7 +73,9 @@ impl SteerQueue {
     /// 注入取数:**steer 臂优先**;steer 空 ⇒ 取 follow_up 队首(run 间排水语义)。
     #[must_use]
     pub fn pop_next(&mut self) -> Option<QueuedMessage> {
-        self.steer.pop_front().or_else(|| self.follow_up.pop_front())
+        self.steer
+            .pop_front()
+            .or_else(|| self.follow_up.pop_front())
     }
 
     /// 清空两臂(幂等;返回清掉的条数,供回执与测试断言)。
@@ -165,7 +167,8 @@ mod tests {
             session_id: session.to_string(),
             text: text.to_string(),
         }
-    }    /// AC-2:follow_up FIFO——多条按到达序出队。
+    }
+    /// AC-2:follow_up FIFO——多条按到达序出队。
     #[test]
     fn tc_ac2_1_follow_up_fifo() {
         let mut q = SteerQueue::new();
@@ -270,7 +273,10 @@ mod tests {
         assert_eq!(drained2[0].text, "sh-1");
         // 锁毒臂：持锁 panic 污染 Mutex ⇒ take_steer 取回数据不放大故障（147 行）。
         let poisoned = std::sync::Arc::new(std::sync::Mutex::new(SteerQueue::new()));
-        poisoned.lock().expect("锁").push_steer(msg("s2", "poisoned-1"));
+        poisoned
+            .lock()
+            .expect("锁")
+            .push_steer(msg("s2", "poisoned-1"));
         {
             let p2 = std::sync::Arc::clone(&poisoned);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {

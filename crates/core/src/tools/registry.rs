@@ -138,7 +138,8 @@ impl<'a> ToolContext<'a> {
 }
 
 /// JSON Schema 片段常量（裁定 #9：字面量，形状与参数结构一一对应）。
-const S_PATH: &str = r#""path":{"type":"string","description":"Path inside the workspace (relative or absolute)"}"#;
+const S_PATH: &str =
+    r#""path":{"type":"string","description":"Path inside the workspace (relative or absolute)"}"#;
 
 // ───────────────────────── 单一真源：工具表（#115）─────────────────────────
 //
@@ -365,23 +366,34 @@ fn exec_bash_bg(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<Strin
     let p: bash_tool::BashParams = parse_params("bash_bg", r#"{"command": "…"}"#, args)?;
     let cmd = p.command.trim();
     if cmd.is_empty() {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::CommandEmpty));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::CommandEmpty,
+        ));
     }
     // 复用 bash 审批（同一闸门：assess + approve_bash_assessed）。
     let assessment = crate::tools::bash_assess::assess_bash(cmd);
     match ctx.gate.approve_bash_assessed(cmd, &assessment) {
         crate::tools::approval::Decision::Deny { reason } => {
-            return Err(ToolError::new(ToolErrorCode::BashDenied, ToolErrorKind::BashBgDenied { reason: reason.to_string() }));
+            return Err(ToolError::new(
+                ToolErrorCode::BashDenied,
+                ToolErrorKind::BashBgDenied {
+                    reason: reason.to_string(),
+                },
+            ));
         }
         crate::tools::approval::Decision::Allow => {}
     }
     let bg = ctx.bg_registry.ok_or_else(|| {
-        ToolError::new(ToolErrorCode::BashFailed, ToolErrorKind::BashBgNeedsRegistry)
+        ToolError::new(
+            ToolErrorCode::BashFailed,
+            ToolErrorKind::BashBgNeedsRegistry,
+        )
     })?;
     // #174 P0-4：`timeout?` 与 bash 同形（ADR-031 D1「schema 对齐 bash」）。
-    let timeout = p.timeout.map(|secs| {
-        std::time::Duration::from_secs(secs.min(bash_tool::MAX_TIMEOUT_SECS))
-    });
+    let timeout = p
+        .timeout
+        .map(|secs| std::time::Duration::from_secs(secs.min(bash_tool::MAX_TIMEOUT_SECS)));
     let outcome = bg
         .register_with_timeout(cmd, timeout)
         .map_err(|e| ToolError::new(ToolErrorCode::BashFailed, ForeignMessage(e)))?;
@@ -703,7 +715,12 @@ pub fn execute(
     if let Some(p) = ctx.role_policy
         && !p.allows(name)
     {
-        return Err(ToolError::new(ToolErrorCode::ToolNotAllowed, ToolErrorKind::RoleNotAllowed { name: name.to_string() }));
+        return Err(ToolError::new(
+            ToolErrorCode::ToolNotAllowed,
+            ToolErrorKind::RoleNotAllowed {
+                name: name.to_string(),
+            },
+        ));
     }
     match TOOL_TABLE.iter().find(|t| t.name == name) {
         Some(t) => match t.exec_rich {
@@ -712,7 +729,13 @@ pub fn execute(
                 .map(ToolOutput::from)
                 .map(|o| crate::tools::cap_tool_output_with(o, ctx.lang)),
         },
-        None => Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::UnknownTool { name: name.to_string(), available: tool_names().join(" / ").to_string() })),
+        None => Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::UnknownTool {
+                name: name.to_string(),
+                available: tool_names().join(" / ").to_string(),
+            },
+        )),
     }
 }
 
@@ -878,12 +901,22 @@ impl Registry {
 
     /// #174：就地应用暴露配置（`build_with_exposure` 的内核——供 MCP 桥接后二次应用）。
     pub fn apply_exposure(&mut self, config: &crate::exposure::ExposureConfig) {
-        let names: Vec<String> = self.defs.write().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+        let names: Vec<String> = self
+            .defs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
         for name in names {
             match config.exposure_of(&name) {
                 crate::exposure::Exposure::Full => {}
                 crate::exposure::Exposure::Deferred => {
-                    let d = self.defs.write().unwrap_or_else(|e| e.into_inner()).remove(&name);
+                    let d = self
+                        .defs
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&name);
                     if let Some(d) = d {
                         self.deferred
                             .lock()
@@ -899,7 +932,10 @@ impl Registry {
                     }
                 }
                 crate::exposure::Exposure::Disabled => {
-                    self.defs.write().unwrap_or_else(|e| e.into_inner()).remove(&name);
+                    self.defs
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&name);
                 }
             }
         }
@@ -924,22 +960,26 @@ impl Registry {
     pub fn tool_search(&self, query: &str) -> String {
         let hits = crate::exposure::search_index(&self.deferred_index(), query);
         if hits.is_empty() {
-            let n = self.deferred.lock().unwrap_or_else(|e| e.into_inner()).len();
+            let n = self
+                .deferred
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len();
             return crate::i18n::Key::ExpSearchNoHit
                 .render(crate::i18n::Lang::Zh, &[query, &n.to_string()]);
         }
         let mut lines = Vec::new();
         for h in &hits {
             if self.promote(&h.name) {
-                lines.push(crate::i18n::Key::ExpSearchHitLoaded.render(
-                    crate::i18n::Lang::Zh,
-                    &[&h.name, &h.description],
-                ));
+                lines.push(
+                    crate::i18n::Key::ExpSearchHitLoaded
+                        .render(crate::i18n::Lang::Zh, &[&h.name, &h.description]),
+                );
             } else {
-                lines.push(crate::i18n::Key::ExpSearchHitAlready.render(
-                    crate::i18n::Lang::Zh,
-                    &[&h.name, &h.description],
-                ));
+                lines.push(
+                    crate::i18n::Key::ExpSearchHitAlready
+                        .render(crate::i18n::Lang::Zh, &[&h.name, &h.description]),
+                );
             }
         }
         lines.join("\n")
@@ -974,7 +1014,10 @@ impl Registry {
     /// #174：promote 记录（journal 来源标注 / 测试断言面）。
     #[must_use]
     pub fn promoted(&self) -> BTreeMap<String, String> {
-        self.promoted.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.promoted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// #174：`tool_search` 的 ToolDef（装配/请求面注册——deferred 存在时才有意义，
@@ -1020,7 +1063,8 @@ impl Registry {
         )
     }
 
-    fn native_defs() -> BTreeMap<String, ToolDef> { // (未变;RwLock 在构造点包)
+    fn native_defs() -> BTreeMap<String, ToolDef> {
+        // (未变;RwLock 在构造点包)
         let defs: BTreeMap<String, ToolDef> = tool_defs()
             .into_iter()
             .map(|d| (d.name.clone(), d))
@@ -1031,12 +1075,21 @@ impl Registry {
 
     /// 字典序全量 ToolDef（T4 指令装配直接消费）。
     pub fn defs(&self) -> Vec<ToolDef> {
-        self.defs.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
+        self.defs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// 按 name 取定义。
     pub fn get(&self, name: &str) -> Option<ToolDef> {
-        self.defs.read().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
+        self.defs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .cloned()
     }
 
     /// 分发执行：`mcp_` 前缀走桥接池（#108-T2），其余转发原生 `execute`。
@@ -1051,10 +1104,20 @@ impl Registry {
     ) -> Result<ToolOutput, ToolError> {
         if name.starts_with("mcp_") {
             let Some(pool) = &self.mcp else {
-                return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::McpNotBridged { name: name.to_string() }));
+                return Err(ToolError::new(
+                    ToolErrorCode::InvalidParams,
+                    ToolErrorKind::McpNotBridged {
+                        name: name.to_string(),
+                    },
+                ));
             };
             if !pool.has(name) {
-                return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::McpToolNotRegistered { name: name.to_string() }));
+                return Err(ToolError::new(
+                    ToolErrorCode::InvalidParams,
+                    ToolErrorKind::McpToolNotRegistered {
+                        name: name.to_string(),
+                    },
+                ));
             }
             return pool
                 .call(name, args)
@@ -1062,10 +1125,7 @@ impl Registry {
                 .map(|o| crate::tools::cap_tool_output_with(o, ctx.lang))
                 .map_err(|e| {
                     // 外来体：MCP 错误已整链结构化（T4-A），这里取 zh 面（journal/机器可读面）。
-                    ToolError::new(
-                        ToolErrorCode::McpFailed,
-                        ForeignMessage(e.to_string()),
-                    )
+                    ToolError::new(ToolErrorCode::McpFailed, ForeignMessage(e.to_string()))
                 });
         }
         execute(name, args, ctx)
@@ -1100,7 +1160,9 @@ mod tests {
     /// #174 T2/AC-2/AC-3：tool_search 检索命中 ⇒ promote ⇒ get 可见 + 记录来源。
     #[test]
     fn tool_search_hit_promotes_tool() {
-        let cfg = crate::exposure::ExposureConfig::from_json(&serde_json::json!({"fetch": "deferred"})).unwrap();
+        let cfg =
+            crate::exposure::ExposureConfig::from_json(&serde_json::json!({"fetch": "deferred"}))
+                .unwrap();
         let r = Registry::build_with_exposure(&cfg);
         // 无命中路径。
         let miss = r.tool_search("zzz-not-exist");
@@ -1111,7 +1173,10 @@ mod tests {
         // promote 生效：回到注入面 + 索引清空 + 来源记录。
         assert!(r.get("fetch").is_some(), "promote 后应可 get");
         assert!(r.deferred_index().is_empty());
-        assert_eq!(r.promoted().get("fetch").map(String::as_str), Some("tool_search:deferred"));
+        assert_eq!(
+            r.promoted().get("fetch").map(String::as_str),
+            Some("tool_search:deferred")
+        );
         // 幂等：重复 promote ⇒ false（索引已空）；重复检索走无命中文案（诚实）。
         assert!(!r.promote("fetch"));
         assert!(r.tool_search("fetch").contains("未检索到"));
@@ -1121,22 +1186,33 @@ mod tests {
     /// promote 后 `parameters_schema` 与原定义一致（空对象回注会使模型无法构造合法调用）。
     #[test]
     fn promote_preserves_parameters_schema() {
-        let native = Registry::build().get("fetch").expect("native fetch").clone();
-        let cfg = crate::exposure::ExposureConfig::from_json(&serde_json::json!({"fetch": "deferred"}))
-            .expect("deferred 档合法");
+        let native = Registry::build()
+            .get("fetch")
+            .expect("native fetch")
+            .clone();
+        let cfg =
+            crate::exposure::ExposureConfig::from_json(&serde_json::json!({"fetch": "deferred"}))
+                .expect("deferred 档合法");
         let r = Registry::build_with_exposure(&cfg);
         assert!(r.tool_search("fetch").contains("已加载"));
         let re = r.get("fetch").expect("promote 后应可 get").clone();
-        assert_eq!(re.parameters_schema, native.parameters_schema, "回注 schema 必须与原定义一致");
+        assert_eq!(
+            re.parameters_schema, native.parameters_schema,
+            "回注 schema 必须与原定义一致"
+        );
     }
 
     /// 评审 M-B3：Disabled 档**执行面也无**——registry.get 返回 None，分发层不可能调起。
     #[test]
     fn disabled_tool_absent_from_execution_face() {
-        let cfg = crate::exposure::ExposureConfig::from_json(&serde_json::json!({"fetch": "disabled"}))
-            .expect("disabled 档合法");
+        let cfg =
+            crate::exposure::ExposureConfig::from_json(&serde_json::json!({"fetch": "disabled"}))
+                .expect("disabled 档合法");
         let r = Registry::build_with_exposure(&cfg);
-        assert!(r.get("fetch").is_none(), "Disabled 工具不得存在于注册表（注入面与执行面同源）");
+        assert!(
+            r.get("fetch").is_none(),
+            "Disabled 工具不得存在于注册表（注入面与执行面同源）"
+        );
     }
 
     /// #174：空配置零变化（AC-5）——build_with_exposure(空) == build()。
@@ -1159,7 +1235,10 @@ mod tests {
             "mcp_weather_lookup": "deferred"
         }))
         .unwrap();
-        assert_eq!(cfg.exposure_of("mcp_weather_lookup"), crate::exposure::Exposure::Deferred);
+        assert_eq!(
+            cfg.exposure_of("mcp_weather_lookup"),
+            crate::exposure::Exposure::Deferred
+        );
         assert_eq!(cfg.exposure_of("bash"), crate::exposure::Exposure::Full);
         // tool_search_def 形状守卫（AC-2 入口存在且 schema 带 query 必填）。
         let d = Registry::tool_search_def();
@@ -1261,7 +1340,12 @@ mod tests {
         )
         .expect_err("未知工具");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs_read"), "{err}");
+        assert!(
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("fs_read"),
+            "{err}"
+        );
     }
 
     /// 默认上下文 = DenyBash（fail-closed，裁定 #5）：bash 被拒，fs 不受影响。
@@ -1294,7 +1378,12 @@ mod tests {
         )
         .expect_err("坏参数");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs_read"), "{err}");
+        assert!(
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("fs_read"),
+            "{err}"
+        );
     }
 
     /// 分发全通路：其余 5 工具（fs_edit/fs_list/search_*）经 execute 直达实现。
@@ -1468,7 +1557,13 @@ mod tests {
                 other => panic!("表新增了未覆盖的工具：{other}"),
             };
             if let Err(e) = execute(t.name, &args, &c) {
-                assert!(!e.message.message(crate::i18n::Lang::Zh).contains("未知工具"), "{} 未接分发：{e}", t.name);
+                assert!(
+                    !e.message
+                        .message(crate::i18n::Lang::Zh)
+                        .contains("未知工具"),
+                    "{} 未接分发：{e}",
+                    t.name
+                );
             }
         }
     }
@@ -1493,7 +1588,9 @@ mod tests {
         let err = execute("bash_bg", &serde_json::json!({"command": "echo x"}), &c3).unwrap_err();
         assert_eq!(err.code, ToolErrorCode::BashFailed);
         assert!(
-            err.message.message(crate::i18n::Lang::Zh).contains("BgTaskRegistry"),
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("BgTaskRegistry"),
             "提示 registry 未配置：{err}"
         );
     }
@@ -1505,7 +1602,12 @@ mod tests {
         let cfg = BashConfig::default();
         let c = ctx(&s, &DenyBashGate, &cfg);
         let e = execute("no_such_tool_xyz", &serde_json::json!({}), &c).expect_err("未登记必拒");
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("未知工具"), "{e}");
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("未知工具"),
+            "{e}"
+        );
         assert_eq!(group_of("no_such_tool_xyz"), None);
     }
 
@@ -1656,7 +1758,12 @@ mod tests {
         let e = execute("bash", &serde_json::json!({"command": "echo hi"}), &c)
             .expect_err("未授权必拒");
         assert_eq!(e.code, ToolErrorCode::ToolNotAllowed);
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("角色未授权"), "{e}");
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("角色未授权"),
+            "{e}"
+        );
         // 已授权工具不受影响。
         let out = execute(
             "fs_write",
@@ -1719,7 +1826,11 @@ mod tests {
         std::fs::write(d.path().join("big.txt"), vec![b'x'; 256 * 1024 + 8]).expect("写大文件");
         let z = execute("fs_read", &serde_json::json!({"path": "big.txt"}), &zh).expect("读");
         let e = execute("fs_read", &serde_json::json!({"path": "big.txt"}), &en).expect("读");
-        assert!(z.text.contains("统一截断"), "zh cap 面：{}", &z.text[z.text.len() - 80..]);
+        assert!(
+            z.text.contains("统一截断"),
+            "zh cap 面：{}",
+            &z.text[z.text.len() - 80..]
+        );
         assert!(
             e.text.contains("tool output truncated uniformly"),
             "en cap 面：{}",
@@ -1730,9 +1841,17 @@ mod tests {
 
         // fs_read 定位读越界 ⇒ FsReadOffsetOob（纯表键 Ok 载荷）。
         std::fs::write(d.path().join("t.txt"), "a\nb\n").expect("写");
-        let e2 = execute("fs_read", &serde_json::json!({"path": "t.txt", "offset": 9}), &en)
-            .expect("越界返回诚实空面");
-        assert!(e2.text.contains("0..=") && !cjk(&e2.text), "en：{}", e2.text);
+        let e2 = execute(
+            "fs_read",
+            &serde_json::json!({"path": "t.txt", "offset": 9}),
+            &en,
+        )
+        .expect("越界返回诚实空面");
+        assert!(
+            e2.text.contains("0..=") && !cjk(&e2.text),
+            "en：{}",
+            e2.text
+        );
 
         // git 未知开关 ⇒ 错误面是**结构化 kind**（消费端按语种渲染，不经派发层取词）；
         // 此处断言 en 面可取且与 zh 异（kind 渲染断言，非派发断言）。
@@ -1753,7 +1872,11 @@ mod tests {
         // fs_list 空目录 ⇒ FsListEmpty en 面。
         std::fs::create_dir(d.path().join("emptydir")).expect("建目录");
         let e4 = execute("fs_list", &serde_json::json!({"path": "emptydir"}), &en).expect("列目录");
-        assert!(e4.text.contains("empty directory") && !cjk(&e4.text), "en：{}", e4.text);
+        assert!(
+            e4.text.contains("empty directory") && !cjk(&e4.text),
+            "en：{}",
+            e4.text
+        );
     }
 
     /// #131 T3.3 / AC-11：`ToolContext.image_auto_resize` **真正**决定缩不缩。

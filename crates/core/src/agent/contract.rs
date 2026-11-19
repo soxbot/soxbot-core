@@ -35,14 +35,21 @@ pub fn build_contract(report: &RunReport) -> Vec<String> {
             lines.push(crate::i18n::Key::CtrFailureReason.render(crate::i18n::Lang::Zh, &[reason]));
         }
         RunOutcome::Cancelled => {
-            lines.push(crate::i18n::Key::CtrRunCancelled.get(crate::i18n::Lang::Zh).to_string());
+            lines.push(
+                crate::i18n::Key::CtrRunCancelled
+                    .get(crate::i18n::Lang::Zh)
+                    .to_string(),
+            );
         }
     }
 
     // 已产出产物（失败/取消同样保留——已产出部分不丢；成功轮产物已在模型正文里，不重复）。
     if !matches!(report.outcome, RunOutcome::Succeeded) {
         for a in &report.artifacts {
-            lines.push(crate::i18n::Key::CtrArtifactLine.render(crate::i18n::Lang::Zh, &[&a.display().to_string()]));
+            lines.push(
+                crate::i18n::Key::CtrArtifactLine
+                    .render(crate::i18n::Lang::Zh, &[&a.display().to_string()]),
+            );
         }
     }
 
@@ -60,22 +67,18 @@ pub fn build_contract(report: &RunReport) -> Vec<String> {
         ));
         // #179 AC-3：退避累计耗时（>0 才写——0 表示重试发生在无退避路径）。
         if report.retry_elapsed_ms > 0 {
-            lines.push(
-                crate::i18n::Key::CtrRetryElapsed.render(
-                    crate::i18n::Lang::Zh,
-                    &[&report.retry_elapsed_ms.to_string()],
-                ),
-            );
+            lines.push(crate::i18n::Key::CtrRetryElapsed.render(
+                crate::i18n::Lang::Zh,
+                &[&report.retry_elapsed_ms.to_string()],
+            ));
         }
     }
     // B3（#180）AC-4：降档台账（与重试分列——换参 ≠ 原样重发，ADR-041）；
     // 次数 > 0 才写（成功/失败均呈现——不静默）。
     if report.degrade_count > 0 {
         lines.push(
-            crate::i18n::Key::CtrDegradeSummary.render(
-                crate::i18n::Lang::Zh,
-                &[&report.degrade_count.to_string()],
-            ),
+            crate::i18n::Key::CtrDegradeSummary
+                .render(crate::i18n::Lang::Zh, &[&report.degrade_count.to_string()]),
         );
     }
     // #152 T5：交付风险注记（超预算/仅推理/已收部分载荷——§6.2/§6.4/§6.5）。
@@ -86,7 +89,11 @@ pub fn build_contract(report: &RunReport) -> Vec<String> {
         lines.push(crate::i18n::Key::CtrBashDenied.render(crate::i18n::Lang::Zh, &[d]));
     }
     if matches!(report.outcome, RunOutcome::Cancelled) {
-        lines.push(crate::i18n::Key::CtrRunCancelledByUser.get(crate::i18n::Lang::Zh).to_string());
+        lines.push(
+            crate::i18n::Key::CtrRunCancelledByUser
+                .get(crate::i18n::Lang::Zh)
+                .to_string(),
+        );
     }
     lines
 }
@@ -171,7 +178,10 @@ impl AgentState {
             "failed" => Ok(Self::Failed),
             "queued" => Ok(Self::Queued),
             "waiting_input" => Ok(Self::WaitingInput),
-            other => Err(crate::i18n::Key::CtrUnknownState.render(crate::i18n::Lang::Zh, &[&format!("{other:?}", other = other)])),
+            other => Err(crate::i18n::Key::CtrUnknownState.render(
+                crate::i18n::Lang::Zh,
+                &[&format!("{other:?}", other = other)],
+            )),
         }
     }
 
@@ -237,7 +247,9 @@ impl AgentEvent {
         match self {
             Self::Queued { position } => {
                 if *position == 0 {
-                    return Err(crate::i18n::Key::CtrQueuedPosZero.get(crate::i18n::Lang::Zh).to_string());
+                    return Err(crate::i18n::Key::CtrQueuedPosZero
+                        .get(crate::i18n::Lang::Zh)
+                        .to_string());
                 }
                 Ok((EVENT_QUEUED, serde_json::json!({ "position": position })))
             }
@@ -269,11 +281,9 @@ impl AgentEvent {
                     .get("position")
                     .and_then(serde_json::Value::as_u64)
                     .ok_or_else(|| {
-                    crate::i18n::Key::CtrQueuedMissingPos.render(
-                        crate::i18n::Lang::Zh,
-                        &[EVENT_QUEUED, &payload.to_string()],
-                    )
-                })?;
+                        crate::i18n::Key::CtrQueuedMissingPos
+                            .render(crate::i18n::Lang::Zh, &[EVENT_QUEUED, &payload.to_string()])
+                    })?;
                 let ev = Self::Queued { position };
                 ev.to_journal()?;
                 Ok(ev)
@@ -289,9 +299,15 @@ impl AgentEvent {
                 let questions = payload
                     .get("questions")
                     .and_then(serde_json::Value::as_u64)
-                    .ok_or_else(|| crate::i18n::Key::CtrWaitingMissingQ.render(crate::i18n::Lang::Zh, &[&payload.to_string()]))?
+                    .ok_or_else(|| {
+                        crate::i18n::Key::CtrWaitingMissingQ
+                            .render(crate::i18n::Lang::Zh, &[&payload.to_string()])
+                    })?
                     .try_into()
-                    .map_err(|_| crate::i18n::Key::CtrWaitingQOverflow.render(crate::i18n::Lang::Zh, &[&payload.to_string()]))?;
+                    .map_err(|_| {
+                        crate::i18n::Key::CtrWaitingQOverflow
+                            .render(crate::i18n::Lang::Zh, &[&payload.to_string()])
+                    })?;
                 let ev = Self::WaitingInput { questions };
                 ev.to_journal()?;
                 Ok(ev)
@@ -311,14 +327,17 @@ impl AgentEvent {
     fn validate_questions(questions: &[String]) -> Result<(), String> {
         Self::validate_question_count(questions.len())?;
         if let Some(i) = questions.iter().position(|q| q.trim().is_empty()) {
-            return Err(crate::i18n::Key::CtrBlankQuestion.render(crate::i18n::Lang::Zh, &[&(i + 1).to_string()]));
+            return Err(crate::i18n::Key::CtrBlankQuestion
+                .render(crate::i18n::Lang::Zh, &[&(i + 1).to_string()]));
         }
         Ok(())
     }
 
     fn validate_question_count(n: usize) -> Result<(), String> {
         if n == 0 || n > MAX_QUESTIONS {
-            return Err(crate::i18n::Key::CtrQuestionCount.render(crate::i18n::Lang::Zh, &[&n.to_string()]));
+            return Err(
+                crate::i18n::Key::CtrQuestionCount.render(crate::i18n::Lang::Zh, &[&n.to_string()])
+            );
         }
         Ok(())
     }
@@ -337,14 +356,10 @@ fn parse_questions(payload: &serde_json::Value) -> Result<Vec<String>, String> {
         })?
         .iter()
         .map(|v| {
-            v.as_str()
-                .map(str::to_string)
-                .ok_or_else(|| {
-                    crate::i18n::Key::CtrAskNonString.render(
-                        crate::i18n::Lang::Zh,
-                        &[EVENT_ASK_USER, &v.to_string()],
-                    )
-                })
+            v.as_str().map(str::to_string).ok_or_else(|| {
+                crate::i18n::Key::CtrAskNonString
+                    .render(crate::i18n::Lang::Zh, &[EVENT_ASK_USER, &v.to_string()])
+            })
         })
         .collect()
 }
@@ -410,8 +425,14 @@ mod tests {
             "成功结论不得重复：{lines:?}"
         );
         assert!(lines.iter().any(|l| l.contains("重试 2 次")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("bash 审批被拒")), "{lines:?}");
-        assert!(!lines.iter().any(|l| l.contains("已产出产物")), "成功轮产物不重复：{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("bash 审批被拒")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("已产出产物")),
+            "成功轮产物不重复：{lines:?}"
+        );
     }
 
     /// TC-AC8-2（失败）：失败原因在首行 + 已产出产物保留。
@@ -471,7 +492,13 @@ mod tests {
     /// format_contract：行拼接（cli 输出形状）+ 末尾换行。
     #[test]
     fn format_contract_shape() {
-        let r = report(RunOutcome::Failed("boom".into()), "", vec![], vec![], Some("boom"));
+        let r = report(
+            RunOutcome::Failed("boom".into()),
+            "",
+            vec![],
+            vec![],
+            Some("boom"),
+        );
         let text = format_contract(&r);
         assert!(text.starts_with("Run 失败：boom\n"), "{text}");
         assert!(text.ends_with('\n'));
@@ -571,7 +598,13 @@ mod tests {
     /// 重试台账缺末次原因 ⇒ 占位「（无记录）」（不静默缺项）。
     #[test]
     fn tc_t5_retry_without_last_reason_uses_placeholder() {
-        let r = report_with_t5(RunOutcome::Failed("网络错误".into()), Some("网络错误"), 1, None, vec![]);
+        let r = report_with_t5(
+            RunOutcome::Failed("网络错误".into()),
+            Some("网络错误"),
+            1,
+            None,
+            vec![],
+        );
         let text = build_contract(&r).join("\n");
         assert!(text.contains("重试 1 次"), "{text}");
         assert!(text.contains("（无记录）"), "{text}");

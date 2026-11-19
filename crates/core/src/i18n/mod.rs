@@ -222,12 +222,7 @@ impl Resolved {
         match &self.invalid {
             Some(raw) => Key::SummaryInvalidFallback.render(
                 lang,
-                &[
-                    lang.tag(),
-                    source,
-                    raw,
-                    &Lang::ALL.map(Lang::tag).join("/"),
-                ],
+                &[lang.tag(), source, raw, &Lang::ALL.map(Lang::tag).join("/")],
             ),
             None => Key::SummaryPlain.render(lang, &[lang.tag(), source]),
         }
@@ -347,13 +342,25 @@ mod tests {
     #[test]
     fn precedence_is_config_then_env_then_platform_then_default() {
         // 全给 ⇒ config 赢。
-        let r = EnvSource::fixed(Some("ja"), Some("zh_CN.UTF-8"), Some("zh"), Some("zh"), Some("zh"))
-            .resolve();
+        let r = EnvSource::fixed(
+            Some("ja"),
+            Some("zh_CN.UTF-8"),
+            Some("zh"),
+            Some("zh"),
+            Some("zh"),
+        )
+        .resolve();
         assert_eq!((r.lang, r.source), (Lang::Ja, Source::Config));
 
         // 无 config ⇒ LC_ALL 赢。
-        let r = EnvSource::fixed(None, Some("zh_CN.UTF-8"), Some("ja"), Some("ja"), Some("ja"))
-            .resolve();
+        let r = EnvSource::fixed(
+            None,
+            Some("zh_CN.UTF-8"),
+            Some("ja"),
+            Some("ja"),
+            Some("ja"),
+        )
+        .resolve();
         assert_eq!((r.lang, r.source), (Lang::Zh, Source::LcAll));
 
         // 无 LC_ALL ⇒ LC_MESSAGES。
@@ -460,7 +467,10 @@ mod tests {
         ] {
             let d = language_directive(lang);
             assert!(d.starts_with("## Language"), "{d}");
-            assert!(d.contains("Reply in the language the user writes in"), "{d}");
+            assert!(
+                d.contains("Reply in the language the user writes in"),
+                "{d}"
+            );
             assert!(d.contains("Switch language immediately"), "{d}");
             assert!(
                 d.contains(&format!("default to {name}")),

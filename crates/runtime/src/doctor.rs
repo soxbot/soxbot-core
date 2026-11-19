@@ -44,14 +44,26 @@ fn probe_credential(api_key: &str, provider: &str) -> CheckLine {
     use soxbot_core::i18n::Key;
     let name = || doc(Key::DocCredName, &[provider]);
     let Some(var) = api_key.strip_prefix('$') else {
-        return CheckLine { ok: false, name: name(), detail: doc(Key::DocCredR13Plaintext, &[]) };
+        return CheckLine {
+            ok: false,
+            name: name(),
+            detail: doc(Key::DocCredR13Plaintext, &[]),
+        };
     };
     if var.trim().is_empty() {
-        return CheckLine { ok: false, name: name(), detail: doc(Key::DocCredR13EmptyVar, &[]) };
+        return CheckLine {
+            ok: false,
+            name: name(),
+            detail: doc(Key::DocCredR13EmptyVar, &[]),
+        };
     }
     let env_hit = std::env::var(var).ok().filter(|v| !v.is_empty()).is_some();
     if env_hit {
-        return CheckLine { ok: true, name: name(), detail: doc(Key::DocCredEnvHit, &[var]) };
+        return CheckLine {
+            ok: true,
+            name: name(),
+            detail: doc(Key::DocCredEnvHit, &[var]),
+        };
     }
     // keychain 回退探测（macOS 生产装配同源；其余平台登记跳过）。
     #[cfg(target_os = "macos")]
@@ -59,24 +71,48 @@ fn probe_credential(api_key: &str, provider: &str) -> CheckLine {
         use soxbot_core::provider::keychain::CredentialStore;
         let kc = soxbot_core::provider::keychain::MacKeychain;
         match kc.get(soxbot_core::provider::keychain::SERVICE_DEFAULT, var) {
-            Ok(Some(_)) => CheckLine { ok: true, name: name(), detail: doc(Key::DocCredKeychainHit, &[var]) },
-            Ok(None) => CheckLine { ok: true, name: name(), detail: doc(Key::DocCredBothMiss, &[var]) },
-            Err(e) => CheckLine { ok: true, name: name(), detail: doc(Key::DocCredKeychainErr, &[var, &e.to_string()]) },
+            Ok(Some(_)) => CheckLine {
+                ok: true,
+                name: name(),
+                detail: doc(Key::DocCredKeychainHit, &[var]),
+            },
+            Ok(None) => CheckLine {
+                ok: true,
+                name: name(),
+                detail: doc(Key::DocCredBothMiss, &[var]),
+            },
+            Err(e) => CheckLine {
+                ok: true,
+                name: name(),
+                detail: doc(Key::DocCredKeychainErr, &[var, &e.to_string()]),
+            },
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = provider;
-        CheckLine { ok: true, name: name(), detail: doc(Key::DocCredNonMacos, &[var]) }
+        CheckLine {
+            ok: true,
+            name: name(),
+            detail: doc(Key::DocCredNonMacos, &[var]),
+        }
     }
 }
 
 /// 读取 models.json（Value）；缺失/坏 JSON 透传为错误行用。
 fn load_models(paths: &RuntimePaths) -> Result<Value, RuntimeError> {
     let path = paths.root().join("models.json");
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| RuntimeError::config(ConfigKind::ReadFileFailed { path: path.display().to_string(), source: e.to_string() }))?;
-    serde_json::from_str(&raw).map_err(|e| RuntimeError::config(ConfigKind::JsonParse { source: e.to_string() }))
+    let raw = std::fs::read_to_string(&path).map_err(|e| {
+        RuntimeError::config(ConfigKind::ReadFileFailed {
+            path: path.display().to_string(),
+            source: e.to_string(),
+        })
+    })?;
+    serde_json::from_str(&raw).map_err(|e| {
+        RuntimeError::config(ConfigKind::JsonParse {
+            source: e.to_string(),
+        })
+    })
 }
 
 /// doctor 自检主入口（只读；逐项报告）。
@@ -114,7 +150,8 @@ pub fn run(paths: &RuntimePaths, version: &str, cwd: &Path) -> Vec<CheckLine> {
                 // ★ doctor 报告是**机器可读面**（`doctor --export` 的 JSON 同源）⇒ 恒 zh：
                 //   与 `--print-config-schema` 同类，非人类可读流。依据见台账 §26.4「登记不翻」
                 //   与 §23.2「同一条链必须一起翻或一起不翻」——此处整链保持 zh，不是半翻译。
-                let rendered = crate::error::render_warnings(&warnings, soxbot_core::i18n::Lang::Zh);
+                let rendered =
+                    crate::error::render_warnings(&warnings, soxbot_core::i18n::Lang::Zh);
                 doc(
                     soxbot_core::i18n::Key::DocCfgWarnCount,
                     &[&rendered.len().to_string(), &rendered.join("；")],
@@ -198,8 +235,12 @@ pub fn export(paths: &RuntimePaths, version: &str, cwd: &Path) -> Result<PathBuf
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let dir = paths.root().join("doctor").join(now.to_string());
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| RuntimeError::config(ConfigKind::DirCreateFailed { path: dir.display().to_string(), source: e.to_string() }))?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        RuntimeError::config(ConfigKind::DirCreateFailed {
+            path: dir.display().to_string(),
+            source: e.to_string(),
+        })
+    })?;
     let mut body = render(&lines);
     body.push_str("\n\n");
     body.push_str(&doc(soxbot_core::i18n::Key::DocSanitizeNote1, &[]));
@@ -219,8 +260,12 @@ pub fn export(paths: &RuntimePaths, version: &str, cwd: &Path) -> Result<PathBuf
         }
     }
     let file = dir.join("report.txt");
-    std::fs::write(&file, body)
-        .map_err(|e| RuntimeError::config(ConfigKind::WritePathFailed { path: file.display().to_string(), source: e.to_string() }))?;
+    std::fs::write(&file, body).map_err(|e| {
+        RuntimeError::config(ConfigKind::WritePathFailed {
+            path: file.display().to_string(),
+            source: e.to_string(),
+        })
+    })?;
     Ok(dir)
 }
 

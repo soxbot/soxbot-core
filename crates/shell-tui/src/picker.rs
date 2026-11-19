@@ -195,7 +195,10 @@ impl Picker {
         let mut out = Vec::with_capacity(MAX_VISIBLE + 4);
         out.push(header(&self.title, w));
         if self.items.is_empty() {
-            out.push(crate::render::truncate_cols(crate::strs::PICKER_EMPTY.current(), w));
+            out.push(crate::render::truncate_cols(
+                crate::strs::PICKER_EMPTY.current(),
+                w,
+            ));
         }
         let (start, end) = self.window();
         if start > 0 {

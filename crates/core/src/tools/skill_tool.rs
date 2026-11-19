@@ -30,7 +30,10 @@ pub fn exec(args: &Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
             ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::SkillIdMissing)
         })?;
     let Some(skills) = ctx.skills else {
-        return Err(ToolError::new(ToolErrorCode::ToolNotAllowed, ToolErrorKind::SkillNotWired));
+        return Err(ToolError::new(
+            ToolErrorCode::ToolNotAllowed,
+            ToolErrorKind::SkillNotWired,
+        ));
     };
     // id 优先；再容忍 frontmatter `name`（防「看得到调不动」：清单显示的是 name）。
     let found = skills
@@ -38,17 +41,27 @@ pub fn exec(args: &Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
         .find(|s| s.id == id)
         .or_else(|| skills.iter().find(|s| s.display_name() == id));
     let Some(skill) = found else {
-        return Err(ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::SkillNotFound { id: id.to_string(), available: skills
+        return Err(ToolError::new(
+            ToolErrorCode::NotFound,
+            ToolErrorKind::SkillNotFound {
+                id: id.to_string(),
+                available: skills
                     .iter()
                     .map(|s| s.id.as_str())
                     .collect::<Vec<_>>()
-                    .join(" / ").to_string() }));
+                    .join(" / ")
+                    .to_string(),
+            },
+        ));
     };
-    Ok(crate::i18n::Key::TlSkillHeader.render(ctx.lang, &[
-        &skill.id,
-        skill.source.label(),
-        strip_frontmatter(&skill.content),
-    ]))
+    Ok(crate::i18n::Key::TlSkillHeader.render(
+        ctx.lang,
+        &[
+            &skill.id,
+            skill.source.label(),
+            strip_frontmatter(&skill.content),
+        ],
+    ))
 }
 
 /// 剥掉 frontmatter 块（描述已在清单里，正文无需再吃一遍 YAML）。
@@ -134,7 +147,10 @@ mod tests {
 
         let e = exec(&serde_json::json!({"id": "nope"}), &ctx).expect_err("无此技能应报错");
         assert_eq!(e.code, ToolErrorCode::NotFound);
-        assert!(e.message.message(crate::i18n::Lang::Zh).contains("demo"), "应列出可用 id：{e}");
+        assert!(
+            e.message.message(crate::i18n::Lang::Zh).contains("demo"),
+            "应列出可用 id：{e}"
+        );
 
         let bare = ToolContext::with_default_gate(&sb, &cfg);
         assert!(bare.skills.is_none(), "默认无技能库");

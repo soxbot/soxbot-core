@@ -11,8 +11,8 @@
 //! [`soxbot_core::session::SessionStore`] 既有读取 API
 //! (`get` / `load_raw_messages_with_seq`),单一真源不复制。
 
-use soxbot_core::session::model::Role;
 use soxbot_core::session::SessionStore;
+use soxbot_core::session::model::Role;
 use soxbot_protocol::v1;
 
 /// 分页默认页大小(`limit=0` 时;契约钉板见 client.proto)。
@@ -58,9 +58,7 @@ pub fn state_snapshot_for(
         last_run_state: last_run
             .map(|r| run_state_to_wire(&r.state).to_string())
             .unwrap_or_default(),
-        last_run_id: last_run
-            .map(|r| r.id.clone())
-            .unwrap_or_default(),
+        last_run_id: last_run.map(|r| r.id.clone()).unwrap_or_default(),
         steer_depth,
         follow_up_depth,
         updated_at_ms: view.meta.updated_at_ms,
@@ -114,8 +112,14 @@ pub fn message_page_for(
 /// 复制计数在之后的 DB UPDATE 里)——本投影**按 id 回读 DB 真值**,计数/时间不撒谎;
 /// 回读失败(理论不可达——刚创建)⇒ 退回传入 meta(不放大故障)。
 #[must_use]
-pub fn meta_to_wire(store: &SessionStore, meta: &soxbot_core::session::model::SessionMeta) -> v1::SessionMetaInfo {
-    let meta = store.get(&meta.id).map(|v| v.meta).unwrap_or_else(|_| meta.clone());
+pub fn meta_to_wire(
+    store: &SessionStore,
+    meta: &soxbot_core::session::model::SessionMeta,
+) -> v1::SessionMetaInfo {
+    let meta = store
+        .get(&meta.id)
+        .map(|v| v.meta)
+        .unwrap_or_else(|_| meta.clone());
     v1::SessionMetaInfo {
         session_id: meta.id.clone(),
         title: meta.title.clone(),
@@ -148,13 +152,22 @@ pub fn tree_graph_for(store: &SessionStore, session_id: &str) -> Option<v1::Tree
                 .and_then(|v| v.as_str())
                 .unwrap_or("?")
                 .to_string(),
-            ok: e.payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+            ok: e
+                .payload
+                .get("ok")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         })
         .collect();
     let last_run_event = evs
         .iter()
         .rev()
-        .find(|e| matches!(e.kind.as_str(), "run.finished" | "run.failed" | "run.cancelled"))
+        .find(|e| {
+            matches!(
+                e.kind.as_str(),
+                "run.finished" | "run.failed" | "run.cancelled"
+            )
+        })
         .map(|e| e.kind.clone())
         .unwrap_or_default();
     Some(v1::TreeGraph {

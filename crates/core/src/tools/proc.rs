@@ -134,10 +134,7 @@ pub fn terminate_group(pgid: u32, grace: Duration) -> bool {
 ///
 /// 这是 P0-2 的关键：超时分支也必须能拿到「已经产生的输出」，否则模型只看到
 /// 一句「超时」，97KB 日志被丢掉（事故里正是这种形态）。
-pub fn recv_with_deadline<T>(
-    rx: &std::sync::mpsc::Receiver<T>,
-    timeout: Duration,
-) -> Option<T> {
+pub fn recv_with_deadline<T>(rx: &std::sync::mpsc::Receiver<T>, timeout: Duration) -> Option<T> {
     rx.recv_timeout(timeout).ok()
 }
 
@@ -252,7 +249,10 @@ mod tests {
             let _ = tx.send(reader.join().is_ok());
         });
         let done = rx.recv_timeout(Duration::from_secs(10));
-        assert!(done.is_ok(), "读线程在整组回收后必须立即 EOF 返回（P0-2 核心）");
+        assert!(
+            done.is_ok(),
+            "读线程在整组回收后必须立即 EOF 返回（P0-2 核心）"
+        );
     }
 
     /// stdin 置 null：等输入的命令立刻 EOF，不会挂死（同一类「卡住」）。
@@ -274,7 +274,10 @@ mod tests {
             terminate_group(child.id(), KILL_GRACE);
         }
         let _ = child.wait();
-        assert!(exited, "stdin 应为 /dev/null ⇒ cat 立即 EOF 退出，而不是等输入");
+        assert!(
+            exited,
+            "stdin 应为 /dev/null ⇒ cat 立即 EOF 退出，而不是等输入"
+        );
     }
 
     /// 非 Unix 回落：`signal_group` 恒 false（不伪装成成功）。
@@ -292,6 +295,9 @@ mod tests {
         assert_eq!(recv_with_deadline(&rx, Duration::from_millis(50)), Some(7));
         let start = Instant::now();
         assert_eq!(recv_with_deadline(&rx, Duration::from_millis(60)), None);
-        assert!(start.elapsed() >= Duration::from_millis(50), "应真的等到超时");
+        assert!(
+            start.elapsed() >= Duration::from_millis(50),
+            "应真的等到超时"
+        );
     }
 }

@@ -317,14 +317,14 @@ fn local_reject_hint(error: FrameError, client_version: &str, server_version: &s
         FrameError::ProtocolVersionMalformed => format!(
             "版本串 {client_version:?} 不匹配 ^\\d+\\.\\d+$（须为两段十进制 major.minor）；服务端 = {server_version}；请以 <major>.<minor> 形式（例如 \"1.0\"）重发握手（本连接将被服务端关闭）。"
         ),
-            FrameError::EmptyFrame
-            | FrameError::FrameTooLarge
-            | FrameError::TruncatedFrame
-            | FrameError::DecodeError
-            | FrameError::ProtocolVersionMismatch
-            | FrameError::Unsupported => format!(
-                "协议版本不兼容：客户端 = {client_version}，服务端 = {server_version}；major 必须相等（本连接将被服务端关闭）。请改用 major 与服务端一致的客户端后重连。"
-            ),
+        FrameError::EmptyFrame
+        | FrameError::FrameTooLarge
+        | FrameError::TruncatedFrame
+        | FrameError::DecodeError
+        | FrameError::ProtocolVersionMismatch
+        | FrameError::Unsupported => format!(
+            "协议版本不兼容：客户端 = {client_version}，服务端 = {server_version}；major 必须相等（本连接将被服务端关闭）。请改用 major 与服务端一致的客户端后重连。"
+        ),
     }
 }
 

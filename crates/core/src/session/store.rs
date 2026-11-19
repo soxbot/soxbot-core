@@ -90,7 +90,9 @@ pub fn default_migrations() -> Vec<MigrationStep> {
     vec![MigrationStep {
         from: 1,
         to: CURRENT_DB_SCHEMA_VERSION,
-        name: crate::i18n::Key::SesMgV1toV2.get(crate::i18n::Lang::Zh).into(),
+        name: crate::i18n::Key::SesMgV1toV2
+            .get(crate::i18n::Lang::Zh)
+            .into(),
         apply: |conn| {
             conn.execute_batch("ALTER TABLE sessions ADD COLUMN cwd TEXT;")
                 .map_err(|e| e.to_string())
@@ -152,10 +154,16 @@ impl SessionStore {
         recover: bool,
     ) -> Result<Self, SessionError> {
         let sessions_dir = sessions_dir.into();
-        std::fs::create_dir_all(&sessions_dir)
-            .map_err(|e| SessionError::io(SessionIoOp::Store(&crate::i18n::Key::SesOpCreateDir), &sessions_dir, e))?;
+        std::fs::create_dir_all(&sessions_dir).map_err(|e| {
+            SessionError::io(
+                SessionIoOp::Store(&crate::i18n::Key::SesOpCreateDir),
+                &sessions_dir,
+                e,
+            )
+        })?;
         let db_path = Self::db_path(&sessions_dir);
-        let conn = Connection::open(&db_path).map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpOpenDb), e))?;
+        let conn = Connection::open(&db_path)
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpOpenDb), e))?;
         Self::configure(&conn, &db_path)?;
         let conn = Self::ensure_schema(conn, &db_path, logs_dir, &migrations)?;
         let store = Self {
@@ -195,12 +203,24 @@ impl SessionStore {
             .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSetWal), e))?;
         let mode: String = conn
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadJournalMode), e))?;
+            .map_err(|e| {
+                SessionError::db(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpReadJournalMode),
+                    e,
+                )
+            })?;
         ensure_wal_mode(&mode, db_path)?;
         conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSetSynchronous), e))?;
+            .map_err(|e| {
+                SessionError::db(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpSetSynchronous),
+                    e,
+                )
+            })?;
         conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnableFk), e))?;
+            .map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnableFk), e)
+            })?;
         Ok(())
     }
 
@@ -218,7 +238,9 @@ impl SessionStore {
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n > 0)
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpProbeMeta), e))?;
+            .map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpProbeMeta), e)
+            })?;
         if !has_meta {
             conn.execute_batch(
                 "BEGIN;
@@ -244,7 +266,9 @@ impl SessionStore {
                  INSERT INTO meta(key, value) VALUES ('schema_version', 2);
                  COMMIT;",
             )
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpInitSchemaV2), e))?;
+            .map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpInitSchemaV2), e)
+            })?;
             return Ok(conn);
         }
         let version: u32 = conn
@@ -258,7 +282,9 @@ impl SessionStore {
             .ok_or_else(|| SessionError::CorruptRow {
                 table: "meta",
                 id: "schema_version".into(),
-                detail: crate::i18n::Key::SesStMetaVersionMissing.get(crate::i18n::Lang::Zh).into(),
+                detail: crate::i18n::Key::SesStMetaVersionMissing
+                    .get(crate::i18n::Lang::Zh)
+                    .into(),
             })?;
         if version > CURRENT_DB_SCHEMA_VERSION {
             return Err(SessionError::SchemaTooNew {
@@ -363,27 +389,32 @@ impl SessionStore {
             Some(c) => {
                 let mut stmt = conn
                     .prepare(&format!("{sql} WHERE cwd = ?1{order}"))
-                    .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQueryWsSessions), e))?;
-                let rows = stmt
-                    .query_map(params![c], meta_from_row)
-                    .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumWsRows), e))?;
+                    .map_err(|e| {
+                        SessionError::db(
+                            SessionIoOp::Store(&crate::i18n::Key::SesOpQueryWsSessions),
+                            e,
+                        )
+                    })?;
+                let rows = stmt.query_map(params![c], meta_from_row).map_err(|e| {
+                    SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumWsRows), e)
+                })?;
                 for row in rows {
-                    out.push(meta_from_parts(
-                        row.map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadWsRow), e))?,
-                    )?);
+                    out.push(meta_from_parts(row.map_err(|e| {
+                        SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadWsRow), e)
+                    })?)?);
                 }
             }
             None => {
-                let mut stmt = conn
-                    .prepare(&format!("{sql}{order}"))
-                    .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQuerySessions), e))?;
-                let rows = stmt
-                    .query_map([], meta_from_row)
-                    .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumRows), e))?;
+                let mut stmt = conn.prepare(&format!("{sql}{order}")).map_err(|e| {
+                    SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQuerySessions), e)
+                })?;
+                let rows = stmt.query_map([], meta_from_row).map_err(|e| {
+                    SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumRows), e)
+                })?;
                 for row in rows {
-                    out.push(meta_from_parts(
-                        row.map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadRow), e))?,
-                    )?);
+                    out.push(meta_from_parts(row.map_err(|e| {
+                        SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadRow), e)
+                    })?)?);
                 }
             }
         }
@@ -455,7 +486,12 @@ impl SessionStore {
                  WHERE id = ?1",
                 rusqlite::params![session_id, record.ts_ms],
             )
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateMsgCount), e))?;
+            .map_err(|e| {
+                SessionError::db(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateMsgCount),
+                    e,
+                )
+            })?;
         }
         Ok(record)
     }
@@ -481,7 +517,12 @@ impl SessionStore {
                  WHERE id = ?1",
                 params![session_id, record.ts_ms],
             )
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateMsgCount), e))?;
+            .map_err(|e| {
+                SessionError::db(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateMsgCount),
+                    e,
+                )
+            })?;
         }
         Ok(record)
     }
@@ -520,12 +561,14 @@ impl SessionStore {
                 let canon =
                     std::fs::canonicalize(path).map_err(|e| SessionError::ImageRefUnavailable {
                         path: path.to_path_buf(),
-                        detail: crate::i18n::Key::SesStRefUnreadable.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
+                        detail: crate::i18n::Key::SesStRefUnreadable
+                            .render(crate::i18n::Lang::Zh, &[&e.to_string()]),
                     })?;
                 let bytes =
                     std::fs::read(&canon).map_err(|e| SessionError::ImageRefUnavailable {
                         path: canon.clone(),
-                        detail: crate::i18n::Key::SesStRefReadFailed.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
+                        detail: crate::i18n::Key::SesStRefReadFailed
+                            .render(crate::i18n::Lang::Zh, &[&e.to_string()]),
                     })?;
                 let disk = sha256_hex(&bytes);
                 if !img.data.is_empty() {
@@ -533,7 +576,8 @@ impl SessionStore {
                     if mem != disk {
                         return Err(SessionError::ImageRefUnavailable {
                             path: canon,
-                            detail: crate::i18n::Key::SesStBytesDiverged.render(crate::i18n::Lang::Zh, &[&mem, &disk]),
+                            detail: crate::i18n::Key::SesStBytesDiverged
+                                .render(crate::i18n::Lang::Zh, &[&mem, &disk]),
                         });
                     }
                 }
@@ -565,17 +609,30 @@ impl SessionStore {
             (Some(_), Some(_)) => {
                 return Err(bad(
                     r.path.as_deref().unwrap_or("<none>"),
-                    crate::i18n::Key::SesStPathDataExclusive.get(crate::i18n::Lang::Zh).into(),
+                    crate::i18n::Key::SesStPathDataExclusive
+                        .get(crate::i18n::Lang::Zh)
+                        .into(),
                 ));
             }
-            (Some(p), None) => std::fs::read(p)
-                .map_err(|e| bad(p, crate::i18n::Key::SesStRefLost.render(crate::i18n::Lang::Zh, &[&e.to_string()])))?,
-            (None, Some(b64)) => base64_decode(b64)
-                .map_err(|e| bad("<inline>", crate::i18n::Key::SesStB64Decode.render(crate::i18n::Lang::Zh, &[&e.to_string()])))?,
+            (Some(p), None) => std::fs::read(p).map_err(|e| {
+                bad(
+                    p,
+                    crate::i18n::Key::SesStRefLost.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
+                )
+            })?,
+            (None, Some(b64)) => base64_decode(b64).map_err(|e| {
+                bad(
+                    "<inline>",
+                    crate::i18n::Key::SesStB64Decode
+                        .render(crate::i18n::Lang::Zh, &[&e.to_string()]),
+                )
+            })?,
             (None, None) => {
                 return Err(bad(
                     "<none>",
-                    crate::i18n::Key::SesStNoRef.get(crate::i18n::Lang::Zh).into(),
+                    crate::i18n::Key::SesStNoRef
+                        .get(crate::i18n::Lang::Zh)
+                        .into(),
                 ));
             }
         };
@@ -614,7 +671,9 @@ impl SessionStore {
                 "UPDATE sessions SET updated_at_ms = ?2 WHERE id = ?1",
                 params![session_id, record.ts_ms],
             )
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateTime), e))?;
+            .map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateTime), e)
+            })?;
         }
         Ok(record)
     }
@@ -634,7 +693,9 @@ impl SessionStore {
                  VALUES (?1, ?2, 'queued', ?3, ?3)",
                 params![id, session_id, now],
             )
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpInsertRun), e))?;
+            .map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpInsertRun), e)
+            })?;
         }
         self.journal_run_state(session_id, &id, RunState::Queued)?;
         Ok(RunRecord {
@@ -656,7 +717,12 @@ impl SessionStore {
                 "UPDATE runs SET state = ?2, updated_at_ms = ?3 WHERE id = ?1",
                 params![run_id, state.as_str(), now],
             )
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateRunState), e))?;
+            .map_err(|e| {
+                SessionError::db(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpUpdateRunState),
+                    e,
+                )
+            })?;
         }
         self.journal_run_state(&existing.session_id, run_id, state)?;
         Ok(RunRecord {
@@ -677,7 +743,12 @@ impl SessionStore {
                     "SELECT id, session_id, state, created_at_ms, updated_at_ms
                           FROM runs WHERE state IN ('queued', 'running') ORDER BY created_at_ms",
                 )
-                .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQueryUnfinished), e))?;
+                .map_err(|e| {
+                    SessionError::db(
+                        SessionIoOp::Store(&crate::i18n::Key::SesOpQueryUnfinished),
+                        e,
+                    )
+                })?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
@@ -688,11 +759,17 @@ impl SessionStore {
                         r.get::<_, i64>(4)?,
                     ))
                 })
-                .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumUnfinished), e))?;
+                .map_err(|e| {
+                    SessionError::db(
+                        SessionIoOp::Store(&crate::i18n::Key::SesOpEnumUnfinished),
+                        e,
+                    )
+                })?;
             let mut out = Vec::new();
             for row in rows {
-                let (id, session_id, state, created_at_ms, updated_at_ms) =
-                    row.map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadRun), e))?;
+                let (id, session_id, state, created_at_ms, updated_at_ms) = row.map_err(|e| {
+                    SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadRun), e)
+                })?;
                 let state = RunState::parse(&state).map_err(|detail| SessionError::CorruptRow {
                     table: "runs",
                     id: id.clone(),
@@ -725,18 +802,40 @@ impl SessionStore {
                 r.get::<_, i64>(0)
             });
         }
-        let entries = std::fs::read_dir(&self.sessions_dir)
-            .map_err(|e| SessionError::io(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumDir), &self.sessions_dir, e))?;
+        let entries = std::fs::read_dir(&self.sessions_dir).map_err(|e| {
+            SessionError::io(
+                SessionIoOp::Store(&crate::i18n::Key::SesOpEnumDir),
+                &self.sessions_dir,
+                e,
+            )
+        })?;
         for entry in entries {
-            let entry = entry.map_err(|e| SessionError::io(SessionIoOp::Store(&crate::i18n::Key::SesOpReadDirEntry), &self.sessions_dir, e))?;
+            let entry = entry.map_err(|e| {
+                SessionError::io(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpReadDirEntry),
+                    &self.sessions_dir,
+                    e,
+                )
+            })?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
                 let f = std::fs::OpenOptions::new()
                     .append(true)
                     .open(&path)
-                    .map_err(|e| SessionError::io(SessionIoOp::Store(&crate::i18n::Key::SesOpOpenForFsync), &path, e))?;
-                f.sync_all()
-                    .map_err(|e| SessionError::io(SessionIoOp::Store(&crate::i18n::Key::SesOpFsyncFile), &path, e))?;
+                    .map_err(|e| {
+                        SessionError::io(
+                            SessionIoOp::Store(&crate::i18n::Key::SesOpOpenForFsync),
+                            &path,
+                            e,
+                        )
+                    })?;
+                f.sync_all().map_err(|e| {
+                    SessionError::io(
+                        SessionIoOp::Store(&crate::i18n::Key::SesOpFsyncFile),
+                        &path,
+                        e,
+                    )
+                })?;
             }
         }
         Ok(())
@@ -749,7 +848,11 @@ impl SessionStore {
             op: SessionIoOp::Store(&crate::i18n::Key::SesOpConnLock),
             source: rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(1),
-                Some(crate::i18n::Key::SesStLockPoisoned.get(crate::i18n::Lang::Zh).into()),
+                Some(
+                    crate::i18n::Key::SesStLockPoisoned
+                        .get(crate::i18n::Lang::Zh)
+                        .into(),
+                ),
             ),
         })
     }
@@ -810,10 +913,7 @@ impl SessionStore {
             }
             _ => {
                 // 首条非 User（或空）⇒ 摘要作为独立 User 消息插在最前。
-                out.push(ChatMessage::new(
-                    Role::User,
-                    format!("{marker}\n{summary}"),
-                ));
+                out.push(ChatMessage::new(Role::User, format!("{marker}\n{summary}")));
                 for m in kept {
                     out.push(self.record_to_message(m)?);
                 }
@@ -914,7 +1014,9 @@ impl SessionStore {
                 "UPDATE sessions SET message_count=?2, updated_at_ms=?3 WHERE id=?1",
                 params![dest_meta.id, msg_count as i64, now_ms()],
             )
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSyncFork), e))?;
+            .map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSyncFork), e)
+            })?;
         }
         Ok(dest_meta)
     }
@@ -952,7 +1054,9 @@ impl SessionStore {
                 "UPDATE sessions SET message_count=?2, updated_at_ms=?3 WHERE id=?1",
                 params![dest_meta.id, msg_count as i64, now_ms()],
             )
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSyncImport), e))?;
+            .map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSyncImport), e)
+            })?;
         }
         Ok(dest_meta)
     }
@@ -971,7 +1075,10 @@ impl SessionStore {
                     entity: SessionEntity::Session,
                     id: session_id.to_string(),
                 },
-                other => SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQuerySession), other),
+                other => SessionError::db(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpQuerySession),
+                    other,
+                ),
             })?;
         meta_from_parts(row)
     }
@@ -983,7 +1090,12 @@ impl SessionStore {
                 "SELECT id, session_id, state, created_at_ms, updated_at_ms
                       FROM runs WHERE session_id = ?1 ORDER BY created_at_ms, id",
             )
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQuerySessionRuns), e))?;
+            .map_err(|e| {
+                SessionError::db(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpQuerySessionRuns),
+                    e,
+                )
+            })?;
         let rows = stmt
             .query_map(params![session_id], |r| {
                 Ok((
@@ -994,11 +1106,17 @@ impl SessionStore {
                     r.get::<_, i64>(4)?,
                 ))
             })
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpEnumSessionRuns), e))?;
+            .map_err(|e| {
+                SessionError::db(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpEnumSessionRuns),
+                    e,
+                )
+            })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, session_id, state, created_at_ms, updated_at_ms) =
-                row.map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadRun), e))?;
+            let (id, session_id, state, created_at_ms, updated_at_ms) = row.map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpReadRun), e)
+            })?;
             let state = RunState::parse(&state).map_err(|detail| SessionError::CorruptRow {
                 table: "runs",
                 id: id.clone(),
@@ -1037,7 +1155,9 @@ impl SessionStore {
                     entity: SessionEntity::Run,
                     id: run_id.to_string(),
                 },
-                other => SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQueryRun), other),
+                other => {
+                    SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQueryRun), other)
+                }
             })?;
         let (id, session_id, state, created_at_ms, updated_at_ms) = row;
         let state = RunState::parse(&state).map_err(|detail| SessionError::CorruptRow {
@@ -1071,10 +1191,9 @@ impl SessionStore {
 fn ensure_wal_mode(mode: &str, db_path: &Path) -> Result<(), SessionError> {
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(SessionError::Io {
-            op: SessionIoOp::Raw(crate::i18n::Key::SesStWalNotActive.render(
-                crate::i18n::Lang::Zh,
-                &[mode],
-            )),
+            op: SessionIoOp::Raw(
+                crate::i18n::Key::SesStWalNotActive.render(crate::i18n::Lang::Zh, &[mode]),
+            ),
             path: db_path.to_path_buf(),
             source: std::io::Error::other("journal_mode is not wal"),
         });
@@ -1272,11 +1391,10 @@ mod tests {
             // 保留段首条是 Assistant（seq 2）⇒ 独立摘要 User 消息 + 1 条保留段。
             assert_eq!(hist.len(), 2, "独立摘要消息 + 保留段");
             assert_eq!(hist[0].role, Role::User);
-            assert!(
-                hist[0]
-                    .text_ref()
-                    .starts_with(&format!("{}\n摘要内容", crate::agent::compact::SUMMARY_MARKER))
-            );
+            assert!(hist[0].text_ref().starts_with(&format!(
+                "{}\n摘要内容",
+                crate::agent::compact::SUMMARY_MARKER
+            )));
             assert_eq!(hist[1].role, Role::Assistant);
             assert_eq!(hist[1].text_ref(), "新回答");
         }
@@ -1651,7 +1769,8 @@ mod tests {
             matches!(
                 err,
                 SessionError::NotFound {
-                    entity: SessionEntity::Session, ..
+                    entity: SessionEntity::Session,
+                    ..
                 }
             ),
             "{err:?}"
@@ -1721,7 +1840,13 @@ mod tests {
             .mark_run("nope", RunState::Failed)
             .expect_err("必须 NotFound");
         assert!(
-            matches!(err, SessionError::NotFound { entity: SessionEntity::Run, .. }),
+            matches!(
+                err,
+                SessionError::NotFound {
+                    entity: SessionEntity::Run,
+                    ..
+                }
+            ),
             "{err:?}"
         );
     }
@@ -1735,7 +1860,8 @@ mod tests {
             matches!(
                 err,
                 SessionError::NotFound {
-                    entity: SessionEntity::Session, ..
+                    entity: SessionEntity::Session,
+                    ..
                 }
             ),
             "{err:?}"

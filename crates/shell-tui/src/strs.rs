@@ -520,8 +520,14 @@ mod tests {
         }
         // zh 与 en 面**必须不同**（同面 = 未翻译，是本 Epic 要消灭的形态）。
         assert_ne!(STATE_THINKING.zh, STATE_THINKING.en);
-        assert_ne!(command_desc("/model", Lang::Zh), command_desc("/model", Lang::En));
-        assert_ne!(command_desc("/model", Lang::En), command_desc("/model", Lang::Ja));
+        assert_ne!(
+            command_desc("/model", Lang::Zh),
+            command_desc("/model", Lang::En)
+        );
+        assert_ne!(
+            command_desc("/model", Lang::En),
+            command_desc("/model", Lang::Ja)
+        );
         // 未登记的命令名 ⇒ 空串三面一致（不回落成 zh，避免假翻译）。
         assert_eq!(command_desc("/nope", Lang::Zh), "");
         assert_eq!(command_desc("/nope", Lang::Ja), "");

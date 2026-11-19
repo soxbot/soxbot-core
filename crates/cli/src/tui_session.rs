@@ -327,12 +327,19 @@ fn spawn_user_message_run(
         let _ = outcome_t.send(match r {
             Ok(o) => {
                 if !o.session_id.is_empty() {
-                    *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
-                        Some(o.session_id.clone());
+                    *cell_t.lock().unwrap_or_else(|_| {
+                        panic!(
+                            "{}",
+                            soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang())
+                        )
+                    }) = Some(o.session_id.clone());
                 }
                 Some(o.contract)
             }
-            Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+            Err(e) => Some(
+                soxbot_core::i18n::Key::TuiRunPreFail
+                    .render(crate::tui_style::lang(), &[&(e).to_string()]),
+            ),
         });
     });
     (cancel, handle)
@@ -343,15 +350,17 @@ fn spawn_user_message_run(
 /// - `Ok(o)`：verdict = ok/failed 字样；body = 模型原文（空 ⇒ 回退交付契约）；
 /// - `Err(e)`：verdict = failed；body = 前置失败原因（fail-loud 直传）。
 #[must_use]
-fn spawn_done_parts(
-    res: Result<RunOnceOutcome, String>,
-) -> (String, String) {
+fn spawn_done_parts(res: Result<RunOnceOutcome, String>) -> (String, String) {
     match res {
         Ok(o) => (
             if o.ok {
-                soxbot_core::i18n::Key::TuiSpawnOk.get(crate::tui_style::lang()).to_string()
+                soxbot_core::i18n::Key::TuiSpawnOk
+                    .get(crate::tui_style::lang())
+                    .to_string()
             } else {
-                soxbot_core::i18n::Key::TuiSpawnFailed.get(crate::tui_style::lang()).to_string()
+                soxbot_core::i18n::Key::TuiSpawnFailed
+                    .get(crate::tui_style::lang())
+                    .to_string()
             },
             if o.model_text.is_empty() {
                 o.contract
@@ -360,7 +369,9 @@ fn spawn_done_parts(
             },
         ),
         Err(e) => (
-            soxbot_core::i18n::Key::TuiSpawnFailed.get(crate::tui_style::lang()).to_string(),
+            soxbot_core::i18n::Key::TuiSpawnFailed
+                .get(crate::tui_style::lang())
+                .to_string(),
             e,
         ),
     }
@@ -385,10 +396,7 @@ pub fn parse_spawn_args(args: &str) -> Option<(Option<String>, String)> {
         && !role.contains(char::is_whitespace)
     {
         // role 形态：冒号后剥一个空格（`/spawn review: 总结一下` 同 `/spawn review:总结一下`）。
-        return Some((
-            Some(role.trim().to_string()),
-            rest.trim_start().to_string(),
-        ));
+        return Some((Some(role.trim().to_string()), rest.trim_start().to_string()));
     }
     Some((None, trimmed.to_string()))
 }
@@ -510,7 +518,9 @@ fn start_ask(
     let target = match peer_entry_for(paths.root(), sid) {
         Some(e) => e,
         None => {
-            sb.push(&soxbot_core::i18n::Key::TuiTellNoPeer.render(crate::tui_style::lang(), &[sid]));
+            sb.push(
+                &soxbot_core::i18n::Key::TuiTellNoPeer.render(crate::tui_style::lang(), &[sid]),
+            );
             return Err(());
         }
     };
@@ -541,18 +551,20 @@ fn start_ask(
                     .render(crate::tui_style::lang(), &[&sid_t, &answer]),
                 ""
             )),
-            soxbot_runtime::intercom::AskOutcome::Answered { ok: false, answer } => Err(
-                soxbot_core::i18n::Key::TuiAskFailed
-                    .render(crate::tui_style::lang(), &[&sid_t, &answer]),
-            ),
-            soxbot_runtime::intercom::AskOutcome::Rejected { code, detail } => Err(
-                soxbot_core::i18n::Key::TuiAskRejected
-                    .render(crate::tui_style::lang(), &[&sid_t, &code.to_string(), &detail]),
-            ),
-            soxbot_runtime::intercom::AskOutcome::Unreachable { reason } => Err(
-                soxbot_core::i18n::Key::TuiAskUnreachable
-                    .render(crate::tui_style::lang(), &[&sid_t, &reason]),
-            ),
+            soxbot_runtime::intercom::AskOutcome::Answered { ok: false, answer } => {
+                Err(soxbot_core::i18n::Key::TuiAskFailed
+                    .render(crate::tui_style::lang(), &[&sid_t, &answer]))
+            }
+            soxbot_runtime::intercom::AskOutcome::Rejected { code, detail } => {
+                Err(soxbot_core::i18n::Key::TuiAskRejected.render(
+                    crate::tui_style::lang(),
+                    &[&sid_t, &code.to_string(), &detail],
+                ))
+            }
+            soxbot_runtime::intercom::AskOutcome::Unreachable { reason } => {
+                Err(soxbot_core::i18n::Key::TuiAskUnreachable
+                    .render(crate::tui_style::lang(), &[&sid_t, &reason]))
+            }
         });
     });
     *cancel_out = Some((cancel, handle));
@@ -601,24 +613,26 @@ fn start_handover(
         None => (args.trim(), ""),
     };
     if confirm != "confirm" {
-        sb.push(&soxbot_core::i18n::Key::TuiHandoverConfirm.render(
-            crate::tui_style::lang(),
-            &[sid, sid],
-        ));
+        sb.push(
+            &soxbot_core::i18n::Key::TuiHandoverConfirm
+                .render(crate::tui_style::lang(), &[sid, sid]),
+        );
         return Err(());
     }
     let target = match peer_entry_for(paths.root(), sid) {
         Some(e) => e,
         None => {
-            sb.push(&soxbot_core::i18n::Key::TuiTellNoPeer.render(crate::tui_style::lang(), &[sid]));
+            sb.push(
+                &soxbot_core::i18n::Key::TuiTellNoPeer.render(crate::tui_style::lang(), &[sid]),
+            );
             return Err(());
         }
     };
     let (n, payload) = handover_payload(config, paths, &mine);
-    sb.push(&soxbot_core::i18n::Key::TuiHandoverStart.render(
-        crate::tui_style::lang(),
-        &[sid, &n.to_string()],
-    ));
+    sb.push(
+        &soxbot_core::i18n::Key::TuiHandoverStart
+            .render(crate::tui_style::lang(), &[sid, &n.to_string()]),
+    );
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cid = format!("tui:{}", ic.registered_session().unwrap_or("anon"));
     let sid_t = sid.to_string();
@@ -648,21 +662,24 @@ fn start_handover(
             );
         }
         let _ = done_t.send(match r {
-            soxbot_runtime::intercom::AskOutcome::Answered { ok: true, answer } => Ok(
-                soxbot_core::i18n::Key::TuiHandoverDone.render(crate::tui_style::lang(), &[&sid_t, &sid_t, &answer]),
-            ),
-            soxbot_runtime::intercom::AskOutcome::Answered { ok: false, answer } => Err(
-                soxbot_core::i18n::Key::TuiHandoverFailed.render(crate::tui_style::lang(), &[&sid_t, &answer]),
-            ),
-            soxbot_runtime::intercom::AskOutcome::Rejected { code, detail } => Err(
-                soxbot_core::i18n::Key::TuiHandoverFailed.render(
+            soxbot_runtime::intercom::AskOutcome::Answered { ok: true, answer } => {
+                Ok(soxbot_core::i18n::Key::TuiHandoverDone
+                    .render(crate::tui_style::lang(), &[&sid_t, &sid_t, &answer]))
+            }
+            soxbot_runtime::intercom::AskOutcome::Answered { ok: false, answer } => {
+                Err(soxbot_core::i18n::Key::TuiHandoverFailed
+                    .render(crate::tui_style::lang(), &[&sid_t, &answer]))
+            }
+            soxbot_runtime::intercom::AskOutcome::Rejected { code, detail } => {
+                Err(soxbot_core::i18n::Key::TuiHandoverFailed.render(
                     crate::tui_style::lang(),
                     &[&sid_t, &format!("code={code}: {detail}")],
-                ),
-            ),
-            soxbot_runtime::intercom::AskOutcome::Unreachable { reason } => Err(
-                soxbot_core::i18n::Key::TuiHandoverFailed.render(crate::tui_style::lang(), &[&sid_t, &reason]),
-            ),
+                ))
+            }
+            soxbot_runtime::intercom::AskOutcome::Unreachable { reason } => {
+                Err(soxbot_core::i18n::Key::TuiHandoverFailed
+                    .render(crate::tui_style::lang(), &[&sid_t, &reason]))
+            }
         });
     });
     *cancel_out = Some((cancel, handle));
@@ -670,7 +687,10 @@ fn start_handover(
 }
 
 /// `/ask` / `/handover` 的目标条目解析（与 `/tell` 同源；抽出单源供三命令共用）。
-fn peer_entry_for(root: &std::path::Path, sid: &str) -> Option<soxbot_runtime::intercom::PeerEntry> {
+fn peer_entry_for(
+    root: &std::path::Path,
+    sid: &str,
+) -> Option<soxbot_runtime::intercom::PeerEntry> {
     let sock = soxbot_runtime::intercom::active_dir(root).join(format!("{sid}.json"));
     let raw = std::fs::read_to_string(sock).ok()?;
     serde_json::from_str(&raw).ok()
@@ -715,7 +735,10 @@ fn start_wait_peer(
     }
     sb.push(&soxbot_core::i18n::Key::TuiWaitPeerStart.render(
         crate::tui_style::lang(),
-        &[sid, &soxbot_runtime::intercom::WAIT_POLL_INTERVAL_MS.to_string()],
+        &[
+            sid,
+            &soxbot_runtime::intercom::WAIT_POLL_INTERVAL_MS.to_string(),
+        ],
     ));
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cid = format!("tui:{}", ic.registered_session().unwrap_or("anon"));
@@ -727,7 +750,11 @@ fn start_wait_peer(
     let cancel_t = Arc::clone(&cancel);
     let handle = std::thread::spawn(move || {
         // OQ-26:上限沿用 delegate.timeoutSecs;0 = 关护栏 ⇒ 30 天封顶(Instant 不溢出)。
-        let wait_secs = if timeout_secs == 0 { 30 * 24 * 3600 } else { timeout_secs };
+        let wait_secs = if timeout_secs == 0 {
+            30 * 24 * 3600
+        } else {
+            timeout_secs
+        };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
         let r = soxbot_runtime::intercom::wait_peer(
             std::path::Path::new(&target.socket_path),
@@ -742,7 +769,9 @@ fn start_wait_peer(
             None,
         ) {
             let (state, ok) = match &r {
-                soxbot_runtime::intercom::WaitOutcome::Finished { state, .. } => (state.clone(), true),
+                soxbot_runtime::intercom::WaitOutcome::Finished { state, .. } => {
+                    (state.clone(), true)
+                }
                 soxbot_runtime::intercom::WaitOutcome::Timeout => ("timeout".to_string(), false),
                 soxbot_runtime::intercom::WaitOutcome::Unreachable { .. } => {
                     ("unreachable".to_string(), false)
@@ -762,23 +791,21 @@ fn start_wait_peer(
         let _ = done_t.send(match r {
             soxbot_runtime::intercom::WaitOutcome::Finished { state, summary } => {
                 if state.is_empty() {
-                    Err(soxbot_core::i18n::Key::TuiWaitPeerNoRun.render(crate::tui_style::lang(), &[&sid_t]))
+                    Err(soxbot_core::i18n::Key::TuiWaitPeerNoRun
+                        .render(crate::tui_style::lang(), &[&sid_t]))
                 } else {
-                    Ok(soxbot_core::i18n::Key::TuiWaitPeerDone.render(
-                        crate::tui_style::lang(),
-                        &[&sid_t, &state, &summary],
-                    ))
+                    Ok(soxbot_core::i18n::Key::TuiWaitPeerDone
+                        .render(crate::tui_style::lang(), &[&sid_t, &state, &summary]))
                 }
             }
-            soxbot_runtime::intercom::WaitOutcome::Timeout => Err(
-                soxbot_core::i18n::Key::TuiWaitPeerTimeout.render(crate::tui_style::lang(), &[&sid_t]),
-            ),
-            soxbot_runtime::intercom::WaitOutcome::Unreachable { reason } => Err(
-                soxbot_core::i18n::Key::TuiWaitPeerFailed.render(
-                    crate::tui_style::lang(),
-                    &[&sid_t, &reason],
-                ),
-            ),
+            soxbot_runtime::intercom::WaitOutcome::Timeout => {
+                Err(soxbot_core::i18n::Key::TuiWaitPeerTimeout
+                    .render(crate::tui_style::lang(), &[&sid_t]))
+            }
+            soxbot_runtime::intercom::WaitOutcome::Unreachable { reason } => {
+                Err(soxbot_core::i18n::Key::TuiWaitPeerFailed
+                    .render(crate::tui_style::lang(), &[&sid_t, &reason]))
+            }
         });
     });
     *cancel_out = Some((cancel, handle));
@@ -818,9 +845,16 @@ pub fn handover_payload(
         .find(|m| matches!(m.role, soxbot_core::session::model::Role::Assistant))
         .map(|m| m.text_ref().to_string())
         .unwrap_or_default();
-    let summary = if last_assistant.is_empty() { soxbot_core::i18n::Key::TuiHandoverNoSummary.render(soxbot_core::i18n::Lang::Zh, &[]) } else { last_assistant };
+    let summary = if last_assistant.is_empty() {
+        soxbot_core::i18n::Key::TuiHandoverNoSummary.render(soxbot_core::i18n::Lang::Zh, &[])
+    } else {
+        last_assistant
+    };
     let tail_count = tail.len().to_string();
-    out.push_str(&soxbot_core::i18n::Key::TuiHandoverPayloadHead.render(soxbot_core::i18n::Lang::Zh, &[&summary, &tail_count]));
+    out.push_str(
+        &soxbot_core::i18n::Key::TuiHandoverPayloadHead
+            .render(soxbot_core::i18n::Lang::Zh, &[&summary, &tail_count]),
+    );
     for m in &tail {
         let role = match m.role {
             soxbot_core::session::model::Role::User => "user",
@@ -955,8 +989,19 @@ fn start_chain(
         // 观测面转发（评审 F1 修复）：链内 resume 棒补发的 SubagentStarted/Finished
         // 经 ev_tx 进 TUI 状态区树（与 spawn_delegate_run 判例同口径——不丢事件）。
         let r = soxbot_runtime::run::run_delegate_chain(
-            &cfg, &pth, &wks, &steps_owned, role.as_deref(), &sid, approval_policy, &cancel2,
-            on_ask, &skill_roots, mcp.as_ref(), &overrides, Some(inbox),
+            &cfg,
+            &pth,
+            &wks,
+            &steps_owned,
+            role.as_deref(),
+            &sid,
+            approval_policy,
+            &cancel2,
+            on_ask,
+            &skill_roots,
+            mcp.as_ref(),
+            &overrides,
+            Some(inbox),
             &mut |ev: &soxbot_core::agent::RunEvent| {
                 let _ = ev_t.send(ev.clone());
             },
@@ -993,15 +1038,19 @@ fn chain_done_render(
         Ok(outcome) => {
             let n = outcome.ran;
             for (i, step) in outcome.steps.iter().enumerate() {
-                sb.push(&soxbot_core::i18n::Key::TuiChainStepDone.render(
-                    lang,
-                    &[&(i + 1).to_string(), &n.to_string(), &step.text],
-                ));
+                sb.push(
+                    &soxbot_core::i18n::Key::TuiChainStepDone
+                        .render(lang, &[&(i + 1).to_string(), &n.to_string(), &step.text]),
+                );
             }
             let skipped = outcome.failed.to_string();
             sb.push(&soxbot_core::i18n::Key::TuiChainDone.render(
                 lang,
-                &[&(n - outcome.failed).to_string(), &skipped, &outcome.session_id],
+                &[
+                    &(n - outcome.failed).to_string(),
+                    &skipped,
+                    &outcome.session_id,
+                ],
             ));
             // registry 状态迁移：链内有失败 ⇒ Finished（如实终态）；
             // 全绿 ⇒ Idle（可续——用户可 /send 继续追问该子会话）。
@@ -1055,9 +1104,11 @@ fn subagents_inbox_of(
     registry: &soxbot_runtime::subagent::SubagentRegistry,
     handle: &str,
 ) -> std::sync::Arc<std::sync::Mutex<soxbot_runtime::steer::SteerQueue>> {
-    registry
-        .inbox_of(handle)
-        .unwrap_or_else(|| std::sync::Arc::new(std::sync::Mutex::new(soxbot_runtime::steer::SteerQueue::new())))
+    registry.inbox_of(handle).unwrap_or_else(|| {
+        std::sync::Arc::new(std::sync::Mutex::new(
+            soxbot_runtime::steer::SteerQueue::new(),
+        ))
+    })
 }
 
 /// **#149 P4a**：`@path` 的**路径形态**校正（纯函数，可测）。
@@ -1070,7 +1121,8 @@ fn subagents_inbox_of(
 /// **必须是 `./` 而不是 `-p` 面的 `@a.md` 裸词口径**：TUI 输入行的 `@` 只是**用户语法**，
 /// 传给附件面的应当是**路径本身**。
 #[must_use]
-pub fn attachment_path(raw: &str) -> String {    if raw.contains('/') || raw.starts_with('/') || raw.starts_with('~') || raw.starts_with("./") {
+pub fn attachment_path(raw: &str) -> String {
+    if raw.contains('/') || raw.starts_with('/') || raw.starts_with('~') || raw.starts_with("./") {
         raw.to_string()
     } else {
         format!("./{raw}")
@@ -1347,10 +1399,7 @@ fn handle_bg_task_event(ev: crate::tui_bridge::BgTaskEvent, bg_tasks: &mut Vec<B
 ///
 /// **保留既有树节点**：本函数只增/改 `TaskKind::Background` 节点，不碰 subagent。
 /// 按 id 幂等（重复调用不产生重复行）。
-fn sync_bg_into_tree(
-    bg_tasks: &[BgTaskRow],
-    area: &mut soxbot_shell_tui::status_area::StatusArea,
-) {
+fn sync_bg_into_tree(bg_tasks: &[BgTaskRow], area: &mut soxbot_shell_tui::status_area::StatusArea) {
     use soxbot_shell_tui::status_area::{TaskKind, TaskNode, TaskState};
     for t in bg_tasks {
         let state = match &t.status {
@@ -1373,9 +1422,8 @@ fn sync_bg_into_tree(
         area.nodes.push(node);
     }
     // 树里存在但 bg_tasks 已清掉的后台节点 ⇒ 一并移除（否则残留幽灵行）。
-    area.nodes.retain(|n| {
-        n.kind != TaskKind::Background || bg_tasks.iter().any(|t| t.task_id == n.id)
-    });
+    area.nodes
+        .retain(|n| n.kind != TaskKind::Background || bg_tasks.iter().any(|t| t.task_id == n.id));
 }
 
 /// 构建后台任务摘要行（输入框上方显示）。
@@ -1400,18 +1448,30 @@ fn bg_task_summary_line(bg_tasks: &[BgTaskRow]) -> Option<String> {
 
     let mut parts: Vec<String> = Vec::new();
     if running > 0 {
-        parts.push(soxbot_core::i18n::Key::TuiBgRunning.render(crate::tui_style::lang(), &[&running.to_string()]));
+        parts.push(
+            soxbot_core::i18n::Key::TuiBgRunning
+                .render(crate::tui_style::lang(), &[&running.to_string()]),
+        );
     }
     if queued > 0 {
-        parts.push(soxbot_core::i18n::Key::TuiBgQueued.render(crate::tui_style::lang(), &[&queued.to_string()]));
+        parts.push(
+            soxbot_core::i18n::Key::TuiBgQueued
+                .render(crate::tui_style::lang(), &[&queued.to_string()]),
+        );
     }
     if finished > 0 {
-        parts.push(soxbot_core::i18n::Key::TuiBgFinished.render(crate::tui_style::lang(), &[&finished.to_string()]));
+        parts.push(
+            soxbot_core::i18n::Key::TuiBgFinished
+                .render(crate::tui_style::lang(), &[&finished.to_string()]),
+        );
     }
     if parts.is_empty() {
         return None;
     }
-    Some(soxbot_core::i18n::Key::TuiBgTasks.render(crate::tui_style::lang(), &[&(parts.join(" · ")).to_string()]))
+    Some(soxbot_core::i18n::Key::TuiBgTasks.render(
+        crate::tui_style::lang(),
+        &[&(parts.join(" · ")).to_string()],
+    ))
 }
 
 /// 把活动区里的活块（思考块 + 工具块）落盘进 `sb`（#136 TUI-4）。
@@ -1461,12 +1521,15 @@ fn copy_selection(
     let chars = text.chars().count();
     // events 行颜色：成功 = ok（绿）、失败/超大 = err（红）；横幅文案取原 i18n 键。
     // （常量自方案 C 起上提到模块级 EV_OK / EV_ERR / EV_WARN，供主循环告警臂共用。）
-    let push_ev = |sgr: &str, msg: String, events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>| {
-        if events.len() >= 3 {
-            events.pop_front();
-        }
-        events.push_back((std::time::Instant::now(), sgr.to_string(), msg));
-    };
+    let push_ev =
+        |sgr: &str,
+         msg: String,
+         events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>| {
+            if events.len() >= 3 {
+                events.pop_front();
+            }
+            events.push_back((std::time::Instant::now(), sgr.to_string(), msg));
+        };
     match soxbot_shell_tui::screen::osc52(text) {
         Some(seq) => match backend.write_clipboard(&seq) {
             Ok(true) => {
@@ -1481,14 +1544,23 @@ fn copy_selection(
             }
             _ => push_ev(
                 EV_ERR,
-                soxbot_core::i18n::Key::TuiOscFailed.get(crate::tui_style::lang()).trim_end().to_string(),
+                soxbot_core::i18n::Key::TuiOscFailed
+                    .get(crate::tui_style::lang())
+                    .trim_end()
+                    .to_string(),
                 events,
             ),
         },
         None => push_ev(
             EV_ERR,
             soxbot_core::i18n::Key::TuiOscTooBig
-                .render(crate::tui_style::lang(), &[&chars.to_string(), &(soxbot_shell_tui::screen::MAX_OSC52_ENCODED_LENGTH).to_string()])
+                .render(
+                    crate::tui_style::lang(),
+                    &[
+                        &chars.to_string(),
+                        &(soxbot_shell_tui::screen::MAX_OSC52_ENCODED_LENGTH).to_string(),
+                    ],
+                )
                 .trim_end()
                 .to_string(),
             events,
@@ -1758,11 +1830,24 @@ fn activity_hint_text(
     }
     // 阶段 ①：有工具在跑 ⇒ 工具执行语义（含已运行时长，取自活块开始时刻）。
     if let Some(t) = live_tool {
-        return Some(soxbot_core::i18n::Key::TuiToolRunning.render(crate::tui_style::lang(), &[&(t.name).to_string(), &(crate::tool_render::format_elapsed_secs(t.started_at.elapsed().as_millis() as u64)).to_string()]));
+        return Some(
+            soxbot_core::i18n::Key::TuiToolRunning.render(
+                crate::tui_style::lang(),
+                &[
+                    &(t.name).to_string(),
+                    &(crate::tool_render::format_elapsed_secs(
+                        t.started_at.elapsed().as_millis() as u64
+                    ))
+                    .to_string(),
+                ],
+            ),
+        );
     }
     // 阶段 ②：已派发工具但活块尚未建（ToolStarted 与 flush 之间的极窄窗口）。
     if let Some(n) = current_tool {
-        return Some(soxbot_core::i18n::Key::TuiToolRunningN.render(crate::tui_style::lang(), &[n]));
+        return Some(
+            soxbot_core::i18n::Key::TuiToolRunningN.render(crate::tui_style::lang(), &[n]),
+        );
     }
     // 阶段 ③：静默已满 2s 且无工具在跑 ⇒ 模型侧尚无任何事件。
     //
@@ -1772,7 +1857,11 @@ fn activity_hint_text(
     if let Some(d) = since_first_event
         && d.as_secs() >= 2
     {
-        return Some(soxbot_core::i18n::Key::TuiToolSubmitted.get(crate::tui_style::lang()).to_string());
+        return Some(
+            soxbot_core::i18n::Key::TuiToolSubmitted
+                .get(crate::tui_style::lang())
+                .to_string(),
+        );
     }
     // 阶段 ④：确实还没有任何事件（<2s，不提示）。
     None
@@ -1844,7 +1933,8 @@ pub struct TuiInfo {
 /// 错误清单 fail-loud 回显（不吞）。
 fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
     let skills = lib.skills();
-    let mut out = soxbot_core::i18n::Key::TuiSkillCount.render(crate::tui_style::lang(), &[&(skills.len()).to_string()]);
+    let mut out = soxbot_core::i18n::Key::TuiSkillCount
+        .render(crate::tui_style::lang(), &[&(skills.len()).to_string()]);
     for s in skills {
         let desc = s.content.lines().next().unwrap_or("").trim();
         let desc = if desc.is_empty() {
@@ -1856,7 +1946,10 @@ fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
     }
     let errs = lib.errors();
     if !errs.is_empty() {
-        out.push_str(&soxbot_core::i18n::Key::TuiSkillErrN.render(crate::tui_style::lang(), &[&(errs.len()).to_string()]));
+        out.push_str(
+            &soxbot_core::i18n::Key::TuiSkillErrN
+                .render(crate::tui_style::lang(), &[&(errs.len()).to_string()]),
+        );
         for e in errs {
             out.push_str(&format!("  ⚠ {e}\n"));
         }
@@ -1878,7 +1971,9 @@ fn skill_copy(
     use soxbot_core::prompt::SkillSource;
     let id = args.trim();
     if id.is_empty() {
-        return soxbot_core::i18n::Key::TuiSkillCopyNoId.get(crate::tui_style::lang()).into();
+        return soxbot_core::i18n::Key::TuiSkillCopyNoId
+            .get(crate::tui_style::lang())
+            .into();
     }
     let hits: Vec<&soxbot_core::prompt::Skill> =
         lib.skills().iter().filter(|s| s.id == id).collect();
@@ -1889,26 +1984,40 @@ fn skill_copy(
             .filter(|s| s.source == SkillSource::Builtin)
             .map(|s| s.id.clone())
             .collect();
-        return soxbot_core::i18n::Key::TuiSkillNoId.render(crate::tui_style::lang(), &[id, &builtins.join(" ")]);
+        return soxbot_core::i18n::Key::TuiSkillNoId
+            .render(crate::tui_style::lang(), &[id, &builtins.join(" ")]);
     };
     if skill.source != SkillSource::Builtin {
-        return soxbot_core::i18n::Key::TuiSkillExists.render(crate::tui_style::lang(), &[id, skill.source.label(), &skill.path.display().to_string()]);
+        return soxbot_core::i18n::Key::TuiSkillExists.render(
+            crate::tui_style::lang(),
+            &[id, skill.source.label(), &skill.path.display().to_string()],
+        );
     }
     let Some(user_root) = roots.user.clone() else {
-        return soxbot_core::i18n::Key::TuiSkillNoRoot.get(crate::tui_style::lang()).into();
+        return soxbot_core::i18n::Key::TuiSkillNoRoot
+            .get(crate::tui_style::lang())
+            .into();
     };
     let dest_dir = user_root.join(id);
     let dest = dest_dir.join("SKILL.md");
     if dest.exists() {
-        return soxbot_core::i18n::Key::TuiSkillDup.render(crate::tui_style::lang(), &[&(dest.display()).to_string()]);
+        return soxbot_core::i18n::Key::TuiSkillDup
+            .render(crate::tui_style::lang(), &[&(dest.display()).to_string()]);
     }
     if let Err(e) = std::fs::create_dir_all(&dest_dir) {
-        return soxbot_core::i18n::Key::TuiSkillMkdir.render(crate::tui_style::lang(), &[&(dest_dir.display()).to_string(), &e.to_string()]);
+        return soxbot_core::i18n::Key::TuiSkillMkdir.render(
+            crate::tui_style::lang(),
+            &[&(dest_dir.display()).to_string(), &e.to_string()],
+        );
     }
     if let Err(e) = std::fs::write(&dest, skill.content.as_str()) {
-        return soxbot_core::i18n::Key::TuiSkillWrite.render(crate::tui_style::lang(), &[&(dest.display()).to_string(), &e.to_string()]);
+        return soxbot_core::i18n::Key::TuiSkillWrite.render(
+            crate::tui_style::lang(),
+            &[&(dest.display()).to_string(), &e.to_string()],
+        );
     }
-    soxbot_core::i18n::Key::TuiSkillCopied.render(crate::tui_style::lang(), &[id, &dest.display().to_string()])
+    soxbot_core::i18n::Key::TuiSkillCopied
+        .render(crate::tui_style::lang(), &[id, &dest.display().to_string()])
 }
 
 /// `/login <account> <key>` 核心（#107-T6 TC-D2-8）：F4 预检 → keychain set →
@@ -1920,14 +2029,20 @@ fn login_to(
 ) -> String {
     use soxbot_core::provider::keychain::{SERVICE_DEFAULT, valid_credential_part};
     if !valid_credential_part(account) {
-        return soxbot_core::i18n::Key::TuiAcctInvalid.get(crate::tui_style::lang()).into();
+        return soxbot_core::i18n::Key::TuiAcctInvalid
+            .get(crate::tui_style::lang())
+            .into();
     }
     if key.is_empty() {
-        return soxbot_core::i18n::Key::TuiLoginNoKey.get(crate::tui_style::lang()).into();
+        return soxbot_core::i18n::Key::TuiLoginNoKey
+            .get(crate::tui_style::lang())
+            .into();
     }
     match store.set(SERVICE_DEFAULT, account, key) {
-        Ok(()) => soxbot_core::i18n::Key::TuiLoginWritten.render(crate::tui_style::lang(), &[account, SERVICE_DEFAULT]),
-        Err(e) => soxbot_core::i18n::Key::TuiLoginWriteFail.render(crate::tui_style::lang(), &[&e.to_string()]),
+        Ok(()) => soxbot_core::i18n::Key::TuiLoginWritten
+            .render(crate::tui_style::lang(), &[account, SERVICE_DEFAULT]),
+        Err(e) => soxbot_core::i18n::Key::TuiLoginWriteFail
+            .render(crate::tui_style::lang(), &[&e.to_string()]),
     }
 }
 
@@ -1938,14 +2053,19 @@ fn logout_from(
 ) -> String {
     use soxbot_core::provider::keychain::{KeychainError, SERVICE_DEFAULT, valid_credential_part};
     if !valid_credential_part(account) {
-        return soxbot_core::i18n::Key::TuiAcctInvalid.get(crate::tui_style::lang()).into();
+        return soxbot_core::i18n::Key::TuiAcctInvalid
+            .get(crate::tui_style::lang())
+            .into();
     }
     match store.delete(SERVICE_DEFAULT, account) {
-        Ok(()) => soxbot_core::i18n::Key::TuiLogoutDeleted.render(crate::tui_style::lang(), &[account]),
+        Ok(()) => {
+            soxbot_core::i18n::Key::TuiLogoutDeleted.render(crate::tui_style::lang(), &[account])
+        }
         Err(KeychainError::NotFound) => {
             soxbot_core::i18n::Key::TuiLogoutNone.render(crate::tui_style::lang(), &[account])
         }
-        Err(e) => soxbot_core::i18n::Key::TuiLogoutFail.render(crate::tui_style::lang(), &[&e.to_string()]),
+        Err(e) => soxbot_core::i18n::Key::TuiLogoutFail
+            .render(crate::tui_style::lang(), &[&e.to_string()]),
     }
 }
 
@@ -2038,9 +2158,7 @@ fn probe_cred_state(api_key_ref: Option<&str>) -> CredState {
 }
 
 /// provider 选择条目（`/login` 向导第一步）：`name` 按 BTreeMap 序稳定排序。
-fn login_provider_rows(
-    paths: &RuntimePaths,
-) -> Result<Vec<(String, String, CredState)>, String> {
+fn login_provider_rows(paths: &RuntimePaths) -> Result<Vec<(String, String, CredState)>, String> {
     let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| e.to_string())?;
     Ok(cfg
@@ -2086,7 +2204,8 @@ fn login_wizard_write(
 ) -> String {
     let echo = login_to(store, var_name, key);
     if echo.starts_with('✔') {
-        soxbot_core::i18n::Key::TuiLoginWizWritten.render(crate::tui_style::lang(), &[var_name, provider])
+        soxbot_core::i18n::Key::TuiLoginWizWritten
+            .render(crate::tui_style::lang(), &[var_name, provider])
     } else {
         echo
     }
@@ -2153,25 +2272,50 @@ fn status_snapshot(
     let mut out = String::from(soxbot_core::i18n::Key::TuiStatusHdr.get(crate::tui_style::lang()));
     match (session, store) {
         (Some(id), Some(s)) => {
-            out.push_str(&soxbot_core::i18n::Key::TuiStatusSession.render(crate::tui_style::lang(), &[(&id[..8.min(id.len())]) as &str]));
+            out.push_str(&soxbot_core::i18n::Key::TuiStatusSession.render(
+                crate::tui_style::lang(),
+                &[(&id[..8.min(id.len())]) as &str],
+            ));
             match s.load_messages(id) {
-                Ok(msgs) => out.push_str(&soxbot_core::i18n::Key::TuiStatusMsgs.render(crate::tui_style::lang(), &[&(msgs.len()).to_string()])),
-                Err(e) => out.push_str(&soxbot_core::i18n::Key::TuiStatusMsgsErr.render(crate::tui_style::lang(), &[&e.to_string()])),
+                Ok(msgs) => out.push_str(
+                    &soxbot_core::i18n::Key::TuiStatusMsgs
+                        .render(crate::tui_style::lang(), &[&(msgs.len()).to_string()]),
+                ),
+                Err(e) => out.push_str(
+                    &soxbot_core::i18n::Key::TuiStatusMsgsErr
+                        .render(crate::tui_style::lang(), &[&e.to_string()]),
+                ),
             }
         }
         (Some(id), None) => {
-            out.push_str(&soxbot_core::i18n::Key::TuiStatusNoStore.render(crate::tui_style::lang(), &[(&id[..8.min(id.len())]) as &str]));
+            out.push_str(&soxbot_core::i18n::Key::TuiStatusNoStore.render(
+                crate::tui_style::lang(),
+                &[(&id[..8.min(id.len())]) as &str],
+            ));
         }
-        (None, _) => out.push_str(soxbot_core::i18n::Key::TuiStatusNoSess.get(crate::tui_style::lang())),
+        (None, _) => {
+            out.push_str(soxbot_core::i18n::Key::TuiStatusNoSess.get(crate::tui_style::lang()))
+        }
     }
-    out.push_str(&soxbot_core::i18n::Key::TuiStatusModel.render(crate::tui_style::lang(), &[live_model]));
-    out.push_str(&soxbot_core::i18n::Key::TuiStatusNet.render(crate::tui_style::lang(), &[(if net_enabled {
+    out.push_str(
+        &soxbot_core::i18n::Key::TuiStatusModel.render(crate::tui_style::lang(), &[live_model]),
+    );
+    out.push_str(&soxbot_core::i18n::Key::TuiStatusNet.render(
+        crate::tui_style::lang(),
+        &[(if net_enabled {
             soxbot_core::i18n::Key::TuiStatusNetOn.get(crate::tui_style::lang())
         } else {
             soxbot_core::i18n::Key::TuiStatusNetOff.get(crate::tui_style::lang())
-        })]));
-    out.push_str(&soxbot_core::i18n::Key::TuiStatusRole.render(crate::tui_style::lang(), &[role.unwrap_or(soxbot_core::i18n::Key::TuiStatusRoleNone.get(crate::tui_style::lang()))]));
-    out.push_str(&soxbot_core::i18n::Key::TuiStatusSkills.render(crate::tui_style::lang(), &[&skill_count.to_string()]));
+        })],
+    ));
+    out.push_str(&soxbot_core::i18n::Key::TuiStatusRole.render(
+        crate::tui_style::lang(),
+        &[role.unwrap_or(soxbot_core::i18n::Key::TuiStatusRoleNone.get(crate::tui_style::lang()))],
+    ));
+    out.push_str(
+        &soxbot_core::i18n::Key::TuiStatusSkills
+            .render(crate::tui_style::lang(), &[&skill_count.to_string()]),
+    );
     out
 }
 
@@ -2409,7 +2553,10 @@ fn custom_fallback_lookup<'a>(
     name: &str,
     skill_err: &soxbot_core::prompt::SkillLookupError,
 ) -> Option<&'a soxbot_core::custom_commands::CustomCommand> {
-    if matches!(skill_err, soxbot_core::prompt::SkillLookupError::NotFound { .. }) {
+    if matches!(
+        skill_err,
+        soxbot_core::prompt::SkillLookupError::NotFound { .. }
+    ) {
         custom.find(name).ok()
     } else {
         None
@@ -2448,7 +2595,8 @@ const SKILL_INJECT_LIMIT: usize = soxbot_core::prompt::AssemblyConfig::DEFAULT_C
 /// （journal 与屏幕一致——回放不出现「视图有、实发无」）。
 fn skill_goal(s: &soxbot_core::prompt::Skill, args: &str) -> (String, Option<String>) {
     let (body, note) = truncate_skill_body(&s.content, SKILL_INJECT_LIMIT);
-    let mut goal = soxbot_core::i18n::Key::TuiSkillGoalHdr.render(crate::tui_style::lang(), &[&(s.label()).to_string(), &body]);
+    let mut goal = soxbot_core::i18n::Key::TuiSkillGoalHdr
+        .render(crate::tui_style::lang(), &[&(s.label()).to_string(), &body]);
     match &note {
         // 截断标注写进正文 ⇒ journal 也记（回放一致）。
         Some(n) => goal.push_str(&format!("\n\n（{n}）")),
@@ -2471,7 +2619,14 @@ fn truncate_skill_body(content: &str, limit: usize) -> (String, Option<String>) 
     }
     (
         content[..cut].to_string(),
-        Some(soxbot_core::i18n::Key::TuiSkillTrunc.render(crate::tui_style::lang(), &[&cut.to_string(), &(content.len()).to_string(), &limit.to_string()])),
+        Some(soxbot_core::i18n::Key::TuiSkillTrunc.render(
+            crate::tui_style::lang(),
+            &[
+                &cut.to_string(),
+                &(content.len()).to_string(),
+                &limit.to_string(),
+            ],
+        )),
     )
 }
 
@@ -2543,9 +2698,24 @@ fn theme_arg_candidates(
 ) -> Vec<soxbot_shell_tui::slash::Candidate> {
     use soxbot_shell_tui::slash::Candidate;
     let mut rows: Vec<(String, String)> = vec![
-        ("dark".to_string(), soxbot_core::i18n::Key::TuiThemeBuiltinDark.get(crate::tui_style::lang()).to_string()),
-        ("light".to_string(), soxbot_core::i18n::Key::TuiThemeBuiltinLight.get(crate::tui_style::lang()).to_string()),
-        ("system".to_string(), soxbot_core::i18n::Key::TuiThemeFollowSys.get(crate::tui_style::lang()).to_string()),
+        (
+            "dark".to_string(),
+            soxbot_core::i18n::Key::TuiThemeBuiltinDark
+                .get(crate::tui_style::lang())
+                .to_string(),
+        ),
+        (
+            "light".to_string(),
+            soxbot_core::i18n::Key::TuiThemeBuiltinLight
+                .get(crate::tui_style::lang())
+                .to_string(),
+        ),
+        (
+            "system".to_string(),
+            soxbot_core::i18n::Key::TuiThemeFollowSys
+                .get(crate::tui_style::lang())
+                .to_string(),
+        ),
     ];
     if let Ok(rd) = std::fs::read_dir(paths.root().join("themes")) {
         let mut custom: Vec<String> = rd
@@ -2560,7 +2730,12 @@ fn theme_arg_candidates(
             .collect();
         custom.sort();
         for n in custom {
-            rows.push((n, soxbot_core::i18n::Key::TuiThemeCustom.get(crate::tui_style::lang()).to_string()));
+            rows.push((
+                n,
+                soxbot_core::i18n::Key::TuiThemeCustom
+                    .get(crate::tui_style::lang())
+                    .to_string(),
+            ));
         }
     }
     rows.into_iter()
@@ -2637,7 +2812,9 @@ fn workspace_tag(cwd: Option<&str>) -> String {
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| c.to_string()),
-        None => soxbot_core::i18n::Key::TuiThemePosUnknown.get(crate::tui_style::lang()).to_string(),
+        None => soxbot_core::i18n::Key::TuiThemePosUnknown
+            .get(crate::tui_style::lang())
+            .to_string(),
     }
 }
 
@@ -2953,11 +3130,14 @@ fn session_picker_items(
     let mut ids = Vec::new();
     for m in list.iter().take(200) {
         let title = if m.title.is_empty() {
-            soxbot_core::i18n::Key::TuiSessNoTitle.get(crate::tui_style::lang()).to_string()
+            soxbot_core::i18n::Key::TuiSessNoTitle
+                .get(crate::tui_style::lang())
+                .to_string()
         } else {
             m.title.clone()
         };
-        let mut detail = soxbot_core::i18n::Key::TuiSessCount.render(crate::tui_style::lang(), &[&(m.message_count).to_string()]);
+        let mut detail = soxbot_core::i18n::Key::TuiSessCount
+            .render(crate::tui_style::lang(), &[&(m.message_count).to_string()]);
         if all {
             detail.push_str("  · ");
             detail.push_str(&workspace_tag(m.cwd.as_deref()));
@@ -2976,9 +3156,13 @@ fn open_session_picker(
 ) -> Result<OpenPicker, String> {
     let (items, payloads) = session_picker_items(store, scope, all)?;
     let title = if all {
-        soxbot_core::i18n::Key::TuiSessAllWs.get(crate::tui_style::lang()).to_string()
+        soxbot_core::i18n::Key::TuiSessAllWs
+            .get(crate::tui_style::lang())
+            .to_string()
     } else {
-        soxbot_core::i18n::Key::TuiSessThisWs.get(crate::tui_style::lang()).to_string()
+        soxbot_core::i18n::Key::TuiSessThisWs
+            .get(crate::tui_style::lang())
+            .to_string()
     };
     // pi：空态文案 `Press Tab to view all.` ⇒ 本仓把 Tab 目标写进提示行。
     let next = if all {
@@ -3003,7 +3187,10 @@ fn open_model_picker(
     model: &str,
 ) -> Result<OpenPicker, String> {
     let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
-        .map_err(|e| soxbot_core::i18n::Key::TuiModelsLoadFail.render(crate::tui_style::lang(), &[&e.to_string()]))?;
+        .map_err(|e| {
+            soxbot_core::i18n::Key::TuiModelsLoadFail
+                .render(crate::tui_style::lang(), &[&e.to_string()])
+        })?;
     // `models.json` 的 providers 是 **HashMap**（迭代序随进程随机种子变化）⇒ **显式排序**：
     // 先 provider、再模型 id。列表顺序必须稳定（同一命令两次运行给出同一顺序；
     // 否则用户看到的顺序会莫名跳动，也断言不了）。
@@ -3016,7 +3203,8 @@ fn open_model_picker(
             }
             let is_cur = p == provider && id == model;
             if is_cur {
-                detail.push_str(soxbot_core::i18n::Key::TuiCurrentMark.get(crate::tui_style::lang()));
+                detail
+                    .push_str(soxbot_core::i18n::Key::TuiCurrentMark.get(crate::tui_style::lang()));
             }
             rows.push((p.clone(), id.clone(), detail, is_cur));
         }
@@ -3033,7 +3221,11 @@ fn open_model_picker(
         items.push(PickItem::new(full.clone()).with_detail(detail));
         payloads.push(full);
     }
-    let mut picker = Picker::new(soxbot_core::i18n::Key::TuiModelTitle.get(crate::tui_style::lang()), items, None);
+    let mut picker = Picker::new(
+        soxbot_core::i18n::Key::TuiModelTitle.get(crate::tui_style::lang()),
+        items,
+        None,
+    );
     if let Some(i) = cur {
         // 打开即对准当前档（pi `updateList` 同款口径：窗口随选中项居中）。
         picker.select(i);
@@ -3103,9 +3295,14 @@ fn resume_into(
                     // 回放后从头看还是看尾巴？——**钉底**（看最近），与 pi 缺省 followEnd 一致。
                     *viewport = soxbot_shell_tui::viewport::Viewport::new();
                     *sb = StreamBuffer::new();
-                    sb.push(&soxbot_core::i18n::Key::TuiReplayed.render(crate::tui_style::lang(), &[id, &blocks.to_string()]));
+                    sb.push(
+                        &soxbot_core::i18n::Key::TuiReplayed
+                            .render(crate::tui_style::lang(), &[id, &blocks.to_string()]),
+                    );
                 }
-                None => sb.push(soxbot_core::i18n::Key::TuiReplayFail.get(crate::tui_style::lang())),
+                None => {
+                    sb.push(soxbot_core::i18n::Key::TuiReplayFail.get(crate::tui_style::lang()))
+                }
             }
         } else {
             replay_to_stream(st, id, width, home, sb);
@@ -3134,7 +3331,10 @@ fn replay_to_stream(
     };
     let blocks = doc.block_count();
     let id8 = &id[..8.min(id.len())];
-    sb.push(&soxbot_core::i18n::Key::TuiRestoredHdr.render(crate::tui_style::lang(), &[id8, &blocks.to_string()]));
+    sb.push(
+        &soxbot_core::i18n::Key::TuiRestoredHdr
+            .render(crate::tui_style::lang(), &[id8, &blocks.to_string()]),
+    );
     for line in doc.render_lines(width.max(4), home) {
         sb.push(&line);
         sb.push("\n");
@@ -3161,14 +3361,26 @@ fn resume_or_list(
         |m: &soxbot_core::session::SessionMeta| -> String { workspace_tag(m.cwd.as_deref()) };
     let global = match store.list() {
         Ok(v) => v,
-        Err(e) => return (soxbot_core::i18n::Key::TuiResumeListFail.render(crate::tui_style::lang(), &[&e.to_string()]), None),
+        Err(e) => {
+            return (
+                soxbot_core::i18n::Key::TuiResumeListFail
+                    .render(crate::tui_style::lang(), &[&e.to_string()]),
+                None,
+            );
+        }
     };
     let scoped: Vec<soxbot_core::session::SessionMeta> = if all {
         global.clone()
     } else {
         match store.list_in(scope) {
             Ok(v) => v,
-            Err(e) => return (soxbot_core::i18n::Key::TuiResumeListFail.render(crate::tui_style::lang(), &[&e.to_string()]), None),
+            Err(e) => {
+                return (
+                    soxbot_core::i18n::Key::TuiResumeListFail
+                        .render(crate::tui_style::lang(), &[&e.to_string()]),
+                    None,
+                );
+            }
         }
     };
     if arg.is_empty() {
@@ -3179,7 +3391,10 @@ fn resume_or_list(
         };
         if scoped.is_empty() {
             if !all && !global.is_empty() {
-                out.push_str(&soxbot_core::i18n::Key::TuiResumeNoneHere.render(crate::tui_style::lang(), &[&(global.len()).to_string()]));
+                out.push_str(
+                    &soxbot_core::i18n::Key::TuiResumeNoneHere
+                        .render(crate::tui_style::lang(), &[&(global.len()).to_string()]),
+                );
             } else {
                 out.push_str(soxbot_core::i18n::Key::TuiResumeNone.get(crate::tui_style::lang()));
             }
@@ -3196,10 +3411,21 @@ fn resume_or_list(
             } else {
                 String::new()
             };
-            out.push_str(&soxbot_core::i18n::Key::TuiResumeRow.render(crate::tui_style::lang(), &[&m.id[..8.min(m.id.len())], title, &m.message_count.to_string(), &tag]));
+            out.push_str(&soxbot_core::i18n::Key::TuiResumeRow.render(
+                crate::tui_style::lang(),
+                &[
+                    &m.id[..8.min(m.id.len())],
+                    title,
+                    &m.message_count.to_string(),
+                    &tag,
+                ],
+            ));
         }
         if scoped.len() > 5 {
-            out.push_str(&soxbot_core::i18n::Key::TuiResumeMore.render(crate::tui_style::lang(), &[&(scoped.len()).to_string()]));
+            out.push_str(
+                &soxbot_core::i18n::Key::TuiResumeMore
+                    .render(crate::tui_style::lang(), &[&(scoped.len()).to_string()]),
+            );
         }
         return (out, None);
     }
@@ -3208,23 +3434,44 @@ fn resume_or_list(
     match hits.len() {
         1 => match store.resume(hits[0].id.as_str()) {
             Ok(_) => (
-                soxbot_core::i18n::Key::TuiResumeSwitched.render(crate::tui_style::lang(), &[(&hits[0].id[..8.min(hits[0].id.len())]) as &str, &(hits[0].message_count).to_string()]),
+                soxbot_core::i18n::Key::TuiResumeSwitched.render(
+                    crate::tui_style::lang(),
+                    &[
+                        (&hits[0].id[..8.min(hits[0].id.len())]) as &str,
+                        &(hits[0].message_count).to_string(),
+                    ],
+                ),
                 Some(hits[0].id.clone()),
             ),
-            Err(e) => (soxbot_core::i18n::Key::TuiResumeFail.render(crate::tui_style::lang(), &[&e.to_string()]), None),
+            Err(e) => (
+                soxbot_core::i18n::Key::TuiResumeFail
+                    .render(crate::tui_style::lang(), &[&e.to_string()]),
+                None,
+            ),
         },
         0 => {
             let elsewhere = global.iter().filter(|m| m.id.starts_with(arg)).count();
             if !all && elsewhere > 0 {
                 (
-                    soxbot_core::i18n::Key::TuiResumeNoMatch.render(crate::tui_style::lang(), &[arg, &elsewhere.to_string(), arg]),
+                    soxbot_core::i18n::Key::TuiResumeNoMatch.render(
+                        crate::tui_style::lang(),
+                        &[arg, &elsewhere.to_string(), arg],
+                    ),
                     None,
                 )
             } else {
-                (soxbot_core::i18n::Key::TuiResumeNoPrefix.render(crate::tui_style::lang(), &[arg]), None)
+                (
+                    soxbot_core::i18n::Key::TuiResumeNoPrefix
+                        .render(crate::tui_style::lang(), &[arg]),
+                    None,
+                )
             }
         }
-        n => (soxbot_core::i18n::Key::TuiResumeAmbiguous.render(crate::tui_style::lang(), &[arg, &n.to_string()]), None),
+        n => (
+            soxbot_core::i18n::Key::TuiResumeAmbiguous
+                .render(crate::tui_style::lang(), &[arg, &n.to_string()]),
+            None,
+        ),
     }
 }
 
@@ -3245,16 +3492,37 @@ fn context_report(
                 0
             };
             let threshold_pct = (snap.threshold * 100.0) as u64;
-            let mut out = soxbot_core::i18n::Key::TuiCompactStats.render(crate::tui_style::lang(), &[(&session_id[..8.min(session_id.len())]) as &str, &(snap.message_count).to_string(), &(snap.est_tokens).to_string(), &(snap.context_window).to_string(), &(pct).to_string(), &(threshold_pct).to_string()]);
+            let mut out = soxbot_core::i18n::Key::TuiCompactStats.render(
+                crate::tui_style::lang(),
+                &[
+                    (&session_id[..8.min(session_id.len())]) as &str,
+                    &(snap.message_count).to_string(),
+                    &(snap.est_tokens).to_string(),
+                    &(snap.context_window).to_string(),
+                    &(pct).to_string(),
+                    &(threshold_pct).to_string(),
+                ],
+            );
             match snap.last_compact {
                 Some(info) => {
-                    out.push_str(&soxbot_core::i18n::Key::TuiCompactDone.render(crate::tui_style::lang(), &[&(info.cut_seq).to_string(), &(info.kept_from_seq).to_string(), &(info.summary.chars().count()).to_string()]));
+                    out.push_str(&soxbot_core::i18n::Key::TuiCompactDone.render(
+                        crate::tui_style::lang(),
+                        &[
+                            &(info.cut_seq).to_string(),
+                            &(info.kept_from_seq).to_string(),
+                            &(info.summary.chars().count()).to_string(),
+                        ],
+                    ));
                 }
-                None => out.push_str(soxbot_core::i18n::Key::TuiCompactNever.get(crate::tui_style::lang())),
+                None => out.push_str(
+                    soxbot_core::i18n::Key::TuiCompactNever.get(crate::tui_style::lang()),
+                ),
             }
             out
         }
-        Err(e) => soxbot_core::i18n::Key::TuiCompactSnapFail.render(crate::tui_style::lang(), &[&e]),
+        Err(e) => {
+            soxbot_core::i18n::Key::TuiCompactSnapFail.render(crate::tui_style::lang(), &[&e])
+        }
     }
 }
 
@@ -3264,8 +3532,16 @@ fn context_report(
 #[allow(dead_code)]
 fn compact_report(store: &soxbot_core::session::SessionStore, id: &str) -> String {
     match store.load_messages(id) {
-        Ok(msgs) => soxbot_core::i18n::Key::TuiCompactUnavail.render(crate::tui_style::lang(), &[(&id[..8.min(id.len())]) as &str, &(msgs.len()).to_string(), &(msgs.iter().map(|m| m.text().len()).sum::<usize>()).to_string()]),
-        Err(e) => soxbot_core::i18n::Key::TuiMsgsReadFail.render(crate::tui_style::lang(), &[&e.to_string()]),
+        Ok(msgs) => soxbot_core::i18n::Key::TuiCompactUnavail.render(
+            crate::tui_style::lang(),
+            &[
+                (&id[..8.min(id.len())]) as &str,
+                &(msgs.len()).to_string(),
+                &(msgs.iter().map(|m| m.text().len()).sum::<usize>()).to_string(),
+            ],
+        ),
+        Err(e) => soxbot_core::i18n::Key::TuiMsgsReadFail
+            .render(crate::tui_style::lang(), &[&e.to_string()]),
     }
 }
 
@@ -3287,18 +3563,30 @@ fn copy_via_cmd(bin: &str, text: &str) -> Result<usize, String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| soxbot_core::i18n::Key::TuiPbcopySpawn.render(crate::tui_style::lang(), &[bin, &e.to_string()]))?;
+        .map_err(|e| {
+            soxbot_core::i18n::Key::TuiPbcopySpawn
+                .render(crate::tui_style::lang(), &[bin, &e.to_string()])
+        })?;
     child
         .stdin
         .take()
-        .ok_or_else(|| soxbot_core::i18n::Key::TuiPbcopyStdin.render(crate::tui_style::lang(), &[bin]))?
+        .ok_or_else(|| {
+            soxbot_core::i18n::Key::TuiPbcopyStdin.render(crate::tui_style::lang(), &[bin])
+        })?
         .write_all(text.as_bytes())
-        .map_err(|e| soxbot_core::i18n::Key::TuiPbcopyWrite.render(crate::tui_style::lang(), &[&e.to_string()]))?;
-    let st = child.wait().map_err(|e| soxbot_core::i18n::Key::TuiPbcopyWait.render(crate::tui_style::lang(), &[bin, &e.to_string()]))?;
+        .map_err(|e| {
+            soxbot_core::i18n::Key::TuiPbcopyWrite
+                .render(crate::tui_style::lang(), &[&e.to_string()])
+        })?;
+    let st = child.wait().map_err(|e| {
+        soxbot_core::i18n::Key::TuiPbcopyWait
+            .render(crate::tui_style::lang(), &[bin, &e.to_string()])
+    })?;
     if st.success() {
         Ok(n)
     } else {
-        Err(soxbot_core::i18n::Key::TuiPbcopyExit.render(crate::tui_style::lang(), &[bin, &st.to_string()]))
+        Err(soxbot_core::i18n::Key::TuiPbcopyExit
+            .render(crate::tui_style::lang(), &[bin, &st.to_string()]))
     }
 }
 
@@ -3315,7 +3603,11 @@ pub fn finished_backfill(
     }
     let outcome = match r {
         Ok(o) if o.ok => RunOutcome::Succeeded,
-        Ok(_) => RunOutcome::Failed(soxbot_core::i18n::Key::TuiPreFail.get(soxbot_core::i18n::Lang::Zh).into()),
+        Ok(_) => RunOutcome::Failed(
+            soxbot_core::i18n::Key::TuiPreFail
+                .get(soxbot_core::i18n::Lang::Zh)
+                .into(),
+        ),
         Err(e) => RunOutcome::Failed(e.clone()),
     };
     Some(soxbot_core::agent::RunEvent::Finished(outcome))
@@ -3346,7 +3638,9 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     } else if let Some(s) = p.downcast_ref::<String>() {
         s.clone()
     } else {
-        soxbot_core::i18n::Key::TuiPanicUnknown.get(soxbot_core::i18n::Lang::Zh).to_string()
+        soxbot_core::i18n::Key::TuiPanicUnknown
+            .get(soxbot_core::i18n::Lang::Zh)
+            .to_string()
     }
 }
 
@@ -3429,7 +3723,10 @@ pub fn run_round_with_backfill(
     // 且出口只读 `got_finished`、随后仍按原顺序调用 `wrapped`。
     let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| round(&mut wrapped))) {
         Ok(r) => r,
-        Err(p) => Err(soxbot_core::i18n::Key::TuiPanicContained .render(soxbot_core::i18n::Lang::Zh, &[&(panic_text(&*p)).to_string()])),
+        Err(p) => Err(soxbot_core::i18n::Key::TuiPanicContained.render(
+            soxbot_core::i18n::Lang::Zh,
+            &[&(panic_text(&*p)).to_string()],
+        )),
     };
     if let Some(ev) = finished_backfill(got_finished.get(), &r) {
         wrapped(&ev);
@@ -3442,7 +3739,10 @@ pub fn run_round_with_backfill(
 fn validate_model_choice(paths: &RuntimePaths, model: &str, provider: &str) -> Result<(), String> {
     let models =
         soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
-            .map_err(|e| soxbot_core::i18n::Key::TuiModelsLoadFail.render(crate::tui_style::lang(), &[&e.to_string()]))?;
+            .map_err(|e| {
+                soxbot_core::i18n::Key::TuiModelsLoadFail
+                    .render(crate::tui_style::lang(), &[&e.to_string()])
+            })?;
     let env = |name: &str| std::env::var(name).ok();
     models
         .select(provider, model, &env)
@@ -3482,7 +3782,8 @@ fn config_set_key(
                 }
                 soxbot_core::i18n::Key::TuiThemeApplied.render(crate::tui_style::lang(), &[&msg])
             }
-            Err(e) => soxbot_core::i18n::Key::TuiThemeHotFail.render(crate::tui_style::lang(), &[&msg, &e]),
+            Err(e) => soxbot_core::i18n::Key::TuiThemeHotFail
+                .render(crate::tui_style::lang(), &[&msg, &e]),
         },
         Err(e) => format!("✘ {e}\n"),
     }
@@ -3492,7 +3793,10 @@ fn config_set_key(
 fn reload_config(paths: &RuntimePaths, config: &mut Arc<Config>) -> Result<(), String> {
     *config = Arc::new(
         soxbot_runtime::config::Config::load(&soxbot_runtime::config_ops::config_path(paths))
-            .map_err(|e| soxbot_core::i18n::Key::TuiCfgReloadFail.render(crate::tui_style::lang(), &[&e.to_string()]))?,
+            .map_err(|e| {
+                soxbot_core::i18n::Key::TuiCfgReloadFail
+                    .render(crate::tui_style::lang(), &[&e.to_string()])
+            })?,
     );
     Ok(())
 }
@@ -3509,9 +3813,13 @@ fn queue_preview_lines(queue: &std::collections::VecDeque<Pending>) -> Vec<Strin
             }
             // **#149 P4a**：附件一并预览（排队时不静默丢附件）。
             if !at.is_empty() {
-                head.push_str(&soxbot_core::i18n::Key::TuiAttachN.render(crate::tui_style::lang(), &[&(at.len()).to_string()]));
+                head.push_str(
+                    &soxbot_core::i18n::Key::TuiAttachN
+                        .render(crate::tui_style::lang(), &[&(at.len()).to_string()]),
+                );
             }
-            soxbot_core::i18n::Key::TuiQueueRow.render(crate::tui_style::lang(), &[&(i + 1).to_string(), &head])
+            soxbot_core::i18n::Key::TuiQueueRow
+                .render(crate::tui_style::lang(), &[&(i + 1).to_string(), &head])
         })
         .collect()
 }
@@ -3526,9 +3834,25 @@ fn settings_summary(config: &Config, config_path: &std::path::Path) -> String {
     let resolved = soxbot_core::i18n::resolve_lang(config.lang.as_deref());
     // 恒 zh 壳判例（T5/T6.0）：settings 摘要壳面不随 lang（t173 期望全语言一致 zh 壳）；
     // 语言值与来源标记由 resolved.summary() 跟随生效语言。Lang::Zh 显式。
-    soxbot_core::i18n::Key::TuiSettingsPage.render(soxbot_core::i18n::Lang::Zh, &[&(config_path.display()).to_string(), &(config.default_provider).to_string(), &(config.default_model).to_string(), &(config.default_thinking_level).to_string(), &(resolved.summary()).to_string(), (config.theme.as_deref().unwrap_or(soxbot_core::i18n::Key::TuiSettingsUnset.get(soxbot_core::i18n::Lang::Zh))), &(config.use_keychain).to_string(), &(config.net.enabled).to_string(), &(soxbot_core::i18n::Lang::ALL
-            .map(soxbot_core::i18n::Lang::tag)
-            .join("/")).to_string()])
+    soxbot_core::i18n::Key::TuiSettingsPage.render(
+        soxbot_core::i18n::Lang::Zh,
+        &[
+            &(config_path.display()).to_string(),
+            &(config.default_provider).to_string(),
+            &(config.default_model).to_string(),
+            &(config.default_thinking_level).to_string(),
+            &(resolved.summary()).to_string(),
+            (config.theme.as_deref().unwrap_or(
+                soxbot_core::i18n::Key::TuiSettingsUnset.get(soxbot_core::i18n::Lang::Zh),
+            )),
+            &(config.use_keychain).to_string(),
+            &(config.net.enabled).to_string(),
+            &(soxbot_core::i18n::Lang::ALL
+                .map(soxbot_core::i18n::Lang::tag)
+                .join("/"))
+            .to_string(),
+        ],
+    )
 }
 
 /// `/logs`：log_dir 文件清单（名+字节；缺失/空诚实）。
@@ -3545,15 +3869,21 @@ fn logs_summary(paths: &RuntimePaths) -> String {
                 .collect();
             files.sort();
             if files.is_empty() {
-                return soxbot_core::i18n::Key::TuiLogsEmpty.render(crate::tui_style::lang(), &[&(dir.display()).to_string()]);
+                return soxbot_core::i18n::Key::TuiLogsEmpty
+                    .render(crate::tui_style::lang(), &[&(dir.display()).to_string()]);
             }
-            let mut out = soxbot_core::i18n::Key::TuiLogsHdr.render(crate::tui_style::lang(), &[&(dir.display()).to_string()]);
+            let mut out = soxbot_core::i18n::Key::TuiLogsHdr
+                .render(crate::tui_style::lang(), &[&(dir.display()).to_string()]);
             for (name, size) in files {
-                out.push_str(&soxbot_core::i18n::Key::TuiLogsRow.render(crate::tui_style::lang(), &[&name.to_string(), &size.to_string()]));
+                out.push_str(&soxbot_core::i18n::Key::TuiLogsRow.render(
+                    crate::tui_style::lang(),
+                    &[&name.to_string(), &size.to_string()],
+                ));
             }
             out
         }
-        Err(_) => soxbot_core::i18n::Key::TuiLogsNoDir.render(crate::tui_style::lang(), &[&(dir.display()).to_string()]),
+        Err(_) => soxbot_core::i18n::Key::TuiLogsNoDir
+            .render(crate::tui_style::lang(), &[&(dir.display()).to_string()]),
     }
 }
 
@@ -3669,7 +3999,8 @@ fn execute_user_shell(
             const MAX: usize = 10240;
             let truncate = |s: &str| -> String {
                 if s.len() > MAX {
-                    soxbot_core::i18n::Key::TuiDumpTrunc.render(crate::tui_style::lang(), &[&s[..MAX]])
+                    soxbot_core::i18n::Key::TuiDumpTrunc
+                        .render(crate::tui_style::lang(), &[&s[..MAX]])
                 } else {
                     s.to_string()
                 }
@@ -3692,7 +4023,15 @@ fn execute_user_shell(
             // 记 journal（可追溯；store / 会话 id 缺失时静默跳过）。
             if let (Some(st), Some(id)) = (
                 store.as_ref(),
-                session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).as_ref(),
+                session_cell
+                    .lock()
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "{}",
+                            soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang())
+                        )
+                    })
+                    .as_ref(),
             ) {
                 let _ = st.append_event(
                     id,
@@ -3707,7 +4046,10 @@ fn execute_user_shell(
             }
         }
         Err(e) => {
-            sb.push(&soxbot_core::i18n::Key::TuiCmdFail.render(crate::tui_style::lang(), &[&(e).to_string()]));
+            sb.push(
+                &soxbot_core::i18n::Key::TuiCmdFail
+                    .render(crate::tui_style::lang(), &[&(e).to_string()]),
+            );
         }
     }
 }
@@ -3836,14 +4178,16 @@ pub fn run_tui(
     // #177 AC-2：模板与内建/技能/自定义命令重名 ⇒ 注册期告警（模板不可见——
     // 补全面已按优先级挡重，此处只负责如实回显冲突，不静默）。
     for t in templates.templates() {
-        let collides = soxbot_shell_tui::slash::COMMANDS.iter().any(|n| *n == format!("/{}", t.name))
+        let collides = soxbot_shell_tui::slash::COMMANDS
+            .iter()
+            .any(|n| *n == format!("/{}", t.name))
             || skill_lib.skills().iter().any(|s| s.id == t.name)
             || custom_cmds.commands().iter().any(|c| c.name == t.name);
         if collides {
-            sb.push(&soxbot_core::i18n::Key::TplNameCollision.render(
-                crate::tui_style::lang(),
-                &[&t.name],
-            ));
+            sb.push(
+                &soxbot_core::i18n::Key::TplNameCollision
+                    .render(crate::tui_style::lang(), &[&t.name]),
+            );
         }
     }
     // #106-T2：会话库句柄（斜杠会话族）——打不开不阻塞聊天（诚实回显，op 级 fail-closed）。
@@ -3856,7 +4200,10 @@ pub fn run_tui(
         match soxbot_core::session::SessionStore::open(&sessions_dir, None) {
             Ok(s) => Some(s),
             Err(e) => {
-                sb.push(&soxbot_core::i18n::Key::TuiStoreDownSlash.render(crate::tui_style::lang(), &[&(e).to_string()]));
+                sb.push(
+                    &soxbot_core::i18n::Key::TuiStoreDownSlash
+                        .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                );
                 None
             }
         };
@@ -3879,7 +4226,16 @@ pub fn run_tui(
     // 已带会话 id（main 侧种入）⇒ 必须把历史回放进视图，否则进来看空屏 = 能力回退
     // （pi 在 resume 时同样重建 transcript）。**双模式**：全屏 = 文档替换；
     // regular = [`replay_to_stream`] 推进 scrollback（2026-10-11 业主裁定）。
-    if let Some(id) = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(soxbot_core::i18n::Lang::Zh))).clone() {
+    if let Some(id) = session_cell
+        .lock()
+        .unwrap_or_else(|_| {
+            panic!(
+                "{}",
+                soxbot_core::i18n::Key::TuiLockSessCell.get(soxbot_core::i18n::Lang::Zh)
+            )
+        })
+        .clone()
+    {
         match store.as_ref() {
             Some(st) => {
                 if fullscreen {
@@ -3888,9 +4244,15 @@ pub fn run_tui(
                             let blocks = replayed.block_count();
                             doc = replayed;
                             viewport = soxbot_shell_tui::viewport::Viewport::new();
-                            sb.push(&soxbot_core::i18n::Key::TuiReplayOk.render(crate::tui_style::lang(), &[&(id).to_string(), &(blocks).to_string()]));
+                            sb.push(&soxbot_core::i18n::Key::TuiReplayOk.render(
+                                crate::tui_style::lang(),
+                                &[&(id).to_string(), &(blocks).to_string()],
+                            ));
                         }
-                        None => sb.push(soxbot_core::i18n::Key::TuiReplayNoJournal.get(crate::tui_style::lang())),
+                        None => sb.push(
+                            soxbot_core::i18n::Key::TuiReplayNoJournal
+                                .get(crate::tui_style::lang()),
+                        ),
                     }
                 } else {
                     replay_to_stream(st, &id, backend.size().0, info.home.as_deref(), &mut sb);
@@ -4165,7 +4527,10 @@ pub fn run_tui(
             Ok(None) => Key::Other,
             Err(e) => {
                 let _ = backend.leave();
-                return TuiExit::Error(soxbot_core::i18n::Key::TuiTermReadFail.render(crate::tui_style::lang(), &[&(e).to_string()]));
+                return TuiExit::Error(
+                    soxbot_core::i18n::Key::TuiTermReadFail
+                        .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                );
             }
         };
         // ADR-033 D1 追加（业主需求：subagent 行要有动态 + 完成后横幅要收走）：
@@ -4185,9 +4550,7 @@ pub fn run_tui(
         } else if status_area.total_nodes() > 0 {
             // 全部终态：开始（或继续）驻留计时；到点收走终态节点。
             let since = status_terminal_since.get_or_insert_with(std::time::Instant::now);
-            if since.elapsed() >= STATUS_TERMINAL_DWELL
-                && status_area.retain_active() > 0
-            {
+            if since.elapsed() >= STATUS_TERMINAL_DWELL && status_area.retain_active() > 0 {
                 frame_dirty = true;
             }
             if status_area.is_empty() {
@@ -4336,9 +4699,11 @@ pub fn run_tui(
                     match outcome {
                         soxbot_core::agent::RunOutcome::Failed(m) => {
                             let text = if m.contains(soxbot_core::i18n::Key::TruncMarker.zh()) {
-                                soxbot_core::i18n::Key::TuiRunTrunc.render(crate::tui_style::lang(), &[&(m).to_string()])
+                                soxbot_core::i18n::Key::TuiRunTrunc
+                                    .render(crate::tui_style::lang(), &[&(m).to_string()])
                             } else {
-                                soxbot_core::i18n::Key::TuiRunFail.render(crate::tui_style::lang(), &[&(m).to_string()])
+                                soxbot_core::i18n::Key::TuiRunFail
+                                    .render(crate::tui_style::lang(), &[&(m).to_string()])
                             };
                             // 角色 `ToolErr` = pi 的 error 色（对话区错误行统一用这一档）。
                             sb.push(&format!(
@@ -4351,7 +4716,8 @@ pub fn run_tui(
                                 "{}\n",
                                 crate::tui_style::paint(
                                     crate::tui_style::Role::ToolErr,
-                                    soxbot_core::i18n::Key::TuiAbortHint.get(crate::tui_style::lang())
+                                    soxbot_core::i18n::Key::TuiAbortHint
+                                        .get(crate::tui_style::lang())
                                 )
                             ));
                         }
@@ -4577,12 +4943,10 @@ pub fn run_tui(
                 .as_ref()
                 .map(|(_, _, h)| h.clone())
                 .unwrap_or_default();
-            sb.push(
-                &soxbot_core::i18n::Key::TuiSpawnDone.render(
-                    crate::tui_style::lang(),
-                    &[&format!("{} {}", done_handle, verdict), &body],
-                ),
-            );
+            sb.push(&soxbot_core::i18n::Key::TuiSpawnDone.render(
+                crate::tui_style::lang(),
+                &[&format!("{} {}", done_handle, verdict), &body],
+            ));
             if fullscreen {
                 committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
             }
@@ -4660,7 +5024,10 @@ pub fn run_tui(
                         &r.compact_cost_tokens.to_string(),
                     ],
                 )),
-                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiCompactFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                Err(e) => sb.push(
+                    &soxbot_core::i18n::Key::TuiCompactFail
+                        .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                ),
             }
             compact_running = None;
             frame_dirty = true;
@@ -4689,7 +5056,11 @@ pub fn run_tui(
             scope: &scope,
         };
         // **#150 T3**：命令名阶段动态候选 = 技能（真源 = 同一 `skill_lib` ⇒ AC-9 同源）。
-        let cmds_src = TuiCommandCompletions { skills: &skill_lib, custom: &custom_cmds, templates: &templates };
+        let cmds_src = TuiCommandCompletions {
+            skills: &skill_lib,
+            custom: &custom_cmds,
+            templates: &templates,
+        };
         let input_sig = format!("{}:{}", line.text(), line.pos());
         // #112-P6f：粘贴态跳过 resolve_menu——粘贴内容含 `/` 或 `@` 时不应弹出补全菜单。
         let (candidates, menu_src) = if pasting {
@@ -4883,7 +5254,10 @@ pub fn run_tui(
                     Key::CtrlC => break 'outer,
                     Key::Esc => {
                         login_secret = None; // 取消即弃（明文不落盘）
-                        sb.push(soxbot_core::i18n::Key::TuiLoginWizSecretEmpty.get(crate::tui_style::lang()));
+                        sb.push(
+                            soxbot_core::i18n::Key::TuiLoginWizSecretEmpty
+                                .get(crate::tui_style::lang()),
+                        );
                         frame_dirty = true;
                     }
                     Key::Enter => {
@@ -4891,17 +5265,25 @@ pub fn run_tui(
                             let (provider, var_name, secret) =
                                 (sec.provider, sec.var_name, sec.secret);
                             if secret.is_empty() {
-                                sb.push(soxbot_core::i18n::Key::TuiLoginWizSecretEmpty.get(crate::tui_style::lang()));
+                                sb.push(
+                                    soxbot_core::i18n::Key::TuiLoginWizSecretEmpty
+                                        .get(crate::tui_style::lang()),
+                                );
                             } else {
                                 #[cfg(target_os = "macos")]
                                 {
                                     let kc = soxbot_core::provider::keychain::MacKeychain;
-                                    sb.push(&login_wizard_write(&kc, &var_name, &secret, &provider));
+                                    sb.push(&login_wizard_write(
+                                        &kc, &var_name, &secret, &provider,
+                                    ));
                                 }
                                 #[cfg(not(target_os = "macos"))]
                                 {
                                     let _ = (&var_name, &secret, &provider);
-                                    sb.push(soxbot_core::i18n::Key::TuiNoKeychain.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiNoKeychain
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 }
                             }
                         }
@@ -4934,7 +5316,12 @@ pub fn run_tui(
                 if matches!(key, Key::CtrlC) {
                     break 'outer;
                 }
-                let op = picker.as_mut().unwrap_or_else(|| panic!("{}", soxbot_core::i18n::Key::TuiPickerGuard.get(soxbot_core::i18n::Lang::Zh)));
+                let op = picker.as_mut().unwrap_or_else(|| {
+                    panic!(
+                        "{}",
+                        soxbot_core::i18n::Key::TuiPickerGuard.get(soxbot_core::i18n::Lang::Zh)
+                    )
+                });
                 match op.picker.on_key(&key) {
                     PickOutcome::Accept(i) => {
                         let kind = op.kind;
@@ -4963,10 +5350,19 @@ pub fn run_tui(
                                         &mut viewport,
                                         &mut sb,
                                     ) {
-                                        *session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) = Some(newid);
+                                        *session_cell.lock().unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        }) = Some(newid);
                                     }
                                 }
-                                None => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
+                                None => sb.push(
+                                    soxbot_core::i18n::Key::TuiStoreDown
+                                        .get(crate::tui_style::lang()),
+                                ),
                             },
                             (PickKind::Models, Some(full)) => {
                                 sb.push(&apply_model_pick(&paths, &mut config, &full));
@@ -4977,7 +5373,13 @@ pub fn run_tui(
                                 let idx = SETTINGS_TABLE
                                     .iter()
                                     .position(|e| e.key == key)
-                                    .unwrap_or_else(|| panic!("{}", soxbot_core::i18n::Key::TuiFirstPayload.get(soxbot_core::i18n::Lang::Zh)));
+                                    .unwrap_or_else(|| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiFirstPayload
+                                                .get(soxbot_core::i18n::Lang::Zh)
+                                        )
+                                    });
                                 match open_setting_value_picker(&config, idx) {
                                     Ok(op) => {
                                         picker = Some(op);
@@ -5010,13 +5412,17 @@ pub fn run_tui(
                                 // Enter 无效——诚实回显占位说明）。
                                 // `login_ok` 在关 picker 前已克隆（借用期约束）。
                                 if login_ok.as_ref().is_some_and(|(_, sel)| *sel) {
-                                    let provider = login_ok.as_ref().map(|(p, _)| p.clone()).unwrap_or_default();
+                                    let provider = login_ok
+                                        .as_ref()
+                                        .map(|(p, _)| p.clone())
+                                        .unwrap_or_default();
                                     // 条目名 = 该 provider 的 `apiKeyRef` 变量名（B1）——
                                     // 实查 models.json 取 `$VAR` 原文。
                                     let var_name = login_provider_rows(&paths)
                                         .ok()
                                         .and_then(|rows| {
-                                            rows.into_iter().find(|(n, _, _)| n == &provider)
+                                            rows.into_iter()
+                                                .find(|(n, _, _)| n == &provider)
                                                 .map(|(_, r, _)| r)
                                         })
                                         .filter(|r| r.starts_with('$') && r.len() > 1)
@@ -5024,16 +5430,23 @@ pub fn run_tui(
                                     match var_name {
                                         Some(v) => {
                                             login_secret = Some(LoginSecret::new(&provider, &v));
-                                            sb.push(&soxbot_core::i18n::Key::TuiLoginWizSecretTitle.render(crate::tui_style::lang(), &[&provider]));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiLoginWizSecretTitle
+                                                    .render(crate::tui_style::lang(), &[&provider]),
+                                            );
                                         }
                                         None => {
-                                            sb.push(&soxbot_core::i18n::Key::TuiLoginWizLoadFail.render(crate::tui_style::lang(), &[&provider]));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiLoginWizLoadFail
+                                                    .render(crate::tui_style::lang(), &[&provider]),
+                                            );
                                         }
                                     }
                                 } else {
                                     sb.push(&format!(
                                         "ⓘ {}\n",
-                                        soxbot_core::i18n::Key::TuiLoginWizOauthMark.get(crate::tui_style::lang())
+                                        soxbot_core::i18n::Key::TuiLoginWizOauthMark
+                                            .get(crate::tui_style::lang())
                                     ));
                                 }
                             }
@@ -5042,7 +5455,9 @@ pub fn run_tui(
                     }
                     PickOutcome::Cancel => {
                         picker = None;
-                        sb.push(soxbot_core::i18n::Key::TuiPickCancel.get(crate::tui_style::lang()));
+                        sb.push(
+                            soxbot_core::i18n::Key::TuiPickCancel.get(crate::tui_style::lang()),
+                        );
                     }
                     PickOutcome::ToggleScope => {
                         // pi：`Tab` 在「本工作区 ↔ 全部」之间切（列表与标题同时换）。
@@ -5052,14 +5467,22 @@ pub fn run_tui(
                                 Ok(fresh) => {
                                     let n = fresh.picker.len();
                                     let title = if all {
-                                        soxbot_core::i18n::Key::TuiScopeAll.get(crate::tui_style::lang())
+                                        soxbot_core::i18n::Key::TuiScopeAll
+                                            .get(crate::tui_style::lang())
                                     } else {
-                                        soxbot_core::i18n::Key::TuiScopeHere.get(crate::tui_style::lang())
+                                        soxbot_core::i18n::Key::TuiScopeHere
+                                            .get(crate::tui_style::lang())
                                     };
                                     *op = fresh;
-                                    sb.push(&soxbot_core::i18n::Key::TuiSessList.render(crate::tui_style::lang(), &[title, &n.to_string()]));
+                                    sb.push(&soxbot_core::i18n::Key::TuiSessList.render(
+                                        crate::tui_style::lang(),
+                                        &[title, &n.to_string()],
+                                    ));
                                 }
-                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiResumeListFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                Err(e) => sb.push(
+                                    &soxbot_core::i18n::Key::TuiResumeListFail
+                                        .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                                ),
                             }
                         }
                     }
@@ -5224,7 +5647,21 @@ pub fn run_tui(
                 if fullscreen {
                     doc.set_tools_expanded(tools_expanded);
                 }
-                sb.push(&soxbot_core::i18n::Key::TuiToolOutState.render(crate::tui_style::lang(), &[if tools_expanded { soxbot_core::i18n::Key::TuiToolExAll.get(crate::tui_style::lang()) } else { soxbot_core::i18n::Key::TuiToolFold.get(crate::tui_style::lang()) }, if fullscreen { soxbot_core::i18n::Key::TuiToolAllEff.get(crate::tui_style::lang()) } else { soxbot_core::i18n::Key::TuiToolAfter.get(crate::tui_style::lang()) }]));
+                sb.push(&soxbot_core::i18n::Key::TuiToolOutState.render(
+                    crate::tui_style::lang(),
+                    &[
+                        if tools_expanded {
+                            soxbot_core::i18n::Key::TuiToolExAll.get(crate::tui_style::lang())
+                        } else {
+                            soxbot_core::i18n::Key::TuiToolFold.get(crate::tui_style::lang())
+                        },
+                        if fullscreen {
+                            soxbot_core::i18n::Key::TuiToolAllEff.get(crate::tui_style::lang())
+                        } else {
+                            soxbot_core::i18n::Key::TuiToolAfter.get(crate::tui_style::lang())
+                        },
+                    ],
+                ));
             }
             // #136 TUI-4：`ctrl+t` 折叠/展开思考块（pi `app.thinking.toggle`）。
             // 活块可逆（文本仍留在缓冲里，再按即恢复）；落盘时才决定去留。
@@ -5233,7 +5670,14 @@ pub fn run_tui(
                 if fullscreen {
                     doc.set_thinking_hidden(thinking_hidden);
                 }
-                sb.push(&soxbot_core::i18n::Key::TuiThinkState.render(crate::tui_style::lang(), &[if thinking_hidden { soxbot_core::i18n::Key::TuiThinkHid.get(crate::tui_style::lang()) } else { soxbot_core::i18n::Key::TuiThinkShow.get(crate::tui_style::lang()) }]));
+                sb.push(&soxbot_core::i18n::Key::TuiThinkState.render(
+                    crate::tui_style::lang(),
+                    &[if thinking_hidden {
+                        soxbot_core::i18n::Key::TuiThinkHid.get(crate::tui_style::lang())
+                    } else {
+                        soxbot_core::i18n::Key::TuiThinkShow.get(crate::tui_style::lang())
+                    }],
+                ));
             }
             Key::Esc => {
                 if approval_wait.take().is_some() {
@@ -5353,7 +5797,10 @@ pub fn run_tui(
                         match action {
                             SA::Runs => {
                                 // 排队态拦截块内 running 必 Some——运行数写死 1。
-                                sb.push(&soxbot_core::i18n::Key::TuiRunsLine.render(crate::tui_style::lang(), &[&(1).to_string(), &(run_queue.len()).to_string()]));
+                                sb.push(&soxbot_core::i18n::Key::TuiRunsLine.render(
+                                    crate::tui_style::lang(),
+                                    &[&(1).to_string(), &(run_queue.len()).to_string()],
+                                ));
                                 for prev in queue_preview_lines(&run_queue) {
                                     sb.push(&format!("{prev}\n"));
                                 }
@@ -5369,10 +5816,21 @@ pub fn run_tui(
                                     ) {
                                         Ok(op) => {
                                             let n = op.picker.len();
-                                            sb.push(&soxbot_core::i18n::Key::TuiModelList.render(crate::tui_style::lang(), &[&(n).to_string(), &(config.default_model).to_string()]));
+                                            sb.push(&soxbot_core::i18n::Key::TuiModelList.render(
+                                                crate::tui_style::lang(),
+                                                &[
+                                                    &(n).to_string(),
+                                                    &(config.default_model).to_string(),
+                                                ],
+                                            ));
                                             picker = Some(op);
                                         }
-                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiModelListFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                        Err(e) => sb.push(
+                                            &soxbot_core::i18n::Key::TuiModelListFail.render(
+                                                crate::tui_style::lang(),
+                                                &[&(e).to_string()],
+                                            ),
+                                        ),
                                     }
                                 } else {
                                     // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
@@ -5381,7 +5839,10 @@ pub fn run_tui(
                             }
                             SA::Thinking => {
                                 if args.trim().is_empty() {
-                                    sb.push(&soxbot_core::i18n::Key::TuiThinkingView.render(crate::tui_style::lang(), &[&(config.default_thinking_level).to_string()]));
+                                    sb.push(&soxbot_core::i18n::Key::TuiThinkingView.render(
+                                        crate::tui_style::lang(),
+                                        &[&(config.default_thinking_level).to_string()],
+                                    ));
                                 } else {
                                     sb.push(&config_set_key(
                                         &paths,
@@ -5396,7 +5857,10 @@ pub fn run_tui(
                                 //（全局 Arc 原子替换 → 下一次渲染即用新色；config.theme 持久化）。
                                 if args.trim().is_empty() {
                                     let t = crate::tui_theme::current();
-                                    sb.push(&soxbot_core::i18n::Key::TuiThemeView.render(crate::tui_style::lang(), &[&(t.name).to_string()]));
+                                    sb.push(&soxbot_core::i18n::Key::TuiThemeView.render(
+                                        crate::tui_style::lang(),
+                                        &[&(t.name).to_string()],
+                                    ));
                                 } else {
                                     let name = args.trim();
                                     match crate::tui_theme::resolve(
@@ -5407,9 +5871,17 @@ pub fn run_tui(
                                             crate::tui_theme::install(t);
                                             let msg =
                                                 config_set_key(&paths, "theme", name, &mut config);
-                                            sb.push(&soxbot_core::i18n::Key::TuiThemeSet.render(crate::tui_style::lang(), &[name, &msg.to_string()]));
+                                            sb.push(&soxbot_core::i18n::Key::TuiThemeSet.render(
+                                                crate::tui_style::lang(),
+                                                &[name, &msg.to_string()],
+                                            ));
                                         }
-                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiThemeReject.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                        Err(e) => {
+                                            sb.push(&soxbot_core::i18n::Key::TuiThemeReject.render(
+                                                crate::tui_style::lang(),
+                                                &[&(e).to_string()],
+                                            ))
+                                        }
                                     }
                                 }
                             }
@@ -5469,9 +5941,18 @@ pub fn run_tui(
                             }
                             SA::Cancel => {
                                 // 排队态拦截块内 running 必 Some——expect fail-loud。
-                                let (cancel, _) = running.as_ref().unwrap_or_else(|| panic!("{}", soxbot_core::i18n::Key::TuiQueueRunningSome.get(soxbot_core::i18n::Lang::Zh)));
+                                let (cancel, _) = running.as_ref().unwrap_or_else(|| {
+                                    panic!(
+                                        "{}",
+                                        soxbot_core::i18n::Key::TuiQueueRunningSome
+                                            .get(soxbot_core::i18n::Lang::Zh)
+                                    )
+                                });
                                 cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                                sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
+                                sb.push(
+                                    soxbot_core::i18n::Key::TuiCancelReq
+                                        .get(crate::tui_style::lang()),
+                                );
                             }
                             // ADR-033 M4（D4 council，OQ-7）：/council <question>——
                             // 手动召集评审（运行中即时执行，不排队——与 /advisor 同级）。
@@ -5481,7 +5962,16 @@ pub fn run_tui(
                                     args.trim(),
                                     &config,
                                     &paths,
-                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone(),
                                     council_running.is_some(),
                                     &mut sb,
                                     &mut council_running,
@@ -5497,7 +5987,16 @@ pub fn run_tui(
                                     &config,
                                     &paths,
                                     &workspace,
-                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone(),
                                     info.approval_policy,
                                     skill_roots.clone(),
                                     mcp.cloned(),
@@ -5521,7 +6020,16 @@ pub fn run_tui(
                                 let _ = start_ask(
                                     args.trim(),
                                     &paths,
-                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone(),
                                     intercom.as_deref(),
                                     ask_running.is_some(),
                                     &mut sb,
@@ -5534,7 +6042,16 @@ pub fn run_tui(
                                     args.trim(),
                                     &config,
                                     &paths,
-                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone(),
                                     intercom.as_deref(),
                                     ask_running.is_some(),
                                     &mut sb,
@@ -5547,14 +6064,25 @@ pub fn run_tui(
                                 let name = args.trim();
                                 if name.is_empty() {
                                     match &config.advisor_model {
-                                        Some(m) if !m.is_empty() => sb.push(&soxbot_core::i18n::Key::TuiAdvisorView.render(crate::tui_style::lang(), &[&(m).to_string()])),
-                                        _ => sb.push(soxbot_core::i18n::Key::TuiAdvisorNone.get(crate::tui_style::lang())),
+                                        Some(m) if !m.is_empty() => {
+                                            sb.push(&soxbot_core::i18n::Key::TuiAdvisorView.render(
+                                                crate::tui_style::lang(),
+                                                &[&(m).to_string()],
+                                            ))
+                                        }
+                                        _ => sb.push(
+                                            soxbot_core::i18n::Key::TuiAdvisorNone
+                                                .get(crate::tui_style::lang()),
+                                        ),
                                     }
                                 } else if name == "off" {
                                     let mut c = (*config).clone();
                                     c.advisor_model = None;
                                     config = Arc::new(c);
-                                    sb.push(soxbot_core::i18n::Key::TuiAdvisorOff.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiAdvisorOff
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 } else {
                                     sb.push(&config_set_key(
                                         &paths,
@@ -5567,14 +6095,30 @@ pub fn run_tui(
                             // ADR-032 M3：运行中手动压缩拒绝（同步阻塞会卡 TUI）。
                             // #166-async-compact：压缩中也拒绝（避免并发压缩同会话）。
                             SA::Compact => {
-                                sb.push(soxbot_core::i18n::Key::TuiCompactBusyWait.get(crate::tui_style::lang()));
+                                sb.push(
+                                    soxbot_core::i18n::Key::TuiCompactBusyWait
+                                        .get(crate::tui_style::lang()),
+                                );
                             }
                             // ADR-032 M3：上下文快照（只读，运行中即时显示）。
-                            SA::Context => match session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone() {
+                            SA::Context => match session_cell
+                                .lock()
+                                .unwrap_or_else(|_| {
+                                    panic!(
+                                        "{}",
+                                        soxbot_core::i18n::Key::TuiLockSessCell
+                                            .get(crate::tui_style::lang())
+                                    )
+                                })
+                                .clone()
+                            {
                                 Some(id) => {
                                     sb.push(&context_report(&config, &paths, &id));
                                 }
-                                None => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
+                                None => sb.push(
+                                    soxbot_core::i18n::Key::TuiNoActive
+                                        .get(crate::tui_style::lang()),
+                                ),
                             },
                             _ => handled = false,
                         }
@@ -5593,7 +6137,10 @@ pub fn run_tui(
                         let queued_text = line.text().to_string();
                         let queued = split_attachments(&queued_text);
                         // #166-block：用户输入走 doc.push_user（块驱动）
-                        doc.push_user(&soxbot_core::i18n::Key::TuiQueueEcho.render(crate::tui_style::lang(), &[&(queued.0).to_string(), &(run_queue.len() + 1).to_string()]));
+                        doc.push_user(&soxbot_core::i18n::Key::TuiQueueEcho.render(
+                            crate::tui_style::lang(),
+                            &[&(queued.0).to_string(), &(run_queue.len() + 1).to_string()],
+                        ));
                         run_queue.push_back(queued);
                         line.clear();
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Queued {
@@ -5632,7 +6179,13 @@ pub fn run_tui(
                         // #99 T4：技能热重载——重扫两层根 → diff 报告 → 计数联动（TC-A6-2）。
                         let report = skill_lib.reload(&skill_roots);
                         skill_count = report.count;
-                        sb.push(&soxbot_core::i18n::Key::TuiReloadStat.render(crate::tui_style::lang(), &[&(report.summary(crate::tui_style::lang())).to_string(), &(report.errors.len()).to_string()]));
+                        sb.push(&soxbot_core::i18n::Key::TuiReloadStat.render(
+                            crate::tui_style::lang(),
+                            &[
+                                &(report.summary(crate::tui_style::lang())).to_string(),
+                                &(report.errors.len()).to_string(),
+                            ],
+                        ));
                         for e in &report.errors {
                             sb.push(&format!("  ⚠ {e}\n"));
                         }
@@ -5645,7 +6198,16 @@ pub fn run_tui(
                             SA::Fork | SA::Clone => {
                                 let is_clone = matches!(other, SA::Clone);
                                 let mut return_cleanup = false;
-                                let cur = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone();
+                                let cur = session_cell
+                                    .lock()
+                                    .unwrap_or_else(|_| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiLockSessCell
+                                                .get(crate::tui_style::lang())
+                                        )
+                                    })
+                                    .clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => {
                                         // 暂存 fork 前的提示（如「消息不足——已按全量复制」），
@@ -5669,7 +6231,8 @@ pub fn run_tui(
                                                 }
                                                 _ => {
                                                     sb.push(
-                                                        soxbot_core::i18n::Key::TuiForkUsage.get(crate::tui_style::lang()),
+                                                        soxbot_core::i18n::Key::TuiForkUsage
+                                                            .get(crate::tui_style::lang()),
                                                     );
                                                     return_cleanup = true;
                                                     None
@@ -5681,8 +6244,13 @@ pub fn run_tui(
                                         } else {
                                             match store.fork_session(&id, upto) {
                                                 Ok(m) => {
-                                                    *session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
-                                                        Some(m.id.clone());
+                                                    *session_cell.lock().unwrap_or_else(|_| {
+                                                        panic!(
+                                                            "{}",
+                                                            soxbot_core::i18n::Key::TuiLockSessCell
+                                                                .get(crate::tui_style::lang())
+                                                        )
+                                                    }) = Some(m.id.clone());
                                                     // 清屏：切到新会话后，内容区不得残留旧会话输出。
                                                     // 全屏 = 重置文档 + 视口；regular = 清空 scrollback。
                                                     // fork 的历史已落 journal，需要时 /resume 可回放。
@@ -5705,60 +6273,144 @@ pub fn run_tui(
                                                     if let Some(echo) = pending_echo {
                                                         sb.push(&echo);
                                                     }
-                                                    sb.push(&soxbot_core::i18n::Key::TuiForkNew.render(crate::tui_style::lang(), &[if is_clone { "/clone" } else { "/fork" }, &m.id[..8.min(m.id.len())]]));
+                                                    sb.push(
+                                                        &soxbot_core::i18n::Key::TuiForkNew.render(
+                                                            crate::tui_style::lang(),
+                                                            &[
+                                                                if is_clone {
+                                                                    "/clone"
+                                                                } else {
+                                                                    "/fork"
+                                                                },
+                                                                &m.id[..8.min(m.id.len())],
+                                                            ],
+                                                        ),
+                                                    );
                                                     frame_dirty = true;
                                                 }
-                                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiForkFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                                Err(e) => sb.push(
+                                                    &soxbot_core::i18n::Key::TuiForkFail.render(
+                                                        crate::tui_style::lang(),
+                                                        &[&(e).to_string()],
+                                                    ),
+                                                ),
                                             }
                                         }
                                     }
                                     (None, _) => {
-                                        sb.push(soxbot_core::i18n::Key::TuiForkNoSess.get(crate::tui_style::lang()));
+                                        sb.push(
+                                            soxbot_core::i18n::Key::TuiForkNoSess
+                                                .get(crate::tui_style::lang()),
+                                        );
                                     }
-                                    (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
+                                    (_, None) => sb.push(
+                                        soxbot_core::i18n::Key::TuiStoreDown
+                                            .get(crate::tui_style::lang()),
+                                    ),
                                 }
                             }
                             SA::Name => {
                                 if args.is_empty() {
-                                    sb.push(soxbot_core::i18n::Key::TuiNameUsage.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiNameUsage
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 } else {
-                                    let cur = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone();
+                                    let cur = session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone();
                                     match (cur, &store) {
                                         (Some(id), Some(store)) => {
                                             match store.rename_session(&id, &args) {
-                                                Ok(()) => sb.push(&soxbot_core::i18n::Key::TuiNameOk.render(crate::tui_style::lang(), &[&(args).to_string()])),
-                                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiNameFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                                Ok(()) => sb.push(
+                                                    &soxbot_core::i18n::Key::TuiNameOk.render(
+                                                        crate::tui_style::lang(),
+                                                        &[&(args).to_string()],
+                                                    ),
+                                                ),
+                                                Err(e) => sb.push(
+                                                    &soxbot_core::i18n::Key::TuiNameFail.render(
+                                                        crate::tui_style::lang(),
+                                                        &[&(e).to_string()],
+                                                    ),
+                                                ),
                                             }
                                         }
-                                        (None, _) => sb.push(soxbot_core::i18n::Key::TuiNameNoSess.get(crate::tui_style::lang())),
-                                        (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
+                                        (None, _) => sb.push(
+                                            soxbot_core::i18n::Key::TuiNameNoSess
+                                                .get(crate::tui_style::lang()),
+                                        ),
+                                        (_, None) => sb.push(
+                                            soxbot_core::i18n::Key::TuiStoreDown
+                                                .get(crate::tui_style::lang()),
+                                        ),
                                     }
                                 }
                             }
                             SA::Session => {
-                                let cur = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone();
+                                let cur = session_cell
+                                    .lock()
+                                    .unwrap_or_else(|_| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiLockSessCell
+                                                .get(crate::tui_style::lang())
+                                        )
+                                    })
+                                    .clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => match store.get(&id) {
                                         Ok(v) => {
                                             sb.push(&soxbot_core::i18n::Key::TuiSessionInfo.render(crate::tui_style::lang(), &[&v.meta.id[..8.min(v.meta.id.len())], if v.meta.title.is_empty() { soxbot_core::i18n::Key::TuiSessUntitled.get(crate::tui_style::lang()) } else { &v.meta.title }, match v.meta.status { soxbot_core::session::model::SessionStatus::Active => "active", soxbot_core::session::model::SessionStatus::Archived => "archived", }, &(v.meta.message_count).to_string(), &(m.usage.map_or(0, |(u, _)| u)).to_string(), &(m.usage.map_or(0, |(_, l)| l)).to_string()]));
                                         }
-                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiSessReadFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                        Err(e) => sb.push(
+                                            &soxbot_core::i18n::Key::TuiSessReadFail.render(
+                                                crate::tui_style::lang(),
+                                                &[&(e).to_string()],
+                                            ),
+                                        ),
                                     },
-                                    (None, _) => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
-                                    (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
+                                    (None, _) => sb.push(
+                                        soxbot_core::i18n::Key::TuiNoActive
+                                            .get(crate::tui_style::lang()),
+                                    ),
+                                    (_, None) => sb.push(
+                                        soxbot_core::i18n::Key::TuiStoreDown
+                                            .get(crate::tui_style::lang()),
+                                    ),
                                 }
                             }
                             SA::Hotkeys => {
                                 sb.push(
-                                    soxbot_core::i18n::Key::TuiHotkeys.get(crate::tui_style::lang()),
+                                    soxbot_core::i18n::Key::TuiHotkeys
+                                        .get(crate::tui_style::lang()),
                                 );
                             }
                             SA::Changelog => {
-                                sb.push(&soxbot_core::i18n::Key::TuiChangelog.render(crate::tui_style::lang(), &[env!("CARGO_PKG_VERSION")]));
+                                sb.push(&soxbot_core::i18n::Key::TuiChangelog.render(
+                                    crate::tui_style::lang(),
+                                    &[env!("CARGO_PKG_VERSION")],
+                                ));
                             }
                             SA::Tree => {
                                 // #106-T3：journal 事件只读渲染（node.* 终态 + run 终态）。
-                                let cur = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone();
+                                let cur = session_cell
+                                    .lock()
+                                    .unwrap_or_else(|_| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiLockSessCell
+                                                .get(crate::tui_style::lang())
+                                        )
+                                    })
+                                    .clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => {
                                         match soxbot_core::session::SessionJournal::open(
@@ -5787,10 +6439,20 @@ pub fn run_tui(
                                                 }
                                                 if lines.is_empty() {
                                                     sb.push(
-                                                        soxbot_core::i18n::Key::TuiTreeEmpty.get(crate::tui_style::lang()),
+                                                        soxbot_core::i18n::Key::TuiTreeEmpty
+                                                            .get(crate::tui_style::lang()),
                                                     );
                                                 } else {
-                                                    sb.push(&soxbot_core::i18n::Key::TuiTreeGraph.render(crate::tui_style::lang(), &[&(lines.len()).to_string(), &(lines.join("\n")).to_string()]));
+                                                    sb.push(
+                                                        &soxbot_core::i18n::Key::TuiTreeGraph
+                                                            .render(
+                                                                crate::tui_style::lang(),
+                                                                &[
+                                                                    &(lines.len()).to_string(),
+                                                                    &(lines.join("\n")).to_string(),
+                                                                ],
+                                                            ),
+                                                    );
                                                 }
                                                 let tail = evs.iter().rev().find(|e| {
                                                     matches!(
@@ -5801,19 +6463,45 @@ pub fn run_tui(
                                                     )
                                                 });
                                                 if let Some(e) = tail {
-                                                    sb.push(&soxbot_core::i18n::Key::TuiTreeFinal.render(crate::tui_style::lang(), &[&(e.kind).to_string()]));
+                                                    sb.push(
+                                                        &soxbot_core::i18n::Key::TuiTreeFinal
+                                                            .render(
+                                                                crate::tui_style::lang(),
+                                                                &[&(e.kind).to_string()],
+                                                            ),
+                                                    );
                                                 }
                                             }
-                                            Err(e) => sb.push(&soxbot_core::i18n::Key::TuiJournalFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                            Err(e) => sb.push(
+                                                &soxbot_core::i18n::Key::TuiJournalFail.render(
+                                                    crate::tui_style::lang(),
+                                                    &[&(e).to_string()],
+                                                ),
+                                            ),
                                         }
                                     }
-                                    (None, _) => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
-                                    (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
+                                    (None, _) => sb.push(
+                                        soxbot_core::i18n::Key::TuiNoActive
+                                            .get(crate::tui_style::lang()),
+                                    ),
+                                    (_, None) => sb.push(
+                                        soxbot_core::i18n::Key::TuiStoreDown
+                                            .get(crate::tui_style::lang()),
+                                    ),
                                 }
                             }
                             SA::Export => {
                                 // #106-T3：journal 文件级导出（缺省名；已存在拒覆写）。
-                                let cur = session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone();
+                                let cur = session_cell
+                                    .lock()
+                                    .unwrap_or_else(|_| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiLockSessCell
+                                                .get(crate::tui_style::lang())
+                                        )
+                                    })
+                                    .clone();
                                 match (cur, &store) {
                                     (Some(id), Some(store)) => {
                                         let default_name = format!(
@@ -5826,38 +6514,86 @@ pub fn run_tui(
                                             std::path::PathBuf::from(&args)
                                         };
                                         if target.exists() {
-                                            sb.push(&soxbot_core::i18n::Key::TuiExportExists.render(crate::tui_style::lang(), &[&(target.display()).to_string()]));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiExportExists.render(
+                                                    crate::tui_style::lang(),
+                                                    &[&(target.display()).to_string()],
+                                                ),
+                                            );
                                         } else {
                                             match std::fs::copy(store.journal_path(&id), &target) {
-                                                Ok(n) => sb.push(&soxbot_core::i18n::Key::TuiExportOk.render(crate::tui_style::lang(), &[&(target.display()).to_string(), &(n).to_string()])),
-                                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiExportFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                                Ok(n) => sb.push(
+                                                    &soxbot_core::i18n::Key::TuiExportOk.render(
+                                                        crate::tui_style::lang(),
+                                                        &[
+                                                            &(target.display()).to_string(),
+                                                            &(n).to_string(),
+                                                        ],
+                                                    ),
+                                                ),
+                                                Err(e) => sb.push(
+                                                    &soxbot_core::i18n::Key::TuiExportFail.render(
+                                                        crate::tui_style::lang(),
+                                                        &[&(e).to_string()],
+                                                    ),
+                                                ),
                                             }
                                         }
                                     }
-                                    (None, _) => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
-                                    (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
+                                    (None, _) => sb.push(
+                                        soxbot_core::i18n::Key::TuiNoActive
+                                            .get(crate::tui_style::lang()),
+                                    ),
+                                    (_, None) => sb.push(
+                                        soxbot_core::i18n::Key::TuiStoreDown
+                                            .get(crate::tui_style::lang()),
+                                    ),
                                 }
                             }
                             SA::Import => {
                                 // #106-T3：外部 journal → 新会话（fail-closed：坏文件拒收）→ cell 切换。
                                 if args.is_empty() {
-                                    sb.push(soxbot_core::i18n::Key::TuiImportUsage.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiImportUsage
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 } else {
                                     match &store {
                                         Some(store) => {
                                             match store.import_journal(
                                                 std::path::Path::new(&args),
-                                                soxbot_core::i18n::Key::TuiTitleImport.get(soxbot_core::i18n::Lang::Zh),
+                                                soxbot_core::i18n::Key::TuiTitleImport
+                                                    .get(soxbot_core::i18n::Lang::Zh),
                                             ) {
                                                 Ok(m) => {
-                                                    *session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
-                                                        Some(m.id.clone());
-                                                    sb.push(&soxbot_core::i18n::Key::TuiImportOk.render(crate::tui_style::lang(), &[&m.id[..8.min(m.id.len())]]));
+                                                    *session_cell.lock().unwrap_or_else(|_| {
+                                                        panic!(
+                                                            "{}",
+                                                            soxbot_core::i18n::Key::TuiLockSessCell
+                                                                .get(crate::tui_style::lang())
+                                                        )
+                                                    }) = Some(m.id.clone());
+                                                    sb.push(
+                                                        &soxbot_core::i18n::Key::TuiImportOk
+                                                            .render(
+                                                                crate::tui_style::lang(),
+                                                                &[&m.id[..8.min(m.id.len())]],
+                                                            ),
+                                                    );
                                                 }
-                                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiImportReject.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                                Err(e) => sb.push(
+                                                    &soxbot_core::i18n::Key::TuiImportReject
+                                                        .render(
+                                                            crate::tui_style::lang(),
+                                                            &[&(e).to_string()],
+                                                        ),
+                                                ),
                                             }
                                         }
-                                        None => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
+                                        None => sb.push(
+                                            soxbot_core::i18n::Key::TuiStoreDown
+                                                .get(crate::tui_style::lang()),
+                                        ),
                                     }
                                 }
                             }
@@ -5867,17 +6603,26 @@ pub fn run_tui(
                                 // 独立通道归并，不顶掉主 run 状态机）。运行中拒绝（不排队）。
                                 let parsed = parse_spawn_args(&args);
                                 let Some((role, goal)) = parsed else {
-                                    sb.push(soxbot_core::i18n::Key::TuiSpawnUsage.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiSpawnUsage
+                                            .get(crate::tui_style::lang()),
+                                    );
                                     line.clear();
                                     continue;
                                 };
                                 if goal.trim().is_empty() {
-                                    sb.push(soxbot_core::i18n::Key::TuiSpawnUsage.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiSpawnUsage
+                                            .get(crate::tui_style::lang()),
+                                    );
                                     line.clear();
                                     continue;
                                 }
                                 if spawn_running.is_some() {
-                                    sb.push(soxbot_core::i18n::Key::TuiSpawnBusy.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiSpawnBusy
+                                            .get(crate::tui_style::lang()),
+                                    );
                                     line.clear();
                                     continue;
                                 }
@@ -5886,7 +6631,10 @@ pub fn run_tui(
                                 // 0 视作 1，与 delegate 工具同口径）。主臂只计本入口。
                                 let max_conc = config.delegate.max_concurrent.max(1);
                                 if subagents.running_count() >= max_conc {
-                                    sb.push(&soxbot_core::i18n::Key::TuiSpawnConcCap.render(crate::tui_style::lang(), &[&max_conc.to_string()]));
+                                    sb.push(&soxbot_core::i18n::Key::TuiSpawnConcCap.render(
+                                        crate::tui_style::lang(),
+                                        &[&max_conc.to_string()],
+                                    ));
                                     line.clear();
                                     continue;
                                 }
@@ -5898,21 +6646,49 @@ pub fn run_tui(
                                         .find(|x| *x == rn)
                                     {
                                         None => {
-                                            let avail = soxbot_core::prompt::list_roles(paths.root());
-                                            sb.push(&soxbot_core::i18n::Key::TuiSpawnRoleNotFound.render(crate::tui_style::lang(), &[rn.as_str(), &(if avail.is_empty() { soxbot_core::i18n::Key::RolNone.get(crate::tui_style::lang()).to_string() } else { avail.join(" ") })]));
+                                            let avail =
+                                                soxbot_core::prompt::list_roles(paths.root());
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiSpawnRoleNotFound
+                                                    .render(
+                                                        crate::tui_style::lang(),
+                                                        &[
+                                                            rn.as_str(),
+                                                            &(if avail.is_empty() {
+                                                                soxbot_core::i18n::Key::RolNone
+                                                                    .get(crate::tui_style::lang())
+                                                                    .to_string()
+                                                            } else {
+                                                                avail.join(" ")
+                                                            }),
+                                                        ],
+                                                    ),
+                                            );
                                             line.clear();
                                             continue;
                                         }
                                         Some(_) => {
-                                            match soxbot_core::prompt::load_role_can_delegate(paths.root(), rn) {
+                                            match soxbot_core::prompt::load_role_can_delegate(
+                                                paths.root(),
+                                                rn,
+                                            ) {
                                                 Ok(true) => {}
                                                 Ok(false) => {
-                                                    sb.push(&soxbot_core::i18n::Key::TuiSpawnRoleDenied.render(crate::tui_style::lang(), &[rn.as_str()]));
+                                                    sb.push(
+                                                        &soxbot_core::i18n::Key::TuiSpawnRoleDenied
+                                                            .render(
+                                                                crate::tui_style::lang(),
+                                                                &[rn.as_str()],
+                                                            ),
+                                                    );
                                                     line.clear();
                                                     continue;
                                                 }
                                                 Err(e) => {
-                                                    sb.push(&format!("{}\n", e.message(crate::tui_style::lang())));
+                                                    sb.push(&format!(
+                                                        "{}\n",
+                                                        e.message(crate::tui_style::lang())
+                                                    ));
                                                     line.clear();
                                                     continue;
                                                 }
@@ -5922,19 +6698,33 @@ pub fn run_tui(
                                 }
                                 // 派生即回显（goal 首行摘要 + 可选角色段 + handle；如实，不静默）。
                                 let goal_head = goal.lines().next().unwrap_or(&goal).to_string();
-                                let role_seg = role.as_ref().map_or_else(
-                                    String::new,
-                                    |r| soxbot_core::i18n::Key::TuiSpawnRole.render(crate::tui_style::lang(), &[r]),
-                                );
+                                let role_seg = role.as_ref().map_or_else(String::new, |r| {
+                                    soxbot_core::i18n::Key::TuiSpawnRole
+                                        .render(crate::tui_style::lang(), &[r])
+                                });
                                 // B 批次注册制：登记进 registry（handle + 专属 inbox），
                                 // handle 当场回显——`/send <handle>` 的寻址键。
-                                let (sub_handle, sub_inbox) = subagents.register(role.clone(), goal_head.clone());
-                                sb.push(&soxbot_core::i18n::Key::TuiSpawnStart.render(crate::tui_style::lang(), &[&goal_head, &role_seg, &sub_handle]));
+                                let (sub_handle, sub_inbox) =
+                                    subagents.register(role.clone(), goal_head.clone());
+                                sb.push(&soxbot_core::i18n::Key::TuiSpawnStart.render(
+                                    crate::tui_style::lang(),
+                                    &[&goal_head, &role_seg, &sub_handle],
+                                ));
                                 let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                                 let handle = spawn_delegate_run(
                                     goal.clone(),
                                     role.clone(),
-                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone().unwrap_or_default(),
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone()
+                                        .unwrap_or_default(),
                                     Arc::clone(&config),
                                     Arc::clone(&paths),
                                     Arc::clone(&workspace),
@@ -5968,41 +6758,65 @@ pub fn run_tui(
                                     None => (args.trim().to_string(), String::new()),
                                 };
                                 if h.is_empty() || msg.is_empty() {
-                                    sb.push(soxbot_core::i18n::Key::TuiSendUsage.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiSendUsage
+                                            .get(crate::tui_style::lang()),
+                                    );
                                     line.clear();
                                     continue;
                                 }
                                 match subagents.state_of(&h) {
-                                    None | Some(soxbot_runtime::subagent::SubagentState::Finished) => {
+                                    None
+                                    | Some(soxbot_runtime::subagent::SubagentState::Finished) => {
                                         let reason = if subagents.state_of(&h).is_none() {
-                                            soxbot_core::i18n::Key::TuiSendNoHandle.render(crate::tui_style::lang(), &[&h])
+                                            soxbot_core::i18n::Key::TuiSendNoHandle
+                                                .render(crate::tui_style::lang(), &[&h])
                                         } else {
-                                            soxbot_core::i18n::Key::TuiSendExited.render(crate::tui_style::lang(), &[&h])
+                                            soxbot_core::i18n::Key::TuiSendExited
+                                                .render(crate::tui_style::lang(), &[&h])
                                         };
                                         sb.push(&reason);
                                     }
                                     Some(soxbot_runtime::subagent::SubagentState::Running) => {
                                         // busy + 普通 send = steer（pi 语义；轮边界生效——Q3）。
                                         let _ = subagents.push_steer(&h, &msg);
-                                        sb.push(&soxbot_core::i18n::Key::TuiSendSteered.render(crate::tui_style::lang(), &[&h]));
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TuiSendSteered
+                                                .render(crate::tui_style::lang(), &[&h]),
+                                        );
                                     }
                                     Some(soxbot_runtime::subagent::SubagentState::Idle) => {
                                         // idle = resume：同一子会话开新 Run（后台线程 +
                                         // 独立 done 通道——不顶掉主对话，与 /spawn 同构）。
                                         let Some(sess) = subagents.session_id_of(&h) else {
-                                            sb.push(&soxbot_core::i18n::Key::TuiSendNoSession.render(crate::tui_style::lang(), &[&h]));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiSendNoSession
+                                                    .render(crate::tui_style::lang(), &[&h]),
+                                            );
                                             line.clear();
                                             continue;
                                         };
                                         if spawn_running.is_some() {
-                                            sb.push(soxbot_core::i18n::Key::TuiSpawnBusy.get(crate::tui_style::lang()));
+                                            sb.push(
+                                                soxbot_core::i18n::Key::TuiSpawnBusy
+                                                    .get(crate::tui_style::lang()),
+                                            );
                                             line.clear();
                                             continue;
                                         }
                                         let role = subagents_role_of(&subagents, &h);
-                                        subagents.transition(&h, soxbot_runtime::subagent::SubagentState::Running, &sess, "");
-                                        sb.push(&soxbot_core::i18n::Key::TuiSendResumed.render(crate::tui_style::lang(), &[&h, &msg]));
-                                        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                        subagents.transition(
+                                            &h,
+                                            soxbot_runtime::subagent::SubagentState::Running,
+                                            &sess,
+                                            "",
+                                        );
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TuiSendResumed
+                                                .render(crate::tui_style::lang(), &[&h, &msg]),
+                                        );
+                                        let cancel =
+                                            Arc::new(std::sync::atomic::AtomicBool::new(false));
                                         let inbox = subagents_inbox_of(&subagents, &h);
                                         let done_tx = spawn_done_tx.clone();
                                         let ev_t = ev_tx.clone();
@@ -6027,9 +6841,19 @@ pub fn run_tui(
                                                 let _ = ev_t.send(ev.clone());
                                             };
                                             let r = soxbot_runtime::run::run_delegate_resume(
-                                                &cfg2, &paths2, &ws2, &sess2, &msg2,
-                                                role.as_deref(), policy2, &cancel_ref,
-                                                ask2, &skills2, mcp2.as_ref(), &ov, Some(inbox),
+                                                &cfg2,
+                                                &paths2,
+                                                &ws2,
+                                                &sess2,
+                                                &msg2,
+                                                role.as_deref(),
+                                                policy2,
+                                                &cancel_ref,
+                                                ask2,
+                                                &skills2,
+                                                mcp2.as_ref(),
+                                                &ov,
+                                                Some(inbox),
                                                 &mut on_event,
                                             );
                                             match &r {
@@ -6060,7 +6884,10 @@ pub fn run_tui(
                                     Some(args.trim().to_string())
                                 };
                                 let Some(h) = target else {
-                                    sb.push(soxbot_core::i18n::Key::TuiWaitNothing.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiWaitNothing
+                                            .get(crate::tui_style::lang()),
+                                    );
                                     line.clear();
                                     continue;
                                 };
@@ -6073,7 +6900,16 @@ pub fn run_tui(
                                     let _ = start_wait_peer(
                                         &h,
                                         &paths,
-                                        session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                        session_cell
+                                            .lock()
+                                            .unwrap_or_else(|_| {
+                                                panic!(
+                                                    "{}",
+                                                    soxbot_core::i18n::Key::TuiLockSessCell
+                                                        .get(crate::tui_style::lang())
+                                                )
+                                            })
+                                            .clone(),
                                         intercom.as_deref(),
                                         config.delegate.timeout_secs,
                                         ask_running.is_some(),
@@ -6086,16 +6922,25 @@ pub fn run_tui(
                                     continue;
                                 }
                                 match subagents.state_of(&h) {
-                                    None => sb.push(&soxbot_core::i18n::Key::TuiSendNoHandle.render(crate::tui_style::lang(), &[&h])),
+                                    None => sb.push(
+                                        &soxbot_core::i18n::Key::TuiSendNoHandle
+                                            .render(crate::tui_style::lang(), &[&h]),
+                                    ),
                                     Some(soxbot_runtime::subagent::SubagentState::Running) => {
                                         // Running：提示等待（结果轮询段会回显；不重复阻塞——
                                         // TUI 主循环不能卡死，诚实告知 + 依赖 1.5b 轮询）。
-                                        sb.push(&soxbot_core::i18n::Key::TuiWaitPending.render(crate::tui_style::lang(), &[&h]));
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TuiWaitPending
+                                                .render(crate::tui_style::lang(), &[&h]),
+                                        );
                                     }
                                     Some(_) => {
                                         // Idle/Finished：终态回执（结果已在 1.5b 回显过——
                                         // 这里给状态行，避免重复刷契约全文）。
-                                        sb.push(&soxbot_core::i18n::Key::TuiWaitDone.render(crate::tui_style::lang(), &[&h]));
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TuiWaitDone
+                                                .render(crate::tui_style::lang(), &[&h]),
+                                        );
                                     }
                                 }
                                 line.clear();
@@ -6107,14 +6952,27 @@ pub fn run_tui(
                                 // 角色/goal 摘要/待消费插话深度）。
                                 let snap = subagents.snapshot();
                                 if snap.is_empty() {
-                                    sb.push(soxbot_core::i18n::Key::TuiSubagentsEmpty.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiSubagentsEmpty
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 } else {
-                                    sb.push(&soxbot_core::i18n::Key::TuiSubagentsHead.render(crate::tui_style::lang(), &[&snap.len().to_string()]));
+                                    sb.push(&soxbot_core::i18n::Key::TuiSubagentsHead.render(
+                                        crate::tui_style::lang(),
+                                        &[&snap.len().to_string()],
+                                    ));
                                     for s in &snap {
-                                        let role_s = s.role.clone().unwrap_or_else(|| "-".to_string());
+                                        let role_s =
+                                            s.role.clone().unwrap_or_else(|| "-".to_string());
                                         sb.push(&soxbot_core::i18n::Key::TuiSubagentsRow.render(
                                             crate::tui_style::lang(),
-                                            &[&s.handle, s.state.as_str(), &role_s, &s.goal_head, &s.steered.to_string()],
+                                            &[
+                                                &s.handle,
+                                                s.state.as_str(),
+                                                &role_s,
+                                                &s.goal_head,
+                                                &s.steered.to_string(),
+                                            ],
                                         ));
                                     }
                                 }
@@ -6127,20 +6985,33 @@ pub fn run_tui(
                                 // 会话列表（注册目录扫描 + pid 探活；自己排掉）。
                                 let mut rows: Vec<(String, String)> = Vec::new();
                                 for p in soxbot_runtime::intercom::scan_peers(paths.root()) {
-                                    if Some(p.session_id.as_str()) == intercom.as_ref().and_then(|ic| ic.registered_session()) {
+                                    if Some(p.session_id.as_str())
+                                        == intercom.as_ref().and_then(|ic| ic.registered_session())
+                                    {
                                         continue; // 自己不列
                                     }
-                                    let alive = soxbot_runtime::intercom::probe_peer(std::path::Path::new(&p.socket_path));
+                                    let alive = soxbot_runtime::intercom::probe_peer(
+                                        std::path::Path::new(&p.socket_path),
+                                    );
                                     if alive.is_alive() {
                                         rows.push((p.session_id, p.name));
                                     }
                                 }
                                 if rows.is_empty() {
-                                    sb.push(soxbot_core::i18n::Key::TuiPeersEmpty.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiPeersEmpty
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 } else {
-                                    sb.push(&soxbot_core::i18n::Key::TuiPeersHead.render(crate::tui_style::lang(), &[&rows.len().to_string()]));
+                                    sb.push(&soxbot_core::i18n::Key::TuiPeersHead.render(
+                                        crate::tui_style::lang(),
+                                        &[&rows.len().to_string()],
+                                    ));
                                     for (sid, name) in &rows {
-                                        sb.push(&soxbot_core::i18n::Key::TuiPeersRow.render(crate::tui_style::lang(), &[sid, name]));
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TuiPeersRow
+                                                .render(crate::tui_style::lang(), &[sid, name]),
+                                        );
                                     }
                                 }
                                 line.clear();
@@ -6152,7 +7023,10 @@ pub fn run_tui(
                                 // 连目标 socket → 握手 → `RunSteer`；busy 插话 / idle 自动
                                 // 开新 run 由**目标端**路由（Q1）。参数 = 首词 session-id。
                                 let Some(ic) = intercom.as_ref() else {
-                                    sb.push(soxbot_core::i18n::Key::TuiTellNoIntercom.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiTellNoIntercom
+                                            .get(crate::tui_style::lang()),
+                                    );
                                     line.clear();
                                     frame_dirty = true;
                                     continue;
@@ -6162,42 +7036,80 @@ pub fn run_tui(
                                     None => (args.trim(), ""),
                                 };
                                 if sid.is_empty() || msg.is_empty() {
-                                    sb.push(soxbot_core::i18n::Key::TuiTellUsage.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiTellUsage
+                                            .get(crate::tui_style::lang()),
+                                    );
                                     line.clear();
                                     frame_dirty = true;
                                     continue;
                                 }
-                                let sock = soxbot_runtime::intercom::active_dir(&paths.root()).join(format!("{sid}.json"));
+                                let sock = soxbot_runtime::intercom::active_dir(&paths.root())
+                                    .join(format!("{sid}.json"));
                                 let target = match std::fs::read_to_string(&sock) {
-                                    Ok(raw) => match serde_json::from_str::<soxbot_runtime::intercom::PeerEntry>(&raw) {
+                                    Ok(raw) => match serde_json::from_str::<
+                                        soxbot_runtime::intercom::PeerEntry,
+                                    >(&raw)
+                                    {
                                         Ok(e) => e,
                                         Err(_) => {
-                                            sb.push(&soxbot_core::i18n::Key::TuiTellNoPeer.render(crate::tui_style::lang(), &[sid]));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiTellNoPeer
+                                                    .render(crate::tui_style::lang(), &[sid]),
+                                            );
                                             line.clear();
                                             frame_dirty = true;
                                             continue;
                                         }
                                     },
                                     Err(_) => {
-                                        sb.push(&soxbot_core::i18n::Key::TuiTellNoPeer.render(crate::tui_style::lang(), &[sid]));
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TuiTellNoPeer
+                                                .render(crate::tui_style::lang(), &[sid]),
+                                        );
                                         line.clear();
                                         frame_dirty = true;
                                         continue;
                                     }
                                 };
-                                let cid = format!("tui:{}", ic.registered_session().unwrap_or("anon"));
-                                match soxbot_runtime::intercom::tell_peer(std::path::Path::new(&target.socket_path), &cid, msg) {
-                                    soxbot_runtime::intercom::TellOutcome::Queued { action, steer_depth, follow_up_depth } => {
+                                let cid =
+                                    format!("tui:{}", ic.registered_session().unwrap_or("anon"));
+                                match soxbot_runtime::intercom::tell_peer(
+                                    std::path::Path::new(&target.socket_path),
+                                    &cid,
+                                    msg,
+                                ) {
+                                    soxbot_runtime::intercom::TellOutcome::Queued {
+                                        action,
+                                        steer_depth,
+                                        follow_up_depth,
+                                    } => {
                                         sb.push(&soxbot_core::i18n::Key::TuiTellQueued.render(
                                             crate::tui_style::lang(),
-                                            &[sid, &action, &steer_depth.to_string(), &follow_up_depth.to_string()],
+                                            &[
+                                                sid,
+                                                &action,
+                                                &steer_depth.to_string(),
+                                                &follow_up_depth.to_string(),
+                                            ],
                                         ));
                                     }
-                                    soxbot_runtime::intercom::TellOutcome::Rejected { code, detail } => {
-                                        sb.push(&soxbot_core::i18n::Key::TuiTellRejected.render(crate::tui_style::lang(), &[sid, &code.to_string(), &detail]));
+                                    soxbot_runtime::intercom::TellOutcome::Rejected {
+                                        code,
+                                        detail,
+                                    } => {
+                                        sb.push(&soxbot_core::i18n::Key::TuiTellRejected.render(
+                                            crate::tui_style::lang(),
+                                            &[sid, &code.to_string(), &detail],
+                                        ));
                                     }
-                                    soxbot_runtime::intercom::TellOutcome::Unreachable { reason } => {
-                                        sb.push(&soxbot_core::i18n::Key::TuiTellUnreachable.render(crate::tui_style::lang(), &[sid, &reason]));
+                                    soxbot_runtime::intercom::TellOutcome::Unreachable {
+                                        reason,
+                                    } => {
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TuiTellUnreachable
+                                                .render(crate::tui_style::lang(), &[sid, &reason]),
+                                        );
                                     }
                                 }
                                 line.clear();
@@ -6207,18 +7119,61 @@ pub fn run_tui(
                             SA::Role => {
                                 // #106-T6：/role [name|off|（空）]——运行时切换；与 --role 同语义闭合。
                                 if args.is_empty() {
-                                    let cur = role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(crate::tui_style::lang()))).clone();
+                                    let cur = role_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockRoleCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone();
                                     let avail = soxbot_core::prompt::list_roles(paths.root());
-                                    sb.push(&soxbot_core::i18n::Key::TuiRoleView.render(crate::tui_style::lang(), &[cur.as_deref().unwrap_or(soxbot_core::i18n::Key::RolNone.get(crate::tui_style::lang())), &(if avail.is_empty() { soxbot_core::i18n::Key::RolNone.get(crate::tui_style::lang()).to_string() } else { avail.join(" ") })]));
+                                    sb.push(
+                                        &soxbot_core::i18n::Key::TuiRoleView.render(
+                                            crate::tui_style::lang(),
+                                            &[
+                                                cur.as_deref().unwrap_or(
+                                                    soxbot_core::i18n::Key::RolNone
+                                                        .get(crate::tui_style::lang()),
+                                                ),
+                                                &(if avail.is_empty() {
+                                                    soxbot_core::i18n::Key::RolNone
+                                                        .get(crate::tui_style::lang())
+                                                        .to_string()
+                                                } else {
+                                                    avail.join(" ")
+                                                }),
+                                            ],
+                                        ),
+                                    );
                                 } else if args == "off" {
-                                    *role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(soxbot_core::i18n::Lang::Zh))) = None;
-                                    sb.push(soxbot_core::i18n::Key::TuiRoleOff.get(crate::tui_style::lang()));
+                                    *role_cell.lock().unwrap_or_else(|_| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiLockRoleCell
+                                                .get(soxbot_core::i18n::Lang::Zh)
+                                        )
+                                    }) = None;
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiRoleOff
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 } else {
                                     match soxbot_core::prompt::load_role(paths.root(), &args) {
                                         Ok(_) => {
-                                            *role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(crate::tui_style::lang()))) =
-                                                Some(args.clone());
-                                            sb.push(&soxbot_core::i18n::Key::TuiRoleSet.render(crate::tui_style::lang(), &[&(args).to_string()]));
+                                            *role_cell.lock().unwrap_or_else(|_| {
+                                                panic!(
+                                                    "{}",
+                                                    soxbot_core::i18n::Key::TuiLockRoleCell
+                                                        .get(crate::tui_style::lang())
+                                                )
+                                            }) = Some(args.clone());
+                                            sb.push(&soxbot_core::i18n::Key::TuiRoleSet.render(
+                                                crate::tui_style::lang(),
+                                                &[&(args).to_string()],
+                                            ));
                                         }
                                         Err(e) => sb.push(&format!("{e}\n")),
                                     }
@@ -6240,15 +7195,14 @@ pub fn run_tui(
                                             let kc = soxbot_core::provider::keychain::MacKeychain;
                                             sb.push(&login_to(&kc, account, key));
                                         }
-                                        [] => {
-                                            match login_provider_rows(&paths) {
-                                                Ok(rows) => {
-                                                    let (items, payloads, selectable) =
-                                                        login_wizard_items(&rows);
-                                                    if items.is_empty() {
-                                                        sb.push(soxbot_core::i18n::Key::TuiLoginWizNoProvider.get(crate::tui_style::lang()));
-                                                    } else {
-                                                        picker = Some(OpenPicker {
+                                        [] => match login_provider_rows(&paths) {
+                                            Ok(rows) => {
+                                                let (items, payloads, selectable) =
+                                                    login_wizard_items(&rows);
+                                                if items.is_empty() {
+                                                    sb.push(soxbot_core::i18n::Key::TuiLoginWizNoProvider.get(crate::tui_style::lang()));
+                                                } else {
+                                                    picker = Some(OpenPicker {
                                                             picker: Picker::new(
                                                                 soxbot_core::i18n::Key::TuiLoginWizTitle.get(crate::tui_style::lang()),
                                                                 items,
@@ -6260,19 +7214,27 @@ pub fn run_tui(
                                                             setting_key: None,
                                                             login_selectable: selectable,
                                                         });
-                                                        frame_dirty = true;
-                                                    }
+                                                    frame_dirty = true;
                                                 }
-                                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiLoginWizLoadFail.render(crate::tui_style::lang(), &[&e])),
                                             }
-                                        }
-                                        _ => sb.push(soxbot_core::i18n::Key::TuiLoginUsage.get(crate::tui_style::lang())),
+                                            Err(e) => sb.push(
+                                                &soxbot_core::i18n::Key::TuiLoginWizLoadFail
+                                                    .render(crate::tui_style::lang(), &[&e]),
+                                            ),
+                                        },
+                                        _ => sb.push(
+                                            soxbot_core::i18n::Key::TuiLoginUsage
+                                                .get(crate::tui_style::lang()),
+                                        ),
                                     }
                                 }
                                 #[cfg(not(target_os = "macos"))]
                                 {
                                     let _ = args;
-                                    sb.push(soxbot_core::i18n::Key::TuiNoKeychain.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiNoKeychain
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 }
                             }
                             SA::Logout => {
@@ -6280,7 +7242,10 @@ pub fn run_tui(
                                 #[cfg(target_os = "macos")]
                                 {
                                     if args.is_empty() {
-                                        sb.push(soxbot_core::i18n::Key::TuiLogoutUsage.get(crate::tui_style::lang()));
+                                        sb.push(
+                                            soxbot_core::i18n::Key::TuiLogoutUsage
+                                                .get(crate::tui_style::lang()),
+                                        );
                                     } else {
                                         let kc = soxbot_core::provider::keychain::MacKeychain;
                                         sb.push(&logout_from(&kc, args.trim()));
@@ -6289,19 +7254,34 @@ pub fn run_tui(
                                 #[cfg(not(target_os = "macos"))]
                                 {
                                     let _ = args;
-                                    sb.push(soxbot_core::i18n::Key::TuiNoKeychain.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiNoKeychain
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 }
                             }
                             SA::Runs => {
                                 // #106-T5：ADR-014 队列可见性——TUI 即执行器，报本进程真态。
-                                sb.push(&soxbot_core::i18n::Key::TuiRunsLine.render(crate::tui_style::lang(), &[&(if running.is_some() { 1 } else { 0 }).to_string(), &(run_queue.len()).to_string()]));
+                                sb.push(&soxbot_core::i18n::Key::TuiRunsLine.render(
+                                    crate::tui_style::lang(),
+                                    &[
+                                        &(if running.is_some() { 1 } else { 0 }).to_string(),
+                                        &(run_queue.len()).to_string(),
+                                    ],
+                                ));
                                 // #112-P3（F3）：排队内容逐条预览（业主实测：报位不显内容）。
                                 for prev in queue_preview_lines(&run_queue) {
                                     sb.push(&format!("{prev}\n"));
                                 }
                                 // #151 AC-9：顾问 token 单列（本会话累计；未混入主模型 Usage）。
                                 if advisor_tokens != (0, 0) {
-                                    sb.push(&soxbot_core::i18n::Key::TuiAdvisorTok.render(crate::tui_style::lang(), &[&(advisor_tokens.0).to_string(), &(advisor_tokens.1).to_string()]));
+                                    sb.push(&soxbot_core::i18n::Key::TuiAdvisorTok.render(
+                                        crate::tui_style::lang(),
+                                        &[
+                                            &(advisor_tokens.0).to_string(),
+                                            &(advisor_tokens.1).to_string(),
+                                        ],
+                                    ));
                                 }
                             }
                             SA::Cancel => {
@@ -6309,23 +7289,46 @@ pub fn run_tui(
                                 match &running {
                                     Some((cancel, _)) => {
                                         if !args.is_empty() {
-                                            sb.push(&soxbot_core::i18n::Key::TuiCancelUsage.render(crate::tui_style::lang(), &[&(args).to_string()]));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiCancelUsage.render(
+                                                    crate::tui_style::lang(),
+                                                    &[&(args).to_string()],
+                                                ),
+                                            );
                                         }
                                         cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                                        sb.push(soxbot_core::i18n::Key::TuiCancelReq.get(crate::tui_style::lang()));
+                                        sb.push(
+                                            soxbot_core::i18n::Key::TuiCancelReq
+                                                .get(crate::tui_style::lang()),
+                                        );
                                     }
-                                    None => sb.push(soxbot_core::i18n::Key::TuiNoRun.get(crate::tui_style::lang())),
+                                    None => sb.push(
+                                        soxbot_core::i18n::Key::TuiNoRun
+                                            .get(crate::tui_style::lang()),
+                                    ),
                                 }
                             }
                             SA::Quit | SA::Reload => {
                                 // 外层已拆 Quit（退出）/Reload（热重载）——防御兜底（fail-loud 不静默）。
-                                sb.push(&soxbot_core::i18n::Key::TuiOuterGuard.render(crate::tui_style::lang(), &[&format!("{other:?}")]));
+                                sb.push(
+                                    &soxbot_core::i18n::Key::TuiOuterGuard
+                                        .render(crate::tui_style::lang(), &[&format!("{other:?}")]),
+                                );
                             }
                             SA::New => match &store {
-                                Some(st) => match st.create_session_in(soxbot_core::i18n::Key::TuiTitleNewSess.get(soxbot_core::i18n::Lang::Zh), Some(&scope)) {
+                                Some(st) => match st.create_session_in(
+                                    soxbot_core::i18n::Key::TuiTitleNewSess
+                                        .get(soxbot_core::i18n::Lang::Zh),
+                                    Some(&scope),
+                                ) {
                                     Ok(meta) => {
-                                        *session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
-                                            Some(meta.id.clone());
+                                        *session_cell.lock().unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        }) = Some(meta.id.clone());
                                         // 清屏：切到空新会话后，内容区不得残留旧会话输出。
                                         // 全屏 = 重置文档 + 视口；regular = 清空 scrollback。
                                         // 与 `resume_into` 全屏分支同口径（重建 StreamBuffer）。
@@ -6343,12 +7346,21 @@ pub fn run_tui(
                                         // + content_row 归零，否则旧内容残留。
                                         // （与 Key::Resize 同源：清屏 + 失效差分基准。）
                                         let _ = backend.on_resize();
-                                        sb.push(&soxbot_core::i18n::Key::TuiNewSessOk.render(crate::tui_style::lang(), &[&meta.id[..8.min(meta.id.len())]]));
+                                        sb.push(&soxbot_core::i18n::Key::TuiNewSessOk.render(
+                                            crate::tui_style::lang(),
+                                            &[&meta.id[..8.min(meta.id.len())]],
+                                        ));
                                         frame_dirty = true;
                                     }
-                                    Err(e) => sb.push(&soxbot_core::i18n::Key::TuiCreateFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                    Err(e) => sb.push(
+                                        &soxbot_core::i18n::Key::TuiCreateFail
+                                            .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                                    ),
                                 },
-                                None => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
+                                None => sb.push(
+                                    soxbot_core::i18n::Key::TuiStoreDown
+                                        .get(crate::tui_style::lang()),
+                                ),
                             },
                             SA::Resume => match &store {
                                 Some(st) => {
@@ -6367,15 +7379,24 @@ pub fn run_tui(
                                                     // 空态**如实报数 + 指路**（不静默隐藏机器上的会话）。
                                                     let total =
                                                         st.list().map(|v| v.len()).unwrap_or(0);
-                                                    sb.push(&soxbot_core::i18n::Key::TuiResumeEmpty.render(crate::tui_style::lang(), &[&(total).to_string()]));
+                                                    sb.push(
+                                                        &soxbot_core::i18n::Key::TuiResumeEmpty
+                                                            .render(
+                                                                crate::tui_style::lang(),
+                                                                &[&(total).to_string()],
+                                                            ),
+                                                    );
                                                 } else {
                                                     sb.push(&soxbot_core::i18n::Key::TuiResumeList.render(crate::tui_style::lang(), &[if all { soxbot_core::i18n::Key::TuiWsAll.get(crate::tui_style::lang()) } else { soxbot_core::i18n::Key::TuiWsThis.get(crate::tui_style::lang()) }, &n.to_string()]));
                                                 }
                                                 picker = Some(op);
                                             }
-                                            Err(e) => {
-                                                sb.push(&soxbot_core::i18n::Key::TuiResumeListFail.render(crate::tui_style::lang(), &[&(e).to_string()]))
-                                            }
+                                            Err(e) => sb.push(
+                                                &soxbot_core::i18n::Key::TuiResumeListFail.render(
+                                                    crate::tui_style::lang(),
+                                                    &[&(e).to_string()],
+                                                ),
+                                            ),
                                         }
                                     } else if let Some(newid) = resume_into(
                                         st,
@@ -6388,15 +7409,42 @@ pub fn run_tui(
                                         &mut viewport,
                                         &mut sb,
                                     ) {
-                                        *session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) = Some(newid);
+                                        *session_cell.lock().unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        }) = Some(newid);
                                     }
                                 }
-                                None => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
+                                None => sb.push(
+                                    soxbot_core::i18n::Key::TuiStoreDown
+                                        .get(crate::tui_style::lang()),
+                                ),
                             },
                             SA::Status => {
-                                let role = role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(crate::tui_style::lang()))).clone();
+                                let role = role_cell
+                                    .lock()
+                                    .unwrap_or_else(|_| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiLockRoleCell
+                                                .get(crate::tui_style::lang())
+                                        )
+                                    })
+                                    .clone();
                                 sb.push(&status_snapshot(
-                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).as_deref(),
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .as_deref(),
                                     store.as_ref(),
                                     &info,
                                     &format!(
@@ -6419,10 +7467,21 @@ pub fn run_tui(
                                     ) {
                                         Ok(op) => {
                                             let n = op.picker.len();
-                                            sb.push(&soxbot_core::i18n::Key::TuiModelList.render(crate::tui_style::lang(), &[&(n).to_string(), &(config.default_model).to_string()]));
+                                            sb.push(&soxbot_core::i18n::Key::TuiModelList.render(
+                                                crate::tui_style::lang(),
+                                                &[
+                                                    &(n).to_string(),
+                                                    &(config.default_model).to_string(),
+                                                ],
+                                            ));
                                             picker = Some(op);
                                         }
-                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiModelListFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                        Err(e) => sb.push(
+                                            &soxbot_core::i18n::Key::TuiModelListFail.render(
+                                                crate::tui_style::lang(),
+                                                &[&(e).to_string()],
+                                            ),
+                                        ),
                                     }
                                 } else {
                                     // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
@@ -6431,7 +7490,10 @@ pub fn run_tui(
                             }
                             SA::Thinking => {
                                 if args.trim().is_empty() {
-                                    sb.push(&soxbot_core::i18n::Key::TuiThinkingView.render(crate::tui_style::lang(), &[&(config.default_thinking_level).to_string()]));
+                                    sb.push(&soxbot_core::i18n::Key::TuiThinkingView.render(
+                                        crate::tui_style::lang(),
+                                        &[&(config.default_thinking_level).to_string()],
+                                    ));
                                 } else {
                                     sb.push(&config_set_key(
                                         &paths,
@@ -6446,7 +7508,10 @@ pub fn run_tui(
                                 //（全局 Arc 原子替换 → 下一次渲染即用新色；config.theme 持久化）。
                                 if args.trim().is_empty() {
                                     let t = crate::tui_theme::current();
-                                    sb.push(&soxbot_core::i18n::Key::TuiThemeView.render(crate::tui_style::lang(), &[&(t.name).to_string()]));
+                                    sb.push(&soxbot_core::i18n::Key::TuiThemeView.render(
+                                        crate::tui_style::lang(),
+                                        &[&(t.name).to_string()],
+                                    ));
                                 } else {
                                     let name = args.trim();
                                     match crate::tui_theme::resolve(
@@ -6457,9 +7522,17 @@ pub fn run_tui(
                                             crate::tui_theme::install(t);
                                             let msg =
                                                 config_set_key(&paths, "theme", name, &mut config);
-                                            sb.push(&soxbot_core::i18n::Key::TuiThemeSet.render(crate::tui_style::lang(), &[name, &msg.to_string()]));
+                                            sb.push(&soxbot_core::i18n::Key::TuiThemeSet.render(
+                                                crate::tui_style::lang(),
+                                                &[name, &msg.to_string()],
+                                            ));
                                         }
-                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiThemeReject.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                        Err(e) => {
+                                            sb.push(&soxbot_core::i18n::Key::TuiThemeReject.render(
+                                                crate::tui_style::lang(),
+                                                &[&(e).to_string()],
+                                            ))
+                                        }
                                     }
                                 }
                             }
@@ -6509,9 +7582,22 @@ pub fn run_tui(
                                 // 结果经 compact_tx 回传，主循环非阻塞轮询 compact_rx。
                                 // 根因：旧实现同步阻塞（含 LLM 请求）锁住 poll_key ⇒ 输入卡死。
                                 if compact_running.is_some() {
-                                    sb.push(soxbot_core::i18n::Key::TuiCompactInProg.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiCompactInProg
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 } else {
-                                    match session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone() {
+                                    match session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone()
+                                    {
                                         Some(id) => {
                                             let cancel =
                                                 Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6519,7 +7605,10 @@ pub fn run_tui(
                                             let cfg = Arc::clone(&config);
                                             let p = Arc::clone(&paths);
                                             let tx = compact_tx.clone();
-                                            sb.push(soxbot_core::i18n::Key::TuiCompactStart.get(crate::tui_style::lang()));
+                                            sb.push(
+                                                soxbot_core::i18n::Key::TuiCompactStart
+                                                    .get(crate::tui_style::lang()),
+                                            );
                                             let handle = std::thread::spawn(move || {
                                                 let r = soxbot_runtime::run::compact_now(
                                                     &cfg, &p, &id, &cancel_t,
@@ -6528,40 +7617,96 @@ pub fn run_tui(
                                             });
                                             compact_running = Some((cancel, handle));
                                         }
-                                        None => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
+                                        None => sb.push(
+                                            soxbot_core::i18n::Key::TuiNoActive
+                                                .get(crate::tui_style::lang()),
+                                        ),
                                     }
                                 }
                             }
                             SA::Context => {
                                 // ADR-032 M3：上下文窗口使用快照。
-                                match session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone() {
+                                match session_cell
+                                    .lock()
+                                    .unwrap_or_else(|_| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiLockSessCell
+                                                .get(crate::tui_style::lang())
+                                        )
+                                    })
+                                    .clone()
+                                {
                                     Some(id) => sb.push(&context_report(&config, &paths, &id)),
-                                    None => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
+                                    None => sb.push(
+                                        soxbot_core::i18n::Key::TuiNoActive
+                                            .get(crate::tui_style::lang()),
+                                    ),
                                 }
                             }
                             SA::Copy => {
-                                match (session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(), &store) {
+                                match (
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone(),
+                                    &store,
+                                ) {
                                     (Some(id), Some(st)) => match st.load_messages(&id) {
                                         Ok(msgs) => match last_assistant(&msgs) {
                                             Some(msg) => {
                                                 match copy_via_cmd("pbcopy", &msg.text()) {
-                                                    Ok(n) => sb.push(&soxbot_core::i18n::Key::TuiCopyOk.render(crate::tui_style::lang(), &[&(n).to_string()])),
+                                                    Ok(n) => sb.push(
+                                                        &soxbot_core::i18n::Key::TuiCopyOk.render(
+                                                            crate::tui_style::lang(),
+                                                            &[&(n).to_string()],
+                                                        ),
+                                                    ),
                                                     Err(e) => sb.push(&format!("✘ {e}\n")),
                                                 }
                                             }
-                                            None => sb.push(soxbot_core::i18n::Key::TuiCopyNone.get(crate::tui_style::lang())),
+                                            None => sb.push(
+                                                soxbot_core::i18n::Key::TuiCopyNone
+                                                    .get(crate::tui_style::lang()),
+                                            ),
                                         },
-                                        Err(e) => sb.push(&soxbot_core::i18n::Key::TuiMsgReadFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                        Err(e) => {
+                                            sb.push(&soxbot_core::i18n::Key::TuiMsgReadFail.render(
+                                                crate::tui_style::lang(),
+                                                &[&(e).to_string()],
+                                            ))
+                                        }
                                     },
-                                    (None, _) => sb.push(soxbot_core::i18n::Key::TuiNoActive.get(crate::tui_style::lang())),
-                                    (_, None) => sb.push(soxbot_core::i18n::Key::TuiStoreDown.get(crate::tui_style::lang())),
+                                    (None, _) => sb.push(
+                                        soxbot_core::i18n::Key::TuiNoActive
+                                            .get(crate::tui_style::lang()),
+                                    ),
+                                    (_, None) => sb.push(
+                                        soxbot_core::i18n::Key::TuiStoreDown
+                                            .get(crate::tui_style::lang()),
+                                    ),
                                 }
                             }
                             SA::Logs => sb.push(&logs_summary(&paths)),
                             SA::ViewPrompt => {
                                 // 与 runner 同源：角色即时装载（fail-loud 回显）+ 同一 MCP 池。
                                 let result = (|| -> Result<String, String> {
-                                    let role_name = role_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockRoleCell.get(crate::tui_style::lang()))).clone();
+                                    let role_name = role_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockRoleCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone();
                                     let role_prompt = match &role_name {
                                         // RoleError 经 message(lang) 转字符串（/view-prompt 调试视图；
                                         // 该面 lang 来源与实发同源，见下方 system_prompt_view_with）。
@@ -6641,7 +7786,10 @@ pub fn run_tui(
                                     Ok(s) => {
                                         let (goal, note) = skill_goal(s, &args);
                                         // 如实回显：先报来源，再报截断（不静默，AC-1/AC-8）。
-                                        sb.push(&soxbot_core::i18n::Key::TuiSkillOne.render(crate::tui_style::lang(), &[&s.id, s.source.label()]));
+                                        sb.push(&soxbot_core::i18n::Key::TuiSkillOne.render(
+                                            crate::tui_style::lang(),
+                                            &[&s.id, s.source.label()],
+                                        ));
                                         if let Some(n) = &note {
                                             sb.push(&format!("⚠ {n}\n"));
                                         }
@@ -6674,20 +7822,23 @@ pub fn run_tui(
                                         // 命中 ⇒ 模板正文 + args 组装成一条用户消息（形状=甲，
                                         // 与技能同一条注入路径：落盘/回放/契约全一致）；
                                         // 仍未命中 ⇒ 原技能错误清单（行为零破坏）。
-                                        let custom_hit = custom_fallback_lookup(
-                                            &custom_cmds,
-                                            name.as_str(),
-                                            &e,
-                                        );
+                                        let custom_hit =
+                                            custom_fallback_lookup(&custom_cmds, name.as_str(), &e);
                                         match custom_hit {
                                             Some(cc) => {
                                                 // args 展开：模板内 `$ARGS` 占位 ⇒ 参数；无占位
                                                 // ⇒ 追加在正文后（与技能 `skill_goal` 同序：正文在前）。
-                                                let goal = expand_custom_template(&cc.content, &args);
-                                                sb.push(&soxbot_core::i18n::Key::TuiSkillOne.render(
-                                                    crate::tui_style::lang(),
-                                                    &[&cc.name, &cc.source.display().to_string()],
-                                                ));
+                                                let goal =
+                                                    expand_custom_template(&cc.content, &args);
+                                                sb.push(
+                                                    &soxbot_core::i18n::Key::TuiSkillOne.render(
+                                                        crate::tui_style::lang(),
+                                                        &[
+                                                            &cc.name,
+                                                            &cc.source.display().to_string(),
+                                                        ],
+                                                    ),
+                                                );
                                                 doc.push_user(&goal);
                                                 let _ = m.handle(
                                                     soxbot_shell_tui::event::TuiEvent::UserSubmitted,
@@ -6758,15 +7909,26 @@ pub fn run_tui(
                                 let name = args.trim();
                                 if name.is_empty() {
                                     match &config.advisor_model {
-                        Some(m) if !m.is_empty() => sb.push(&soxbot_core::i18n::Key::TuiAdvisorView.render(crate::tui_style::lang(), &[&(m).to_string()])),
-                        _ => sb.push(soxbot_core::i18n::Key::TuiAdvisorNone.get(crate::tui_style::lang())),
-                    }
+                                        Some(m) if !m.is_empty() => {
+                                            sb.push(&soxbot_core::i18n::Key::TuiAdvisorView.render(
+                                                crate::tui_style::lang(),
+                                                &[&(m).to_string()],
+                                            ))
+                                        }
+                                        _ => sb.push(
+                                            soxbot_core::i18n::Key::TuiAdvisorNone
+                                                .get(crate::tui_style::lang()),
+                                        ),
+                                    }
                                 } else if name == "off" {
                                     // off ⇒ 本会话停用（不删存盘值；内存覆盖 advisor_model=None）。
                                     let mut c = (*config).clone();
                                     c.advisor_model = None;
                                     config = Arc::new(c);
-                                    sb.push(soxbot_core::i18n::Key::TuiAdvisorOff.get(crate::tui_style::lang()));
+                                    sb.push(
+                                        soxbot_core::i18n::Key::TuiAdvisorOff
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 } else {
                                     // <provider/model> ⇒ 存盘 + 热生效（config_set_key 重读）。
                                     sb.push(&config_set_key(
@@ -6785,7 +7947,16 @@ pub fn run_tui(
                                     args.trim(),
                                     &config,
                                     &paths,
-                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone(),
                                     council_running.is_some(),
                                     &mut sb,
                                     &mut council_running,
@@ -6801,7 +7972,16 @@ pub fn run_tui(
                                     &config,
                                     &paths,
                                     &workspace,
-                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone(),
                                     info.approval_policy,
                                     skill_roots.clone(),
                                     mcp.cloned(),
@@ -6825,7 +8005,16 @@ pub fn run_tui(
                                 let _ = start_ask(
                                     args.trim(),
                                     &paths,
-                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone(),
                                     intercom.as_deref(),
                                     ask_running.is_some(),
                                     &mut sb,
@@ -6840,7 +8029,16 @@ pub fn run_tui(
                                     args.trim(),
                                     &config,
                                     &paths,
-                                    session_cell.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))).clone(),
+                                    session_cell
+                                        .lock()
+                                        .unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        })
+                                        .clone(),
                                     intercom.as_deref(),
                                     ask_running.is_some(),
                                     &mut sb,
@@ -6856,7 +8054,10 @@ pub fn run_tui(
                         let (goal, attachments) = split_attachments(&raw);
                         // 附件**如实回显**（不静默——用户要能看见「读了哪个文件」）。
                         for a in &attachments {
-                            sb.push(&soxbot_core::i18n::Key::TuiAttachLine.render(crate::tui_style::lang(), &[&(a).to_string()]));
+                            sb.push(
+                                &soxbot_core::i18n::Key::TuiAttachLine
+                                    .render(crate::tui_style::lang(), &[&(a).to_string()]),
+                            );
                         }
                         // 文本段为空（纯附件行）⇒ 用附件清单充作本轮文本（与 `-p` 面同口径：
                         // goal 不能为空串——模型需要一句话）。
@@ -6904,17 +8105,28 @@ pub fn run_tui(
                             let _ = outcome_t.send(match r {
                                 Ok(o) => {
                                     if !o.session_id.is_empty() {
-                                        *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) =
-                                            Some(o.session_id.clone());
+                                        *cell_t.lock().unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockSessCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        }) = Some(o.session_id.clone());
                                     }
                                     Some(o.contract)
                                 }
-                                Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                                Err(e) => Some(
+                                    soxbot_core::i18n::Key::TuiRunPreFail
+                                        .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                                ),
                             });
                         });
                         begin_run(&mut running, &mut awaiting_contract, cancel, handle);
                     }
-                    Err(e) => sb.push(&soxbot_core::i18n::Key::TuiParseFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                    Err(e) => sb.push(
+                        &soxbot_core::i18n::Key::TuiParseFail
+                            .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                    ),
                 }
             }
             // #112-P6f：bracketed paste 标记——进入/退出粘贴态。
@@ -6955,7 +8167,8 @@ pub fn run_tui(
                                 "{}\n",
                                 crate::tui_style::line(
                                     crate::tui_style::Role::Thinking,
-                                    soxbot_core::i18n::Key::TuiApprovalAlways.get(crate::tui_style::lang())
+                                    soxbot_core::i18n::Key::TuiApprovalAlways
+                                        .get(crate::tui_style::lang())
                                 )
                             ));
                         }
@@ -7141,50 +8354,66 @@ pub fn run_tui(
             && !awaiting_contract
             && let Some(ic) = intercom.as_deref_mut()
         {
-                let mut q = ic.steer.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang())));
-                let drained: Vec<String> = std::iter::from_fn(|| q.pop_next()).map(|m| m.text).collect();
-                drop(q);
-                if let Some(text) = drained.first().cloned() {
-                    let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
-                    first_event_at = Some(std::time::Instant::now());
-                    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let cancel_thread = Arc::clone(&cancel);
-                    let tx = ev_tx.clone();
-                    let outcome_t = outcome_tx.clone();
-                    let _config = Arc::clone(&config);
-                    let _paths = Arc::clone(&paths);
-                    let _workspace = Arc::clone(&workspace);
-                    let runner = Arc::clone(&runner);
-                    let on_ask = on_ask.clone();
-                    let approval_policy = info.approval_policy;
-                    let cell_t = Arc::clone(&session_cell);
-                    let run_req = text.clone();
-                    let handle = std::thread::spawn(move || {
-                        let mut on_event = |ev: &RunEvent| {
-                            let _ = tx.send(ev.clone());
-                        };
-                        let r = runner(
-                            &run_req,
-                            &[],
-                            approval_policy,
-                            &cancel_thread,
-                            &mut on_event,
-                            on_ask,
-                        );
-                        let _ = outcome_t.send(match r {
-                            Ok(o) => {
-                                if !o.session_id.is_empty() {
-                                    *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) = Some(o.session_id.clone());
-                                }
-                                Some(o.contract)
+            let mut q = ic.steer.lock().unwrap_or_else(|_| {
+                panic!(
+                    "{}",
+                    soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang())
+                )
+            });
+            let drained: Vec<String> = std::iter::from_fn(|| q.pop_next())
+                .map(|m| m.text)
+                .collect();
+            drop(q);
+            if let Some(text) = drained.first().cloned() {
+                let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
+                first_event_at = Some(std::time::Instant::now());
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let cancel_thread = Arc::clone(&cancel);
+                let tx = ev_tx.clone();
+                let outcome_t = outcome_tx.clone();
+                let _config = Arc::clone(&config);
+                let _paths = Arc::clone(&paths);
+                let _workspace = Arc::clone(&workspace);
+                let runner = Arc::clone(&runner);
+                let on_ask = on_ask.clone();
+                let approval_policy = info.approval_policy;
+                let cell_t = Arc::clone(&session_cell);
+                let run_req = text.clone();
+                let handle = std::thread::spawn(move || {
+                    let mut on_event = |ev: &RunEvent| {
+                        let _ = tx.send(ev.clone());
+                    };
+                    let r = runner(
+                        &run_req,
+                        &[],
+                        approval_policy,
+                        &cancel_thread,
+                        &mut on_event,
+                        on_ask,
+                    );
+                    let _ = outcome_t.send(match r {
+                        Ok(o) => {
+                            if !o.session_id.is_empty() {
+                                *cell_t.lock().unwrap_or_else(|_| {
+                                    panic!(
+                                        "{}",
+                                        soxbot_core::i18n::Key::TuiLockSessCell
+                                            .get(crate::tui_style::lang())
+                                    )
+                                }) = Some(o.session_id.clone());
                             }
-                            Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
-                        });
+                            Some(o.contract)
+                        }
+                        Err(e) => Some(
+                            soxbot_core::i18n::Key::TuiRunPreFail
+                                .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                        ),
                     });
-                    begin_run(&mut running, &mut awaiting_contract, cancel, handle);
-                    // 注：多余 drained 文本**不丢弃也不排队**——诚实口径：本批
-                    // 单条处理（Q1 slice 1），剩余文本留队列由下次 idle 再消费。
-                }
+                });
+                begin_run(&mut running, &mut awaiting_contract, cancel, handle);
+                // 注：多余 drained 文本**不丢弃也不排队**——诚实口径：本批
+                // 单条处理（Q1 slice 1），剩余文本留队列由下次 idle 再消费。
+            }
         }
         // 5) done/failed 展示后回 idle（短暂展示，裁定 #3 双通道；时长见 [`DONE_ACK_WINDOW`]）
         if let Some(t) = pending_ack
@@ -7198,7 +8427,7 @@ pub fn run_tui(
             // （重复副本恒空队列 = 死路径，ADR-018 不摆死代码）。
             // #99 T5：回 idle 后自动出队（保留原顺序；提交流程与 Text 臂一致）。
             if let Some((next, next_at)) = run_queue.pop_front() {
-                    let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
+                let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
                 // #112-P4d：出队同样起算等待窗口。
                 first_event_at = Some(std::time::Instant::now());
                 let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -7227,11 +8456,20 @@ pub fn run_tui(
                     let _ = outcome_t.send(match r {
                         Ok(o) => {
                             if !o.session_id.is_empty() {
-                                *cell_t.lock().unwrap_or_else(|_| panic!("{}", soxbot_core::i18n::Key::TuiLockSessCell.get(crate::tui_style::lang()))) = Some(o.session_id.clone());
+                                *cell_t.lock().unwrap_or_else(|_| {
+                                    panic!(
+                                        "{}",
+                                        soxbot_core::i18n::Key::TuiLockSessCell
+                                            .get(crate::tui_style::lang())
+                                    )
+                                }) = Some(o.session_id.clone());
                             }
                             Some(o.contract)
                         }
-                        Err(e) => Some(soxbot_core::i18n::Key::TuiRunPreFail.render(crate::tui_style::lang(), &[&(e).to_string()])),
+                        Err(e) => Some(
+                            soxbot_core::i18n::Key::TuiRunPreFail
+                                .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                        ),
                     });
                 });
                 begin_run(&mut running, &mut awaiting_contract, cancel, handle);
@@ -7252,7 +8490,11 @@ pub fn run_tui(
             store: store.as_ref(),
             scope: &scope,
         };
-        let cmds_src = TuiCommandCompletions { skills: &skill_lib, custom: &custom_cmds, templates: &templates };
+        let cmds_src = TuiCommandCompletions {
+            skills: &skill_lib,
+            custom: &custom_cmds,
+            templates: &templates,
+        };
         // CPU 优化：输入没变 ⇒ 复用缓存（与按键分发前那次同源）。
         // #112-P6f：粘贴态跳过 resolve_menu。
         let input_sig = format!("{}:{}", line.text(), line.pos());
@@ -7341,7 +8583,10 @@ pub fn run_tui(
                 let fresh = render_regular_to_scrollback(&fresh, w);
                 if let Err(e) = backend.commit(&fresh) {
                     let _ = backend.leave();
-                    return TuiExit::Error(soxbot_core::i18n::Key::TuiTermWriteFail.render(crate::tui_style::lang(), &[&(e).to_string()]));
+                    return TuiExit::Error(
+                        soxbot_core::i18n::Key::TuiTermWriteFail
+                            .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                    );
                 }
                 committed_lines = total_lines;
             }
@@ -7562,8 +8807,7 @@ pub fn run_tui(
                 if window.len() >= box_lines.len() {
                     let start = window.len() - box_lines.len();
                     // **D-56**：搜索时硬件光标**进框**（内容行 = 框第 1 行；列 = 左边框 + 查询宽）。
-                    let cursor_col =
-                        1 + soxbot_shell_tui::render::visible_cols(st.query.prefix());
+                    let cursor_col = 1 + soxbot_shell_tui::render::visible_cols(st.query.prefix());
                     backend.set_cursor_hint(Some((cursor_col.min(w.saturating_sub(2)), start + 1)));
                     for (k, bl) in box_lines.into_iter().enumerate() {
                         window[start + k] = bl;
@@ -7655,9 +8899,19 @@ pub fn run_tui(
             .lock()
             .ok()
             .and_then(|g| g.clone())
-            .unwrap_or_else(|| soxbot_core::i18n::Key::TuiGoalUnnamed.get(crate::tui_style::lang()).to_string());
+            .unwrap_or_else(|| {
+                soxbot_core::i18n::Key::TuiGoalUnnamed
+                    .get(crate::tui_style::lang())
+                    .to_string()
+            });
         let notice = (skipped > 0).then(|| {
-            soxbot_core::i18n::Key::TuiTransSkipN.render(crate::tui_style::lang(), &[&(skipped).to_string(), &(sessions_dir.join(format!("{sid}.jsonl")).display()).to_string()])
+            soxbot_core::i18n::Key::TuiTransSkipN.render(
+                crate::tui_style::lang(),
+                &[
+                    &(skipped).to_string(),
+                    &(sessions_dir.join(format!("{sid}.jsonl")).display()).to_string(),
+                ],
+            )
         });
         let _ = backend.leave_dump(&lines, max_rows, notice.as_deref());
     }
@@ -7676,28 +8930,42 @@ mod tests {
     #[test]
     fn handover_payload_tail_and_roles() {
         let (config, paths, _workspace, _info, _tmp) = deps();
-        let store = soxbot_core::session::SessionStore::open(
-            paths.root().join("sessions"),
-            None,
-        )
-        .expect("开 store");
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开 store");
         let sid = store.create_session("handover-src").expect("建会话").id;
         // 60 条 user 消息（尾部裁到 50）+ 末尾 1 条 assistant（摘要源，须在尾部窗口内）。
         for i in 0..60 {
             store
-                .append_message(&sid, soxbot_core::session::model::Role::User, &format!("消息{i}"))
+                .append_message(
+                    &sid,
+                    soxbot_core::session::model::Role::User,
+                    &format!("消息{i}"),
+                )
                 .expect("写 user");
         }
         store
-            .append_message(&sid, soxbot_core::session::model::Role::Assistant, "任务摘要：已完成 A。")
+            .append_message(
+                &sid,
+                soxbot_core::session::model::Role::Assistant,
+                "任务摘要：已完成 A。",
+            )
             .expect("写 assistant");
         let (n, payload) = handover_payload(&config, &paths, &sid);
         assert_eq!(n, 50, "尾部 50 条上限");
-        assert!(payload.contains("handover 任务摘要"), "摘要段标题：{payload}");
-        assert!(payload.contains("任务摘要：已完成 A。"), "最近 assistant 进摘要");
+        assert!(
+            payload.contains("handover 任务摘要"),
+            "摘要段标题：{payload}"
+        );
+        assert!(
+            payload.contains("任务摘要：已完成 A。"),
+            "最近 assistant 进摘要"
+        );
         assert!(payload.contains("[assistant]"), "assistant 行保留");
         assert!(payload.contains("[user] 消息59"), "尾部最新条在内");
-        assert!(!payload.contains("[user] 消息9\n"), "窗口外旧条不进 payload");
+        assert!(
+            !payload.contains("[user] 消息9\n"),
+            "窗口外旧条不进 payload"
+        );
         // 无此会话 ⇒ (0, "")（fail-open，调用方显示 0 条）。
         let (n2, p2) = handover_payload(&config, &paths, "no-such-sess");
         assert_eq!((n2, p2.is_empty()), (0, true));
@@ -7726,7 +8994,11 @@ mod tests {
             },
             &mut area,
         );
-        assert_eq!(area.nodes[0].detail.as_deref(), Some("fs_read"), "进度应覆盖角色段为当前工具");
+        assert_eq!(
+            area.nodes[0].detail.as_deref(),
+            Some("fs_read"),
+            "进度应覆盖角色段为当前工具"
+        );
         handle_subagent_event(
             SubagentEvent::Finished {
                 id: "sub-1".into(),
@@ -7854,7 +9126,10 @@ mod tests {
         assert_eq!(area.nodes.len(), 2, "bg-2 应被移除");
         let bg1 = area.nodes.iter().find(|n| n.id == "bg-1").expect("bg-1 在");
         assert_eq!(bg1.state, TaskState::Succeeded);
-        assert!(area.nodes.iter().any(|n| n.id == "sub-1"), "subagent 不被误删");
+        assert!(
+            area.nodes.iter().any(|n| n.id == "sub-1"),
+            "subagent 不被误删"
+        );
     }
 
     /// 后台任务退出码映射：非零 ⇒ Failed；Orphaned ⇒ Orphaned。
@@ -7927,10 +9202,7 @@ mod tests {
         // role:goal 形态（`:` 前非空 ⇒ 命中角色；冒号后剥一个空格）。
         assert_eq!(
             parse_spawn_args("review: 总结这个 PR"),
-            Some((
-                Some("review".to_string()),
-                "总结这个 PR".to_string()
-            ))
+            Some((Some("review".to_string()), "总结这个 PR".to_string()))
         );
         assert_eq!(
             parse_spawn_args("review:总结"),
@@ -7946,10 +9218,11 @@ mod tests {
     /// #173 M2：`spawn_user_message_run` 接线单测——goal 透传 / outcome 契约 / session 回写。
     #[test]
     fn spawn_user_message_run_wires_goal_and_outcome() {
-        let runner: std::sync::Arc<RunFn> = std::sync::Arc::new(|goal, _at, _p, _cancel, _oe, _ask| {
-            // goal 原样透传（挂进 contract 行——装配前失败路径也走此函数，够验接线）。
-            Err(format!("goal-was:{goal}"))
-        });
+        let runner: std::sync::Arc<RunFn> =
+            std::sync::Arc::new(|goal, _at, _p, _cancel, _oe, _ask| {
+                // goal 原样透传（挂进 contract 行——装配前失败路径也走此函数，够验接线）。
+                Err(format!("goal-was:{goal}"))
+            });
         let (ev_tx, _ev_rx) = std::sync::mpsc::channel::<RunEvent>();
         let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
         let cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
@@ -7997,7 +9270,10 @@ mod tests {
             &outcome_tx,
         );
         handle.join().expect("线程不 panic");
-        assert_eq!(outcome_rx.recv().expect("outcome").as_deref(), Some("契约行"));
+        assert_eq!(
+            outcome_rx.recv().expect("outcome").as_deref(),
+            Some("契约行")
+        );
         assert_eq!(cell.lock().unwrap().as_deref(), Some("sess-1"));
     }
 
@@ -8030,7 +9306,10 @@ mod tests {
         let lib = soxbot_core::custom_commands::CustomCommands::discover(Some(&u), None);
         assert_eq!(lib.commands().len(), 1);
         assert!(lib.find("review").is_ok());
-        assert_eq!(lib.find("nope"), Err(soxbot_core::custom_commands::CustomLookupError::NotFound));
+        assert_eq!(
+            lib.find("nope"),
+            Err(soxbot_core::custom_commands::CustomLookupError::NotFound)
+        );
     }
 
     /// #177 T1：模板候选第四级（补全面注入 + 内建/技能/自定义任一命中挡重）。
@@ -8044,8 +9323,14 @@ mod tests {
         let templates = soxbot_core::templates::TemplateLibrary::discover(Some(&u), None);
         // 无前三级命中 ⇒ 模板候选出现（补全面 + desc）。
         let empty_custom = soxbot_core::custom_commands::CustomCommands::default();
-        let skills = soxbot_core::prompt::SkillLibrary::discover(&soxbot_core::prompt::SkillRoots::default());
-        let src = TuiCommandCompletions { skills: &skills, custom: &empty_custom, templates: &templates };
+        let skills = soxbot_core::prompt::SkillLibrary::discover(
+            &soxbot_core::prompt::SkillRoots::default(),
+        );
+        let src = TuiCommandCompletions {
+            skills: &skills,
+            custom: &empty_custom,
+            templates: &templates,
+        };
         let v = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src, "/de");
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].insert, "/deploy");
@@ -8056,20 +9341,35 @@ mod tests {
         std::fs::create_dir_all(&cu).unwrap();
         std::fs::write(cu.join("review.md"), "# 自定义版评审").unwrap();
         let custom = soxbot_core::custom_commands::CustomCommands::discover(Some(&cu), None);
-        let src2 = TuiCommandCompletions { skills: &skills, custom: &custom, templates: &templates };
+        let src2 = TuiCommandCompletions {
+            skills: &skills,
+            custom: &custom,
+            templates: &templates,
+        };
         let v2 = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src2, "/re");
-        assert_eq!(v2.iter().filter(|c| c.insert == "/review").count(), 1, "{v2:?}");
+        assert_eq!(
+            v2.iter().filter(|c| c.insert == "/review").count(),
+            1,
+            "{v2:?}"
+        );
         // 内建命令名同 id ⇒ 挡重（`model` 是内建）。
         let tdir = tempfile::tempdir().unwrap();
         let tu = tdir.path().join("templates");
         std::fs::create_dir_all(&tu).unwrap();
         std::fs::write(tu.join("model.md"), "# 模板 model").unwrap();
         let templates2 = soxbot_core::templates::TemplateLibrary::discover(Some(&tu), None);
-        let src3 = TuiCommandCompletions { skills: &skills, custom: &empty_custom, templates: &templates2 };
+        let src3 = TuiCommandCompletions {
+            skills: &skills,
+            custom: &empty_custom,
+            templates: &templates2,
+        };
         // 内建命令名同 id ⇒ 挡重（`model` 是内建）。评审 n-C8：断言修正为
         // `!= "/model"`（恒真笔误）——模板 model.md 不注入同名候选。
         let v3 = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src3, "/mo");
-        assert!(v3.iter().all(|c| c.insert != "/model"), "内建 model 占位后模板不再注入同名候选：{v3:?}");
+        assert!(
+            v3.iter().all(|c| c.insert != "/model"),
+            "内建 model 占位后模板不再注入同名候选：{v3:?}"
+        );
     }
 
     /// #177 T1：模板 `expand_args` 展开（经 core 单一真源；cli 侧钉板调用面）。
@@ -8118,9 +9418,15 @@ mod tests {
         std::fs::write(u.join("review.md"), "# 评审模板").unwrap();
         std::fs::write(u.join("deploy.md"), "# 部署").unwrap();
         let custom = soxbot_core::custom_commands::CustomCommands::discover(Some(&u), None);
-        let skills = soxbot_core::prompt::SkillLibrary::discover(&soxbot_core::prompt::SkillRoots::default());
+        let skills = soxbot_core::prompt::SkillLibrary::discover(
+            &soxbot_core::prompt::SkillRoots::default(),
+        );
         let templates_empty = soxbot_core::templates::TemplateLibrary::discover(None, None);
-        let src = TuiCommandCompletions { skills: &skills, custom: &custom, templates: &templates_empty };
+        let src = TuiCommandCompletions {
+            skills: &skills,
+            custom: &custom,
+            templates: &templates_empty,
+        };
         // 前缀 /de ⇒ 只有 deploy。
         let v = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src, "/de");
         assert_eq!(v.len(), 1, "{v:?}");
@@ -8131,12 +9437,24 @@ mod tests {
         let roots = soxbot_core::prompt::SkillRoots::from_layout(ws.path(), ws.path());
         let skill_dir = roots.user.clone().unwrap();
         std::fs::create_dir_all(skill_dir.join("review")).unwrap();
-        std::fs::write(skill_dir.join("review").join("SKILL.md"), "# 技能版评审\n正文").unwrap();
+        std::fs::write(
+            skill_dir.join("review").join("SKILL.md"),
+            "# 技能版评审\n正文",
+        )
+        .unwrap();
         let skills2 = soxbot_core::prompt::SkillLibrary::discover(&roots);
-        let src2 = TuiCommandCompletions { skills: &skills2, custom: &custom, templates: &templates_empty };
+        let src2 = TuiCommandCompletions {
+            skills: &skills2,
+            custom: &custom,
+            templates: &templates_empty,
+        };
         let v2 = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src2, "/re");
         // review 只出现一次（技能候选；custom 被挡）。
-        assert_eq!(v2.iter().filter(|c| c.insert == "/review").count(), 1, "{v2:?}");
+        assert_eq!(
+            v2.iter().filter(|c| c.insert == "/review").count(),
+            1,
+            "{v2:?}"
+        );
     }
 
     /// 复现（活屏重复行根因修复）：帧末提交推进水位后再冲刷，doc 不得重复。
@@ -8156,7 +9474,10 @@ mod tests {
         let committed = total;
         // ③ 流式恢复 ⇒ 块边界冲刷（修复后的口径：只冲水位以上）。
         let new_watermark = flush_sb_to_doc(&mut sb, &mut doc, committed);
-        assert_eq!(new_watermark, committed, "无新增完整行 ⇒ 水位不变（不得清零）");
+        assert_eq!(
+            new_watermark, committed,
+            "无新增完整行 ⇒ 水位不变（不得清零）"
+        );
         // doc 只出现一次。
         let rendered: Vec<String> = doc.render_lines(80, None);
         let hits = rendered.iter().filter(|l| l.contains("是否 push")).count();
@@ -8180,7 +9501,10 @@ mod tests {
         assert_eq!(wm, 0, "冲刷后水位归零");
         let rendered: Vec<String> = doc.render_lines(80, None);
         let joined = rendered.concat();
-        assert!(joined.contains("行一") && joined.contains("行二"), "完整行入 doc: {joined}");
+        assert!(
+            joined.contains("行一") && joined.contains("行二"),
+            "完整行入 doc: {joined}"
+        );
         assert!(!joined.contains("行三未完"), "pending 尾不入 doc: {joined}");
         assert_eq!(sb.text(), "行三未完", "pending 尾留在 sb");
         // 续流：补完行三 + 新行四，再冲刷一次。
@@ -8188,7 +9512,10 @@ mod tests {
         let _ = flush_sb_to_doc(&mut sb, &mut doc, 0);
         let rendered: Vec<String> = doc.render_lines(80, None);
         let joined = rendered.concat();
-        assert!(joined.contains("行三") && joined.contains("行四"), "增量续冲: {joined}");
+        assert!(
+            joined.contains("行三") && joined.contains("行四"),
+            "增量续冲: {joined}"
+        );
         assert_eq!(sb.newline_count(), 0, "冲刷后 sb 完整行清空");
     }
 
@@ -8202,7 +9529,11 @@ mod tests {
         // 先冲一次（0 水位），再以水位 2 调用（无新增）。
         assert_eq!(flush_sb_to_doc(&mut sb, &mut doc, 0), 0);
         let count_before = doc.render_lines(80, None).len();
-        assert_eq!(flush_sb_to_doc(&mut sb, &mut doc, 2), 2, "无新增 ⇒ 水位原样返回");
+        assert_eq!(
+            flush_sb_to_doc(&mut sb, &mut doc, 2),
+            2,
+            "无新增 ⇒ 水位原样返回"
+        );
         assert_eq!(
             doc.render_lines(80, None).len(),
             count_before,
@@ -8964,8 +10295,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert!(
             backend.frames_only_contain("abc"),
@@ -9020,8 +10351,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert!(
             backend.frames_only_contain("已落盘内容"),
@@ -9091,8 +10422,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
@@ -9151,11 +10482,14 @@ mod tests {
             None,
             skill_roots,
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
-        assert!(invoked.load(std::sync::atomic::Ordering::SeqCst), "runner 未被 custom 命中臂调用");
+        assert!(
+            invoked.load(std::sync::atomic::Ordering::SeqCst),
+            "runner 未被 custom 命中臂调用"
+        );
     }
 
     /// ADR-033（OQ-3 手动面）：`/spawn` 接线单测——`spawn_delegate_run` 线程把
@@ -9177,7 +10511,8 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<RunOnceOutcome, String>>();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let registry = std::sync::Arc::new(soxbot_runtime::subagent::SubagentRegistry::new());
-        let (sub_handle, sub_inbox) = registry.register(Some("quick".to_string()), "后台任务".into());
+        let (sub_handle, sub_inbox) =
+            registry.register(Some("quick".to_string()), "后台任务".into());
         let handle = spawn_delegate_run(
             "后台任务".to_string(),
             Some("quick".to_string()),
@@ -9350,7 +10685,9 @@ mod tests {
         assert!(running.is_none(), "拒绝路径不起线程");
         // 通道始终空（四臂全部在启动核内短路）。
         assert!(
-            done_rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
             "拒绝臂不进通道"
         );
     }
@@ -9438,7 +10775,9 @@ mod tests {
         assert!(running.is_none(), "拒绝路径不起线程");
         // 通道始终空（五臂全部在启动核内短路）。
         assert!(
-            done_rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
             "拒绝臂不进通道"
         );
     }
@@ -9452,25 +10791,25 @@ mod tests {
         let (_config, paths, _workspace, _info, _deps_tmp) = deps();
         // 发起方会话 + 历史（对端 ask 执行核要装载发起方上下文——本测试执行核
         // 不真跑模型，但落盘保持语义真实）。
-        let store = soxbot_core::session::SessionStore::open(
-            paths.root().join("sessions"),
-            None,
-        )
-        .expect("开 store");
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开 store");
         let mine = store.create_session("ask-src-tui").expect("建会话").id;
         store
-            .append_message(&mine, soxbot_core::session::model::Role::User, "历史上下文。")
+            .append_message(
+                &mine,
+                soxbot_core::session::model::Role::User,
+                "历史上下文。",
+            )
             .expect("写历史");
         // 对端 serve（执行核按 body 分流三态）。
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("ask-tui.sock");
-        let exec: Arc<IntercomExecutor> = Arc::new(|_kind: IntercomKind, peer: &str, body: &str| {
-            match body {
+        let exec: Arc<IntercomExecutor> =
+            Arc::new(|_kind: IntercomKind, peer: &str, body: &str| match body {
                 "ok问" => Ok(format!("答复给{peer}")),
                 "bad问" => Err("对端拒绝原因".into()),
                 _ => Err("unsupported".into()),
-            }
-        });
+            });
         let (h, tx) = spawn_serve_exec_for_tui(&sock, exec);
         for _ in 0..100 {
             if sock.exists() {
@@ -9517,7 +10856,10 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("应答应回通道");
         let _ = &cancel;
-        assert!(r.as_ref().is_ok_and(|s| s.contains("答复给")), "ok 臂透传：{r:?}");
+        assert!(
+            r.as_ref().is_ok_and(|s| s.contains("答复给")),
+            "ok 臂透传：{r:?}"
+        );
         let _ = cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         handle.join().expect("线程正常退出");
         // ② Answered{ok:false}（执行核 Err ⇒ TuiAskFailed）。
@@ -9545,7 +10887,9 @@ mod tests {
         let rej_sock = dir.path().join("rej.sock");
         let (h2, tx2) = spawn_serve_none_for_tui(&rej_sock);
         for _ in 0..100 {
-            if rej_sock.exists() { break; }
+            if rej_sock.exists() {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let entry2 = soxbot_runtime::intercom::PeerEntry {
@@ -9607,14 +10951,15 @@ mod tests {
     fn start_handover_success_path_e2e() {
         use soxbot_runtime::server::{IntercomExecutor, IntercomKind};
         let (config, paths, _workspace, _info, _deps_tmp) = deps();
-        let store = soxbot_core::session::SessionStore::open(
-            paths.root().join("sessions"),
-            None,
-        )
-        .expect("开 store");
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开 store");
         let mine = store.create_session("handover-src-tui").expect("建会话").id;
         store
-            .append_message(&mine, soxbot_core::session::model::Role::User, "待移交上下文。")
+            .append_message(
+                &mine,
+                soxbot_core::session::model::Role::User,
+                "待移交上下文。",
+            )
             .expect("写历史");
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("ho-tui.sock");
@@ -9673,7 +11018,9 @@ mod tests {
         .expect_err("缺 confirm 必拒");
         assert!(running.is_none(), "确认段不起线程");
         assert!(
-            done_rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
             "确认段不进通道"
         );
         start_handover(
@@ -9693,7 +11040,10 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("应答应回通道");
         let _ = &cancel;
-        assert!(r.as_ref().is_ok_and(|s| s.contains("承接完成")), "handover 交付：{r:?}");
+        assert!(
+            r.as_ref().is_ok_and(|s| s.contains("承接完成")),
+            "handover 交付：{r:?}"
+        );
         handle.join().expect("线程正常退出");
         // ② ok=false 臂（执行核 Err ⇒ TuiHandoverFailed）——第二次 RPC。
         start_handover(
@@ -9740,15 +11090,12 @@ mod tests {
         let _ = cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = handle.join();
         // A 侧留痕：本会话 `handover.sent`（targetSessionId = 对端 sid）。
-        let evs = soxbot_core::session::journal::SessionJournal::open(
-            store.journal_path(&mine),
-        )
-        .expect("开 journal")
-        .events();
+        let evs = soxbot_core::session::journal::SessionJournal::open(store.journal_path(&mine))
+            .expect("开 journal")
+            .events();
         assert!(
             evs.iter().any(|e| {
-                e.kind == "handover.sent"
-                    && e.payload.to_string().contains("peer-ho")
+                e.kind == "handover.sent" && e.payload.to_string().contains("peer-ho")
             }),
             "handover.sent 留痕必达"
         );
@@ -9761,7 +11108,10 @@ mod tests {
     fn spawn_serve_at_for_tui(
         sock: &std::path::Path,
         store_root: std::sync::Arc<RuntimePaths>,
-    ) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+    ) -> (
+        std::thread::JoinHandle<()>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let sock_t = sock.to_path_buf();
         let h = std::thread::spawn(move || {
@@ -9781,7 +11131,9 @@ mod tests {
                 )),
                 Arc::new(soxbot_runtime::cancel::CancelRegistry::new()),
                 Arc::new(soxbot_runtime::dispatch::EventBus::new()),
-                Arc::new(std::sync::Mutex::new(soxbot_runtime::steer::SteerQueue::new())),
+                Arc::new(std::sync::Mutex::new(
+                    soxbot_runtime::steer::SteerQueue::new(),
+                )),
                 None,
                 rx,
                 store_root,
@@ -9802,11 +11154,31 @@ mod tests {
             std::thread::JoinHandle<()>,
         )> = None;
         // ① busy ⇒ 拒。
-        let r = start_wait_peer("peer-x", &paths, Some("sess-1".into()), None, 600, true, &mut sb, &mut running, &done_tx);
+        let r = start_wait_peer(
+            "peer-x",
+            &paths,
+            Some("sess-1".into()),
+            None,
+            600,
+            true,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
         assert!(r.is_err(), "busy 必拒");
         assert!(running.is_none(), "busy 拒绝路径不起线程");
         // ② 无 intercom ⇒ 拒。
-        let r = start_wait_peer("peer-x", &paths, Some("sess-1".into()), None, 600, false, &mut sb, &mut running, &done_tx);
+        let r = start_wait_peer(
+            "peer-x",
+            &paths,
+            Some("sess-1".into()),
+            None,
+            600,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
         assert!(r.is_err(), "无 intercom 必拒");
         assert!(running.is_none());
         // ③ 无 peer 条目 ⇒ 拒（TuiTellNoPeer 同源文案）。
@@ -9816,7 +11188,17 @@ mod tests {
             None,
         )
         .expect("本侧 intercom 启动");
-        let r = start_wait_peer("ghost-sid", &paths, Some("sess-1".into()), Some(&ic), 600, false, &mut sb, &mut running, &done_tx);
+        let r = start_wait_peer(
+            "ghost-sid",
+            &paths,
+            Some("sess-1".into()),
+            Some(&ic),
+            600,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
         assert!(r.is_err(), "无 peer 条目必拒");
         assert!(running.is_none());
         // ④ peer 条目在但 socket 死（拒连文件）⇒ 探活前置拒（TuiWaitPeerDead）。
@@ -9829,12 +11211,24 @@ mod tests {
             started_at: 0,
         };
         soxbot_runtime::intercom::register_peer(paths.root(), &entry).expect("注册");
-        let r = start_wait_peer("peer-dead", &paths, Some("sess-1".into()), Some(&ic), 600, false, &mut sb, &mut running, &done_tx);
+        let r = start_wait_peer(
+            "peer-dead",
+            &paths,
+            Some("sess-1".into()),
+            Some(&ic),
+            600,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        );
         assert!(r.is_err(), "对端死必拒");
         assert!(running.is_none(), "探活拒不起线程");
         // 通道始终空（四臂全部在启动核内短路）。
         assert!(
-            done_rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
             "拒绝臂不进通道"
         );
         let _ = ic.stop();
@@ -9846,11 +11240,8 @@ mod tests {
     #[test]
     fn start_wait_peer_success_path_e2e() {
         let (_config, paths, _workspace, _info, _deps_tmp) = deps();
-        let store = soxbot_core::session::SessionStore::open(
-            paths.root().join("sessions"),
-            None,
-        )
-        .expect("开 store");
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开 store");
         let mine = store.create_session("wait-src-tui").expect("建会话").id;
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("wait-tui.sock");
@@ -9885,10 +11276,22 @@ mod tests {
             std::thread::JoinHandle<()>,
         )> = None;
         // ⓪ NOT_FOUND 臂：目标会话不存在 ⇒ Unreachable（code=7 透传）。
-        start_wait_peer("ghost-wait", &paths, Some(mine.clone()), Some(&ic), 600, false, &mut sb, &mut running, &done_tx)
-            .expect("启动应成功");
+        start_wait_peer(
+            "ghost-wait",
+            &paths,
+            Some(mine.clone()),
+            Some(&ic),
+            600,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        )
+        .expect("启动应成功");
         let (cancel, handle) = running.take().expect("线程句柄应就位");
-        let r = done_rx.recv_timeout(std::time::Duration::from_secs(10)).expect("应答必回通道");
+        let r = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("应答必回通道");
         assert!(r.is_err(), "NOT_FOUND ⇒ Err 臂：{r:?}");
         let _ = &cancel;
         handle.join().expect("线程正常退出");
@@ -9901,7 +11304,11 @@ mod tests {
             .mark_run(&run.id, soxbot_core::session::model::RunState::Completed)
             .expect("mark completed");
         store
-            .append_message(&peer_meta.id, soxbot_core::session::model::Role::Assistant, "对端任务完成。")
+            .append_message(
+                &peer_meta.id,
+                soxbot_core::session::model::Role::Assistant,
+                "对端任务完成。",
+            )
             .expect("写摘要");
         let entry = soxbot_runtime::intercom::PeerEntry {
             session_id: peer_meta.id.clone(),
@@ -9919,30 +11326,46 @@ mod tests {
             None,
         )
         .expect("开 serve 视角 store");
-        let sv = serve_view.get(&peer_meta.id).unwrap_or_else(|e| panic!("serve 视角必须可见: {e:?}"));
+        let sv = serve_view
+            .get(&peer_meta.id)
+            .unwrap_or_else(|e| panic!("serve 视角必须可见: {e:?}"));
         assert!(
-            sv.runs.iter().any(|r| r.state == soxbot_core::session::model::RunState::Completed),
+            sv.runs
+                .iter()
+                .any(|r| r.state == soxbot_core::session::model::RunState::Completed),
             "前置:serve 视角 run 必须已 Completed(被 recover 改判则测试前置失效)"
         );
-        start_wait_peer(&peer_meta.id, &paths, Some(mine.clone()), Some(&ic), 600, false, &mut sb, &mut running, &done_tx)
-            .expect("启动应成功");
+        start_wait_peer(
+            &peer_meta.id,
+            &paths,
+            Some(mine.clone()),
+            Some(&ic),
+            600,
+            false,
+            &mut sb,
+            &mut running,
+            &done_tx,
+        )
+        .expect("启动应成功");
         let (cancel, handle) = running.take().expect("线程句柄应就位");
-        let r = done_rx.recv_timeout(std::time::Duration::from_secs(10)).expect("终态必回通道");
+        let r = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("终态必回通道");
         assert!(
-            r.as_ref().is_ok_and(|s| s.contains("completed") && s.contains("对端任务完成")),
+            r.as_ref()
+                .is_ok_and(|s| s.contains("completed") && s.contains("对端任务完成")),
             "Finished(completed+摘要)：{r:?}"
         );
         let _ = cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         handle.join().expect("线程正常退出");
         // 留痕：wait.completed（targetSessionId = peer-wait）。
-        let evs = soxbot_core::session::journal::SessionJournal::open(
-            store.journal_path(&mine),
-        )
-        .expect("开 journal")
-        .events();
+        let evs = soxbot_core::session::journal::SessionJournal::open(store.journal_path(&mine))
+            .expect("开 journal")
+            .events();
         assert!(
-            evs.iter().any(|e| e.kind == "wait.completed"
-                && e.payload.to_string().contains(&peer_meta.id)),
+            evs.iter().any(
+                |e| e.kind == "wait.completed" && e.payload.to_string().contains(&peer_meta.id)
+            ),
             "wait.completed 留痕必达"
         );
         let _ = tx.send(true);
@@ -9954,7 +11377,10 @@ mod tests {
     fn spawn_serve_exec_for_tui(
         sock: &std::path::Path,
         exec: Arc<soxbot_runtime::server::IntercomExecutor>,
-    ) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+    ) -> (
+        std::thread::JoinHandle<()>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let sock_t = sock.to_path_buf();
         let h = std::thread::spawn(move || {
@@ -9974,7 +11400,9 @@ mod tests {
                 )),
                 Arc::new(soxbot_runtime::cancel::CancelRegistry::new()),
                 Arc::new(soxbot_runtime::dispatch::EventBus::new()),
-                Arc::new(std::sync::Mutex::new(soxbot_runtime::steer::SteerQueue::new())),
+                Arc::new(std::sync::Mutex::new(
+                    soxbot_runtime::steer::SteerQueue::new(),
+                )),
                 Some(exec),
                 rx,
             ));
@@ -9985,7 +11413,10 @@ mod tests {
     /// serve 助手（无执行核变体）：ask/handover ⇒ 显式 UNSUPPORTED Error 帧。
     fn spawn_serve_none_for_tui(
         sock: &std::path::Path,
-    ) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+    ) -> (
+        std::thread::JoinHandle<()>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let sock_t = sock.to_path_buf();
         let h = std::thread::spawn(move || {
@@ -10005,7 +11436,9 @@ mod tests {
                 )),
                 Arc::new(soxbot_runtime::cancel::CancelRegistry::new()),
                 Arc::new(soxbot_runtime::dispatch::EventBus::new()),
-                Arc::new(std::sync::Mutex::new(soxbot_runtime::steer::SteerQueue::new())),
+                Arc::new(std::sync::Mutex::new(
+                    soxbot_runtime::steer::SteerQueue::new(),
+                )),
                 None,
                 rx,
             ));
@@ -10021,9 +11454,15 @@ mod tests {
             parse_chain_steps("摸底 -> 深挖 -> 收尾"),
             vec!["摸底".to_string(), "深挖".to_string(), "收尾".to_string()]
         );
-        assert_eq!(parse_chain_steps("  a  ->b"), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            parse_chain_steps("  a  ->b"),
+            vec!["a".to_string(), "b".to_string()]
+        );
         assert!(parse_chain_steps("   ").is_empty(), "空参 ⇒ 空棒表");
-        assert!(parse_chain_steps("a -> -> b").len() == 2, "空段被过滤（诚实口径：不生成空棒）");
+        assert!(
+            parse_chain_steps("a -> -> b").len() == 2,
+            "空段被过滤（诚实口径：不生成空棒）"
+        );
     }
 
     /// ADR-033 M4（D4 rolling）：`start_chain` 拒绝臂钉板——空参 / busy / 超上限
@@ -10145,8 +11584,8 @@ mod tests {
             None,
             skill_roots.clone(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // 普通消息走了主 runner（覆盖 runner 闭包体）；spawn 走独立 runtime 入口
@@ -10187,7 +11626,11 @@ mod tests {
         )
         .unwrap();
         std::fs::write(paths2.root().join("roles").join("bad.md"), "坏角色").unwrap();
-        std::fs::write(paths2.root().join("roles").join("bad.toml"), "not [ valid toml {{{").unwrap();
+        std::fs::write(
+            paths2.root().join("roles").join("bad.toml"),
+            "not [ valid toml {{{",
+        )
+        .unwrap();
         keys2.extend(text_keys("/spawn quick:后台任务"));
         keys2.push(Key::Enter);
         // B 批次补充臂（handle 不可预知 ⇒ 用 /wait 无参命中 spawn_running 的 Pending；
@@ -10227,11 +11670,15 @@ mod tests {
             None,
             skill_roots,
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit2, TuiExit::Quit);
-        eprintln!("=== FRAMES ===\n{:?}\n=== DUMP ===\n{:?}\n=== END ===", backend2.frames_text(), backend2.dumped());
+        eprintln!(
+            "=== FRAMES ===\n{:?}\n=== DUMP ===\n{:?}\n=== END ===",
+            backend2.frames_text(),
+            backend2.dumped()
+        );
         assert!(
             backend2.frames_contain("角色不存在：ghost"),
             "未知角色 fail-loud"
@@ -10264,7 +11711,6 @@ mod tests {
             backend2.frames_contain("⏵ 派生子代理"),
             "受理回显上屏（sb→doc→dump 渲染管道）"
         );
-
     }
 
     /// ADR-033 M4（D4 rolling）：`/chain` 确定性臂——用法缺参（<2 棒）、busy 拒、
@@ -10297,7 +11743,10 @@ mod tests {
         keys.extend(text_keys("/chain 只有一步"));
         keys.push(Key::Enter);
         // ② 超上限拒（确定性——cap 语义 fail-closed，先于任何链启动）。
-        let long = (0..17).map(|i| format!("s{i}")).collect::<Vec<_>>().join(" -> ");
+        let long = (0..17)
+            .map(|i| format!("s{i}"))
+            .collect::<Vec<_>>()
+            .join(" -> ");
         keys.extend(text_keys(&format!("/chain {long}")));
         keys.push(Key::Enter);
         // ③ 受理臂：合法两棒（坏 provider ⇒ 每棒模型解析秒败，链内 Err 透传，
@@ -10327,8 +11776,8 @@ mod tests {
             None,
             skill_roots,
             None,
-        None,
-            );
+            None,
+        );
         assert_eq!(exit, TuiExit::Quit);
         assert!(
             backend.frames_contain("用法：/chain"),
@@ -10338,10 +11787,7 @@ mod tests {
             backend.frames_contain("链棒数超上限"),
             "17 棒 > cap 16 ⇒ fail-closed"
         );
-        assert!(
-            backend.frames_contain("⏵ rolling 接力启动"),
-            "受理回显上屏"
-        );
+        assert!(backend.frames_contain("⏵ rolling 接力启动"), "受理回显上屏");
         // done 回执的渲染核由 chain_done_render 确定性单测覆盖（不依赖主循环空闲窗
         // 时序——spawn 全环断言同款坑，见 fastlane 记档）。
         assert!(
@@ -10365,8 +11811,14 @@ mod tests {
                 ran: 2,
                 failed: 0,
                 steps: vec![
-                    soxbot_runtime::run::ChainStepOutcome { ok: true, text: "棒1".into() },
-                    soxbot_runtime::run::ChainStepOutcome { ok: true, text: "棒2".into() },
+                    soxbot_runtime::run::ChainStepOutcome {
+                        ok: true,
+                        text: "棒1".into(),
+                    },
+                    soxbot_runtime::run::ChainStepOutcome {
+                        ok: true,
+                        text: "棒2".into(),
+                    },
                 ],
             }),
             &h,
@@ -10391,8 +11843,14 @@ mod tests {
                 ran: 2,
                 failed: 1,
                 steps: vec![
-                    soxbot_runtime::run::ChainStepOutcome { ok: false, text: "失败原因".into() },
-                    soxbot_runtime::run::ChainStepOutcome { ok: true, text: "棒2".into() },
+                    soxbot_runtime::run::ChainStepOutcome {
+                        ok: false,
+                        text: "失败原因".into(),
+                    },
+                    soxbot_runtime::run::ChainStepOutcome {
+                        ok: true,
+                        text: "棒2".into(),
+                    },
                 ],
             }),
             &h2,
@@ -10503,15 +11961,18 @@ mod tests {
             None,
             skill_roots,
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
             runner_touched.load(std::sync::atomic::Ordering::SeqCst),
             "普通消息必须触达主 runner"
         );
-        assert!(backend.frames_contain("/send <handle> <msg>"), "用法臂（缺参）");
+        assert!(
+            backend.frames_contain("/send <handle> <msg>"),
+            "用法臂（缺参）"
+        );
         assert!(backend.frames_contain("子代理不存在"), "未知 handle 拒投");
         assert!(backend.frames_contain("没有可等待的子代理"), "/wait 空态");
         assert!(backend.frames_contain("暂无子代理"), "/subagents 空列表");
@@ -10568,8 +12029,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // 确定性面：输入回显 "abc" 必须出现在帧序列中。
@@ -10646,8 +12107,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // goal 断言：换行保留（旧实现会压成「第一行 第二行」）。
@@ -10727,8 +12188,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // Esc 级联的帧断言受时序影响——确定性面：runner 收到 cancel（内部 assert）+ 正常退出。
@@ -10784,8 +12245,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -10838,8 +12299,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -10914,8 +12375,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("技能：共"), "/skills 台账");
@@ -10978,8 +12439,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("已导出"), "首导成功");
@@ -11033,8 +12494,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // #111-D1：/new 已接线——真建会话（store 落盘 + 回显新 id）。
@@ -11125,8 +12586,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         let (p, has_bridge) = seen.lock().expect("锁").expect("runner 必须被调用");
@@ -11207,8 +12668,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -11285,8 +12746,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -11356,8 +12817,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("Run 已取消"), "取消契约应入流");
@@ -11451,8 +12912,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
@@ -11549,8 +13010,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -11612,8 +13073,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -11797,8 +13258,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // 查看：当前主题名（init 未跑 ⇒ 全局默认 dark）。
@@ -11937,8 +13398,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -12055,7 +13516,10 @@ mod tests {
         let goals: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
         let goals_t = Arc::clone(&goals);
         let mut backend = MockBackend::new(
-            text_keys("第一轮").into_iter().chain([Key::Enter]).collect(),
+            text_keys("第一轮")
+                .into_iter()
+                .chain([Key::Enter])
+                .collect(),
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
@@ -12098,19 +13562,21 @@ mod tests {
         let q_t = Arc::clone(&intercom.steer);
         std::thread::spawn(move || {
             let _panic_guard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            for _ in 0..2000 {
-                if go_t.lock().expect("锁").iter().any(|x| x == "第一轮") {
-                    break;
+                for _ in 0..2000 {
+                    if go_t.lock().expect("锁").iter().any(|x| x == "第一轮") {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            // 投一次（60ms：首轮 ack 窗口 40ms 已过期、真空闲退出预算 ~188ms 之前
-            // ——主循环仍有真空闲帧在转，常驻排水块应消费）。
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            q_t.lock().expect("锁").push_steer(soxbot_runtime::steer::QueuedMessage {
-                session_id: String::new(),
-                text: "ack 窗口后的插话".into(),
-            });
+                // 投一次（60ms：首轮 ack 窗口 40ms 已过期、真空闲退出预算 ~188ms 之前
+                // ——主循环仍有真空闲帧在转，常驻排水块应消费）。
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                q_t.lock()
+                    .expect("锁")
+                    .push_steer(soxbot_runtime::steer::QueuedMessage {
+                        session_id: String::new(),
+                        text: "ack 窗口后的插话".into(),
+                    });
             }))
             .map_err(|e| eprintln!("[inject-probe] panic: {e:?}"))
             .ok();
@@ -12155,7 +13621,10 @@ mod tests {
         // ① 空态:临时 root,无注册目录 ⇒ scan 返回空。
         let tmp = tempfile::tempdir().expect("tempdir");
         let empty_peers = soxbot_runtime::intercom::scan_peers(tmp.path());
-        assert!(empty_peers.is_empty(), "空目录 scan 应为空: {empty_peers:?}");
+        assert!(
+            empty_peers.is_empty(),
+            "空目录 scan 应为空: {empty_peers:?}"
+        );
         // ② 真实 serve + 注册两个 peer(一个活 serve socket、一个普通文件=拒连 stale)。
         let (_config, paths, _workspace, _info, _deps_tmp) = deps();
         let mut intercom = crate::intercom::IntercomRuntime::start(
@@ -12170,7 +13639,10 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(intercom.register_self("sess-live", "live-peer"), "注册应成功");
+        assert!(
+            intercom.register_self("sess-live", "live-peer"),
+            "注册应成功"
+        );
         // 伪造一个 stale 条目(socket_path 指向普通文件 ⇒ probe Dead ⇒ 扫描剔除)
         let stale_entry = soxbot_runtime::intercom::PeerEntry {
             session_id: "sess-stale".into(),
@@ -12225,11 +13697,21 @@ mod tests {
             let runner: Arc<RunFn> =
                 Arc::new(move |_goal, _at, _p, _c, _on_event, _ask| Err("不跑".into()));
             let exit = run_tui(
-                &mut backend, config, paths,
+                &mut backend,
+                config,
+                paths,
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
-                workspace, info, runner, None, &ask_rx, &ans_tx, None,
-                soxbot_core::prompt::SkillRoots::default(), None, None,
+                workspace,
+                info,
+                runner,
+                None,
+                &ask_rx,
+                &ans_tx,
+                None,
+                soxbot_core::prompt::SkillRoots::default(),
+                None,
+                None,
             );
             assert_eq!(exit, TuiExit::Quit);
             assert!(
@@ -12273,19 +13755,29 @@ mod tests {
             let runner: Arc<RunFn> =
                 Arc::new(move |_goal, _at, _p, _c, _on_event, _ask| Err("不跑".into()));
             let exit = run_tui(
-                &mut backend, config, paths,
+                &mut backend,
+                config,
+                paths,
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
-                workspace, info, runner, None, &ask_rx, &ans_tx, None,
-                soxbot_core::prompt::SkillRoots::default(), None, Some(&mut intercom),
+                workspace,
+                info,
+                runner,
+                None,
+                &ask_rx,
+                &ans_tx,
+                None,
+                soxbot_core::prompt::SkillRoots::default(),
+                None,
+                Some(&mut intercom),
             );
             assert_eq!(exit, TuiExit::Quit);
             assert!(
                 backend.frames_contain("用法：/tell <session-id> <msg>"),
                 "用法臂应入帧"
             );
-            let nopeer = soxbot_core::i18n::Key::TuiTellNoPeer
-                .render(crate::tui_style::lang(), &["sess-x"]);
+            let nopeer =
+                soxbot_core::i18n::Key::TuiTellNoPeer.render(crate::tui_style::lang(), &["sess-x"]);
             assert!(
                 backend.frames_contain(nopeer.trim_end()),
                 "/tell NoPeer 应入帧: {nopeer}"
@@ -12307,7 +13799,10 @@ mod tests {
             // B 端:独立 serve + 注册条目(指向 B 的 socket)
             let mut peer_b = crate::intercom::IntercomRuntime::start(
                 paths.root().to_path_buf(),
-                paths.root().join("runtime").join(format!("peer-b-{}.sock", std::process::id())),
+                paths
+                    .root()
+                    .join("runtime")
+                    .join(format!("peer-b-{}.sock", std::process::id())),
                 None,
             )
             .expect("B serve 启动");
@@ -12343,11 +13838,21 @@ mod tests {
             let runner: Arc<RunFn> =
                 Arc::new(move |_goal, _at, _p, _c, _on_event, _ask| Err("不跑".into()));
             let exit = run_tui(
-                &mut backend, config, paths,
+                &mut backend,
+                config,
+                paths,
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
-                workspace, info, runner, None, &ask_rx, &ans_tx, None,
-                soxbot_core::prompt::SkillRoots::default(), None, Some(&mut intercom),
+                workspace,
+                info,
+                runner,
+                None,
+                &ask_rx,
+                &ans_tx,
+                None,
+                soxbot_core::prompt::SkillRoots::default(),
+                None,
+                Some(&mut intercom),
             );
             assert_eq!(exit, TuiExit::Quit);
             // /peers 非空:列出 sess-b(head + row 渲染臂)
@@ -12355,10 +13860,7 @@ mod tests {
                 backend.frames_contain("sess-b"),
                 "/peers 非空臂应列出 sess-b"
             );
-            assert!(
-                backend.frames_contain("B 会话"),
-                "/peers 行渲染臂应含 name"
-            );
+            assert!(backend.frames_contain("B 会话"), "/peers 行渲染臂应含 name");
             // /tell Queued:B 的 serve 空闲(无活动 run)⇒ 空run_id steer 臂 ⇒ QueueUpdated
             let queued = soxbot_core::i18n::Key::TuiTellQueued
                 .render(crate::tui_style::lang(), &["sess-b", "steer", "1", "0"]);
@@ -12413,8 +13915,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // **#167 S2**：2s 静默（确实还没收到任何运行事件）⇒ 提示「等待模型响应」。
@@ -12498,8 +14000,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -12607,8 +14109,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
@@ -12685,8 +14187,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // approval 态的帧断言受时序影响——answer 断言在 runner 内。
@@ -12752,8 +14254,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            );
-
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // /name 持久化。
@@ -12834,8 +14335,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            );
-
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("可用：architect"), "空态列清单");
@@ -12930,8 +14430,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            );
-
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("快捷键：Enter 发送"), "hotkeys");
@@ -13007,8 +14506,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // deps() 的会话无 journal 压缩标记 ⇒ 未压缩过 + 消息数。
@@ -13071,8 +14570,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -13153,8 +14652,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         for probe in [
@@ -13238,8 +14737,8 @@ mod tests {
             None,
             skill_roots,
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // 回显如实（AC-1）。
@@ -13300,8 +14799,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         // fail-loud 文案：含用户输入 + 内置命令清单（防拼错被带偏）。
         assert!(
@@ -13378,8 +14877,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            );
-
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -13444,8 +14942,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            );
-
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // **核心断言**：/new 必须触发 backend.on_resize()——只重置内存 sb 不够，
@@ -13553,8 +15050,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("bash 审批"), "审批提示应入帧");
@@ -13607,8 +15104,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            );
-
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("运行中 0 · 排队 0"), "队列可见性");
@@ -13660,8 +15156,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            );
-
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -13720,8 +15215,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            );
-
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("✔"), "/advisor <model> 存盘成功回显");
@@ -13793,8 +15287,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            );
-
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -13858,8 +15351,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            );
-
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // 导出文件存在且含源内容。
@@ -13920,8 +15412,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -14002,17 +15494,38 @@ mod tests {
         use soxbot_core::provider::keychain::{CredentialStore, MemoryKeychain, SERVICE_DEFAULT};
         // ① 条目构造：状态标记 + 可选性（OAuth/keychain 引用不可选；A2 诚实占位）。
         let rows = vec![
-            ("p-env".to_string(), "$SOXBOT_K".to_string(), CredState::EnvHit),
-            ("p-miss".to_string(), "$SOXBOT_M".to_string(), CredState::Missing),
-            ("p-oauth".to_string(), "oauth:pi".to_string(), CredState::OAuth),
-            ("p-kc".to_string(), "keychain://x".to_string(), CredState::KeychainRef),
+            (
+                "p-env".to_string(),
+                "$SOXBOT_K".to_string(),
+                CredState::EnvHit,
+            ),
+            (
+                "p-miss".to_string(),
+                "$SOXBOT_M".to_string(),
+                CredState::Missing,
+            ),
+            (
+                "p-oauth".to_string(),
+                "oauth:pi".to_string(),
+                CredState::OAuth,
+            ),
+            (
+                "p-kc".to_string(),
+                "keychain://x".to_string(),
+                CredState::KeychainRef,
+            ),
             ("p-noauth".to_string(), String::new(), CredState::NoAuth),
         ];
         let (items, payloads, selectable) = login_wizard_items(&rows);
         assert_eq!(items.len(), 5);
         assert_eq!(payloads, ["p-env", "p-miss", "p-oauth", "p-kc", "p-noauth"]);
         assert_eq!(selectable, [true, true, false, false, false]);
-        assert!(items[2].detail.as_deref().is_some_and(|d| d.contains("OAuth")));
+        assert!(
+            items[2]
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("OAuth"))
+        );
         // ② 掩码：渲染面零明文（回放帧只能看到 `*`）。
         let mut sec = LoginSecret::new("p-miss", "SOXBOT_M");
         for c in "s3cr3t密".chars() {
@@ -14107,17 +15620,14 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
         assert_eq!(exit, TuiExit::Quit);
         // ① 向导列表帧：标题 + 状态标记。
         assert!(backend.frames_contain("登录 provider"), "向导标题帧");
         assert!(backend.frames_contain("p-wiz"), "provider 条目帧");
         // ② 掩码提示帧 + C-1 终局回显（写走真 keychain 不可测 ⇒ 断言回显文案）。
-        assert!(
-            backend.frames_contain("API key"),
-            "掩码步提示帧"
-        );
+        assert!(backend.frames_contain("API key"), "掩码步提示帧");
         // ③ **零泄漏守卫**：全部帧面 + 文档窗口 + 退出转写不得出现明文。
         let leak_frames = backend
             .frames_text()
@@ -14179,8 +15689,8 @@ mod tests {
             None,
             roots,
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         let text_has_err = backend.frames_contain("错误 1 项")
@@ -14263,8 +15773,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("会话库不可用"), "store 失败提示应在");
@@ -14584,7 +16094,11 @@ mod tests {
         let lib = SkillLibrary::discover(&roots);
         let custom_empty = soxbot_core::custom_commands::CustomCommands::default();
         let templates_empty = soxbot_core::templates::TemplateLibrary::default();
-        let src = TuiCommandCompletions { skills: &lib, custom: &custom_empty, templates: &templates_empty };
+        let src = TuiCommandCompletions {
+            skills: &lib,
+            custom: &custom_empty,
+            templates: &templates_empty,
+        };
 
         // ① 前缀过滤 + **裸名**形状（无内置同名）。
         let v = src.commands_for("/de");
@@ -14634,10 +16148,7 @@ mod tests {
             .iter()
             .map(|s| {
                 let bare = format!("/{}", s.id);
-                if soxbot_shell_tui::slash::COMMANDS
-                    .iter()
-                    .any(|n| *n == bare)
-                {
+                if soxbot_shell_tui::slash::COMMANDS.iter().any(|n| *n == bare) {
                     format!("/skill:{}", s.id)
                 } else {
                     bare
@@ -14654,9 +16165,13 @@ mod tests {
         let empty = SkillLibrary::discover(&SkillRoots::default());
         let custom_empty2 = soxbot_core::custom_commands::CustomCommands::default();
         assert!(
-            TuiCommandCompletions { skills: &empty, custom: &custom_empty2, templates: &templates_empty }
-                .commands_for("/de")
-                .is_empty()
+            TuiCommandCompletions {
+                skills: &empty,
+                custom: &custom_empty2,
+                templates: &templates_empty
+            }
+            .commands_for("/de")
+            .is_empty()
         );
         let _ = SKILLS_DIR_REL;
     }
@@ -15094,8 +16609,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         backend
@@ -15188,8 +16703,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         backend
@@ -15564,8 +17079,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         backend
@@ -15990,7 +17505,11 @@ mod tests {
         let clips = backend.clipboard();
         // M1/F2：第 1 条来自 release（copy-on-select），第 2 条来自脚本尾显式 CtrlC
         //（选中态 ctrl+c = 手动复制，pi 同）。
-        assert_eq!(clips.len(), 2, "释放复制 1 条 + CtrlC 手动复制 1 条：{clips:?}");
+        assert_eq!(
+            clips.len(),
+            2,
+            "释放复制 1 条 + CtrlC 手动复制 1 条：{clips:?}"
+        );
         let seq = &clips[0];
         assert!(seq.starts_with("\u{1b}]52;c;"), "OSC 52 前缀：{seq:?}");
         assert!(seq.ends_with('\u{7}'), "BEL 收尾：{seq:?}");
@@ -16032,7 +17551,11 @@ mod tests {
             .collect();
         let backend = run_doc1(keys, events, Some("行01"));
         let clips = backend.clipboard();
-        assert_eq!(clips.len(), 2, "拖选复制 1 条 + CtrlC 手动复制 1 条：{clips:?}");
+        assert_eq!(
+            clips.len(),
+            2,
+            "拖选复制 1 条 + CtrlC 手动复制 1 条：{clips:?}"
+        );
         let seq = &clips[0];
         let payload = &seq["\u{1b}]52;c;".len()..seq.len() - 1];
         let text = String::from_utf8(b64_decode(payload)).expect("UTF-8");
@@ -16044,9 +17567,10 @@ mod tests {
         // M1/F2：脚本尾 CtrlC 清选区 ⇒ 在**任一帧**里找高亮（选区中段真实存在过）。
         let found = docs.iter().any(|frame| {
             let n = frame.len();
-            frame.iter().enumerate().any(|(i, l)| {
-                l.contains("\u{1b}[7m") && i > 0 && i < n
-            })
+            frame
+                .iter()
+                .enumerate()
+                .any(|(i, l)| l.contains("\u{1b}[7m") && i > 0 && i < n)
         });
         assert!(found, "高亮应落在文档内容行（窗口内非首非末）");
     }
@@ -16073,7 +17597,11 @@ mod tests {
         let backend = run_doc1(keys, events, Some("行05"));
         let clips = backend.clipboard();
         // M1/F2：第 1 条 release 复制 + 第 2 条脚本尾 CtrlC 手动复制。
-        assert_eq!(clips.len(), 2, "拖选复制 1 条 + CtrlC 手动复制 1 条：{clips:?}");
+        assert_eq!(
+            clips.len(),
+            2,
+            "拖选复制 1 条 + CtrlC 手动复制 1 条：{clips:?}"
+        );
         // ① 活动区帧里有事件行（着色 + 文案）。
         assert!(
             backend.frames_contain("已复制"),
@@ -16272,12 +17800,11 @@ mod tests {
         let backend = run_tui4(
             text_keys("目标").into_iter().chain([Key::Enter]).collect(),
             None,
-            vec![RunEvent::Finished(soxbot_core::agent::RunOutcome::Cancelled)],
+            vec![RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Cancelled,
+            )],
         );
-        assert!(
-            backend.frames_contain("已中止"),
-            "应有取消事件行"
-        );
+        assert!(backend.frames_contain("已中止"), "应有取消事件行");
         let frames = backend.frames.lock().unwrap().clone();
         assert!(
             frames
@@ -16291,16 +17818,24 @@ mod tests {
     /// （计数累计 + 最近原因）；同时 transcript 台账行照旧（禁止静默重试 AC-6 不变）。
     #[test]
     fn ev_retry_group_merges_into_one_line() {
-        let mk_err = |msg: &str| {
-            soxbot_core::provider::ProviderError::Network {
-                url: "script://mock".into(),
-                detail: soxbot_core::provider::error::NetworkDetail::Transport(msg.into()),
-            }
+        let mk_err = |msg: &str| soxbot_core::provider::ProviderError::Network {
+            url: "script://mock".into(),
+            detail: soxbot_core::provider::error::NetworkDetail::Transport(msg.into()),
         };
         let events = vec![
-            RunEvent::Retrying { attempt: 1, reason: mk_err("网络抖动") },
-            RunEvent::Retrying { attempt: 2, reason: mk_err("仍然失败") },
-            RunEvent::ThinkingDegraded { from: "high".into(), to: "low".into(), note: "降档重试".into() },
+            RunEvent::Retrying {
+                attempt: 1,
+                reason: mk_err("网络抖动"),
+            },
+            RunEvent::Retrying {
+                attempt: 2,
+                reason: mk_err("仍然失败"),
+            },
+            RunEvent::ThinkingDegraded {
+                from: "high".into(),
+                to: "low".into(),
+                note: "降档重试".into(),
+            },
         ];
         let backend = run_tui4(
             text_keys("目标").into_iter().chain([Key::Enter]).collect(),
@@ -16311,14 +17846,8 @@ mod tests {
         let last = frames.last().expect("至少一帧");
         let n = last.split("\r\n").filter(|l| l.contains("已重试")).count();
         assert_eq!(n, 1, "合并行只留一条（实际 {n}）：{last:?}");
-        assert!(
-            last.contains("已重试 3 次"),
-            "计数应累计到 3：{last:?}"
-        );
-        assert!(
-            last.contains("降档重试"),
-            "应显示最近原因：{last:?}"
-        );
+        assert!(last.contains("已重试 3 次"), "计数应累计到 3：{last:?}");
+        assert!(last.contains("降档重试"), "应显示最近原因：{last:?}");
         // transcript 台账面不受影响：⟳ 提示行仍逐条入流（AC-6）。
         let dump = backend.dumped().expect("退出 dump");
         assert!(
@@ -16351,7 +17880,10 @@ mod tests {
         assert_eq!(ev.iter().filter(|(_, s, _)| s == EV_ERR).count(), 1);
 
         // 30s 边界内红仍在；30s 整点过期（兜底：切走也不会永久驻留）。
-        retain_events(&mut ev, t0 + Duration::from_secs(30) - Duration::from_millis(1));
+        retain_events(
+            &mut ev,
+            t0 + Duration::from_secs(30) - Duration::from_millis(1),
+        );
         assert_eq!(ev.len(), 1, "红 30s 兜底前应存活");
         retain_events(&mut ev, t0 + Duration::from_secs(30));
         assert!(ev.is_empty(), "红 30s 兜底应过期");
@@ -16652,16 +18184,17 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         let frames = backend.frames.lock().unwrap().clone();
         let hit = frames.iter().find(|f| f.contains("> foo"));
-        assert!(hit.is_some(), "删词后的帧应含 \"> foo\"：{:?}", frames.last());
         assert!(
-            !hit.unwrap().contains("bar"),
-            "`ctrl+w` 应已把 bar 删掉"
+            hit.is_some(),
+            "删词后的帧应含 \"> foo\"：{:?}",
+            frames.last()
         );
+        assert!(!hit.unwrap().contains("bar"), "`ctrl+w` 应已把 bar 删掉");
     }
 
     /// **item 3 覆盖守卫**：10 个 [`EditAction`] 全部经主循环分派可达（并确有改动效果）。
@@ -16712,8 +18245,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         let frames = backend.frames.lock().unwrap().clone();
         let last = frames.last().cloned().unwrap_or_default();
@@ -16793,12 +18326,8 @@ mod tests {
             !boxed.contains("abc def"),
             "编辑链必须真的改写了查询（不得原样保留「行01 abc def」）：{boxed}"
         );
-        assert!(
-            boxed.contains("┌"),
-            "整条链跑完搜索框必须仍开着：{boxed}"
-        );
+        assert!(boxed.contains("┌"), "整条链跑完搜索框必须仍开着：{boxed}");
     }
-
 
     /// **M1/F2 回归守卫（backlog#2 退出语义）**：`ctrl+c` 两步——非空编辑器首按**清空**、
     /// 空时再按**退出**；有选区时**复制选区**（OSC 52）而不是清空/退出。
@@ -16807,10 +18336,15 @@ mod tests {
     fn f2_ctrl_c_two_step_and_ctrl_d_exit() {
         // ①非空首按 = 清空（不退出）：输入 "hi" → CtrlC → 活动区空，会话未退
         //   （再补 Esc 也活着 ⇒ 清空后进程仍在跑）→ Enter 提交空行也无碍 → CtrlC 退出。
-        let backend = run_tui4_keys(text_keys("hi").into_iter().chain([
-            Key::CtrlC, // 非空 ⇒ 清空
-            Key::CtrlD, // 现在空 ⇒ 退出（pi `tui.input.exit`）
-        ]).collect());
+        let backend = run_tui4_keys(
+            text_keys("hi")
+                .into_iter()
+                .chain([
+                    Key::CtrlC, // 非空 ⇒ 清空
+                    Key::CtrlD, // 现在空 ⇒ 退出（pi `tui.input.exit`）
+                ])
+                .collect(),
+        );
         let frames = backend.frames.lock().unwrap().clone();
         let mid = frames.iter().rev().find(|f| f.contains("hi"));
         assert!(mid.is_some(), "输入 hi 必须上屏过");
@@ -16821,12 +18355,17 @@ mod tests {
         );
         // ②空编辑器 CtrlD 直接退出（run_tui4_keys 内部断言 TuiExit::Quit）。
         // ③非空 CtrlD = 前向删：abcd → Home → CtrlD ⇒ 剩 bcd（光标在行首删 a）。
-        let backend = run_tui4_keys(text_keys("abcd").into_iter().chain([
-            Key::Home,
-            Key::CtrlD, // 非空 ⇒ 前向删 a
-            Key::CtrlC, // 仍非空 ⇒ 清空
-            Key::CtrlD, // 空 ⇒ 退出
-        ]).collect());
+        let backend = run_tui4_keys(
+            text_keys("abcd")
+                .into_iter()
+                .chain([
+                    Key::Home,
+                    Key::CtrlD, // 非空 ⇒ 前向删 a
+                    Key::CtrlC, // 仍非空 ⇒ 清空
+                    Key::CtrlD, // 空 ⇒ 退出
+                ])
+                .collect(),
+        );
         let frames = backend.frames.lock().unwrap().clone();
         assert!(
             frames.iter().any(|f| f.contains("bcd")),
@@ -16866,8 +18405,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
         assert_eq!(exit, TuiExit::Quit);
         backend
     }
@@ -16941,8 +18480,8 @@ mod tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         let docs = backend.docs.lock().unwrap().clone();
         let bottom = box_bottom(&docs).expect("搜索框下边框必须带 ↑ 提示");
@@ -17027,32 +18566,38 @@ pub fn resolve_session_target(
 ) -> Result<Option<String>, String> {
     use SessionChoice as C;
     let open = || {
-        soxbot_core::session::SessionStore::open(sessions_dir, None)
-            .map_err(|e| soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed.render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()]))
+        soxbot_core::session::SessionStore::open(sessions_dir, None).map_err(|e| {
+            soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed
+                .render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()])
+        })
     };
     match &plan.choice {
         C::Auto | C::New | C::NoSession => Ok(None),
-        C::Picker => Err(soxbot_core::i18n::Key::TuiPickerNeedTty.get(soxbot_core::i18n::Lang::Zh).to_string()),
+        C::Picker => Err(soxbot_core::i18n::Key::TuiPickerNeedTty
+            .get(soxbot_core::i18n::Lang::Zh)
+            .to_string()),
         C::Continue => {
             // #149 P1：`-c` 只续**本工作区**最近会话（pi `--continue` = 当前目录）。
             let store = open()?;
-            match store
-                .latest_in(cwd)
-                .map_err(|e| soxbot_core::i18n::Key::TuiSessListRead.render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()]))?
-            {
+            match store.latest_in(cwd).map_err(|e| {
+                soxbot_core::i18n::Key::TuiSessListRead
+                    .render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()])
+            })? {
                 Some(m) => Ok(Some(m.id)),
                 None => {
                     let total = store.list().map(|v| v.len()).unwrap_or(0);
-                    Err(soxbot_core::i18n::Key::TuiContNoneHere.render(soxbot_core::i18n::Lang::Zh, &[&(total).to_string()]))
+                    Err(soxbot_core::i18n::Key::TuiContNoneHere
+                        .render(soxbot_core::i18n::Lang::Zh, &[&(total).to_string()]))
                 }
             }
         }
         C::Resume(r) => Ok(Some(r.id.clone())),
         C::Fork(r) => {
             let store = open()?;
-            let meta = store
-                .fork_session(&r.id, None)
-                .map_err(|e| soxbot_core::i18n::Key::TuiSessForkFail.render(soxbot_core::i18n::Lang::Zh, &[&r.id, &(e).to_string()]))?;
+            let meta = store.fork_session(&r.id, None).map_err(|e| {
+                soxbot_core::i18n::Key::TuiSessForkFail
+                    .render(soxbot_core::i18n::Lang::Zh, &[&r.id, &(e).to_string()])
+            })?;
             Ok(Some(meta.id))
         }
     }
@@ -17063,11 +18608,12 @@ pub fn resolve_session_target(
 /// 抽出为纯函数（可测）：IO 只在 [`pick_session_interactive`] 那一层。
 fn parse_picker_choice(raw: &str, n: usize) -> Result<usize, String> {
     let t = raw.trim();
-    let idx: usize = t
-        .parse()
-        .map_err(|_| soxbot_core::i18n::Key::TuiPickBadNum.render(crate::tui_style::lang(), &[t]))?;
+    let idx: usize = t.parse().map_err(|_| {
+        soxbot_core::i18n::Key::TuiPickBadNum.render(crate::tui_style::lang(), &[t])
+    })?;
     if idx == 0 || idx > n {
-        return Err(soxbot_core::i18n::Key::TuiPickOOB.render(crate::tui_style::lang(), &[&(n).to_string()]));
+        return Err(soxbot_core::i18n::Key::TuiPickOOB
+            .render(crate::tui_style::lang(), &[&(n).to_string()]));
     }
     Ok(idx)
 }
@@ -17080,32 +18626,48 @@ pub fn pick_session_interactive(
     cwd: &str,
 ) -> Result<String, String> {
     use std::io::BufRead as _;
-    let store = soxbot_core::session::SessionStore::open(sessions_dir, None)
-        .map_err(|e| soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed.render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()]))?;
+    let store = soxbot_core::session::SessionStore::open(sessions_dir, None).map_err(|e| {
+        soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed
+            .render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()])
+    })?;
     // #149 P1：选择器只列**本工作区**（pi「current folder」口径）。
-    let list = store
-        .list_in(cwd)
-        .map_err(|e| soxbot_core::i18n::Key::TuiSessListRead.render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()]))?;
+    let list = store.list_in(cwd).map_err(|e| {
+        soxbot_core::i18n::Key::TuiSessListRead
+            .render(soxbot_core::i18n::Lang::Zh, &[&(e).to_string()])
+    })?;
     if list.is_empty() {
         let total = store.list().map(|v| v.len()).unwrap_or(0);
-        return Err(soxbot_core::i18n::Key::TuiResumeFailLoud.render(soxbot_core::i18n::Lang::Zh, &[&(total).to_string()]));
+        return Err(soxbot_core::i18n::Key::TuiResumeFailLoud
+            .render(soxbot_core::i18n::Lang::Zh, &[&(total).to_string()]));
     }
     let n = list.len().min(20);
-    eprintln!("{}", soxbot_core::i18n::Key::TuiPickPrompt.get(crate::tui_style::lang()));
+    eprintln!(
+        "{}",
+        soxbot_core::i18n::Key::TuiPickPrompt.get(crate::tui_style::lang())
+    );
     for (i, m) in list.iter().take(n).enumerate() {
         eprintln!(
             "{}",
             soxbot_core::i18n::Key::TuiPickRow.render(
                 crate::tui_style::lang(),
-                &[&(i + 1).to_string(), &m.title, &(m.message_count).to_string()]
+                &[
+                    &(i + 1).to_string(),
+                    &m.title,
+                    &(m.message_count).to_string()
+                ]
             )
         );
     }
-    eprint!("{}", soxbot_core::i18n::Key::TuiPickCursor.get(crate::tui_style::lang()));
+    eprint!(
+        "{}",
+        soxbot_core::i18n::Key::TuiPickCursor.get(crate::tui_style::lang())
+    );
     let mut line = String::new();
     let read = std::io::stdin().lock().read_line(&mut line).unwrap_or(0);
     if read == 0 {
-        return Err(soxbot_core::i18n::Key::TuiPickStdinClosed.get(crate::tui_style::lang()).to_string());
+        return Err(soxbot_core::i18n::Key::TuiPickStdinClosed
+            .get(crate::tui_style::lang())
+            .to_string());
     }
     let idx = parse_picker_choice(&line, n)?;
     Ok(list[idx - 1].id.clone())
@@ -17733,8 +19295,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // 空格后确有候选（修的就是「敲了空格就什么都不补」）。
@@ -17794,8 +19356,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -17839,8 +19401,7 @@ mod session_cli_tests {
         let mut keys = text_keys("/advisor");
         keys.extend([Key::Enter, Key::CtrlC]);
         let mut backend = MockBackend::new(keys, false);
-        let runner: Arc<RunFn> =
-            Arc::new(|_g, _at, _p, _c, _e, _a| panic!("查看面不起轮"));
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| panic!("查看面不起轮"));
         let exit = run_tui(
             &mut backend,
             config,
@@ -17856,8 +19417,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -17881,8 +19442,7 @@ mod session_cli_tests {
         let mut keys = text_keys("/");
         keys.extend([Key::Esc, Key::Enter, Key::CtrlC]);
         let mut backend = MockBackend::new(keys, false);
-        let runner: Arc<RunFn> =
-            Arc::new(|_g, _at, _p, _c, _e, _a| panic!("空命令名不起轮"));
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| panic!("空命令名不起轮"));
         let exit = run_tui(
             &mut backend,
             config,
@@ -17898,8 +19458,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -17958,8 +19518,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // **#149 P4a 提交语义**：`@path` 摘成附件 ⇒ goal = 已摘附件的文本（`看`），
@@ -18029,8 +19589,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
@@ -18098,8 +19658,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         let (goal, at) = seen.lock().expect("锁").clone().expect("runner 必须被调用");
@@ -18153,8 +19713,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // 候选上屏（`@RE` ⇒ README.md），Tab 后输入行 = `看 @README.md`（只替换 @ 之后那段）。
@@ -18285,8 +19845,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -18326,8 +19886,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit2, TuiExit::Quit);
         assert!(
@@ -18403,8 +19963,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // ① 选择器可见（标题 + 提示 + 候选）且 ↓⇒Enter 恢复的是**较旧**那个（乙在首位）。
@@ -18470,8 +20030,8 @@ mod session_cli_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -18865,8 +20425,8 @@ mod tc_tsf_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         // 事件全程上屏（未被提前掐断）。
@@ -18935,8 +20495,8 @@ mod tc_tsf_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(
@@ -19048,8 +20608,8 @@ mod tc_tsf_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         let seen = goals.lock().unwrap().clone();
@@ -19360,8 +20920,8 @@ mod tc_tsf_defect_tests {
             None,
             soxbot_core::prompt::SkillRoots::default(),
             None,
-        None,
-            );
+            None,
+        );
 
         assert_eq!(exit, TuiExit::Quit);
         let got = answers.lock().unwrap().clone();

@@ -233,10 +233,7 @@ pub enum ToolErrorKind {
     /// `workspace 根目录必须是目录：{}（当前不是）`
     WorkspaceRootNotDir { root: String },
     /// `路径越界：{} 不在 workspace（{}）内——fs/search 受路径沙箱约束，请改用 workspace 内路径；如需 workspace 外操作只能走 bash（需审批，且 bash 不受沙箱约束）`
-    PathOutsideWorkspace {
-        path: String,
-        root: String,
-    },
+    PathOutsideWorkspace { path: String, root: String },
     /// `路径越界：{} 的 `..` 越过 workspace 根（{}）`
     PathDotDotEscapes { path: String, root: String },
     /// `路径无法解析（连根都不可达）：{}`
@@ -363,14 +360,20 @@ impl ToolErrorKind {
     #[must_use]
     pub fn args(&self) -> Vec<&str> {
         match self {
-            Self::ParamsInvalid { tool, source, shape } => vec![tool.as_str(), source.as_str(), shape.as_str()],
+            Self::ParamsInvalid {
+                tool,
+                source,
+                shape,
+            } => vec![tool.as_str(), source.as_str(), shape.as_str()],
             // ImageReadFrom 的 source 是结构化 DecodeError，见 message() 特判（args 不参与）。
             Self::ImageReadFrom { path, .. } => vec![path.as_str()],
             Self::ReadPathIsDir { path } => vec![path.as_str()],
             Self::FileNotFoundWithWorkspace { path, path2 } => vec![path.as_str(), path2.as_str()],
             Self::ReadFailed { path, source } => vec![path.as_str(), source.as_str()],
             Self::NotUtf8M1a { path } => vec![path.as_str()],
-            Self::CreateParentDirFailed { parent, source } => vec![parent.as_str(), source.as_str()],
+            Self::CreateParentDirFailed { parent, source } => {
+                vec![parent.as_str(), source.as_str()]
+            }
             Self::WriteFailed { path, source } => vec![path.as_str(), source.as_str()],
             Self::EditOldTextEmpty => Vec::new(),
             Self::FileNotFound { path } => vec![path.as_str()],
@@ -387,12 +390,26 @@ impl ToolErrorKind {
             Self::EditsNoMatch { index, path } => vec![index.as_str(), path.as_str()],
             Self::EditsMatchMany { index, path } => vec![index.as_str(), path.as_str()],
             Self::HunkOverlap { path } => vec![path.as_str()],
-            Self::CommitFailedRolledBack { path, source, count } => vec![path.as_str(), source.as_str(), count.as_str()],
+            Self::CommitFailedRolledBack {
+                path,
+                source,
+                count,
+            } => vec![path.as_str(), source.as_str(), count.as_str()],
             Self::CommandEmpty => Vec::new(),
             Self::BashDenied { reason } => vec![reason.as_str()],
             Self::SpawnShFailed { arg, source } => vec![arg.as_str(), source.as_str()],
             Self::BashWaitFailed { source } => vec![source.as_str()],
-            Self::BashSignaled { timeout_note, signal, stdout, stderr } => vec![timeout_note.as_str(), signal.as_str(), stdout.as_str(), stderr.as_str()],
+            Self::BashSignaled {
+                timeout_note,
+                signal,
+                stdout,
+                stderr,
+            } => vec![
+                timeout_note.as_str(),
+                signal.as_str(),
+                stdout.as_str(),
+                stderr.as_str(),
+            ],
             Self::BashBgDenied { reason } => vec![reason.as_str()],
             Self::BashBgNeedsRegistry => Vec::new(),
             Self::RoleNotAllowed { name } => vec![name.as_str()],
@@ -404,12 +421,21 @@ impl ToolErrorKind {
             Self::PatternEmpty => Vec::new(),
             Self::FindPatternHint => Vec::new(),
             Self::GlobPathNotDir => Vec::new(),
-            Self::GitSubNotAllowed { subcommand, allowed } => vec![subcommand.as_str(), allowed.as_str()],
+            Self::GitSubNotAllowed {
+                subcommand,
+                allowed,
+            } => vec![subcommand.as_str(), allowed.as_str()],
             Self::GitTooManyArgs { count, max_args } => vec![count.as_str(), max_args.as_str()],
             Self::GitNNeedsNumber => Vec::new(),
             Self::GitNNotNonNegative { value } => vec![value.as_str()],
-            Self::GitFlagNotAllowed { subcommand, arg, allowed } => vec![subcommand.as_str(), arg.as_str(), allowed.as_str()],
-            Self::GitPositionalRejected { subcommand, arg } => vec![subcommand.as_str(), arg.as_str()],
+            Self::GitFlagNotAllowed {
+                subcommand,
+                arg,
+                allowed,
+            } => vec![subcommand.as_str(), arg.as_str(), allowed.as_str()],
+            Self::GitPositionalRejected { subcommand, arg } => {
+                vec![subcommand.as_str(), arg.as_str()]
+            }
             Self::GitNotRepo { cwd, detail } => vec![cwd.as_str(), detail.as_str()],
             Self::GitFailed { subcommand, detail } => vec![subcommand.as_str(), detail.as_str()],
             Self::GitStartNotDir { cwd } => vec![cwd.as_str()],
@@ -423,7 +449,9 @@ impl ToolErrorKind {
             Self::UrlEmpty => Vec::new(),
             Self::DomainDenied { host } => vec![host.as_str()],
             Self::NetDenied { reason } => vec![reason.as_str()],
-            Self::NetRetryExhausted { retries, last_err } => vec![retries.as_str(), last_err.as_str()],
+            Self::NetRetryExhausted { retries, last_err } => {
+                vec![retries.as_str(), last_err.as_str()]
+            }
             Self::HttpStatusAbnormal { status, url } => vec![status.as_str(), url.as_str()],
             Self::BodyReadFailed { source } => vec![source.as_str()],
             Self::BodyTooLarge { count, limit } => vec![count.as_str(), limit.as_str()],
@@ -493,10 +521,7 @@ pub struct ToolError {
 }
 
 /// 把 [`ToolErrorKind`] 序列化为**恒 zh** 的字符串（保持既有 wire 形状）。
-fn serialize_message_zh<S: serde::Serializer>(
-    m: &ToolErrorKind,
-    s: S,
-) -> Result<S::Ok, S::Error> {
+fn serialize_message_zh<S: serde::Serializer>(m: &ToolErrorKind, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(&m.message(Lang::Zh))
 }
 
@@ -525,7 +550,10 @@ impl std::fmt::Display for ToolError {
             "{}",
             crate::i18n::Key::TlToolErrDisplay.render(
                 crate::i18n::Lang::Zh,
-                &[&format!("{:?}", self.code), &self.message.message(crate::i18n::Lang::Zh)],
+                &[
+                    &format!("{:?}", self.code),
+                    &self.message.message(crate::i18n::Lang::Zh)
+                ],
             )
         )
     }
@@ -564,7 +592,10 @@ mod tests {
     /// 错误显示含 code 与 message（可操作文案纪律）。
     #[test]
     fn display_contains_code_and_message() {
-        let e = ToolError::new(ToolErrorCode::PathOutsideWorkspace, ToolErrorKind::PathOutsideWorkspaceShort);
+        let e = ToolError::new(
+            ToolErrorCode::PathOutsideWorkspace,
+            ToolErrorKind::PathOutsideWorkspaceShort,
+        );
         let s = e.to_string();
         assert!(s.contains("PathOutsideWorkspace"), "{s}");
         assert!(s.contains("请改用 workspace 内路径"), "{s}");
@@ -581,94 +612,249 @@ mod tests {
     /// 全部 `ToolErrorKind` 变体（**穷尽清单**：新增变体忘了加 ⇒ 下面的计数断言红）。
     fn all_kinds() -> Vec<ToolErrorKind> {
         vec![
-        ToolErrorKind::ParamsInvalid { tool: "xN".to_string(), source: "xN".to_string(), shape: "xN".to_string() },
-        ToolErrorKind::ImageReadFrom { source: crate::tools::decode::DecodeError::Corrupt { detail: crate::tools::decode::DecodeDetail::PngHeader }, path: "xN".to_string() },
-        ToolErrorKind::ReadPathIsDir { path: "xN".to_string() },
-        ToolErrorKind::FileNotFoundWithWorkspace { path: "xN".to_string(), path2: "xN".to_string() },
-        ToolErrorKind::ReadFailed { path: "xN".to_string(), source: "xN".to_string() },
-        ToolErrorKind::NotUtf8M1a { path: "xN".to_string() },
-        ToolErrorKind::CreateParentDirFailed { parent: "xN".to_string(), source: "xN".to_string() },
-        ToolErrorKind::WriteFailed { path: "xN".to_string(), source: "xN".to_string() },
-        ToolErrorKind::EditOldTextEmpty,
-        ToolErrorKind::FileNotFound { path: "xN".to_string() },
-        ToolErrorKind::EditNoMatch { path: "xN".to_string() },
-        ToolErrorKind::WriteBackFailed { path: "xN".to_string(), source: "xN".to_string() },
-        ToolErrorKind::EditNotUnique { path: "xN".to_string(), count: "xN".to_string() },
-        ToolErrorKind::DirNotFound { path: "xN".to_string() },
-        ToolErrorKind::ListDirFailed { path: "xN".to_string(), source: "xN".to_string() },
-        ToolErrorKind::ReadEntryTypeFailed { path: "xN".to_string(), source: "xN".to_string() },
-        ToolErrorKind::EditsEmpty,
-        ToolErrorKind::EditsTooMany { count: "xN".to_string(), max_edits: "xN".to_string() },
-        ToolErrorKind::EditsOldTextEmpty { index: "xN".to_string() },
-        ToolErrorKind::NotUtf8 { path: "xN".to_string() },
-        ToolErrorKind::EditsNoMatch { index: "xN".to_string(), path: "xN".to_string() },
-        ToolErrorKind::EditsMatchMany { index: "xN".to_string(), path: "xN".to_string() },
-        ToolErrorKind::HunkOverlap { path: "xN".to_string() },
-        ToolErrorKind::CommitFailedRolledBack { path: "xN".to_string(), source: "xN".to_string(), count: "xN".to_string() },
-        ToolErrorKind::CommandEmpty,
-        ToolErrorKind::BashDenied { reason: "xN".to_string() },
-        ToolErrorKind::SpawnShFailed { arg: "xN".to_string(), source: "xN".to_string() },
-        ToolErrorKind::BashWaitFailed { source: "xN".to_string() },
-        ToolErrorKind::BashSignaled { timeout_note: "xN".to_string(), signal: "xN".to_string(), stdout: "xN".to_string(), stderr: "xN".to_string() },
-        ToolErrorKind::BashBgDenied { reason: "xN".to_string() },
-        ToolErrorKind::BashBgNeedsRegistry,
-        ToolErrorKind::RoleNotAllowed { name: "xN".to_string() },
-        ToolErrorKind::UnknownTool { name: "xN".to_string(), available: "xN".to_string() },
-        ToolErrorKind::McpNotBridged { name: "xN".to_string() },
-        ToolErrorKind::McpToolNotRegistered { name: "xN".to_string() },
-        ToolErrorKind::RegexInvalid { source: "xN".to_string() },
-        ToolErrorKind::WalkFailed { dir: "xN".to_string(), source: "xN".to_string() },
-        ToolErrorKind::PatternEmpty,
-        ToolErrorKind::FindPatternHint,
-        ToolErrorKind::GlobPathNotDir,
-        ToolErrorKind::GitSubNotAllowed { subcommand: "xN".to_string(), allowed: "xN".to_string() },
-        ToolErrorKind::GitTooManyArgs { count: "xN".to_string(), max_args: "xN".to_string() },
-        ToolErrorKind::GitNNeedsNumber,
-        ToolErrorKind::GitNNotNonNegative { value: "xN".to_string() },
-        ToolErrorKind::GitFlagNotAllowed { subcommand: "xN".to_string(), arg: "xN".to_string(), allowed: "xN".to_string() },
-        ToolErrorKind::GitPositionalRejected { subcommand: "xN".to_string(), arg: "xN".to_string() },
-        ToolErrorKind::GitNotRepo { cwd: "xN".to_string(), detail: "xN".to_string() },
-        ToolErrorKind::GitFailed { subcommand: "xN".to_string(), detail: "xN".to_string() },
-        ToolErrorKind::GitStartNotDir { cwd: "xN".to_string() },
-        ToolErrorKind::GitRunFailed { cwd: "xN".to_string(), source: "xN".to_string() },
-        ToolErrorKind::SkillIdMissing,
-        ToolErrorKind::SkillNotWired,
-        ToolErrorKind::SkillNotFound { id: "xN".to_string(), available: "xN".to_string() },
-        ToolErrorKind::UrlInvalidDetail { reason: "xN".to_string() },
-        ToolErrorKind::UrlSchemeInvalid,
-        ToolErrorKind::NetDisabled,
-        ToolErrorKind::UrlEmpty,
-        ToolErrorKind::DomainDenied { host: "xN".to_string() },
-        ToolErrorKind::NetDenied { reason: "xN".to_string() },
-        ToolErrorKind::NetRetryExhausted { retries: "xN".to_string(), last_err: "xN".to_string() },
-        ToolErrorKind::HttpStatusAbnormal { status: "xN".to_string(), url: "xN".to_string() },
-        ToolErrorKind::BodyReadFailed { source: "xN".to_string() },
-        ToolErrorKind::BodyTooLarge { count: "xN".to_string(), limit: "xN".to_string() },
-        ToolErrorKind::SearchProviderUnknown { other: "xN".to_string() },
-        ToolErrorKind::SearxngNeedsBaseUrl,
-        ToolErrorKind::SearxngNotJson { source: "xN".to_string() },
-        ToolErrorKind::QueryEmpty,
-        ToolErrorKind::WebNoResults { provider: "xN".to_string() },
-        ToolErrorKind::WorkspaceRootUnresolved { root: "xN".to_string(), source: "xN".to_string() },
-        ToolErrorKind::WorkspaceRootNotDir { root: "xN".to_string() },
-        ToolErrorKind::PathOutsideWorkspace { path: "xN".to_string(), root: "xN".to_string() },
-        ToolErrorKind::PathDotDotEscapes { path: "xN".to_string(), root: "xN".to_string() },
-        ToolErrorKind::PathUnresolved { abs: "xN".to_string() },
-        ToolErrorKind::PathOutsideWorkspaceShort,
-        ToolErrorKind::Denied,
-        // T4-E 新增的 4 个复合变体（不在 `TeMsgNN` 机械导出表里）。
-        ToolErrorKind::BashCancelled,
-        ToolErrorKind::BashTimedOut {
-            secs: "xN".to_string(),
-        },
-        ToolErrorKind::BashAbort {
-            reason: "xN".to_string(),
-            elapsed: "xN".to_string(),
-            outputs: Some(("xN".to_string(), "xN".to_string())),
-        },
-        ToolErrorKind::Foreign {
-            text: "xN".to_string(),
-        },
+            ToolErrorKind::ParamsInvalid {
+                tool: "xN".to_string(),
+                source: "xN".to_string(),
+                shape: "xN".to_string(),
+            },
+            ToolErrorKind::ImageReadFrom {
+                source: crate::tools::decode::DecodeError::Corrupt {
+                    detail: crate::tools::decode::DecodeDetail::PngHeader,
+                },
+                path: "xN".to_string(),
+            },
+            ToolErrorKind::ReadPathIsDir {
+                path: "xN".to_string(),
+            },
+            ToolErrorKind::FileNotFoundWithWorkspace {
+                path: "xN".to_string(),
+                path2: "xN".to_string(),
+            },
+            ToolErrorKind::ReadFailed {
+                path: "xN".to_string(),
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::NotUtf8M1a {
+                path: "xN".to_string(),
+            },
+            ToolErrorKind::CreateParentDirFailed {
+                parent: "xN".to_string(),
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::WriteFailed {
+                path: "xN".to_string(),
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::EditOldTextEmpty,
+            ToolErrorKind::FileNotFound {
+                path: "xN".to_string(),
+            },
+            ToolErrorKind::EditNoMatch {
+                path: "xN".to_string(),
+            },
+            ToolErrorKind::WriteBackFailed {
+                path: "xN".to_string(),
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::EditNotUnique {
+                path: "xN".to_string(),
+                count: "xN".to_string(),
+            },
+            ToolErrorKind::DirNotFound {
+                path: "xN".to_string(),
+            },
+            ToolErrorKind::ListDirFailed {
+                path: "xN".to_string(),
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::ReadEntryTypeFailed {
+                path: "xN".to_string(),
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::EditsEmpty,
+            ToolErrorKind::EditsTooMany {
+                count: "xN".to_string(),
+                max_edits: "xN".to_string(),
+            },
+            ToolErrorKind::EditsOldTextEmpty {
+                index: "xN".to_string(),
+            },
+            ToolErrorKind::NotUtf8 {
+                path: "xN".to_string(),
+            },
+            ToolErrorKind::EditsNoMatch {
+                index: "xN".to_string(),
+                path: "xN".to_string(),
+            },
+            ToolErrorKind::EditsMatchMany {
+                index: "xN".to_string(),
+                path: "xN".to_string(),
+            },
+            ToolErrorKind::HunkOverlap {
+                path: "xN".to_string(),
+            },
+            ToolErrorKind::CommitFailedRolledBack {
+                path: "xN".to_string(),
+                source: "xN".to_string(),
+                count: "xN".to_string(),
+            },
+            ToolErrorKind::CommandEmpty,
+            ToolErrorKind::BashDenied {
+                reason: "xN".to_string(),
+            },
+            ToolErrorKind::SpawnShFailed {
+                arg: "xN".to_string(),
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::BashWaitFailed {
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::BashSignaled {
+                timeout_note: "xN".to_string(),
+                signal: "xN".to_string(),
+                stdout: "xN".to_string(),
+                stderr: "xN".to_string(),
+            },
+            ToolErrorKind::BashBgDenied {
+                reason: "xN".to_string(),
+            },
+            ToolErrorKind::BashBgNeedsRegistry,
+            ToolErrorKind::RoleNotAllowed {
+                name: "xN".to_string(),
+            },
+            ToolErrorKind::UnknownTool {
+                name: "xN".to_string(),
+                available: "xN".to_string(),
+            },
+            ToolErrorKind::McpNotBridged {
+                name: "xN".to_string(),
+            },
+            ToolErrorKind::McpToolNotRegistered {
+                name: "xN".to_string(),
+            },
+            ToolErrorKind::RegexInvalid {
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::WalkFailed {
+                dir: "xN".to_string(),
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::PatternEmpty,
+            ToolErrorKind::FindPatternHint,
+            ToolErrorKind::GlobPathNotDir,
+            ToolErrorKind::GitSubNotAllowed {
+                subcommand: "xN".to_string(),
+                allowed: "xN".to_string(),
+            },
+            ToolErrorKind::GitTooManyArgs {
+                count: "xN".to_string(),
+                max_args: "xN".to_string(),
+            },
+            ToolErrorKind::GitNNeedsNumber,
+            ToolErrorKind::GitNNotNonNegative {
+                value: "xN".to_string(),
+            },
+            ToolErrorKind::GitFlagNotAllowed {
+                subcommand: "xN".to_string(),
+                arg: "xN".to_string(),
+                allowed: "xN".to_string(),
+            },
+            ToolErrorKind::GitPositionalRejected {
+                subcommand: "xN".to_string(),
+                arg: "xN".to_string(),
+            },
+            ToolErrorKind::GitNotRepo {
+                cwd: "xN".to_string(),
+                detail: "xN".to_string(),
+            },
+            ToolErrorKind::GitFailed {
+                subcommand: "xN".to_string(),
+                detail: "xN".to_string(),
+            },
+            ToolErrorKind::GitStartNotDir {
+                cwd: "xN".to_string(),
+            },
+            ToolErrorKind::GitRunFailed {
+                cwd: "xN".to_string(),
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::SkillIdMissing,
+            ToolErrorKind::SkillNotWired,
+            ToolErrorKind::SkillNotFound {
+                id: "xN".to_string(),
+                available: "xN".to_string(),
+            },
+            ToolErrorKind::UrlInvalidDetail {
+                reason: "xN".to_string(),
+            },
+            ToolErrorKind::UrlSchemeInvalid,
+            ToolErrorKind::NetDisabled,
+            ToolErrorKind::UrlEmpty,
+            ToolErrorKind::DomainDenied {
+                host: "xN".to_string(),
+            },
+            ToolErrorKind::NetDenied {
+                reason: "xN".to_string(),
+            },
+            ToolErrorKind::NetRetryExhausted {
+                retries: "xN".to_string(),
+                last_err: "xN".to_string(),
+            },
+            ToolErrorKind::HttpStatusAbnormal {
+                status: "xN".to_string(),
+                url: "xN".to_string(),
+            },
+            ToolErrorKind::BodyReadFailed {
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::BodyTooLarge {
+                count: "xN".to_string(),
+                limit: "xN".to_string(),
+            },
+            ToolErrorKind::SearchProviderUnknown {
+                other: "xN".to_string(),
+            },
+            ToolErrorKind::SearxngNeedsBaseUrl,
+            ToolErrorKind::SearxngNotJson {
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::QueryEmpty,
+            ToolErrorKind::WebNoResults {
+                provider: "xN".to_string(),
+            },
+            ToolErrorKind::WorkspaceRootUnresolved {
+                root: "xN".to_string(),
+                source: "xN".to_string(),
+            },
+            ToolErrorKind::WorkspaceRootNotDir {
+                root: "xN".to_string(),
+            },
+            ToolErrorKind::PathOutsideWorkspace {
+                path: "xN".to_string(),
+                root: "xN".to_string(),
+            },
+            ToolErrorKind::PathDotDotEscapes {
+                path: "xN".to_string(),
+                root: "xN".to_string(),
+            },
+            ToolErrorKind::PathUnresolved {
+                abs: "xN".to_string(),
+            },
+            ToolErrorKind::PathOutsideWorkspaceShort,
+            ToolErrorKind::Denied,
+            // T4-E 新增的 4 个复合变体（不在 `TeMsgNN` 机械导出表里）。
+            ToolErrorKind::BashCancelled,
+            ToolErrorKind::BashTimedOut {
+                secs: "xN".to_string(),
+            },
+            ToolErrorKind::BashAbort {
+                reason: "xN".to_string(),
+                elapsed: "xN".to_string(),
+                outputs: Some(("xN".to_string(), "xN".to_string())),
+            },
+            ToolErrorKind::Foreign {
+                text: "xN".to_string(),
+            },
         ]
     }
 
@@ -737,7 +923,10 @@ mod tests {
             ),
             (
                 "fs_tools:296",
-                format!("old_text 在 {} 中匹配 {} 处——要求唯一匹配，请扩大上下文使其唯一", "a.txt", 3),
+                format!(
+                    "old_text 在 {} 中匹配 {} 处——要求唯一匹配，请扩大上下文使其唯一",
+                    "a.txt", 3
+                ),
                 ToolErrorKind::EditNotUnique {
                     path: "a.txt".into(),
                     count: "3".into(),
@@ -770,7 +959,10 @@ mod tests {
             ),
             (
                 "fs_tools:507",
-                format!("落盘失败（{}）：{}——已回滚 {} 个已写文件", "a.txt", "denied", 1),
+                format!(
+                    "落盘失败（{}）：{}——已回滚 {} 个已写文件",
+                    "a.txt", "denied", 1
+                ),
                 ToolErrorKind::CommitFailedRolledBack {
                     path: "a.txt".into(),
                     source: "denied".into(),
@@ -799,7 +991,10 @@ mod tests {
             ),
             (
                 "bash_tool:169",
-                format!("{}bash 被信号 {} 终止\n--- stdout ---\n{}--- stderr ---\n{}", "", 9, "o", "e"),
+                format!(
+                    "{}bash 被信号 {} 终止\n--- stdout ---\n{}--- stderr ---\n{}",
+                    "", 9, "o", "e"
+                ),
                 ToolErrorKind::BashSignaled {
                     timeout_note: "".into(),
                     signal: "9".into(),
@@ -809,7 +1004,10 @@ mod tests {
             ),
             (
                 "registry:685",
-                format!("角色未授权工具：{}（被 tools_allow/tools_deny 拦截）——请换方案或调整角色策略", "fs_read"),
+                format!(
+                    "角色未授权工具：{}（被 tools_allow/tools_deny 拦截）——请换方案或调整角色策略",
+                    "fs_read"
+                ),
                 ToolErrorKind::RoleNotAllowed {
                     name: "fs_read".into(),
                 },
@@ -825,16 +1023,12 @@ mod tests {
             (
                 "registry:902",
                 format!("MCP 未桥接（未提供 --mcp）：{}", "m"),
-                ToolErrorKind::McpNotBridged {
-                    name: "m".into(),
-                },
+                ToolErrorKind::McpNotBridged { name: "m".into() },
             ),
             (
                 "registry:908",
                 format!("未注册 MCP 工具：{}", "m.x"),
-                ToolErrorKind::McpToolNotRegistered {
-                    name: "m.x".into(),
-                },
+                ToolErrorKind::McpToolNotRegistered { name: "m.x".into() },
             ),
             (
                 "search_tools:44",
@@ -856,13 +1050,14 @@ mod tests {
             (
                 "git_tool:110",
                 format!("`-n` 的值必须是非负整数，得到「{}」", "-3"),
-                ToolErrorKind::GitNNotNonNegative {
-                    value: "-3".into(),
-                },
+                ToolErrorKind::GitNNotNonNegative { value: "-3".into() },
             ),
             (
                 "git_tool:142",
-                format!("git {} 不接受位置参数「{}」（branch 只支持列举，写操作走 bash + 审批）", "branch", "x"),
+                format!(
+                    "git {} 不接受位置参数「{}」（branch 只支持列举，写操作走 bash + 审批）",
+                    "branch", "x"
+                ),
                 ToolErrorKind::GitPositionalRejected {
                     subcommand: "branch".into(),
                     arg: "x".into(),
@@ -918,7 +1113,10 @@ mod tests {
             ),
             (
                 "net_tools:434",
-                format!("web 检索无结果（provider={} 解析 0 条——降级语义，AC-7）", "ddg"),
+                format!(
+                    "web 检索无结果（provider={} 解析 0 条——降级语义，AC-7）",
+                    "ddg"
+                ),
                 ToolErrorKind::WebNoResults {
                     provider: "ddg".into(),
                 },
@@ -952,11 +1150,7 @@ mod tests {
                 "路径越界：请改用 workspace 内路径".to_string(),
                 ToolErrorKind::PathOutsideWorkspaceShort,
             ),
-            (
-                "error:88",
-                "拒绝".to_string(),
-                ToolErrorKind::Denied,
-            ),
+            ("error:88", "拒绝".to_string(), ToolErrorKind::Denied),
         ];
         assert_eq!(cases.len(), 38, "用例数变了 ⇒ 请核对是否漏覆盖新变体");
         for (loc, want, kind) in cases {
@@ -1010,7 +1204,9 @@ mod tests {
         // （这行是**恒等复制**：`pool` 已是源码全文，规范化在 `norm` 里做。）
         // 源码文本里的 `\n` 是两个字符（反斜杠 + n），测试字符串里是真换行 ⇒ 两侧统一。
         let unescape = |s: &str| -> String {
-            s.replace("\\n", "\n").replace("\\t", "\t").replace("\\\"", "\"")
+            s.replace("\\n", "\n")
+                .replace("\\t", "\t")
+                .replace("\\\"", "\"")
         };
         let norm = |s: &str| -> String {
             let un = unescape(s);
@@ -1143,15 +1339,23 @@ mod tests {
     /// #169 T4-E：模型面 JSON 形状与旧序列化**同构**（只有 message 语种变）。
     #[test]
     fn t4e_model_json_shape_is_stable() {
-        let e = ToolError::new(ToolErrorCode::NotFound, ToolErrorKind::FileNotFound {
-            path: "a.txt".to_string(),
-        });
+        let e = ToolError::new(
+            ToolErrorCode::NotFound,
+            ToolErrorKind::FileNotFound {
+                path: "a.txt".to_string(),
+            },
+        );
         let v: serde_json::Value = serde_json::from_str(&agent_json(&e, Lang::En)).expect("json");
         assert_eq!(v["code"], "not_found");
         assert_eq!(v["message"], "file not found: a.txt");
         // 键集合固定（不多不少）——下游按 `code`/`message` 解析。
         let obj = v.as_object().expect("object");
-        assert_eq!(obj.len(), 2, "字面字段数变了：{:?}", obj.keys().collect::<Vec<_>>());
+        assert_eq!(
+            obj.len(),
+            2,
+            "字面字段数变了：{:?}",
+            obj.keys().collect::<Vec<_>>()
+        );
     }
 
     /// 复刻 `agent::run::tool_error_json`（同形断言用；那边是私有函数）。
@@ -1178,5 +1382,3 @@ mod tests {
         }
     }
 }
-
-

@@ -78,7 +78,10 @@ pub fn execute(
 ) -> Result<String, ToolError> {
     let cmd = p.command.trim();
     if cmd.is_empty() {
-        return Err(ToolError::new(ToolErrorCode::InvalidParams, ToolErrorKind::CommandEmpty));
+        return Err(ToolError::new(
+            ToolErrorCode::InvalidParams,
+            ToolErrorKind::CommandEmpty,
+        ));
     }
 
     // ★ §4.6：bash 不做路径沙箱校验（可越界）；审批是唯一闸门。
@@ -86,14 +89,25 @@ pub fn execute(
     let assessment = crate::tools::bash_assess::assess_bash(cmd);
     match gate.approve_bash_assessed(cmd, &assessment) {
         crate::tools::approval::Decision::Deny { reason } => {
-            return Err(ToolError::new(ToolErrorCode::BashDenied, ToolErrorKind::BashDenied { reason: reason.to_string() }));
+            return Err(ToolError::new(
+                ToolErrorCode::BashDenied,
+                ToolErrorKind::BashDenied {
+                    reason: reason.to_string(),
+                },
+            ));
         }
         crate::tools::approval::Decision::Allow => {}
     }
 
     // #174 P0-1：自成进程组 + stdin 置空（详见 [`super::proc`]）。
     let mut child = spawn_shell(cmd, sandbox.root()).map_err(|e| {
-        ToolError::new(ToolErrorCode::BashFailed, ToolErrorKind::SpawnShFailed { arg: sandbox.root().display().to_string(), source: e.to_string() })
+        ToolError::new(
+            ToolErrorCode::BashFailed,
+            ToolErrorKind::SpawnShFailed {
+                arg: sandbox.root().display().to_string(),
+                source: e.to_string(),
+            },
+        )
     })?;
     // 组长 pid = pgid（spawn_shell 保证）——超时/取消时的回收单位。
     let pgid = child.id();
@@ -112,10 +126,8 @@ pub fn execute(
         let capped = secs.min(MAX_TIMEOUT_SECS);
         if capped != secs {
             // T4-E：提示语入表（zh 面逐字节不变：AC-10）。
-            timeout_note = crate::i18n::Key::TeMsgTimeoutCapped.render(
-                lang,
-                &[&secs.to_string(), &capped.to_string()],
-            );
+            timeout_note = crate::i18n::Key::TeMsgTimeoutCapped
+                .render(lang, &[&secs.to_string(), &capped.to_string()]);
         }
         effective_timeout = Duration::from_secs(capped);
     }
@@ -154,7 +166,12 @@ pub fn execute(
             }
             Err(e) => {
                 let _ = terminate_group(pgid, KILL_GRACE);
-                return Err(ToolError::new(ToolErrorCode::BashFailed, ToolErrorKind::BashWaitFailed { source: e.to_string() }));
+                return Err(ToolError::new(
+                    ToolErrorCode::BashFailed,
+                    ToolErrorKind::BashWaitFailed {
+                        source: e.to_string(),
+                    },
+                ));
             }
         }
     };
@@ -230,7 +247,8 @@ fn join_with_deadline(
     });
     match super::proc::recv_with_deadline(&rx, timeout) {
         Some(s) => s,
-        None => crate::i18n::Key::TlBashStreamHang.render(lang, &[&format!("{timeout:?}", timeout = timeout)]),
+        None => crate::i18n::Key::TlBashStreamHang
+            .render(lang, &[&format!("{timeout:?}", timeout = timeout)]),
     }
 }
 
@@ -252,7 +270,9 @@ fn read_capped(pipe: &mut impl Read, lang: crate::i18n::Lang) -> String {
     }
     let mut text = String::from_utf8_lossy(&buf).into_owned();
     if buf.len() >= STREAM_LIMIT {
-        text.push_str(&crate::i18n::Key::TlBashStreamTrunc.render(lang, &[&STREAM_LIMIT.to_string()]));
+        text.push_str(
+            &crate::i18n::Key::TlBashStreamTrunc.render(lang, &[&STREAM_LIMIT.to_string()]),
+        );
     }
     text
 }
@@ -333,7 +353,12 @@ mod tests {
         )
         .expect_err("拒绝必达");
         assert_eq!(err.code, ToolErrorCode::BashDenied);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("用户在弹窗中点击了拒绝"), "{err}");
+        assert!(
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("用户在弹窗中点击了拒绝"),
+            "{err}"
+        );
         assert!(!target.exists(), "拒绝后未执行");
     }
 
@@ -380,7 +405,10 @@ mod tests {
         )
         .expect_err("超时必杀");
         assert_eq!(err.code, ToolErrorCode::BashFailed);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("超时"), "{err}");
+        assert!(
+            err.message.message(crate::i18n::Lang::Zh).contains("超时"),
+            "{err}"
+        );
     }
 
     /// #174 P0-2（核心回归）：超时**不得丢弃已产生的输出**。
@@ -407,15 +435,21 @@ mod tests {
         .expect_err("超时必杀");
         assert_eq!(err.code, ToolErrorCode::BashFailed);
         assert!(
-            err.message.message(crate::i18n::Lang::Zh).contains("BEFORE-TIMEOUT"),
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("BEFORE-TIMEOUT"),
             "超时错误必须带回已产生的输出：{err}"
         );
         assert!(
-            err.message.message(crate::i18n::Lang::Zh).contains("终止前已产生的输出"),
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("终止前已产生的输出"),
             "应有明确的输出段标记：{err}"
         );
         assert!(
-            err.message.message(crate::i18n::Lang::Zh).contains("已运行"),
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("已运行"),
             "应说明已运行时长（可诊断性）：{err}"
         );
     }
@@ -431,10 +465,7 @@ mod tests {
             &s,
             &AllowAllGate,
             BashParams {
-                command: format!(
-                    "sh -c 'echo $$ > {}; sleep 60' & wait",
-                    marker.display()
-                ),
+                command: format!("sh -c 'echo $$ > {}; sleep 60' & wait", marker.display()),
                 timeout: None,
             },
             &BashConfig {
@@ -491,13 +522,20 @@ mod tests {
                 },
                 &BashConfig::default(),
                 &cancel,
-            crate::i18n::Lang::Zh,
-        )
+                crate::i18n::Lang::Zh,
+            )
             .expect_err("取消必终止");
             assert_eq!(err.code, ToolErrorCode::BashFailed);
-            assert!(err.message.message(crate::i18n::Lang::Zh).contains("已被取消"), "{err}");
             assert!(
-                err.message.message(crate::i18n::Lang::Zh).contains("STARTED"),
+                err.message
+                    .message(crate::i18n::Lang::Zh)
+                    .contains("已被取消"),
+                "{err}"
+            );
+            assert!(
+                err.message
+                    .message(crate::i18n::Lang::Zh)
+                    .contains("STARTED"),
                 "取消时也应带回已产生的输出：{err}"
             );
             assert!(
@@ -600,8 +638,18 @@ mod tests {
     fn deny_reason_is_actionable() {
         let (_d, s) = fixture();
         let err = run(&s, &DenyBashGate, "ls").expect_err("必拒");
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("fs/search"), "{err}");
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("交付契约"), "{err}");
+        assert!(
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("fs/search"),
+            "{err}"
+        );
+        assert!(
+            err.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("交付契约"),
+            "{err}"
+        );
     }
 
     /// 信号终止分支：kill -9 $$ ⇒ BashFailed（Unix 专属分支，kill 由自身发出的可测路径）。
@@ -611,6 +659,9 @@ mod tests {
         let (_d, s) = fixture();
         let err = run(&s, &AllowAllGate, "kill -9 $$").expect_err("信号终止");
         assert_eq!(err.code, ToolErrorCode::BashFailed);
-        assert!(err.message.message(crate::i18n::Lang::Zh).contains("信号"), "{err}");
+        assert!(
+            err.message.message(crate::i18n::Lang::Zh).contains("信号"),
+            "{err}"
+        );
     }
 }

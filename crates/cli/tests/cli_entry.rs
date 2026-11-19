@@ -114,10 +114,7 @@ fn tc_ac7_3_binary_run_print_failure_contract() {
         !stdout.contains("── 交付契约 ──"),
         "框架标题已移除（业主裁定 C）：{stdout}"
     );
-    assert!(
-        !stdout.contains("① "),
-        "①②③ 标记已移除：{stdout}"
-    );
+    assert!(!stdout.contains("① "), "①②③ 标记已移除：{stdout}");
     // -a 旗标同路径可用（策略装配不因 flag 改变前置失败语义）
     let with_a = bin()
         .args(["-p", "跑测试", "-a"])
@@ -591,9 +588,18 @@ fn auth_list_reports_forms_and_exits_zero() {
         .expect("运行 auth list 失败");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("envhit\tapi=openai-completions"), "{stdout}");
-    assert!(stdout.contains("envmiss\tapi=anthropic-messages"), "{stdout}");
-    assert!(stdout.contains("credential=$SOXBOT_TEST_ENV_HIT"), "{stdout}");
+    assert!(
+        stdout.contains("envhit\tapi=openai-completions"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("envmiss\tapi=anthropic-messages"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("credential=$SOXBOT_TEST_ENV_HIT"),
+        "{stdout}"
+    );
     assert!(stdout.contains("noauth\t"), "{stdout}");
     assert!(stdout.contains("credential=-"), "{stdout}");
     // 不回显密钥值：ENV 变量的**值**不得出现在输出。
@@ -612,7 +618,11 @@ fn auth_check_exit_code_matrix() {
         .env("SOXBOT_TEST_ENV_HIT", "dummy-value")
         .output()
         .expect("运行 auth check 失败");
-    assert_eq!(output.status.code(), Some(1), "envmiss 缺失 ⇒ exit 1：{output:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "envmiss 缺失 ⇒ exit 1：{output:?}"
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("✔ envhit\tok"), "{stdout}");
     assert!(stdout.contains("✘ envmiss\tmissing"), "{stdout}");
@@ -636,7 +646,11 @@ fn auth_check_exit_code_matrix() {
         .env("SOXBOT_TEST_ENV_HIT", "dummy-value")
         .output()
         .expect("运行 auth check（全健康）失败");
-    assert_eq!(output2.status.code(), Some(0), "全健康 ⇒ exit 0：{output2:?}");
+    assert_eq!(
+        output2.status.code(),
+        Some(0),
+        "全健康 ⇒ exit 0：{output2:?}"
+    );
 }
 
 /// `auth check`：models.json 缺失/坏 ⇒ exit 2（配置加载失败，脚本可判）。

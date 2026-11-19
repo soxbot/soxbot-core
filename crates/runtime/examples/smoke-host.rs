@@ -16,7 +16,7 @@ use soxbot_runtime::cancel::CancelRegistry;
 use soxbot_runtime::config::ConcurrencyConfig;
 use soxbot_runtime::dispatch::EventBus;
 use soxbot_runtime::queue::RunGate;
-use soxbot_runtime::server::{serve_until, ServerIdentity};
+use soxbot_runtime::server::{ServerIdentity, serve_until};
 
 fn main() {
     let mut args = std::env::args().skip(1);

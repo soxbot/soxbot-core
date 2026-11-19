@@ -602,10 +602,7 @@ impl Terminal {
                                 continue;
                             }
                         }
-                        let keys = translate_event_with(
-                            &ev,
-                            keymap.as_deref(),
-                        );
+                        let keys = translate_event_with(&ev, keymap.as_deref());
                         for k in keys {
                             if key_tx.send(k).is_err() {
                                 return; // 主线程走了（channel 断）⇒ 线程退出。
@@ -1475,11 +1472,16 @@ mod tests {
     /// #177 T2：覆盖表先行、默认表兜底（`translate_event_with` 集成钉板）。
     #[test]
     fn t177_keymap_override_precedes_default() {
-        use crate::keymap::{BindAction, Keymap, KeySpec};
-        let ev = |code: KeyCode, mods: KeyModifiers| Event::Key(crossterm::event::KeyEvent::new(code, mods));
+        use crate::keymap::{BindAction, KeySpec, Keymap};
+        let ev = |code: KeyCode, mods: KeyModifiers| {
+            Event::Key(crossterm::event::KeyEvent::new(code, mods))
+        };
         // ctrl+o 重绑到 ThinkingToggle：覆盖命中 ⇒ 完全替换（原 CtrlO 不再产生）。
         let mut km = Keymap::new();
-        km.bind(KeySpec::parse("ctrl+o").unwrap(), BindAction::ThinkingToggle);
+        km.bind(
+            KeySpec::parse("ctrl+o").unwrap(),
+            BindAction::ThinkingToggle,
+        );
         assert_eq!(
             translate_event_with(&ev(KeyCode::Char('o'), KeyModifiers::CONTROL), Some(&km)),
             vec![Key::CtrlT]

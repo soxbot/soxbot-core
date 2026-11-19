@@ -67,8 +67,7 @@ fn tc_obs_1_stderr_goes_to_log_and_tail_is_printed() {
         "必须提供 stderr 留痕 + 末尾打印机制（#167 S1/AC-1）"
     );
     assert!(
-        gate.contains("gate_log_tail \"$run_log\"")
-            || gate.contains("gate_log_tail \"$html_log\""),
+        gate.contains("gate_log_tail \"$run_log\"") || gate.contains("gate_log_tail \"$html_log\""),
         "失败臂必须打印日志末尾（AC-1：失败时可见诊断）"
     );
     // 日志目录落在 target/（不进 git）。
@@ -179,10 +178,7 @@ fn tc_obs_11_release_gate_commands_are_timeout_wrapped() {
         rg.contains("run-with-timeout.sh"),
         "release-gate.sh 必须使用既有超时包装（#167 S5 点名 gate.sh 与 release-gate.sh 两者）"
     );
-    assert!(
-        rg.contains("rg_run()"),
-        "应提供统一的超时包装入口 rg_run"
-    );
+    assert!(rg.contains("rg_run()"), "应提供统一的超时包装入口 rg_run");
     assert!(
         rg.contains("rg_is_timeout"),
         "必须有超时（124）与普通失败的区分逻辑"
@@ -299,8 +295,7 @@ fn tc_obs_13_freshness_guard_is_fail_closed() {
         gate_dir
     );
     let call = |stamp: Option<&str>| -> (i32, String) {
-        let stamp_path = repo_root
-            .join("target/llvm-cov-target/.soxbot-coverage.src.sha");
+        let stamp_path = repo_root.join("target/llvm-cov-target/.soxbot-coverage.src.sha");
         let _ = std::fs::remove_file(&stamp_path);
         if let Some(seed) = stamp {
             if let Some(p) = stamp_path.parent() {
@@ -352,7 +347,11 @@ fn tc_obs_13_freshness_guard_is_fail_closed() {
         .unwrap_or("")
         .trim()
         .to_string();
-    assert_eq!(real_sha.len(), 64, "当前源码面指纹应为 64 位 sha256：{real_sha:?}");
+    assert_eq!(
+        real_sha.len(),
+        64,
+        "当前源码面指纹应为 64 位 sha256：{real_sha:?}"
+    );
     let (_, out) = call(Some(&format!("{real_sha}\n")));
     assert!(
         out.contains("RC=0"),

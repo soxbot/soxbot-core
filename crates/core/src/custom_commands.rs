@@ -49,7 +49,9 @@ impl CustomCommands {
                 continue;
             }
             let Ok(entries) = std::fs::read_dir(root) else {
-                errors.push(crate::i18n::Key::CcmdReadDirFail.render(crate::i18n::Lang::Zh, &[label]));
+                errors.push(
+                    crate::i18n::Key::CcmdReadDirFail.render(crate::i18n::Lang::Zh, &[label]),
+                );
                 continue;
             };
             let mut names: Vec<String> = entries
@@ -66,7 +68,9 @@ impl CustomCommands {
                     continue;
                 };
                 if !valid_command_name(&stem) {
-                    errors.push(crate::i18n::Key::CcmdNameDomain.render(crate::i18n::Lang::Zh, &[&fname]));
+                    errors.push(
+                        crate::i18n::Key::CcmdNameDomain.render(crate::i18n::Lang::Zh, &[&fname]),
+                    );
                     continue;
                 }
                 match std::fs::read_to_string(root.join(&fname)) {
@@ -84,10 +88,10 @@ impl CustomCommands {
                             source: root.join(&fname),
                         });
                     }
-                    Err(e) => errors.push(crate::i18n::Key::CcmdReadFail.render(
-                        crate::i18n::Lang::Zh,
-                        &[&fname, &e.to_string()],
-                    )),
+                    Err(e) => errors.push(
+                        crate::i18n::Key::CcmdReadFail
+                            .render(crate::i18n::Lang::Zh, &[&fname, &e.to_string()]),
+                    ),
                 }
             }
         }
@@ -114,7 +118,10 @@ impl CustomCommands {
             [one] => Ok(one),
             [] => Err(CustomLookupError::NotFound),
             _ => Err(CustomLookupError::Ambiguous {
-                candidates: hits.iter().map(|c| c.source.display().to_string()).collect(),
+                candidates: hits
+                    .iter()
+                    .map(|c| c.source.display().to_string())
+                    .collect(),
             }),
         }
     }
@@ -276,7 +283,11 @@ mod tests {
         match lib.find("dup") {
             Err(CustomLookupError::Ambiguous { candidates }) => {
                 assert_eq!(candidates.len(), 2);
-                assert!(candidates.iter().any(|c| c.contains("u/dup.md") || c.ends_with("dup.md")));
+                assert!(
+                    candidates
+                        .iter()
+                        .any(|c| c.contains("u/dup.md") || c.ends_with("dup.md"))
+                );
             }
             Err(CustomLookupError::NotFound) | Ok(_) => panic!("期望歧义"),
         }

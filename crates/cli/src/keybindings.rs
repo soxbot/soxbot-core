@@ -120,33 +120,20 @@ mod tests {
         let errs = parse_keybindings_json("[]", LANG).unwrap_err();
         assert!(errs[0].contains("顶层") || errs[0].contains("object"));
         // 非法键串 ⇒ 定位键串。
-        let errs = parse_keybindings_json(
-            r#"{"bindings": {"hyper+f": "searchToggle"}}"#,
-            LANG,
-        )
-        .unwrap_err();
+        let errs = parse_keybindings_json(r#"{"bindings": {"hyper+f": "searchToggle"}}"#, LANG)
+            .unwrap_err();
         assert_eq!(errs.len(), 1);
         assert!(errs[0].contains("hyper+f"), "{}", errs[0]);
         // 未知动作名 ⇒ 定位动作名。
-        let errs = parse_keybindings_json(
-            r#"{"bindings": {"ctrl+b": "nope"}}"#,
-            LANG,
-        )
-        .unwrap_err();
+        let errs = parse_keybindings_json(r#"{"bindings": {"ctrl+b": "nope"}}"#, LANG).unwrap_err();
         assert!(errs[0].contains("nope"), "{}", errs[0]);
         // 值非字符串 ⇒ 定位条目。
-        let errs = parse_keybindings_json(
-            r#"{"bindings": {"ctrl+b": 42}}"#,
-            LANG,
-        )
-        .unwrap_err();
+        let errs = parse_keybindings_json(r#"{"bindings": {"ctrl+b": 42}}"#, LANG).unwrap_err();
         assert!(errs[0].contains("ctrl+b"), "{}", errs[0]);
         // 多条错误并存 ⇒ 全部回显（不中断）。
-        let errs = parse_keybindings_json(
-            r#"{"bindings": {"hyper+f": "x", "ctrl+b": "nope"}}"#,
-            LANG,
-        )
-        .unwrap_err();
+        let errs =
+            parse_keybindings_json(r#"{"bindings": {"hyper+f": "x", "ctrl+b": "nope"}}"#, LANG)
+                .unwrap_err();
         assert_eq!(errs.len(), 2);
     }
 
@@ -163,7 +150,11 @@ mod tests {
     #[test]
     fn tc_t2_11_bindings_not_object_and_load_paths() {
         let errs = parse_keybindings_json(r#"{"bindings": 42}"#, LANG).unwrap_err();
-        assert!(errs[0].contains("bindings"), "须定位到 bindings 字段：{}", errs[0]);
+        assert!(
+            errs[0].contains("bindings"),
+            "须定位到 bindings 字段：{}",
+            errs[0]
+        );
         // 读盘：合法文件 ⇒ Keymap 带绑定。
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("keybindings.json");

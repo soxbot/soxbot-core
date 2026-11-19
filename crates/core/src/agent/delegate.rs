@@ -71,8 +71,11 @@ pub struct ChildResult {
 /// 父会话 id 由 runtime 构造闭包时捕获（AgentLoop 不知会话 id，core 不传）。
 ///
 /// 返回 `Result<DelegateOutcome, String>`：Err = 前置失败（模型面文本，fail-closed 不炸主会话）。
-pub type DelegateExecutor<'a> =
-    &'a dyn Fn(&str, Option<&str>, &mut dyn FnMut(&crate::agent::events::RunEvent)) -> Result<DelegateOutcome, String>;
+pub type DelegateExecutor<'a> = &'a dyn Fn(
+    &str,
+    Option<&str>,
+    &mut dyn FnMut(&crate::agent::events::RunEvent),
+) -> Result<DelegateOutcome, String>;
 
 /// **ADR-033 M2（fanout，路线甲）**：批量执行 seam（真并发——runtime 侧按
 /// `maxConcurrent` 开工作池并行跑子任务，全部结束后**稳定序**返回）。
@@ -167,7 +170,9 @@ fn parse_tasks_arg(args: &serde_json::Value) -> Result<Option<Vec<DelegateTask>>
         return Err("delegate: tasks must be an array of {goal, role?}".to_string());
     };
     if arr.is_empty() {
-        return Err("delegate: tasks must not be empty (use the single-task form instead)".to_string());
+        return Err(
+            "delegate: tasks must not be empty (use the single-task form instead)".to_string(),
+        );
     }
     if arr.len() > MAX_FANOUT {
         return Err(format!(
@@ -212,9 +217,14 @@ mod tests {
         // M2 起必填语义移入 parse_args（单任务形态才强制 goal）——schema 顶层无 required。
         assert!(d.parameters_schema.get("required").is_none());
         assert!(d.parameters_schema["properties"]["role"].is_object());
-        assert!(d.parameters_schema["properties"]["tasks"]["items"].is_object(),
-            "M2：tasks 数组参数（items = {{goal 必填, role 选填}}）");
-        assert_eq!(d.parameters_schema["properties"]["tasks"]["items"]["required"][0], "goal");
+        assert!(
+            d.parameters_schema["properties"]["tasks"]["items"].is_object(),
+            "M2：tasks 数组参数（items = {{goal 必填, role 选填}}）"
+        );
+        assert_eq!(
+            d.parameters_schema["properties"]["tasks"]["items"]["required"][0],
+            "goal"
+        );
     }
 
     #[test]
@@ -251,8 +261,20 @@ mod tests {
         .expect("批量合法");
         let tasks = tasks.expect("tasks = Some");
         assert_eq!(tasks.len(), 2);
-        assert_eq!(tasks[0], DelegateTask { goal: "查 A".into(), role: Some("senior".into()) });
-        assert_eq!(tasks[1], DelegateTask { goal: "查 B".into(), role: None });
+        assert_eq!(
+            tasks[0],
+            DelegateTask {
+                goal: "查 A".into(),
+                role: Some("senior".into())
+            }
+        );
+        assert_eq!(
+            tasks[1],
+            DelegateTask {
+                goal: "查 B".into(),
+                role: None
+            }
+        );
     }
 
     #[test]
@@ -272,11 +294,15 @@ mod tests {
             .expect_err("空白 goal 必拒");
         assert!(e.contains("tasks[0].goal is required"), "{e}");
         // 超过单次 fanout 上界必拒。
-        let many: Vec<_> = (0..=MAX_FANOUT).map(|i| serde_json::json!({"goal": format!("g{i}")})).collect();
+        let many: Vec<_> = (0..=MAX_FANOUT)
+            .map(|i| serde_json::json!({"goal": format!("g{i}")}))
+            .collect();
         let e = parse_args(&serde_json::json!({"tasks": many})).expect_err("超上界必拒");
         assert!(e.contains("fanout cap"), "{e}");
         // 上界恰好 = MAX_FANOUT ⇒ 合法。
-        let ok: Vec<_> = (0..MAX_FANOUT).map(|i| serde_json::json!({"goal": format!("g{i}")})).collect();
+        let ok: Vec<_> = (0..MAX_FANOUT)
+            .map(|i| serde_json::json!({"goal": format!("g{i}")}))
+            .collect();
         let (_, _, tasks) = parse_args(&serde_json::json!({"tasks": ok})).expect("=MAX 合法");
         assert_eq!(tasks.expect("Some").len(), MAX_FANOUT);
         // 空白 role ⇒ None。

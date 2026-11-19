@@ -42,10 +42,21 @@ impl SessionJournal {
             .write(true)
             .create_new(true)
             .open(&path)
-            .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrCreate), &path, e))?;
+            .map_err(|e| {
+                SessionError::io(
+                    SessionIoOp::Journal(&crate::i18n::Key::SesJrCreate),
+                    &path,
+                    e,
+                )
+            })?;
         write_line(&mut file, &path, &header)?;
-        file.sync_all()
-            .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrFsyncHeader), &path, e))?;
+        file.sync_all().map_err(|e| {
+            SessionError::io(
+                SessionIoOp::Journal(&crate::i18n::Key::SesJrFsyncHeader),
+                &path,
+                e,
+            )
+        })?;
         Ok(Self {
             path,
             session_id: session_id.to_string(),
@@ -60,7 +71,9 @@ impl SessionJournal {
     /// 打开既有会话文件：校验头、回放行、**修复撕裂尾**、校验 seq 连续性。
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, SessionError> {
         let path = path.into();
-        let bytes = std::fs::read(&path).map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrRead), &path, e))?;
+        let bytes = std::fs::read(&path).map_err(|e| {
+            SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrRead), &path, e)
+        })?;
         let (mut complete, tail) = split_complete_lines(&bytes);
         let mut repaired = false;
         match tail {
@@ -78,11 +91,27 @@ impl SessionJournal {
                 let f = std::fs::OpenOptions::new()
                     .write(true)
                     .open(&path)
-                    .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenRepair), &path, e))?;
-                f.set_len(boundary as u64)
-                    .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrTruncate), &path, e))?;
-                f.sync_all()
-                    .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrFsyncRepair), &path, e))?;
+                    .map_err(|e| {
+                        SessionError::io(
+                            SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenRepair),
+                            &path,
+                            e,
+                        )
+                    })?;
+                f.set_len(boundary as u64).map_err(|e| {
+                    SessionError::io(
+                        SessionIoOp::Journal(&crate::i18n::Key::SesJrTruncate),
+                        &path,
+                        e,
+                    )
+                })?;
+                f.sync_all().map_err(|e| {
+                    SessionError::io(
+                        SessionIoOp::Journal(&crate::i18n::Key::SesJrFsyncRepair),
+                        &path,
+                        e,
+                    )
+                })?;
                 repaired = true;
             }
         }
@@ -91,7 +120,9 @@ impl SessionJournal {
             return Err(SessionError::CorruptJournal {
                 path: path.clone(),
                 line: 1,
-                detail: crate::i18n::Key::SesJrEmptyOrTorn.get(crate::i18n::Lang::Zh).into(),
+                detail: crate::i18n::Key::SesJrEmptyOrTorn
+                    .get(crate::i18n::Lang::Zh)
+                    .into(),
             });
         }
 
@@ -105,7 +136,8 @@ impl SessionJournal {
                 serde_json::from_str(raw).map_err(|e| SessionError::CorruptJournal {
                     path: path.clone(),
                     line: line_no,
-                    detail: crate::i18n::Key::SesJrJsonParse.render(crate::i18n::Lang::Zh, &[&e.to_string()]),
+                    detail: crate::i18n::Key::SesJrJsonParse
+                        .render(crate::i18n::Lang::Zh, &[&e.to_string()]),
                 })?;
             match (&parsed, line_no) {
                 (
@@ -124,14 +156,18 @@ impl SessionJournal {
                     return Err(SessionError::CorruptJournal {
                         path: path.clone(),
                         line: line_no,
-                        detail: crate::i18n::Key::SesJrDupHeader.get(crate::i18n::Lang::Zh).into(),
+                        detail: crate::i18n::Key::SesJrDupHeader
+                            .get(crate::i18n::Lang::Zh)
+                            .into(),
                     });
                 }
                 _ if line_no == 1 => {
                     return Err(SessionError::CorruptJournal {
                         path: path.clone(),
                         line: 1,
-                        detail: crate::i18n::Key::SesJrNotHeader.get(crate::i18n::Lang::Zh).into(),
+                        detail: crate::i18n::Key::SesJrNotHeader
+                            .get(crate::i18n::Lang::Zh)
+                            .into(),
                     });
                 }
                 _ => {}
@@ -162,7 +198,9 @@ impl SessionJournal {
                     return Err(SessionError::CorruptJournal {
                         path: path.clone(),
                         line: line_no,
-                        detail: crate::i18n::Key::SesJrDupHeader.get(crate::i18n::Lang::Zh).into(),
+                        detail: crate::i18n::Key::SesJrDupHeader
+                            .get(crate::i18n::Lang::Zh)
+                            .into(),
                     });
                 }
             };
@@ -170,7 +208,10 @@ impl SessionJournal {
                 return Err(SessionError::CorruptJournal {
                     path: path.clone(),
                     line: line_no,
-                    detail: crate::i18n::Key::SesJrSeqBreak.render(crate::i18n::Lang::Zh, &[&next_seq.to_string(), &seq.to_string()]),
+                    detail: crate::i18n::Key::SesJrSeqBreak.render(
+                        crate::i18n::Lang::Zh,
+                        &[&next_seq.to_string(), &seq.to_string()],
+                    ),
                 });
             }
             next_seq += 1;
@@ -348,9 +389,20 @@ impl SessionJournal {
         let f = std::fs::OpenOptions::new()
             .append(true)
             .open(&self.path)
-            .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenSync), &self.path, e))?;
-        f.sync_all()
-            .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrSync), &self.path, e))
+            .map_err(|e| {
+                SessionError::io(
+                    SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenSync),
+                    &self.path,
+                    e,
+                )
+            })?;
+        f.sync_all().map_err(|e| {
+            SessionError::io(
+                SessionIoOp::Journal(&crate::i18n::Key::SesJrSync),
+                &self.path,
+                e,
+            )
+        })
     }
 
     /// 回放的消息（seq 升序）。
@@ -459,7 +511,13 @@ impl SessionJournal {
         let mut f = std::fs::OpenOptions::new()
             .append(true)
             .open(&self.path)
-            .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenAppend), &self.path, e))?;
+            .map_err(|e| {
+                SessionError::io(
+                    SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenAppend),
+                    &self.path,
+                    e,
+                )
+            })?;
         write_line(&mut f, &self.path, &line)?;
         self.lines.push(line);
         self.next_seq += 1;
@@ -479,12 +537,22 @@ fn write_line<W: std::io::Write>(
     line: &JournalLine,
 ) -> Result<(), SessionError> {
     let mut json = serde_json::to_string(line).map_err(|e| {
-        SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrSerialize), path, std::io::Error::other(e))
+        SessionError::io(
+            SessionIoOp::Journal(&crate::i18n::Key::SesJrSerialize),
+            path,
+            std::io::Error::other(e),
+        )
     })?;
     json.push('\n');
     f.write_all(json.as_bytes())
         .and_then(|()| f.flush())
-        .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrWriteLine), path, e))
+        .map_err(|e| {
+            SessionError::io(
+                SessionIoOp::Journal(&crate::i18n::Key::SesJrWriteLine),
+                path,
+                e,
+            )
+        })
 }
 
 /// 追加裸字节（仅撕裂尾修复路径使用）。
@@ -492,10 +560,20 @@ fn append_raw(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
     let mut f = std::fs::OpenOptions::new()
         .append(true)
         .open(path)
-        .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenNewline), path, e))?;
-    f.write_all(bytes)
-        .and_then(|()| f.flush())
-        .map_err(|e| SessionError::io(SessionIoOp::Journal(&crate::i18n::Key::SesJrPadBytes), path, e))
+        .map_err(|e| {
+            SessionError::io(
+                SessionIoOp::Journal(&crate::i18n::Key::SesJrOpenNewline),
+                path,
+                e,
+            )
+        })?;
+    f.write_all(bytes).and_then(|()| f.flush()).map_err(|e| {
+        SessionError::io(
+            SessionIoOp::Journal(&crate::i18n::Key::SesJrPadBytes),
+            path,
+            e,
+        )
+    })
 }
 
 /// 把字节流切成「完整行（不含 \\n）」与「尾部残留」。

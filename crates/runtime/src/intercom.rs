@@ -145,7 +145,11 @@ impl PeerAlive {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TellOutcome {
     /// 已入对端队列(`action` = steer / follow_up / clear 回执口径)。
-    Queued { action: String, steer_depth: u32, follow_up_depth: u32 },
+    Queued {
+        action: String,
+        steer_depth: u32,
+        follow_up_depth: u32,
+    },
     /// 对端 socket 存活但协议拒绝(错误码 + 详情原文——wire 面恒 zh,原样回显)。
     Rejected { code: i32, detail: String },
     /// 连接/握手/IO 失败(socket 可能刚死——扫描口径下属自愈项)。
@@ -162,12 +166,16 @@ pub enum TellOutcome {
 /// frame 编解码层错误并入 [`TellOutcome::Unreachable`](不 panic、不放大)。
 #[must_use]
 pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
-    use soxbot_protocol::frame::{encode, FrameDecoder};
-    use soxbot_protocol::v1::{envelope, Envelope, Handshake, RunSteer};
+    use soxbot_protocol::frame::{FrameDecoder, encode};
+    use soxbot_protocol::v1::{Envelope, Handshake, RunSteer, envelope};
 
     let mut stream = match std::os::unix::net::UnixStream::connect(socket) {
         Ok(s) => s,
-        Err(e) => return TellOutcome::Unreachable { reason: e.to_string() },
+        Err(e) => {
+            return TellOutcome::Unreachable {
+                reason: e.to_string(),
+            };
+        }
     };
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let mut send = |env: &Envelope| {
@@ -183,7 +191,9 @@ pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
             client_id: client_id.to_string(),
         })),
     }) {
-        return TellOutcome::Unreachable { reason: Key::RtIntercomHandshakeWriteFailed.render(Lang::Zh, &[]) };
+        return TellOutcome::Unreachable {
+            reason: Key::RtIntercomHandshakeWriteFailed.render(Lang::Zh, &[]),
+        };
     }
     // 插话帧(空 run_id = 对端当前语境;路由回落语义在对端)。
     if !send(&Envelope {
@@ -193,7 +203,9 @@ pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
             text: text.to_string(),
         })),
     }) {
-        return TellOutcome::Unreachable { reason: Key::RtIntercomSteerWriteFailed.render(Lang::Zh, &[]) };
+        return TellOutcome::Unreachable {
+            reason: Key::RtIntercomSteerWriteFailed.render(Lang::Zh, &[]),
+        };
     }
     // 收两帧(Warning 可选)+ 应答;5s 读超时兜底。
     let mut dec = FrameDecoder::new();
@@ -206,7 +218,11 @@ pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
         let n = match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(e) => return TellOutcome::Unreachable { reason: e.to_string() },
+            Err(e) => {
+                return TellOutcome::Unreachable {
+                    reason: e.to_string(),
+                };
+            }
         };
         for out in dec.feed(&buf[..n]) {
             if let Ok(env) = out {
@@ -239,7 +255,9 @@ pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
                 detail: Key::RtIntercomUnexpectedReply.render(Lang::Zh, &[&format!("{other:?}")]),
             },
         },
-        None => TellOutcome::Unreachable { reason: Key::RtIntercomNoResponse.render(Lang::Zh, &[]) },
+        None => TellOutcome::Unreachable {
+            reason: Key::RtIntercomNoResponse.render(Lang::Zh, &[]),
+        },
     }
 }
 
@@ -262,12 +280,16 @@ pub(crate) fn rpc_call<B>(
 where
     B: Fn() -> soxbot_protocol::v1::envelope::Body,
 {
-    use soxbot_protocol::frame::{encode, FrameDecoder};
-    use soxbot_protocol::v1::{envelope, Envelope, Handshake};
+    use soxbot_protocol::frame::{FrameDecoder, encode};
+    use soxbot_protocol::v1::{Envelope, Handshake, envelope};
 
     let mut stream = match std::os::unix::net::UnixStream::connect(socket) {
         Ok(s) => s,
-        Err(e) => return Err(RpcFailure::Unreachable { reason: e.to_string() }),
+        Err(e) => {
+            return Err(RpcFailure::Unreachable {
+                reason: e.to_string(),
+            });
+        }
     };
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let mut send = |env: &Envelope| {
@@ -278,17 +300,21 @@ where
         seq: 0,
         body: Some(envelope::Body::Handshake(Handshake {
             protocol_version: "1.0".into(),
-            capabilities: vec![
-                "protocol.v1".into(),
-                needed_cap.to_string(),
-            ],
+            capabilities: vec!["protocol.v1".into(), needed_cap.to_string()],
             client_id: client_id.to_string(),
         })),
     }) {
-        return Err(RpcFailure::Unreachable { reason: Key::RtIntercomHandshakeWriteFailed.render(Lang::Zh, &[]) });
+        return Err(RpcFailure::Unreachable {
+            reason: Key::RtIntercomHandshakeWriteFailed.render(Lang::Zh, &[]),
+        });
     }
-    if !send(&Envelope { seq: 1, body: Some(body()) }) {
-        return Err(RpcFailure::Unreachable { reason: Key::RtIntercomRequestWriteFailed.render(Lang::Zh, &[]) });
+    if !send(&Envelope {
+        seq: 1,
+        body: Some(body()),
+    }) {
+        return Err(RpcFailure::Unreachable {
+            reason: Key::RtIntercomRequestWriteFailed.render(Lang::Zh, &[]),
+        });
     }
     let mut dec = FrameDecoder::new();
     let mut buf = [0u8; 8192];
@@ -298,15 +324,18 @@ where
         let n = match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(e) => return Err(RpcFailure::Unreachable { reason: e.to_string() }),
+            Err(e) => {
+                return Err(RpcFailure::Unreachable {
+                    reason: e.to_string(),
+                });
+            }
         };
         for out in dec.feed(&buf[..n]) {
             if let Ok(env) = out
                 && let Some(b) = env.body
                 && !matches!(
                     b,
-                    envelope::Body::HandshakeAck(_)
-                        | envelope::Body::Warning(_)
+                    envelope::Body::HandshakeAck(_) | envelope::Body::Warning(_)
                 )
             {
                 resp = Some(b);
@@ -441,7 +470,10 @@ pub fn peer_run_phase(last_run_state: &str, last_run_id: &str) -> PeerRunPhase {
     match last_run_state {
         "" => PeerRunPhase::NoRun,
         "running" | "queued" => PeerRunPhase::Pending,
-        s => PeerRunPhase::Settled { state: s.to_string(), run_id: last_run_id.to_string() },
+        s => PeerRunPhase::Settled {
+            state: s.to_string(),
+            run_id: last_run_id.to_string(),
+        },
     }
 }
 
@@ -473,12 +505,14 @@ pub fn wait_peer(
     deadline: std::time::Instant,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> WaitOutcome {
-    use soxbot_protocol::v1::{envelope, GetState};
+    use soxbot_protocol::v1::{GetState, envelope};
     let sid = peer_session_id.to_string();
     let poll = std::time::Duration::from_millis(WAIT_POLL_INTERVAL_MS);
     loop {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return WaitOutcome::Unreachable { reason: "cancelled".into() };
+            return WaitOutcome::Unreachable {
+                reason: "cancelled".into(),
+            };
         }
         if std::time::Instant::now() >= deadline {
             return WaitOutcome::Timeout;
@@ -487,17 +521,24 @@ pub fn wait_peer(
         let snap = match rpc_call(
             socket,
             client_id,
-            || envelope::Body::GetState(GetState { session_id: sid.clone() }),
+            || {
+                envelope::Body::GetState(GetState {
+                    session_id: sid.clone(),
+                })
+            },
             "protocol.v1",
         ) {
             Ok(envelope::Body::StateSnapshot(s)) => s,
             Ok(other) => {
                 return WaitOutcome::Unreachable {
-                    reason: Key::RtIntercomUnexpectedReply.render(Lang::Zh, &[&format!("{other:?}")]),
+                    reason: Key::RtIntercomUnexpectedReply
+                        .render(Lang::Zh, &[&format!("{other:?}")]),
                 };
             }
             Err(RpcFailure::Rejected { code, detail }) => {
-                return WaitOutcome::Unreachable { reason: format!("code={code}: {detail}") };
+                return WaitOutcome::Unreachable {
+                    reason: format!("code={code}: {detail}"),
+                };
             }
             Err(RpcFailure::Unreachable { reason }) => return WaitOutcome::Unreachable { reason },
         };
@@ -506,7 +547,10 @@ pub fn wait_peer(
             PeerRunPhase::NoRun => {
                 // 会话无 run:目标无轮可等——立即返回(不空等超时);state 空串由
                 // 调用方区分「无轮可等」文案。
-                return WaitOutcome::Finished { state: String::new(), summary: String::new() };
+                return WaitOutcome::Finished {
+                    state: String::new(),
+                    summary: String::new(),
+                };
             }
             PeerRunPhase::Settled { state, run_id: _ } => {
                 // 单步 2:GetMessages 尾页取摘要(全量翻页收敛,取最后一条 assistant)。
@@ -528,18 +572,20 @@ pub fn wait_peer(
 /// 对端 journal 尾摘要(单次连接;全量翻页收敛——wait 是低频人面操作,尾页 500
 /// 上限已覆盖实际会话;翻页异常静默降级为空摘要,终态本身不受影响)。
 fn fetch_last_assistant(socket: &Path, client_id: &str, session_id: &str) -> String {
-    use soxbot_protocol::v1::{envelope, GetMessages};
+    use soxbot_protocol::v1::{GetMessages, envelope};
     let mut after = 0u64;
     let mut last = String::new();
     loop {
         let page = match rpc_call(
             socket,
             client_id,
-            || envelope::Body::GetMessages(GetMessages {
-                session_id: session_id.to_string(),
-                after_seq: after,
-                limit: 500,
-            }),
+            || {
+                envelope::Body::GetMessages(GetMessages {
+                    session_id: session_id.to_string(),
+                    after_seq: after,
+                    limit: 500,
+                })
+            },
             "protocol.v1",
         ) {
             Ok(envelope::Body::MessagePage(p)) => p,
@@ -577,19 +623,29 @@ mod tests {
 
     /// 起一个真 serve(独立线程 + 独立 runtime——与 cli 生产形态一致;`tell_peer`
     /// 等 std 阻塞客户端不能与 serve 同 runtime,否则互饿)。返回 join 句柄与 shutdown。
-    fn spawn_serve(sock: &std::path::Path) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+    fn spawn_serve(
+        sock: &std::path::Path,
+    ) -> (
+        std::thread::JoinHandle<()>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let sock_t = sock.to_path_buf();
         let h = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
             let _ = rt.block_on(crate::server::serve_until_shared(
                 sock_t,
                 std::sync::Arc::new(crate::server::ServerIdentity::m1a("scan-peer")),
-                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
-                    max_concurrent_runs: 1,
-                    per_session_max: 1,
-                    queue_policy: crate::config::QueuePolicy::Fifo,
-                })),
+                std::sync::Arc::new(crate::queue::RunGate::new(
+                    &crate::config::ConcurrencyConfig {
+                        max_concurrent_runs: 1,
+                        per_session_max: 1,
+                        queue_policy: crate::config::QueuePolicy::Fifo,
+                    },
+                )),
                 std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
                 std::sync::Arc::new(crate::dispatch::EventBus::new()),
                 std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
@@ -654,7 +710,11 @@ mod tests {
         assert!(sock.exists(), "serve 应已 bind");
         std::fs::create_dir_all(active_dir(root)).expect("mkdir active");
         std::fs::write(active_dir(root).join("bad.json"), "not json{").expect("写坏条目");
-        std::fs::write(active_dir(root).join("blank.json"), r#"{"session_id":"","name":"x","socket_path":"/tmp/s.sock","started_at":0}"#).expect("写空 id");
+        std::fs::write(
+            active_dir(root).join("blank.json"),
+            r#"{"session_id":"","name":"x","socket_path":"/tmp/s.sock","started_at":0}"#,
+        )
+        .expect("写空 id");
         register_peer(root, &entry("good01", &sock.display().to_string())).expect("注册");
         let found = scan_peers(root);
         assert_eq!(found.len(), 1, "坏/空条目剔除,只剩 good01");
@@ -678,15 +738,20 @@ mod tests {
         let steer_t = std::sync::Arc::clone(&steer);
         let sock_t = sock.clone();
         let server = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
             rt.block_on(crate::server::serve_until_shared(
                 sock_t,
                 std::sync::Arc::new(crate::server::ServerIdentity::m1a("tui-peer")),
-                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
-                    max_concurrent_runs: 1,
-                    per_session_max: 1,
-                    queue_policy: crate::config::QueuePolicy::Fifo,
-                })),
+                std::sync::Arc::new(crate::queue::RunGate::new(
+                    &crate::config::ConcurrencyConfig {
+                        max_concurrent_runs: 1,
+                        per_session_max: 1,
+                        queue_policy: crate::config::QueuePolicy::Fifo,
+                    },
+                )),
                 std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
                 std::sync::Arc::new(crate::dispatch::EventBus::new()),
                 steer_t,
@@ -703,7 +768,11 @@ mod tests {
         assert!(sock.exists(), "socket 应已 bind");
         let out = tell_peer(&sock, "tui:aaaaaa", "跨会话插话");
         match out {
-            TellOutcome::Queued { action, steer_depth, .. } => {
+            TellOutcome::Queued {
+                action,
+                steer_depth,
+                ..
+            } => {
                 assert_eq!(action, "steer", "空 run_id ⇒ steer 臂");
                 assert_eq!(steer_depth, 1, "队列深度 = 1");
             }
@@ -711,7 +780,9 @@ mod tests {
         }
         let drained: Vec<String> = {
             let mut q = steer.lock().expect("锁");
-            std::iter::from_fn(|| q.pop_next()).map(|m| m.text).collect()
+            std::iter::from_fn(|| q.pop_next())
+                .map(|m| m.text)
+                .collect()
         };
         assert_eq!(drained, vec!["跨会话插话".to_string()], "共享队列真收到");
         tx.send(true).expect("停机");
@@ -721,7 +792,11 @@ mod tests {
     /// AC-M3-2b:对端不存在 ⇒ Unreachable(不 panic、不放大)。
     #[test]
     fn tell_peer_unreachable_when_no_server() {
-        let out = tell_peer(std::path::Path::new("/tmp/soxbot-no-such-peer.sock"), "tui:x", "hi");
+        let out = tell_peer(
+            std::path::Path::new("/tmp/soxbot-no-such-peer.sock"),
+            "tui:x",
+            "hi",
+        );
         assert!(matches!(out, TellOutcome::Unreachable { .. }));
     }
 
@@ -746,15 +821,20 @@ mod tests {
                     }
                 },
             );
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
             rt.block_on(crate::server::serve_until_shared(
                 sock_t,
                 std::sync::Arc::new(crate::server::ServerIdentity::m1a("ask-peer")),
-                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
-                    max_concurrent_runs: 1,
-                    per_session_max: 1,
-                    queue_policy: crate::config::QueuePolicy::Fifo,
-                })),
+                std::sync::Arc::new(crate::queue::RunGate::new(
+                    &crate::config::ConcurrencyConfig {
+                        max_concurrent_runs: 1,
+                        per_session_max: 1,
+                        queue_policy: crate::config::QueuePolicy::Fifo,
+                    },
+                )),
                 std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
                 std::sync::Arc::new(crate::dispatch::EventBus::new()),
                 std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
@@ -802,15 +882,20 @@ mod tests {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let sock_t = sock.clone();
         let server = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
             rt.block_on(crate::server::serve_until_shared(
                 sock_t,
                 std::sync::Arc::new(crate::server::ServerIdentity::m1a("old-peer")),
-                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
-                    max_concurrent_runs: 1,
-                    per_session_max: 1,
-                    queue_policy: crate::config::QueuePolicy::Fifo,
-                })),
+                std::sync::Arc::new(crate::queue::RunGate::new(
+                    &crate::config::ConcurrencyConfig {
+                        max_concurrent_runs: 1,
+                        per_session_max: 1,
+                        queue_policy: crate::config::QueuePolicy::Fifo,
+                    },
+                )),
                 std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
                 std::sync::Arc::new(crate::dispatch::EventBus::new()),
                 std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
@@ -848,19 +933,29 @@ mod tests2 {
 
     /// 起一个真 serve（独立线程 + 独立 runtime；无执行核——tests 模块 helper 不可见，
     /// 本地小实现）。
-    fn spawn_serve(sock: &std::path::Path) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+    fn spawn_serve(
+        sock: &std::path::Path,
+    ) -> (
+        std::thread::JoinHandle<()>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let sock_t = sock.to_path_buf();
         let h = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
             let _ = rt.block_on(crate::server::serve_until_shared(
                 sock_t,
                 std::sync::Arc::new(crate::server::ServerIdentity::m1a("ic-none")),
-                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
-                    max_concurrent_runs: 1,
-                    per_session_max: 1,
-                    queue_policy: crate::config::QueuePolicy::Fifo,
-                })),
+                std::sync::Arc::new(crate::queue::RunGate::new(
+                    &crate::config::ConcurrencyConfig {
+                        max_concurrent_runs: 1,
+                        per_session_max: 1,
+                        queue_policy: crate::config::QueuePolicy::Fifo,
+                    },
+                )),
                 std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
                 std::sync::Arc::new(crate::dispatch::EventBus::new()),
                 std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
@@ -887,13 +982,15 @@ mod tests2 {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000))
+                .expect("chmod");
         }
         assert!(scan_peers(root).is_empty(), "垃圾文件全跳过");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).expect("恢复权限");
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644))
+                .expect("恢复权限");
         }
     }
 
@@ -948,7 +1045,7 @@ mod tests2 {
     #[test]
     fn tell_peer_fin_after_handshake_is_no_response() {
         use soxbot_protocol::frame::encode;
-        use soxbot_protocol::v1::{envelope, Envelope};
+        use soxbot_protocol::v1::{Envelope, envelope};
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("fin.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
@@ -966,12 +1063,14 @@ mod tests2 {
                 let _ = s.read(&mut buf);
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
-                        degraded: false,
-                        reason: String::new(),
-                        runtime_id: "fake".into(),
-                        capabilities: vec!["protocol.v1".into()],
-                    })),
+                    body: Some(envelope::Body::HandshakeAck(
+                        soxbot_protocol::v1::HandshakeAck {
+                            degraded: false,
+                            reason: String::new(),
+                            runtime_id: "fake".into(),
+                            capabilities: vec!["protocol.v1".into()],
+                        },
+                    )),
                 }));
                 let _ = s.flush();
                 drop(s); // FIN ⇒ 客户端下一 read = Ok(0)
@@ -980,7 +1079,10 @@ mod tests2 {
         let out = tell_peer(&sock_t, "tui:fin", "hi");
         match out {
             TellOutcome::Unreachable { reason } => {
-                assert!(reason.contains("无应答"), "FIN ⇒ Ok(0) break ⇒ 无应答: {reason}");
+                assert!(
+                    reason.contains("无应答"),
+                    "FIN ⇒ Ok(0) break ⇒ 无应答: {reason}"
+                );
             }
             other => panic!("期望 Unreachable,得到 {other:?}"),
         }
@@ -1000,18 +1102,20 @@ mod tests2 {
         let sock_t = sock.clone();
         let h = std::thread::spawn(move || {
             use soxbot_protocol::frame::encode;
-            use soxbot_protocol::v1::{envelope, Envelope};
+            use soxbot_protocol::v1::{Envelope, envelope};
             if let Ok((mut s, _)) = listener.accept() {
                 // 不读任何数据,先回 Ack(确保客户端第一 read 有帧),然后带未读
                 // 数据 close ⇒ 客户端下一次 read = ECONNRESET(Err 臂)。
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
-                        degraded: false,
-                        reason: String::new(),
-                        runtime_id: "fake".into(),
-                        capabilities: vec!["protocol.v1".into()],
-                    })),
+                    body: Some(envelope::Body::HandshakeAck(
+                        soxbot_protocol::v1::HandshakeAck {
+                            degraded: false,
+                            reason: String::new(),
+                            runtime_id: "fake".into(),
+                            capabilities: vec!["protocol.v1".into()],
+                        },
+                    )),
                 }));
                 let _ = s.flush();
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1037,7 +1141,7 @@ mod tests2 {
     #[test]
     fn tell_peer_error_frame_is_rejected() {
         use soxbot_protocol::frame::encode;
-        use soxbot_protocol::v1::{envelope, Envelope};
+        use soxbot_protocol::v1::{Envelope, envelope};
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("err.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
@@ -1055,18 +1159,24 @@ mod tests2 {
                     match s.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            got += dec.feed(&buf[..n]).into_iter().filter(|o| o.is_ok()).count();
+                            got += dec
+                                .feed(&buf[..n])
+                                .into_iter()
+                                .filter(|o| o.is_ok())
+                                .count();
                         }
                     }
                 }
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
-                        degraded: false,
-                        reason: String::new(),
-                        runtime_id: "fake".into(),
-                        capabilities: vec!["protocol.v1".into()],
-                    })),
+                    body: Some(envelope::Body::HandshakeAck(
+                        soxbot_protocol::v1::HandshakeAck {
+                            degraded: false,
+                            reason: String::new(),
+                            runtime_id: "fake".into(),
+                            capabilities: vec!["protocol.v1".into()],
+                        },
+                    )),
                 }));
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 1,
@@ -1109,7 +1219,7 @@ mod tests2 {
     #[test]
     fn tell_peer_skips_warning_frame() {
         use soxbot_protocol::frame::encode;
-        use soxbot_protocol::v1::{envelope, Envelope};
+        use soxbot_protocol::v1::{Envelope, envelope};
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("warn.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
@@ -1125,7 +1235,11 @@ mod tests2 {
                     match s.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            got += dec.feed(&buf[..n]).into_iter().filter(|o| o.is_ok()).count();
+                            got += dec
+                                .feed(&buf[..n])
+                                .into_iter()
+                                .filter(|o| o.is_ok())
+                                .count();
                         }
                     }
                 }
@@ -1138,27 +1252,35 @@ mod tests2 {
                 }));
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 1,
-                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
-                        degraded: true,
-                        reason: "版本降级".into(),
-                        runtime_id: "fake".into(),
-                        capabilities: vec!["protocol.v1".into()],
-                    })),
+                    body: Some(envelope::Body::HandshakeAck(
+                        soxbot_protocol::v1::HandshakeAck {
+                            degraded: true,
+                            reason: "版本降级".into(),
+                            runtime_id: "fake".into(),
+                            capabilities: vec!["protocol.v1".into()],
+                        },
+                    )),
                 }));
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 2,
-                    body: Some(envelope::Body::QueueUpdated(soxbot_protocol::v1::QueueUpdated {
-                        session_id: String::new(),
-                        action: "steer".into(),
-                        steer_depth: 1,
-                        follow_up_depth: 0,
-                    })),
+                    body: Some(envelope::Body::QueueUpdated(
+                        soxbot_protocol::v1::QueueUpdated {
+                            session_id: String::new(),
+                            action: "steer".into(),
+                            steer_depth: 1,
+                            follow_up_depth: 0,
+                        },
+                    )),
                 }));
             }
         });
         let out = tell_peer(&sock_t, "tui:warn", "hi");
         match out {
-            TellOutcome::Queued { action, steer_depth, .. } => {
+            TellOutcome::Queued {
+                action,
+                steer_depth,
+                ..
+            } => {
                 assert_eq!(action, "steer");
                 assert_eq!(steer_depth, 1);
             }
@@ -1171,7 +1293,7 @@ mod tests2 {
     #[test]
     fn tell_peer_unexpected_body_is_rejected() {
         use soxbot_protocol::frame::encode;
-        use soxbot_protocol::v1::{envelope, Envelope};
+        use soxbot_protocol::v1::{Envelope, envelope};
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("odd.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
@@ -1187,24 +1309,32 @@ mod tests2 {
                     match s.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            got += dec.feed(&buf[..n]).into_iter().filter(|o| o.is_ok()).count();
+                            got += dec
+                                .feed(&buf[..n])
+                                .into_iter()
+                                .filter(|o| o.is_ok())
+                                .count();
                         }
                     }
                 }
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
-                        degraded: false,
-                        reason: String::new(),
-                        runtime_id: "fake".into(),
-                        capabilities: vec!["protocol.v1".into()],
-                    })),
+                    body: Some(envelope::Body::HandshakeAck(
+                        soxbot_protocol::v1::HandshakeAck {
+                            degraded: false,
+                            reason: String::new(),
+                            runtime_id: "fake".into(),
+                            capabilities: vec!["protocol.v1".into()],
+                        },
+                    )),
                 }));
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 1,
-                    body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks {
-                        run_id: "r1".into(),
-                    })),
+                    body: Some(envelope::Body::DebugTasks(
+                        soxbot_protocol::v1::DebugTasks {
+                            run_id: "r1".into(),
+                        },
+                    )),
                 }));
             }
         });
@@ -1224,19 +1354,27 @@ mod tests2 {
     fn spawn_serve_exec(
         sock: &std::path::Path,
         exec: std::sync::Arc<crate::server::IntercomExecutor>,
-    ) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+    ) -> (
+        std::thread::JoinHandle<()>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let sock_t = sock.to_path_buf();
         let h = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
             let _ = rt.block_on(crate::server::serve_until_shared(
                 sock_t,
                 std::sync::Arc::new(crate::server::ServerIdentity::m1a("ic-exec")),
-                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
-                    max_concurrent_runs: 1,
-                    per_session_max: 1,
-                    queue_policy: crate::config::QueuePolicy::Fifo,
-                })),
+                std::sync::Arc::new(crate::queue::RunGate::new(
+                    &crate::config::ConcurrencyConfig {
+                        max_concurrent_runs: 1,
+                        per_session_max: 1,
+                        queue_policy: crate::config::QueuePolicy::Fifo,
+                    },
+                )),
                 std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
                 std::sync::Arc::new(crate::dispatch::EventBus::new()),
                 std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
@@ -1316,7 +1454,7 @@ mod tests2 {
     #[test]
     fn m3s2_ask_peer_unexpected_body_is_rejected() {
         use soxbot_protocol::frame::encode;
-        use soxbot_protocol::v1::{envelope, Envelope};
+        use soxbot_protocol::v1::{Envelope, envelope};
         let dir = tmp_root();
         let sock = dir.path().join("ask-odd.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
@@ -1332,24 +1470,32 @@ mod tests2 {
                     match s.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            got += dec.feed(&buf[..n]).into_iter().filter(|o| o.is_ok()).count();
+                            got += dec
+                                .feed(&buf[..n])
+                                .into_iter()
+                                .filter(|o| o.is_ok())
+                                .count();
                         }
                     }
                 }
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
-                        degraded: false,
-                        reason: String::new(),
-                        runtime_id: "fake".into(),
-                        capabilities: vec!["protocol.v1".into()],
-                    })),
+                    body: Some(envelope::Body::HandshakeAck(
+                        soxbot_protocol::v1::HandshakeAck {
+                            degraded: false,
+                            reason: String::new(),
+                            runtime_id: "fake".into(),
+                            capabilities: vec!["protocol.v1".into()],
+                        },
+                    )),
                 }));
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 1,
-                    body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks {
-                        run_id: "r1".into(),
-                    })),
+                    body: Some(envelope::Body::DebugTasks(
+                        soxbot_protocol::v1::DebugTasks {
+                            run_id: "r1".into(),
+                        },
+                    )),
                 }));
             }
         });
@@ -1429,20 +1575,36 @@ mod m3s3_wait_tests {
     /// **ADR-033 M3 slice 3**:`peer_run_phase` 终态判定钉板——空/进行中/终态三分。
     #[test]
     fn m3s3_peer_run_phase_arms() {
-        assert_eq!(peer_run_phase("", "r1"), PeerRunPhase::NoRun, "空状态 ⇒ NoRun");
+        assert_eq!(
+            peer_run_phase("", "r1"),
+            PeerRunPhase::NoRun,
+            "空状态 ⇒ NoRun"
+        );
         assert_eq!(peer_run_phase("running", "r1"), PeerRunPhase::Pending);
         assert_eq!(peer_run_phase("queued", "r2"), PeerRunPhase::Pending);
-        for settled in ["succeeded", "completed", "failed", "cancelled", "interrupted"] {
+        for settled in [
+            "succeeded",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted",
+        ] {
             assert_eq!(
                 peer_run_phase(settled, "r9"),
-                PeerRunPhase::Settled { state: settled.to_string(), run_id: "r9".into() },
+                PeerRunPhase::Settled {
+                    state: settled.to_string(),
+                    run_id: "r9".into()
+                },
                 "{settled} ⇒ Settled"
             );
         }
         // 未知状态串:诚实透传(Settled),不静默吞(OQ-26 语义)。
         assert_eq!(
             peer_run_phase("weird-state", "r3"),
-            PeerRunPhase::Settled { state: "weird-state".into(), run_id: "r3".into() }
+            PeerRunPhase::Settled {
+                state: "weird-state".into(),
+                run_id: "r3".into()
+            }
         );
     }
 
@@ -1450,19 +1612,27 @@ mod m3s3_wait_tests {
     fn spawn_serve_at(
         sock: &std::path::Path,
         store_root: std::sync::Arc<crate::paths::RuntimePaths>,
-    ) -> (std::thread::JoinHandle<()>, tokio::sync::watch::Sender<bool>) {
+    ) -> (
+        std::thread::JoinHandle<()>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
         let (tx, rx) = tokio::sync::watch::channel(false);
         let sock_t = sock.to_path_buf();
         let h = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("rt");
             let _ = rt.block_on(crate::server::serve_until_shared_at(
                 sock_t,
                 std::sync::Arc::new(crate::server::ServerIdentity::m1a("wait-peer")),
-                std::sync::Arc::new(crate::queue::RunGate::new(&crate::config::ConcurrencyConfig {
-                    max_concurrent_runs: 1,
-                    per_session_max: 1,
-                    queue_policy: crate::config::QueuePolicy::Fifo,
-                })),
+                std::sync::Arc::new(crate::queue::RunGate::new(
+                    &crate::config::ConcurrencyConfig {
+                        max_concurrent_runs: 1,
+                        per_session_max: 1,
+                        queue_policy: crate::config::QueuePolicy::Fifo,
+                    },
+                )),
                 std::sync::Arc::new(crate::cancel::CancelRegistry::new()),
                 std::sync::Arc::new(crate::dispatch::EventBus::new()),
                 std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
@@ -1502,7 +1672,11 @@ mod m3s3_wait_tests {
             .mark_run(&run.id, soxbot_core::session::model::RunState::Running)
             .expect("mark running");
         store
-            .append_message(&meta.id, soxbot_core::session::model::Role::Assistant, "对端答复文本")
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::Assistant,
+                "对端答复文本",
+            )
             .expect("append");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         // running 状态即 Settled? 否——peer_run_phase 把 running/queued 归 Pending;
@@ -1606,7 +1780,10 @@ mod m3s3_wait_tests {
         let out = wait_peer(&sock, "tui:waiter", &meta.id, deadline, &cancel);
         match out {
             WaitOutcome::Finished { state, summary } => {
-                assert!(state.is_empty(), "无 run ⇒ 空 state(调用方渲染「无轮可等」)");
+                assert!(
+                    state.is_empty(),
+                    "无 run ⇒ 空 state(调用方渲染「无轮可等」)"
+                );
                 assert!(summary.is_empty());
             }
             other => panic!("期望 Finished(无轮),得到 {other:?}"),
@@ -1620,7 +1797,7 @@ mod m3s3_wait_tests {
     #[test]
     fn m3s3_wait_peer_unexpected_body_is_unreachable() {
         use soxbot_protocol::frame::encode;
-        use soxbot_protocol::v1::{envelope, Envelope};
+        use soxbot_protocol::v1::{Envelope, envelope};
         let dir = tmp_root();
         let sock = dir.path().join("wait-odd.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
@@ -1635,24 +1812,32 @@ mod m3s3_wait_tests {
                     match s.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            got += dec.feed(&buf[..n]).into_iter().filter(|o| o.is_ok()).count();
+                            got += dec
+                                .feed(&buf[..n])
+                                .into_iter()
+                                .filter(|o| o.is_ok())
+                                .count();
                         }
                     }
                 }
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
-                        degraded: false,
-                        reason: String::new(),
-                        runtime_id: "fake".into(),
-                        capabilities: vec!["protocol.v1".into()],
-                    })),
+                    body: Some(envelope::Body::HandshakeAck(
+                        soxbot_protocol::v1::HandshakeAck {
+                            degraded: false,
+                            reason: String::new(),
+                            runtime_id: "fake".into(),
+                            capabilities: vec!["protocol.v1".into()],
+                        },
+                    )),
                 }));
                 let _ = s.write_all(&encode(&Envelope {
                     seq: 1,
-                    body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks {
-                        run_id: "r1".into(),
-                    })),
+                    body: Some(envelope::Body::DebugTasks(
+                        soxbot_protocol::v1::DebugTasks {
+                            run_id: "r1".into(),
+                        },
+                    )),
                 }));
             }
         });
@@ -1673,7 +1858,7 @@ mod m3s3_wait_tests {
     #[test]
     fn m3s3_wait_peer_summary_degraded_on_rpc_fail() {
         use soxbot_protocol::frame::encode;
-        use soxbot_protocol::v1::{envelope, Envelope};
+        use soxbot_protocol::v1::{Envelope, envelope};
         let dir = tmp_root();
         let sock = dir.path().join("wait-deg.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
@@ -1682,7 +1867,9 @@ mod m3s3_wait_tests {
             // 第一次连接:GetState ⇒ StateSnapshot{completed};第二次连接
             //(fetch_last_assistant)⇒ accept 后立即关 ⇒ 降级空摘要。
             for _round in 0..2 {
-                let Ok((mut s, _)) = listener.accept() else { break };
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
                 let mut dec = soxbot_protocol::frame::FrameDecoder::new();
@@ -1691,33 +1878,41 @@ mod m3s3_wait_tests {
                     match s.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            got += dec.feed(&buf[..n]).into_iter().filter(|o| o.is_ok()).count();
+                            got += dec
+                                .feed(&buf[..n])
+                                .into_iter()
+                                .filter(|o| o.is_ok())
+                                .count();
                         }
                     }
                 }
                 if _round == 0 {
                     let _ = s.write_all(&encode(&Envelope {
                         seq: 0,
-                        body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
-                            degraded: false,
-                            reason: String::new(),
-                            runtime_id: "fake".into(),
-                            capabilities: vec!["protocol.v1".into()],
-                        })),
+                        body: Some(envelope::Body::HandshakeAck(
+                            soxbot_protocol::v1::HandshakeAck {
+                                degraded: false,
+                                reason: String::new(),
+                                runtime_id: "fake".into(),
+                                capabilities: vec!["protocol.v1".into()],
+                            },
+                        )),
                     }));
                     let _ = s.write_all(&encode(&Envelope {
                         seq: 1,
-                        body: Some(envelope::Body::StateSnapshot(soxbot_protocol::v1::StateSnapshot {
-                            session_id: "sess-d".into(),
-                            title: String::new(),
-                            session_status: "active".into(),
-                            message_count: 1,
-                            last_run_state: "completed".into(),
-                            last_run_id: "r1".into(),
-                            steer_depth: 0,
-                            follow_up_depth: 0,
-                            updated_at_ms: 0,
-                        })),
+                        body: Some(envelope::Body::StateSnapshot(
+                            soxbot_protocol::v1::StateSnapshot {
+                                session_id: "sess-d".into(),
+                                title: String::new(),
+                                session_status: "active".into(),
+                                message_count: 1,
+                                last_run_state: "completed".into(),
+                                last_run_id: "r1".into(),
+                                steer_depth: 0,
+                                follow_up_depth: 0,
+                                updated_at_ms: 0,
+                            },
+                        )),
                     }));
                 }
                 drop(s); // 第二轮:立即 FIN ⇒ 摘要降级
@@ -1741,8 +1936,8 @@ mod m3s3_wait_tests {
     /// →一应答),共两轮(首查 after=0、第二查 after=2)。
     #[test]
     fn m3s3_fetch_last_assistant_paginates() {
-        use soxbot_protocol::frame::{encode, FrameDecoder};
-        use soxbot_protocol::v1::{envelope, Envelope};
+        use soxbot_protocol::frame::{FrameDecoder, encode};
+        use soxbot_protocol::v1::{Envelope, envelope};
         let dir = tmp_root();
         let sock = dir.path().join("fetch-pg.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
@@ -1751,7 +1946,9 @@ mod m3s3_wait_tests {
             use std::io::{Read, Write};
             let mut seen_after = Vec::new();
             for round in 0..2u8 {
-                let Ok((mut s, _)) = listener.accept() else { break };
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
                 let mut dec = FrameDecoder::new();
@@ -1773,25 +1970,29 @@ mod m3s3_wait_tests {
                 }
                 let ack = encode(&Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::HandshakeAck(soxbot_protocol::v1::HandshakeAck {
-                        degraded: false,
-                        reason: String::new(),
-                        runtime_id: "fake".into(),
-                        capabilities: vec!["protocol.v1".into()],
-                    })),
+                    body: Some(envelope::Body::HandshakeAck(
+                        soxbot_protocol::v1::HandshakeAck {
+                            degraded: false,
+                            reason: String::new(),
+                            runtime_id: "fake".into(),
+                            capabilities: vec!["protocol.v1".into()],
+                        },
+                    )),
                 });
                 let page = encode(&Envelope {
                     seq: 1,
-                    body: Some(envelope::Body::MessagePage(soxbot_protocol::v1::MessagePage {
-                        session_id: "sess-p".into(),
-                        messages: if round == 0 {
-                            vec![page_msg(1, "user", "问题")]
-                        } else {
-                            vec![page_msg(2, "assistant", "终答文本")]
+                    body: Some(envelope::Body::MessagePage(
+                        soxbot_protocol::v1::MessagePage {
+                            session_id: "sess-p".into(),
+                            messages: if round == 0 {
+                                vec![page_msg(1, "user", "问题")]
+                            } else {
+                                vec![page_msg(2, "assistant", "终答文本")]
+                            },
+                            next_cursor: if round == 0 { 1 } else { 2 },
+                            has_more: round == 0,
                         },
-                        next_cursor: if round == 0 { 1 } else { 2 },
-                        has_more: round == 0,
-                    })),
+                    )),
                 });
                 let _ = s.write_all(&ack);
                 let _ = s.write_all(&page);

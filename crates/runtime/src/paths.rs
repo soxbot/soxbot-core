@@ -59,7 +59,9 @@ impl RuntimePaths {
         }
         match home.filter(|v| !v.is_empty()) {
             Some(h) => Ok(Self::from_root(PathBuf::from(h).join(DEFAULT_ROOT_DIR))),
-            None => Err(RuntimeError::config(ConfigKind::HomeMissing { env: HOME_ENV.to_string() })),
+            None => Err(RuntimeError::config(ConfigKind::HomeMissing {
+                env: HOME_ENV.to_string(),
+            })),
         }
     }
 

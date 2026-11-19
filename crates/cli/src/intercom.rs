@@ -27,23 +27,31 @@ pub fn intercom_executor(
     let cfg = Arc::clone(config);
     let pth = Arc::clone(paths);
     let wks = Arc::clone(workspace);
-    Arc::new(move |kind: soxbot_runtime::server::IntercomKind,
-                   peer: &str,
-                   body: &str|
-          -> Result<String, String> {
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        match kind {
-            soxbot_runtime::server::IntercomKind::Ask => {
-                soxbot_runtime::run::run_intercom_ask(&cfg, &pth, peer, body, &cancel)
+    Arc::new(
+        move |kind: soxbot_runtime::server::IntercomKind,
+              peer: &str,
+              body: &str|
+              -> Result<String, String> {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            match kind {
+                soxbot_runtime::server::IntercomKind::Ask => {
+                    soxbot_runtime::run::run_intercom_ask(&cfg, &pth, peer, body, &cancel)
+                }
+                soxbot_runtime::server::IntercomKind::Handover => {
+                    let mut on_event = |_ev: &soxbot_core::agent::RunEvent| {};
+                    soxbot_runtime::run::run_intercom_handover(
+                        &cfg,
+                        &pth,
+                        &wks,
+                        peer,
+                        body,
+                        &cancel,
+                        &mut on_event,
+                    )
+                }
             }
-            soxbot_runtime::server::IntercomKind::Handover => {
-                let mut on_event = |_ev: &soxbot_core::agent::RunEvent| {};
-                soxbot_runtime::run::run_intercom_handover(
-                    &cfg, &pth, &wks, peer, body, &cancel, &mut on_event,
-                )
-            }
-        }
-    })
+        },
+    )
 }
 
 /// serve 后台线程的句柄(退出时 `shutdown` + join;socket 文件与注册条目由 stop 清理)。
@@ -81,14 +89,17 @@ impl IntercomRuntime {
     pub fn start(
         root: std::path::PathBuf,
         socket_path: PathBuf,
-        intercom_exec: Option<
-            Arc<soxbot_runtime::server::IntercomExecutor>,
-        >,
+        intercom_exec: Option<Arc<soxbot_runtime::server::IntercomExecutor>>,
     ) -> Result<Self, String> {
         // socket 父目录可能不存在(全新安装)——serve bind 会 EADDRNOTAVAIL/ENOENT,
         // 先建(bind 失败 fail-loud,目录创建失败如实上抛)。
         if let Some(parent) = socket_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| soxbot_core::i18n::Key::CliIntercomMkDirFailed.render(soxbot_core::i18n::Lang::Zh, &[&format!("{parent:?}"), &e.to_string()]))?;
+            std::fs::create_dir_all(parent).map_err(|e| {
+                soxbot_core::i18n::Key::CliIntercomMkDirFailed.render(
+                    soxbot_core::i18n::Lang::Zh,
+                    &[&format!("{parent:?}"), &e.to_string()],
+                )
+            })?;
         }
         let identity = Arc::new(soxbot_runtime::server::ServerIdentity::m1a("tui-intercom"));
         let gate = Arc::new(soxbot_runtime::queue::RunGate::new(
@@ -100,7 +111,9 @@ impl IntercomRuntime {
         ));
         let cancel = Arc::new(soxbot_runtime::cancel::CancelRegistry::new());
         let bus = Arc::new(soxbot_runtime::dispatch::EventBus::new());
-        let steer = Arc::new(std::sync::Mutex::new(soxbot_runtime::steer::SteerQueue::new()));
+        let steer = Arc::new(std::sync::Mutex::new(
+            soxbot_runtime::steer::SteerQueue::new(),
+        ));
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let steer_t = Arc::clone(&steer);
         let intercom_exec_t = intercom_exec;
@@ -136,7 +149,14 @@ impl IntercomRuntime {
                 });
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { socket_path, root, registered: None, steer, shutdown_tx, join: Some(join) })
+        Ok(Self {
+            socket_path,
+            root,
+            registered: None,
+            steer,
+            shutdown_tx,
+            join: Some(join),
+        })
     }
 
     /// 会话 id 落定后登记本 peer(幂等——重复调用只在未注册时写盘)。
@@ -187,7 +207,10 @@ impl IntercomRuntime {
         self.unregister_self();
         let _ = self.shutdown_tx.send(true);
         if let Some(h) = self.join.take() {
-            h.join().map_err(|_| soxbot_core::i18n::Key::CliIntercomServeThreadDied.render(soxbot_core::i18n::Lang::Zh, &[]))?;
+            h.join().map_err(|_| {
+                soxbot_core::i18n::Key::CliIntercomServeThreadDied
+                    .render(soxbot_core::i18n::Lang::Zh, &[])
+            })?;
         }
         // socket 文件清理:serve_until 退出不删文件 ⇒ 这里删(bind 时残留会 EADDRINUSE)。
         let _ = std::fs::remove_file(&self.socket_path);
@@ -205,7 +228,8 @@ impl Drop for IntercomRuntime {
 /// 多 TUI 并存;`runtime/` 目录与 daemon socket 同根,信任边界一致)。
 #[must_use]
 pub fn peer_socket_path(root: &std::path::Path) -> PathBuf {
-    root.join("runtime").join(format!("tui-{}.sock", std::process::id()))
+    root.join("runtime")
+        .join(format!("tui-{}.sock", std::process::id()))
 }
 
 #[cfg(test)]
@@ -219,12 +243,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().to_path_buf();
         std::fs::create_dir_all(root.join("runtime")).expect("mkdir");
-        let mut ic = IntercomRuntime::start(
-            root.clone(),
-            peer_socket_path(&root),
-            None,
-        )
-        .expect("serve 启动");
+        let mut ic = IntercomRuntime::start(root.clone(), peer_socket_path(&root), None)
+            .expect("serve 启动");
         // socket bind 是异步的(serve 线程)——轮询等待
         for _ in 0..100 {
             if ic.socket_path.exists() {
@@ -232,7 +252,11 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(ic.socket_path.exists(), "socket 应已 bind: {}", ic.socket_path.display());
+        assert!(
+            ic.socket_path.exists(),
+            "socket 应已 bind: {}",
+            ic.socket_path.display()
+        );
         // 未注册 ⇒ None
         assert!(ic.registered_session().is_none());
         // 注册 ⇒ 落盘可读回
@@ -253,7 +277,12 @@ mod tests {
         // 为 None ⇒ 直接走 socket 清理，不重 join——188-190 不重入）。
         ic.stop().expect("stop");
         ic.stop().expect("二次 stop 幂等");
-        assert!(!soxbot_runtime::intercom::active_dir(&root).join("sess001.json").exists(), "条目应已注销");
+        assert!(
+            !soxbot_runtime::intercom::active_dir(&root)
+                .join("sess001.json")
+                .exists(),
+            "条目应已注销"
+        );
         assert!(!ic.socket_path.exists(), "socket 文件应已清理");
     }
 
@@ -261,8 +290,16 @@ mod tests {
     #[test]
     fn peer_socket_path_layout() {
         let p = peer_socket_path(std::path::Path::new("/tmp/soxbot-test-root"));
-        assert!(p.starts_with("/tmp/soxbot-test-root/runtime"), "在 runtime/ 下");
-        assert!(p.display().to_string().contains(&format!("tui-{}.sock", std::process::id())), "pid 命名");
+        assert!(
+            p.starts_with("/tmp/soxbot-test-root/runtime"),
+            "在 runtime/ 下"
+        );
+        assert!(
+            p.display()
+                .to_string()
+                .contains(&format!("tui-{}.sock", std::process::id())),
+            "pid 命名"
+        );
     }
 
     /// Debug 手写实现(不携 watch/线程句柄,仅报 socket 路径 + 注册态)。
@@ -371,7 +408,11 @@ mod tests2 {
                     .to_ascii_lowercase()
                     .split("content-length:")
                     .nth(1)
-                    .and_then(|x| x.split_whitespace().next().and_then(|y| y.parse::<usize>().ok()))
+                    .and_then(|x| {
+                        x.split_whitespace()
+                            .next()
+                            .and_then(|y| y.parse::<usize>().ok())
+                    })
                     && let Some(_) = head.find("\r\n\r\n")
                     && raw.len() >= head.find("\r\n\r\n").expect("sep") + 4 + v
                 {
@@ -404,24 +445,32 @@ mod tests2 {
             .expect("开 store");
         let sid = store.create_session("ask-src").expect("建会话").id;
         store
-            .append_message(&sid, soxbot_core::session::model::Role::User, "上一轮结论：方案 A 可行。")
+            .append_message(
+                &sid,
+                soxbot_core::session::model::Role::User,
+                "上一轮结论：方案 A 可行。",
+            )
             .expect("写历史");
         let cfg_json = format!(
             r#"{{"schema_version":1,"defaultProvider":"mock","defaultModel":"m1","defaultThinkingLevel":"off","advisorModel":"mock/m1","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
             root.join("sessions").display(),
             root.join("logs").display()
         );
-        let config =
-            std::sync::Arc::new(soxbot_runtime::config::Config::from_json_validated(&cfg_json)
-                .expect("测试配置应合法"));
+        let config = std::sync::Arc::new(
+            soxbot_runtime::config::Config::from_json_validated(&cfg_json).expect("测试配置应合法"),
+        );
         let paths = std::sync::Arc::new(soxbot_runtime::paths::RuntimePaths::from_root(&root));
         let workspace: std::sync::Arc<std::path::Path> =
             std::sync::Arc::from(root.join("workspace"));
         std::fs::create_dir_all(&*workspace).expect("mkdir ws");
         // 装配 + start（Some(exec) 臂）。
         let exec = intercom_executor(&config, &paths, &workspace);
-        let mut ic = IntercomRuntime::start(paths.root().to_path_buf(), peer_socket_path(paths.root()), Some(exec))
-            .expect("serve 启动");
+        let mut ic = IntercomRuntime::start(
+            paths.root().to_path_buf(),
+            peer_socket_path(paths.root()),
+            Some(exec),
+        )
+        .expect("serve 启动");
         for _ in 0..100 {
             if ic.socket_path.exists() {
                 break;
@@ -430,12 +479,8 @@ mod tests2 {
         }
         assert!(ic.socket_path.exists(), "socket 应已 bind");
         // 对端视角：ask_peer 走真 socket 命中装配闭包。
-        let out = soxbot_runtime::intercom::ask_peer(
-            &ic.socket_path,
-            "tui:caller",
-            &sid,
-            "结论是什么？",
-        );
+        let out =
+            soxbot_runtime::intercom::ask_peer(&ic.socket_path, "tui:caller", &sid, "结论是什么？");
         match out {
             soxbot_runtime::intercom::AskOutcome::Answered { ok, answer } => {
                 assert!(ok, "mock advisor 应成功：{answer}");
@@ -475,7 +520,9 @@ mod tests2 {
                         .split("content-length:")
                         .nth(1)
                         .and_then(|x| {
-                            x.split_whitespace().next().and_then(|y| y.parse::<usize>().ok())
+                            x.split_whitespace()
+                                .next()
+                                .and_then(|y| y.parse::<usize>().ok())
                         })
                         && let Some(p) = head.find("\r\n\r\n")
                         && raw.len() >= p + 4 + v
@@ -509,16 +556,20 @@ mod tests2 {
             root.join("sessions").display(),
             root.join("logs").display()
         );
-        let config =
-            std::sync::Arc::new(soxbot_runtime::config::Config::from_json_validated(&cfg_json)
-                .expect("测试配置应合法"));
+        let config = std::sync::Arc::new(
+            soxbot_runtime::config::Config::from_json_validated(&cfg_json).expect("测试配置应合法"),
+        );
         let paths = std::sync::Arc::new(soxbot_runtime::paths::RuntimePaths::from_root(&root));
         let workspace: std::sync::Arc<std::path::Path> =
             std::sync::Arc::from(root.join("workspace"));
         std::fs::create_dir_all(&*workspace).expect("mkdir ws");
         let exec = intercom_executor(&config, &paths, &workspace);
-        let mut ic = IntercomRuntime::start(paths.root().to_path_buf(), peer_socket_path(paths.root()), Some(exec))
-            .expect("serve 启动");
+        let mut ic = IntercomRuntime::start(
+            paths.root().to_path_buf(),
+            peer_socket_path(paths.root()),
+            Some(exec),
+        )
+        .expect("serve 启动");
         for _ in 0..100 {
             if ic.socket_path.exists() {
                 break;
@@ -543,14 +594,12 @@ mod tests2 {
             .expect("开 store");
         let mut found = false;
         for meta in store.list().expect("列会话") {
-            let evs = soxbot_core::session::journal::SessionJournal::open(
-                store.journal_path(&meta.id),
-            )
-            .expect("开 journal")
-            .events();
+            let evs =
+                soxbot_core::session::journal::SessionJournal::open(store.journal_path(&meta.id))
+                    .expect("开 journal")
+                    .events();
             if evs.iter().any(|e| {
-                e.kind == "handover.received"
-                    && e.payload.to_string().contains("intercom:handover")
+                e.kind == "handover.received" && e.payload.to_string().contains("intercom:handover")
             }) {
                 found = true;
                 break;

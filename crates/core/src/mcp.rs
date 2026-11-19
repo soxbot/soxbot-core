@@ -124,7 +124,9 @@ impl McpProtoKind {
             Self::ToolsListMissingArray => (Key::McpProtoToolsListMissingArray, vec![]),
             Self::ToolMissingName => (Key::McpProtoToolMissingName, vec![]),
             Self::DuplicateServer { name } => (Key::McpProtoDuplicateServer, vec![name]),
-            Self::ToolNotRegistered { prefixed } => (Key::McpProtoToolNotRegistered, vec![prefixed]),
+            Self::ToolNotRegistered { prefixed } => {
+                (Key::McpProtoToolNotRegistered, vec![prefixed])
+            }
         }
     }
 }
@@ -391,14 +393,11 @@ impl<T: McpTransport> McpClient<T> {
                     .to_string();
                 return Err(McpError::Rpc(code, msg));
             }
-            return v
-                .get("result")
-                .cloned()
-                .ok_or_else(|| {
-                    McpError::Protocol(McpProtoKind::MissingResult {
-                        line: trimmed.to_string(),
-                    })
-                });
+            return v.get("result").cloned().ok_or_else(|| {
+                McpError::Protocol(McpProtoKind::MissingResult {
+                    line: trimmed.to_string(),
+                })
+            });
         }
     }
 
@@ -671,14 +670,11 @@ impl McpPool {
     /// # Errors
     /// 未知工具/协议失败 ⇒ `McpError`；对端 `isError:true` ⇒ `McpError::Rpc`（文本为据）。
     pub fn call(&self, prefixed: &str, args: &Value) -> Result<String, McpError> {
-        let entry = self
-            .entries
-            .get(prefixed)
-            .ok_or_else(|| {
-                McpError::Protocol(McpProtoKind::ToolNotRegistered {
-                    prefixed: prefixed.to_string(),
-                })
-            })?;
+        let entry = self.entries.get(prefixed).ok_or_else(|| {
+            McpError::Protocol(McpProtoKind::ToolNotRegistered {
+                prefixed: prefixed.to_string(),
+            })
+        })?;
         let guard = self
             .conn_by_server
             .get(&entry.server)
@@ -735,13 +731,21 @@ pub fn extract_text(result: &Value) -> String {
             cut -= 1;
         }
         out.truncate(cut);
-        out.push_str(&crate::i18n::Key::McpExtractTruncated.render(crate::i18n::Lang::Zh, &[&EXTRACT_TEXT_LIMIT.to_string()]));
+        out.push_str(
+            &crate::i18n::Key::McpExtractTruncated
+                .render(crate::i18n::Lang::Zh, &[&EXTRACT_TEXT_LIMIT.to_string()]),
+        );
     }
     if other > 0 {
-        out.push_str(&crate::i18n::Key::McpExtractNonText.render(crate::i18n::Lang::Zh, &[&other.to_string()]));
+        out.push_str(
+            &crate::i18n::Key::McpExtractNonText
+                .render(crate::i18n::Lang::Zh, &[&other.to_string()]),
+        );
     }
     if out.is_empty() {
-        crate::i18n::Key::McpExtractEmpty.get(crate::i18n::Lang::Zh).into()
+        crate::i18n::Key::McpExtractEmpty
+            .get(crate::i18n::Lang::Zh)
+            .into()
     } else {
         out
     }
@@ -1132,12 +1136,10 @@ done
         };
         let (pool, warns) = McpPool::spawn_all(&[mk()]).expect("spawn");
         assert!(
-            warns
-                .iter()
-                .any(|w| {
-                    let s = w.render(Lang::Zh);
-                    s.contains("前缀冲突") && s.contains("mcp_ns_ok")
-                }),
+            warns.iter().any(|w| {
+                let s = w.render(Lang::Zh);
+                s.contains("前缀冲突") && s.contains("mcp_ns_ok")
+            }),
             "同 server 重名工具应拒注册：{warns:?}"
         );
         let defs = pool.tool_defs();
@@ -1298,7 +1300,12 @@ done
                 "protocol violation",
                 "プロトコル違反",
             ),
-            (McpError::Rpc(-32000, "z".into()), "对端错误", "peer error", "対向エラー"),
+            (
+                McpError::Rpc(-32000, "z".into()),
+                "对端错误",
+                "peer error",
+                "対向エラー",
+            ),
             (
                 McpError::Io(McpIoKind::WriteFailed("w".into())),
                 "MCP I/O",
@@ -1314,7 +1321,9 @@ done
             assert!(en.contains(en_m), "en 面：{en}");
             assert!(ja.contains(ja_m), "ja 面：{ja}");
             // 载荷原样（不翻译底层原因）。
-            assert!(zh.contains('x') || zh.contains('y') || zh.contains("32000") || zh.contains('w'));
+            assert!(
+                zh.contains('x') || zh.contains('y') || zh.contains("32000") || zh.contains('w')
+            );
             // en 面不得含汉字。
             assert!(
                 !en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),

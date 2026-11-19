@@ -66,7 +66,10 @@ impl ExposureConfig {
     /// 配置超前/滞后均合法；`disabled` 对不存在名无效果）。
     #[must_use]
     pub fn exposure_of(&self, tool_name: &str) -> Exposure {
-        self.overrides.get(tool_name).copied().unwrap_or(Exposure::Full)
+        self.overrides
+            .get(tool_name)
+            .copied()
+            .unwrap_or(Exposure::Full)
     }
 
     /// 从 JSON 解析（`tools.exposure` 节点；非法值域报错定位键名）。
@@ -74,14 +77,14 @@ impl ExposureConfig {
     /// # Errors
     /// 非对象 / 值非三档字面量 ⇒ 定位到键。
     pub fn from_json(v: &serde_json::Value) -> Result<Self, String> {
-        let obj = v
-            .as_object()
-            .ok_or_else(|| crate::i18n::Key::ExpReasonNotObject.render(crate::i18n::Lang::Zh, &[]))?;
+        let obj = v.as_object().ok_or_else(|| {
+            crate::i18n::Key::ExpReasonNotObject.render(crate::i18n::Lang::Zh, &[])
+        })?;
         let mut overrides = BTreeMap::new();
         for (k, val) in obj {
-            let s = val
-                .as_str()
-                .ok_or_else(|| crate::i18n::Key::ExpReasonNotString.render(crate::i18n::Lang::Zh, &[k]))?;
+            let s = val.as_str().ok_or_else(|| {
+                crate::i18n::Key::ExpReasonNotString.render(crate::i18n::Lang::Zh, &[k])
+            })?;
             let e = Exposure::parse(s).ok_or_else(|| {
                 crate::i18n::Key::ExpReasonUnknownValue
                     .render(crate::i18n::Lang::Zh, &[k, s, "full | deferred | disabled"])
@@ -301,9 +304,11 @@ mod tests {
         };
         let assembled = crate::prompt::assemble(&cfg);
         let cap_seg = &assembled.segments[1].content;
-        let idx = cap_seg.find("Tool definitions").expect("工具定义段应在能力段内");
+        let idx = cap_seg
+            .find("Tool definitions")
+            .expect("工具定义段应在能力段内");
         let rendered = &cap_seg[idx..];
-        assert_eq!(measured, rendered.len(), "度量 = 实发字节");        // deferred 档移出 prompt ⇒ 度量同步收敛（治理面确实压缩段大小）。
+        assert_eq!(measured, rendered.len(), "度量 = 实发字节"); // deferred 档移出 prompt ⇒ 度量同步收敛（治理面确实压缩段大小）。
         let cfg2 = ExposureConfig::from_json(&serde_json::json!({"fetch": "deferred"})).unwrap();
         let (full, _) = split_defs(&defs, &cfg2);
         assert!(tools_section_bytes_check(&full) < measured);

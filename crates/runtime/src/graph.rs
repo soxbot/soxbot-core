@@ -51,17 +51,22 @@ impl fmt::Display for GraphError {
         match self {
             Self::EmptyNodeId => write!(f, "{}", z(Key::RtGraphEmptyNodeId, &[])),
             Self::DuplicateNode { node_id } => {
-                write!(f, "{}", z(Key::RtGraphDupNodeId, &[&format!("{node_id:?}")]))
+                write!(
+                    f,
+                    "{}",
+                    z(Key::RtGraphDupNodeId, &[&format!("{node_id:?}")])
+                )
             }
-            Self::SelfReference { node_id } => write!(
-                f,
-                "{}",
-                z(Key::RtGraphSelfRef, &[&format!("{node_id:?}")])
-            ),
+            Self::SelfReference { node_id } => {
+                write!(f, "{}", z(Key::RtGraphSelfRef, &[&format!("{node_id:?}")]))
+            }
             Self::DanglingEdge { from, to } => write!(
                 f,
                 "{}",
-                z(Key::RtGraphDanglingEdge, &[&format!("{from:?}"), &format!("{to:?}")])
+                z(
+                    Key::RtGraphDanglingEdge,
+                    &[&format!("{from:?}"), &format!("{to:?}")]
+                )
             ),
             Self::DanglingAdjacency {
                 node_id,
@@ -349,10 +354,8 @@ pub fn validate_orchestration(orch: Option<&v1::Orchestration>) -> Result<(), St
         None => Ok(()),
         Some(o) => soxbot_protocol::parse_orchestration_mode(&o.mode).map_err(|e| {
             let quoted = format!("{:?}", e.mode);
-            soxbot_core::i18n::Key::OrchestrationModeInvalid.render(
-                soxbot_core::i18n::Lang::Zh,
-                &[quoted.as_str()],
-            )
+            soxbot_core::i18n::Key::OrchestrationModeInvalid
+                .render(soxbot_core::i18n::Lang::Zh, &[quoted.as_str()])
         }),
     }
 }

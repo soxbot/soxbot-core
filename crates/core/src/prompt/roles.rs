@@ -59,13 +59,29 @@ pub enum RoleError {
     /// 角色名不合法。
     NameInvalid { name: String },
     /// 角色不存在（附可用清单）。
-    NotFound { name: String, available: Vec<String>, home: String },
+    NotFound {
+        name: String,
+        available: Vec<String>,
+        home: String,
+    },
     /// 读取 .toml 失败。
-    ReadFailed { root: String, source: String, section: RoleSection },
+    ReadFailed {
+        root: String,
+        source: String,
+        section: RoleSection,
+    },
     /// .toml 解析失败。
-    ParseFailed { root: String, source: String, section: RoleSection },
+    ParseFailed {
+        root: String,
+        source: String,
+        section: RoleSection,
+    },
     /// 能力组名不在白名单。
-    UnknownCapGroup { name: String, group: String, available: String },
+    UnknownCapGroup {
+        name: String,
+        group: String,
+        available: String,
+    },
     /// thinking 值非法。
     ThinkingInvalid { name: String, source: String },
 }
@@ -84,7 +100,11 @@ impl RoleError {
         use crate::i18n::Key;
         match self {
             Self::NameInvalid { name } => Key::RolNameInvalid.render(lang, &[name]),
-            Self::NotFound { name, available, home } => {
+            Self::NotFound {
+                name,
+                available,
+                home,
+            } => {
                 let avail = if available.is_empty() {
                     Key::RolNone.get(lang).to_string()
                 } else {
@@ -92,17 +112,27 @@ impl RoleError {
                 };
                 Key::RolNotFound.render(lang, &[name, &avail, home])
             }
-            Self::ReadFailed { root, source, section } => match section {
+            Self::ReadFailed {
+                root,
+                source,
+                section,
+            } => match section {
                 RoleSection::Policy => Key::RolPolicyReadFailed.render(lang, &[root, source]),
                 RoleSection::Model => Key::RolModelReadFailed.render(lang, &[root, source]),
             },
-            Self::ParseFailed { root, source, section } => match section {
+            Self::ParseFailed {
+                root,
+                source,
+                section,
+            } => match section {
                 RoleSection::Policy => Key::RolPolicyParseFailed.render(lang, &[root, source]),
                 RoleSection::Model => Key::RolModelParseFailed.render(lang, &[root, source]),
             },
-            Self::UnknownCapGroup { name, group, available } => {
-                Key::RolUnknownCapGroup.render(lang, &[name, group, available])
-            }
+            Self::UnknownCapGroup {
+                name,
+                group,
+                available,
+            } => Key::RolUnknownCapGroup.render(lang, &[name, group, available]),
             Self::ThinkingInvalid { name, source } => {
                 Key::RolThinkingInvalid.render(lang, &[name, source])
             }
@@ -122,7 +152,9 @@ impl std::error::Error for RoleError {}
 /// 载入角色内容（追加式 system 段全文）；未知/非法 fail-closed + 可用清单。
 pub fn load_role(home: &Path, name: &str) -> Result<String, RoleError> {
     if !valid_name(name) {
-        return Err(RoleError::NameInvalid { name: name.to_string() });
+        return Err(RoleError::NameInvalid {
+            name: name.to_string(),
+        });
     }
     let path = roles_dir(home).join(format!("{name}.md"));
     std::fs::read_to_string(&path).map_err(|_| RoleError::NotFound {
@@ -142,7 +174,9 @@ pub fn load_role_policy(
     name: &str,
 ) -> Result<Option<crate::tools::registry::RolePolicy>, RoleError> {
     if !valid_name(name) {
-        return Err(RoleError::NameInvalid { name: name.to_string() });
+        return Err(RoleError::NameInvalid {
+            name: name.to_string(),
+        });
     }
     let path = roles_dir(home).join(format!("{name}.toml"));
     let text = match std::fs::read_to_string(&path) {
@@ -197,7 +231,9 @@ pub fn load_role_thinking(
     name: &str,
 ) -> Result<Option<crate::provider::thinking::ThinkingLevel>, RoleError> {
     if !valid_name(name) {
-        return Err(RoleError::NameInvalid { name: name.to_string() });
+        return Err(RoleError::NameInvalid {
+            name: name.to_string(),
+        });
     }
     let path = roles_dir(home).join(format!("{name}.toml"));
     let text = match std::fs::read_to_string(&path) {
@@ -230,7 +266,10 @@ pub fn load_role_thinking(
         None => Ok(None),
         Some(v) => crate::provider::thinking::ThinkingLevel::parse(&v)
             .map(Some)
-            .map_err(|e| RoleError::ThinkingInvalid { name: name.to_string(), source: e.to_string() }),
+            .map_err(|e| RoleError::ThinkingInvalid {
+                name: name.to_string(),
+                source: e.to_string(),
+            }),
     }
 }
 
@@ -244,7 +283,9 @@ pub fn load_role_thinking(
 ///   派生链消费：`RunOverrides.model_spec`（runtime 侧）→ models.json 同一 select 链。
 pub fn load_role_preferred(home: &Path, name: &str) -> Result<Option<String>, RoleError> {
     if !valid_name(name) {
-        return Err(RoleError::NameInvalid { name: name.to_string() });
+        return Err(RoleError::NameInvalid {
+            name: name.to_string(),
+        });
     }
     let path = roles_dir(home).join(format!("{name}.toml"));
     let text = match std::fs::read_to_string(&path) {
@@ -282,10 +323,16 @@ pub fn load_role_preferred(home: &Path, name: &str) -> Result<Option<String>, Ro
         }),
         // 形状 = "provider/model" 或短名（短名 = 主 provider 上选——与 advisor 同构）。
         // 非法形状（"/m" / "p/"）⇒ fail-loud；短名合法（select 侧解释）。
-        Some(v) if v.starts_with('/') || v.ends_with('/') || v.contains('/') && v.split('/').count() != 2 => {
+        Some(v)
+            if v.starts_with('/')
+                || v.ends_with('/')
+                || v.contains('/') && v.split('/').count() != 2 =>
+        {
             Err(RoleError::ParseFailed {
                 root: path.display().to_string(),
-                source: format!("model.preferred must be \"provider/model\" or a short model name, got \"{v}\""),
+                source: format!(
+                    "model.preferred must be \"provider/model\" or a short model name, got \"{v}\""
+                ),
                 section: RoleSection::Model,
             })
         }
@@ -301,7 +348,9 @@ pub fn load_role_preferred(home: &Path, name: &str) -> Result<Option<String>, Ro
 /// 顶层字段（非 `[model]` 段内）；与工具段/模型段共读同一文件，互不干扰。
 pub fn load_role_can_delegate(home: &Path, name: &str) -> Result<bool, RoleError> {
     if !valid_name(name) {
-        return Err(RoleError::NameInvalid { name: name.to_string() });
+        return Err(RoleError::NameInvalid {
+            name: name.to_string(),
+        });
     }
     let path = roles_dir(home).join(format!("{name}.toml"));
     let text = match std::fs::read_to_string(&path) {
@@ -341,11 +390,17 @@ mod tests {
         let c = load_role(home.path(), "architect").expect("载入");
         assert_eq!(c, "你是架构师。");
         let e = load_role(home.path(), "nope").expect_err("未知角色");
-        let RoleError::NotFound { name, available, .. } = &e else {
+        let RoleError::NotFound {
+            name, available, ..
+        } = &e
+        else {
             panic!("应为 NotFound：{e:?}");
         };
         assert_eq!(name, "nope");
-        assert!(available.contains(&"architect".to_string()), "应列可用角色：{available:?}");
+        assert!(
+            available.contains(&"architect".to_string()),
+            "应列可用角色：{available:?}"
+        );
     }
 
     #[test]
@@ -419,11 +474,17 @@ mod tests {
         )
         .expect("写");
         let e = load_role_policy(home.path(), "ops").expect_err("未知组必拒");
-        let RoleError::UnknownCapGroup { group, available, .. } = &e else {
+        let RoleError::UnknownCapGroup {
+            group, available, ..
+        } = &e
+        else {
             panic!("应为 UnknownCapGroup：{e:?}");
         };
         assert_eq!(group, "net-remote");
-        assert!(available.contains("fs") && available.contains("bash"), "应列可用组：{available}");
+        assert!(
+            available.contains("fs") && available.contains("bash"),
+            "应列可用组：{available}"
+        );
     }
 
     /// #118 TC-AC6-1：sidecar 语法错 ⇒ 字段/形状进文案（fail-loud）。
@@ -438,10 +499,19 @@ mod tests {
         .expect("写");
         let e = load_role_policy(home.path(), "broken").expect_err("语法错必拒");
         assert!(
-            matches!(e, RoleError::ParseFailed { section: RoleSection::Policy, .. }),
+            matches!(
+                e,
+                RoleError::ParseFailed {
+                    section: RoleSection::Policy,
+                    ..
+                }
+            ),
             "应为 Policy 解析失败：{e:?}"
         );
-        assert!(e.message(crate::i18n::Lang::Zh).contains("tools_allow"), "应给形状提示：{e}");
+        assert!(
+            e.message(crate::i18n::Lang::Zh).contains("tools_allow"),
+            "应给形状提示：{e}"
+        );
     }
 
     /// #118：角色名非法 ⇒ 与 `load_role` 同口径 fail-closed。
@@ -492,7 +562,10 @@ mod tests {
         )
         .expect("写");
         let e = load_role_thinking(home.path(), "arch").expect_err("必须 fail-loud");
-        assert!(matches!(e, RoleError::ThinkingInvalid { .. }), "应为 thinking 非法：{e:?}");
+        assert!(
+            matches!(e, RoleError::ThinkingInvalid { .. }),
+            "应为 thinking 非法：{e:?}"
+        );
         assert!(
             load_role_thinking(home.path(), "../x").is_err(),
             "角色名非法"
@@ -527,13 +600,25 @@ mod tests {
         std::fs::create_dir_all(dir.join("blocked.toml")).expect("目录占位");
         let e = load_role_policy(home.path(), "blocked").expect_err("目录占位 ⇒ 读失败");
         assert!(
-            matches!(e, RoleError::ReadFailed { section: RoleSection::Policy, .. }),
+            matches!(
+                e,
+                RoleError::ReadFailed {
+                    section: RoleSection::Policy,
+                    ..
+                }
+            ),
             "应为 Policy ReadFailed：{e:?}"
         );
         // ReadFailed(Model)：同一文件、另一函数
         let e = load_role_thinking(home.path(), "blocked").expect_err("同上");
         assert!(
-            matches!(e, RoleError::ReadFailed { section: RoleSection::Model, .. }),
+            matches!(
+                e,
+                RoleError::ReadFailed {
+                    section: RoleSection::Model,
+                    ..
+                }
+            ),
             "应为 Model ReadFailed：{e:?}"
         );
         std::fs::remove_dir_all(dir.join("blocked.toml")).expect("清占位");
@@ -542,7 +627,13 @@ mod tests {
         std::fs::write(dir.join("badm.toml"), "[model\nthinking = ").expect("写坏 TOML");
         let e = load_role_thinking(home.path(), "badm").expect_err("语法错必拒");
         assert!(
-            matches!(e, RoleError::ParseFailed { section: RoleSection::Model, .. }),
+            matches!(
+                e,
+                RoleError::ParseFailed {
+                    section: RoleSection::Model,
+                    ..
+                }
+            ),
             "应为 Model ParseFailed：{e:?}"
         );
 
@@ -632,7 +723,9 @@ mod t173_m4_tests {
         .expect("写 sidecar");
         assert!(load_role_can_delegate(home.path(), "x").expect("can_delegate"));
         assert_eq!(
-            load_role_preferred(home.path(), "x").expect("preferred").as_deref(),
+            load_role_preferred(home.path(), "x")
+                .expect("preferred")
+                .as_deref(),
             Some("mock/m2")
         );
         // 缺文件：preferred ⇒ Ok(None)（不覆盖）；can_delegate ⇒ Ok(false)（默认不可派生）。
@@ -642,9 +735,15 @@ mod t173_m4_tests {
         );
         assert!(!load_role_can_delegate(home.path(), "none").expect("缺文件 ⇒ false"));
         // 字段缺省（有文件无字段）⇒ 同上。
-        std::fs::write(roles_dir(home.path()).join("y.toml"), "tools_allow = [\"fs\"]\n")
-            .expect("写");
-        assert_eq!(load_role_preferred(home.path(), "y").expect("无字段 ⇒ None"), None);
+        std::fs::write(
+            roles_dir(home.path()).join("y.toml"),
+            "tools_allow = [\"fs\"]\n",
+        )
+        .expect("写");
+        assert_eq!(
+            load_role_preferred(home.path(), "y").expect("无字段 ⇒ None"),
+            None
+        );
         assert!(!load_role_can_delegate(home.path(), "y").expect("无字段 ⇒ false"));
         // NameInvalid：非法角色名（与 load_role 同口径 fail-closed）。
         assert!(matches!(
@@ -659,23 +758,38 @@ mod t173_m4_tests {
         std::fs::create_dir_all(roles_dir(home.path()).join("blocked.toml")).expect("目录占位");
         assert!(matches!(
             load_role_preferred(home.path(), "blocked"),
-            Err(RoleError::ReadFailed { section: RoleSection::Model, .. })
+            Err(RoleError::ReadFailed {
+                section: RoleSection::Model,
+                ..
+            })
         ));
         assert!(matches!(
             load_role_can_delegate(home.path(), "blocked"),
-            Err(RoleError::ReadFailed { section: RoleSection::Policy, .. })
+            Err(RoleError::ReadFailed {
+                section: RoleSection::Policy,
+                ..
+            })
         ));
         std::fs::remove_dir_all(roles_dir(home.path()).join("blocked.toml")).expect("清占位");
         // ParseFailed：坏 TOML（两侧）+ preferred 形状非法（空 / 无 `/` 双段）。
-        std::fs::write(roles_dir(home.path()).join("bad.toml"), "[model\npreferred = ")
-            .expect("写坏 TOML");
+        std::fs::write(
+            roles_dir(home.path()).join("bad.toml"),
+            "[model\npreferred = ",
+        )
+        .expect("写坏 TOML");
         assert!(matches!(
             load_role_preferred(home.path(), "bad"),
-            Err(RoleError::ParseFailed { section: RoleSection::Model, .. })
+            Err(RoleError::ParseFailed {
+                section: RoleSection::Model,
+                ..
+            })
         ));
         assert!(matches!(
             load_role_can_delegate(home.path(), "bad"),
-            Err(RoleError::ParseFailed { section: RoleSection::Policy, .. })
+            Err(RoleError::ParseFailed {
+                section: RoleSection::Policy,
+                ..
+            })
         ));
         for bad in ["", "/m", "p/", "a/b/c"] {
             std::fs::write(
@@ -695,7 +809,9 @@ mod t173_m4_tests {
         )
         .expect("写短名");
         assert_eq!(
-            load_role_preferred(home.path(), "short").expect("短名合法").as_deref(),
+            load_role_preferred(home.path(), "short")
+                .expect("短名合法")
+                .as_deref(),
             Some("m2")
         );
     }

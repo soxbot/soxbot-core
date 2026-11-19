@@ -49,7 +49,8 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
             continue;
         }
         if pad > 0 {
-            return Err(crate::i18n::Key::EncB64AfterPad.render(crate::i18n::Lang::Zh, &[&format!("{ch:?}", ch = ch)]));
+            return Err(crate::i18n::Key::EncB64AfterPad
+                .render(crate::i18n::Lang::Zh, &[&format!("{ch:?}", ch = ch)]));
         }
         let v = match ch {
             'A'..='Z' => ch as u32 - 'A' as u32,
@@ -57,7 +58,12 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
             '0'..='9' => ch as u32 - '0' as u32 + 52,
             '+' => 62,
             '/' => 63,
-            other => return Err(crate::i18n::Key::EncB64BadChar.render(crate::i18n::Lang::Zh, &[&format!("{other:?}", other = other)])),
+            other => {
+                return Err(crate::i18n::Key::EncB64BadChar.render(
+                    crate::i18n::Lang::Zh,
+                    &[&format!("{other:?}", other = other)],
+                ));
+            }
         };
         acc = (acc << 6) | v;
         bits += 6;
@@ -67,10 +73,14 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
         }
     }
     if pad > 2 {
-        return Err(crate::i18n::Key::EncB64TooMuchPad.render(crate::i18n::Lang::Zh, &[&pad.to_string()]));
+        return Err(
+            crate::i18n::Key::EncB64TooMuchPad.render(crate::i18n::Lang::Zh, &[&pad.to_string()])
+        );
     }
     if bits >= 6 {
-        return Err(crate::i18n::Key::EncB64BadLen.get(crate::i18n::Lang::Zh).into());
+        return Err(crate::i18n::Key::EncB64BadLen
+            .get(crate::i18n::Lang::Zh)
+            .into());
     }
     Ok(out)
 }

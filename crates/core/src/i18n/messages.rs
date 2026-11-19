@@ -5235,11 +5235,23 @@ mod tests {
         // (键, 期望 zh 渲染)  — 实参用与 HEAD 原文占位符同形的样例值
         let cases: &[(Key, &str)] = &[
             (Key::RtGraphEmptyNodeId, "非法图：存在空节点 id"),
-            (Key::RtRunNoSessionExclusive, "--no-session 与既有会话续跑互斥"),
-            (Key::RtInstRegistryEmpty, "registry 为空——无已安装技能（先 soxbot install）"),
-            (Key::RtInstEntryMissingFields, "✘ registry 条目缺 name/kind/source——跳过"),
+            (
+                Key::RtRunNoSessionExclusive,
+                "--no-session 与既有会话续跑互斥",
+            ),
+            (
+                Key::RtInstRegistryEmpty,
+                "registry 为空——无已安装技能（先 soxbot install）",
+            ),
+            (
+                Key::RtInstEntryMissingFields,
+                "✘ registry 条目缺 name/kind/source——跳过",
+            ),
             (Key::RtInstNoProvidersSection, "providers 段缺失或非对象"),
-            (Key::DocCredR13Plaintext, "违反 R13：apiKey 必须是 $ENV 引用（明文落盘禁止）"),
+            (
+                Key::DocCredR13Plaintext,
+                "违反 R13：apiKey 必须是 $ENV 引用（明文落盘禁止）",
+            ),
             (Key::DocCredR13EmptyVar, "R13：$ 后变量名为空"),
             (Key::DocNameVersion, "版本"),
             (Key::DocNameRoot, "根目录"),
@@ -5247,16 +5259,28 @@ mod tests {
             (Key::DocModelsEmpty, "providers 为空——无可用 provider"),
             (Key::DocModelsNoSection, "providers 段缺失或非对象"),
             (Key::RpcDetailFirstFrameNotHandshake, "首帧必须是 handshake"),
-            (Key::RpcDetailServerFrameAsRequest, "服务端方向的消息不得作为请求发送"),
+            (
+                Key::RpcDetailServerFrameAsRequest,
+                "服务端方向的消息不得作为请求发送",
+            ),
             (Key::RpcDetailEmptyFrame, "空帧"),
             (Key::RpcDetailEmptyText, "排队消息正文为空"),
-            (Key::RpcDetailMissingSession, "follow_up 缺少会话上下文（session_id 为空）"),
+            (
+                Key::RpcDetailMissingSession,
+                "follow_up 缺少会话上下文（session_id 为空）",
+            ),
             (Key::RpcDetailSessionNotFound, "会话不存在：ghost"),
             (Key::RpcDetailImportFailed, "会话树操作失败：boom"),
             (Key::RpcDetailEmptyPath, "导入源路径为空"),
             (Key::RtImportDefaultTitle, "导入会话"),
-            (Key::RtRunStdinNotUtf8, "stdin 不是合法 UTF-8 文本（图片请用 @file 传入）"),
-            (Key::RtRunAttachUnsupported, "附件 x 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）"),
+            (
+                Key::RtRunStdinNotUtf8,
+                "stdin 不是合法 UTF-8 文本（图片请用 @file 传入）",
+            ),
+            (
+                Key::RtRunAttachUnsupported,
+                "附件 x 既不是合法 UTF-8 文本，也不是受支持的图像（PNG/JPEG/WebP/GIF）",
+            ),
             (Key::RtRunNodeFailed, "节点 n1 失败"),
             (Key::RtOpsWarnHeader, "\n\n警告：\n"),
             (Key::ViewPromptNone, "（无）"),
@@ -5346,7 +5370,6 @@ mod tests {
             }
         }
     }
-
 
     /// TC-I18N-2（补）：三语**互不相同**的键必须真的不同（防止「复制中文当译文」）。
     ///
@@ -5519,6 +5542,4 @@ mod tests {
             assert!(!s.contains("{}"), "残留占位符：{s}");
         }
     }
-
 }
-

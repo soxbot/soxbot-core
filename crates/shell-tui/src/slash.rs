@@ -307,7 +307,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-    pub const COMMANDS: [&str; 40] = [
+pub const COMMANDS: [&str; 40] = [
     "/new",
     "/resume",
     "/model",
@@ -722,7 +722,10 @@ mod tests {
         // `as_str` 非命令表臂（Advisor / Skill / SkillCopy / Unknown——回显路径）。
         assert_eq!(SlashAction::Advisor.as_str(), "/advisor");
         assert_eq!(
-            SlashAction::Skill { name: "demo".into() }.as_str(),
+            SlashAction::Skill {
+                name: "demo".into()
+            }
+            .as_str(),
             "/skill:"
         );
         assert_eq!(SlashAction::SkillCopy.as_str(), "/skill copy");
@@ -905,7 +908,9 @@ mod tests {
         assert_eq!(
             skill_or_unknown("/demo", "总结 x.md".into()),
             ParsedInput::Command(
-                SlashAction::Skill { name: "demo".into() },
+                SlashAction::Skill {
+                    name: "demo".into()
+                },
                 "总结 x.md".into()
             )
         );

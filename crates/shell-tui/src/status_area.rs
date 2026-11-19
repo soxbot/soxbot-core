@@ -499,8 +499,7 @@ mod tests {
     #[test]
     fn anim_tick_is_presentation_only() {
         let mut a = StatusArea::default();
-        a.nodes
-            .push(TaskNode::new("x", TaskKind::Background, "c"));
+        a.nodes.push(TaskNode::new("x", TaskKind::Background, "c"));
         let mut b = a.clone();
         b.anim_tick = 7;
         assert_ne!(a, b, "anim_tick 是字段的一部分（Clone/Default 正确带上）");

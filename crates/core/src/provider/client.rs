@@ -1424,21 +1424,23 @@ impl ChatTransport for AnthropicMessages {
                 ),
                 None => (None, None),
             },
-            super::thinking::ThinkingMode::Budget => match level.anthropic_budget_for(request.max_output_tokens) {
-                Ok(v) => (
-                    v.map(|budget| AnthropicThinking {
-                        kind: "enabled",
-                        budget_tokens: Some(budget),
-                    }),
-                    None,
-                ),
-                Err(kind) => {
-                    return Err(ProviderError::Capability {
-                        model: sel.model.clone(),
-                        kind,
-                    });
+            super::thinking::ThinkingMode::Budget => {
+                match level.anthropic_budget_for(request.max_output_tokens) {
+                    Ok(v) => (
+                        v.map(|budget| AnthropicThinking {
+                            kind: "enabled",
+                            budget_tokens: Some(budget),
+                        }),
+                        None,
+                    ),
+                    Err(kind) => {
+                        return Err(ProviderError::Capability {
+                            model: sel.model.clone(),
+                            kind,
+                        });
+                    }
                 }
-            },
+            }
         };
         let body = AnthropicBody {
             model: &sel.model,
@@ -1844,7 +1846,11 @@ data: [DONE]\n\n";
         let ProviderError::Sse { api, detail } = &e else {
             panic!("应为 Sse：{e:?}");
         };
-        assert_eq!(*api, crate::provider::error::SseApi::Anthropic, "api 归属必须结构化");
+        assert_eq!(
+            *api,
+            crate::provider::error::SseApi::Anthropic,
+            "api 归属必须结构化"
+        );
         assert!(!detail.is_empty(), "底层 reason 必须原样保留");
         let zh = e.message(crate::i18n::Lang::Zh);
         assert!(zh.contains("坏 JSON") && zh.contains("anthropic"), "{zh}");
@@ -3155,7 +3161,10 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
                 }
                 None => {
                     assert!(v.get("thinking").is_none(), "{level:?} ⇒ 不发 thinking");
-                    assert!(v.get("output_config").is_none(), "{level:?} ⇒ 不发 output_config");
+                    assert!(
+                        v.get("output_config").is_none(),
+                        "{level:?} ⇒ 不发 output_config"
+                    );
                 }
             }
         }

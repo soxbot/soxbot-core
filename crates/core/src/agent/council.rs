@@ -30,7 +30,9 @@ pub const PERSPECTIVES: [&str; 3] = ["correctness", "risk", "simplicity"];
 /// 成员评审视角（按序循环取用：n ≤ 3 互异；n > 3 从头循环补足）。
 #[must_use]
 pub fn perspectives_for(n: usize) -> Vec<&'static str> {
-    (0..n).map(|i| PERSPECTIVES[i % PERSPECTIVES.len()]).collect()
+    (0..n)
+        .map(|i| PERSPECTIVES[i % PERSPECTIVES.len()])
+        .collect()
 }
 
 /// 成员 system 提示 = advisor 基础模板 + 视角聚焦段（OQ-9：同模型采样分歧的来源）。
@@ -99,9 +101,7 @@ pub fn parse_args(args: &serde_json::Value) -> Result<String, String> {
         .trim()
         .to_string();
     if question.is_empty() {
-        return Err(
-            "council: question is required and must be a non-empty string".to_string(),
-        );
+        return Err("council: question is required and must be a non-empty string".to_string());
     }
     Ok(question)
 }
@@ -172,7 +172,10 @@ mod tests {
     fn perspectives_for_cycles() {
         assert_eq!(perspectives_for(0), Vec::<&str>::new());
         assert_eq!(perspectives_for(1), vec!["correctness"]);
-        assert_eq!(perspectives_for(3), vec!["correctness", "risk", "simplicity"]);
+        assert_eq!(
+            perspectives_for(3),
+            vec!["correctness", "risk", "simplicity"]
+        );
         // >3 循环补足（视角互异不保证，但 >3 本就要 MAX 钳制 + 成本自担）。
         assert_eq!(perspectives_for(4)[3], "correctness");
     }
@@ -182,7 +185,10 @@ mod tests {
         let p = member_system_prompt("risk");
         assert!(p.contains(super::super::advisor::ADVISOR_SYSTEM_PROMPT));
         assert!(p.contains("risk"));
-        assert!(p.contains("DECLINED:"), "保留 advisor 三态约定（机械判定依赖）");
+        assert!(
+            p.contains("DECLINED:"),
+            "保留 advisor 三态约定（机械判定依赖）"
+        );
     }
 
     #[test]
@@ -211,8 +217,12 @@ mod tests {
         assert!(r.contains("Council of 2 advisor(s)"));
         assert!(r.contains("\"选型\""));
         // 稳定序：member 1 在 member 2 前。
-        let i1 = r.find("[member 1 | perspective: correctness | reviewed]").expect("m1 标签");
-        let i2 = r.find("[member 2 | perspective: risk | declined]").expect("m2 标签");
+        let i1 = r
+            .find("[member 1 | perspective: correctness | reviewed]")
+            .expect("m1 标签");
+        let i2 = r
+            .find("[member 2 | perspective: risk | declined]")
+            .expect("m2 标签");
         assert!(i1 < i2, "拼装必须稳定序（M2 等长同序判例）");
         assert!(r.contains("成员一意见"));
         assert!(r.contains("信息不足"));

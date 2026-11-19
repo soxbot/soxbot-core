@@ -16,7 +16,7 @@
 
 use serde_json::json;
 
-use crate::tui_document::{TuiDocument, ToolDone};
+use crate::tui_document::{ToolDone, TuiDocument};
 
 /// markdown 全结构样本（fixture 数据文件；渲染数据非界面文案，i18n 棘轮扫描面外）。
 const MARKDOWN_FULL: &str = include_str!("fixtures/gallery-markdown.md");
@@ -390,7 +390,11 @@ fn sec_tool_matrix(d: &mut TuiDocument) {
     let started = std::time::Instant::now()
         .checked_sub(std::time::Duration::from_secs(65))
         .unwrap_or_else(std::time::Instant::now);
-    d.push_tool_since("bash", json!({"command": "cargo gate --all"}), Some(started));
+    d.push_tool_since(
+        "bash",
+        json!({"command": "cargo gate --all"}),
+        Some(started),
+    );
     d.push_tool(
         "bash",
         json!({"command": "false"}),
@@ -490,12 +494,25 @@ mod tests {
         let text = |id: &str| {
             secs.iter()
                 .find(|s| s.id == id)
-                .map(|s| s.lines.iter().map(|l| plain(l)).collect::<Vec<_>>().join("\n"))
+                .map(|s| {
+                    s.lines
+                        .iter()
+                        .map(|l| plain(l))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
                 .expect("节存在")
         };
         // markdown 全结构（1）：标题/列表/表格/围栏/引用/HR/链接文字。
         let m = text("text-markdown-full");
-        for anchor in ["渲染画廊", "GALLERY-LIST-1", "GALLERY-TBL", "GALLERY-FENCE", "GALLERY-QUOTE", "GALLERY-LINK"] {
+        for anchor in [
+            "渲染画廊",
+            "GALLERY-LIST-1",
+            "GALLERY-TBL",
+            "GALLERY-FENCE",
+            "GALLERY-QUOTE",
+            "GALLERY-LINK",
+        ] {
             assert!(m.contains(anchor), "markdown 节缺 {anchor}");
         }
         // 思考可见（3）：块头行（业主诉求②）+ 两块。
@@ -505,13 +522,19 @@ mod tests {
         // 思考折叠（4）：标签两态、正文不显。
         let hid = text("thinking-hidden-labels");
         assert!(hid.contains("思考 (1.2s)"), "折叠标签含时长");
-        assert!(hid.contains("思考\n") || hid.lines().any(|l| l.trim() == "思考"), "折叠标签无时长态");
+        assert!(
+            hid.contains("思考\n") || hid.lines().any(|l| l.trim() == "思考"),
+            "折叠标签无时长态"
+        );
         assert!(!hid.contains("折叠档正文"), "折叠档正文不显");
         // 工具面抽查：keep-tail 溢出提示、keep-head 折叠、diff、patch 计数、
         // git 路径尾注、invalid arg、MCP 五态。
         assert!(text("tool-bash").contains("... (1 earlier lines, ctrl+o to expand)"));
         assert!(text("tool-fs_read").contains("fs_read crates/cli/src/tool_render.rs:64-80"));
-        assert!(text("tool-fs_edit").contains("-GALLERY-OLD") && text("tool-fs_edit").contains("+GALLERY-NEW"));
+        assert!(
+            text("tool-fs_edit").contains("-GALLERY-OLD")
+                && text("tool-fs_edit").contains("+GALLERY-NEW")
+        );
         assert!(text("tool-fs_patch").contains("fs_patch 2 处"));
         assert!(text("tool-git").contains("git log --oneline (docs)"));
         assert!(text("tool-generic-mcp").contains("$ [invalid arg]"));
@@ -551,18 +574,27 @@ mod tests {
         crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
         let colored = render_all(WIDTH);
         assert!(
-            colored.iter().any(|s| s.lines.iter().any(|l| l.contains("38;2;"))),
+            colored
+                .iter()
+                .any(|s| s.lines.iter().any(|l| l.contains("38;2;"))),
             "--color 档必须有真彩码（markdown 语法色）"
         );
         assert!(
-            colored.iter().any(|s| s.lines.iter().any(|l| l.contains("48;"))),
+            colored
+                .iter()
+                .any(|s| s.lines.iter().any(|l| l.contains("48;"))),
             "--color 档必须有背景色（工具块/user 块）"
         );
         // ③ 两档锚点级对等：模式无关哨兵在降级/彩色两档都可见。**不做逐字节对等**：
         //    user 块降级=badge 形态、启用=背景盒（D-58 设计如此，见 ④）；markdown
         //    围栏彩色路径多 1 列 pad（存量 shell-tui 行为，未在本批收窄）。
         for s in &colored {
-            let plain_colored = s.lines.iter().map(|l| plain(l)).collect::<Vec<_>>().join("\n");
+            let plain_colored = s
+                .lines
+                .iter()
+                .map(|l| plain(l))
+                .collect::<Vec<_>>()
+                .join("\n");
             for anchor in match s.id {
                 "text-markdown-full" => vec!["渲染画廊", "GALLERY-FENCE", "GALLERY-LINK"],
                 "thinking-visible" => vec!["思考 (Reasoning)", "先想一步"],
@@ -577,10 +609,24 @@ mod tests {
             }
         }
         // ④ user 块形态切换（D-58）：降级档 `❯` 是唯一块信号；启用档背景盒无 badge。
-        let user_deg = &degraded.iter().find(|s| s.id == "user-block").expect("节存在").lines;
-        let user_col = &colored.iter().find(|s| s.id == "user-block").expect("节存在").lines;
-        assert!(user_deg.iter().any(|l| plain(l).contains("❯")), "降级档保留 badge");
-        assert!(!user_col.iter().any(|l| plain(l).contains("❯")), "启用档无 badge（背景盒）");
+        let user_deg = &degraded
+            .iter()
+            .find(|s| s.id == "user-block")
+            .expect("节存在")
+            .lines;
+        let user_col = &colored
+            .iter()
+            .find(|s| s.id == "user-block")
+            .expect("节存在")
+            .lines;
+        assert!(
+            user_deg.iter().any(|l| plain(l).contains("❯")),
+            "降级档保留 badge"
+        );
+        assert!(
+            !user_col.iter().any(|l| plain(l).contains("❯")),
+            "启用档无 badge（背景盒）"
+        );
         crate::tui_style::set_enabled(false);
     }
 
@@ -603,11 +649,7 @@ mod tests {
         }
         for s in &secs1 {
             for l in &s.lines {
-                assert!(
-                    visible_cols(l) <= WIDTH,
-                    "节 {} 行超宽：{l:?}",
-                    s.id
-                );
+                assert!(visible_cols(l) <= WIDTH, "节 {} 行超宽：{l:?}", s.id);
             }
         }
     }

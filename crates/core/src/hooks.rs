@@ -98,7 +98,10 @@ pub struct HooksConfigError {
 
 impl HooksConfigError {
     fn zh(field: impl Into<String>, key: crate::i18n::Key, args: &[&str]) -> Self {
-        Self { field: field.into(), reason: key.render(crate::i18n::Lang::Zh, args) }
+        Self {
+            field: field.into(),
+            reason: key.render(crate::i18n::Lang::Zh, args),
+        }
     }
 }
 
@@ -127,7 +130,11 @@ impl std::fmt::Display for HooksConfigError {
 #[must_use]
 pub fn parse_hooks_json(raw: &str) -> Result<Vec<HookSpec>, HooksConfigError> {
     let v: Value = serde_json::from_str(raw).map_err(|e| {
-        HooksConfigError::zh("<root>", crate::i18n::Key::HkReasonJsonParse, &[&e.to_string()])
+        HooksConfigError::zh(
+            "<root>",
+            crate::i18n::Key::HkReasonJsonParse,
+            &[&e.to_string()],
+        )
     })?;
     let obj = v.as_object().ok_or_else(|| {
         HooksConfigError::zh("<root>", crate::i18n::Key::HkReasonRootNotObject, &[])
@@ -135,20 +142,28 @@ pub fn parse_hooks_json(raw: &str) -> Result<Vec<HookSpec>, HooksConfigError> {
     let Some(hooks) = obj.get("hooks") else {
         return Ok(Vec::new()); // 文件存在但无 hooks 键 = 零声明
     };
-    let arr = hooks.as_array().ok_or_else(|| {
-        HooksConfigError::zh("hooks", crate::i18n::Key::HkReasonNotArray, &[])
-    })?;
+    let arr = hooks
+        .as_array()
+        .ok_or_else(|| HooksConfigError::zh("hooks", crate::i18n::Key::HkReasonNotArray, &[]))?;
     let mut out = Vec::with_capacity(arr.len());
     for (i, item) in arr.iter().enumerate() {
         let field = move |f: &str| format!("hooks[{i}].{f}");
         let def = item.as_object().ok_or_else(|| {
-            HooksConfigError::zh(format!("hooks[{i}]"), crate::i18n::Key::HkReasonDefNotObject, &[])
+            HooksConfigError::zh(
+                format!("hooks[{i}]"),
+                crate::i18n::Key::HkReasonDefNotObject,
+                &[],
+            )
         })?;
         let event_name = def
             .get("event")
-            .ok_or_else(|| HooksConfigError::zh(field("event"), crate::i18n::Key::HkReasonMissing, &[]))?
+            .ok_or_else(|| {
+                HooksConfigError::zh(field("event"), crate::i18n::Key::HkReasonMissing, &[])
+            })?
             .as_str()
-            .ok_or_else(|| HooksConfigError::zh(field("event"), crate::i18n::Key::HkReasonNotString, &[]))?;
+            .ok_or_else(|| {
+                HooksConfigError::zh(field("event"), crate::i18n::Key::HkReasonNotString, &[])
+            })?;
         let event = HookEventName::parse(event_name).ok_or_else(|| {
             HooksConfigError::zh(
                 field("event"),
@@ -158,19 +173,35 @@ pub fn parse_hooks_json(raw: &str) -> Result<Vec<HookSpec>, HooksConfigError> {
         })?;
         let command = def
             .get("command")
-            .ok_or_else(|| HooksConfigError::zh(field("command"), crate::i18n::Key::HkReasonMissing, &[]))?
+            .ok_or_else(|| {
+                HooksConfigError::zh(field("command"), crate::i18n::Key::HkReasonMissing, &[])
+            })?
             .as_array()
-            .ok_or_else(|| HooksConfigError::zh(field("command"), crate::i18n::Key::HkReasonNotStringArray, &[]))?
+            .ok_or_else(|| {
+                HooksConfigError::zh(
+                    field("command"),
+                    crate::i18n::Key::HkReasonNotStringArray,
+                    &[],
+                )
+            })?
             .iter()
             .enumerate()
             .map(|(j, x)| {
                 x.as_str().map(str::to_string).ok_or_else(|| {
-                    HooksConfigError::zh(field(&format!("command[{j}]")), crate::i18n::Key::HkReasonNotString, &[])
+                    HooksConfigError::zh(
+                        field(&format!("command[{j}]")),
+                        crate::i18n::Key::HkReasonNotString,
+                        &[],
+                    )
                 })
             })
             .collect::<Result<Vec<String>, _>>()?;
         if command.is_empty() {
-            return Err(HooksConfigError::zh(field("command"), crate::i18n::Key::HkReasonEmpty, &[]));
+            return Err(HooksConfigError::zh(
+                field("command"),
+                crate::i18n::Key::HkReasonEmpty,
+                &[],
+            ));
         }
         let timeout_ms = match def.get("timeoutMs") {
             None | Some(Value::Null) => 5_000,
@@ -192,7 +223,12 @@ pub fn parse_hooks_json(raw: &str) -> Result<Vec<HookSpec>, HooksConfigError> {
                 }
             },
         };
-        out.push(HookSpec { event, command, timeout_ms, on_failure });
+        out.push(HookSpec {
+            event,
+            command,
+            timeout_ms,
+            on_failure,
+        });
     }
     Ok(out)
 }
@@ -230,7 +266,11 @@ impl HookRunner {
         inject_sink: InjectSink,
         diag: std::sync::Arc<dyn Fn(String) + Send + Sync>,
     ) -> Self {
-        Self { specs, inject_sink, diag }
+        Self {
+            specs,
+            inject_sink,
+            diag,
+        }
     }
 
     /// 匹配事件的所有 hooks（供测试与诊断）。
@@ -263,10 +303,10 @@ impl HookRunner {
                         ));
                         if policy == HookFailurePolicy::Inject {
                             if let Ok(mut q) = sink.lock() {
-                                q.push(crate::i18n::Key::HkInjectNote.render(
-                                    crate::i18n::Lang::Zh,
-                                    &[&event_label, &reason],
-                                ));
+                                q.push(
+                                    crate::i18n::Key::HkInjectNote
+                                        .render(crate::i18n::Lang::Zh, &[&event_label, &reason]),
+                                );
                             }
                         }
                     }
@@ -279,9 +319,9 @@ impl HookRunner {
 /// 单条 hook 进程执行（spawn → 写 stdin → 等待 ≤ timeout → kill）。
 /// 独立函数（纯接线，可测）。
 fn run_hook_process(command: &[String], payload: &str, timeout_ms: u64) -> Result<(), String> {
+    use crate::i18n::Key as k;
     use std::io::Write;
     use std::process::Stdio;
-    use crate::i18n::Key as k;
     let zh = |key: k, args: &[&str]| key.render(crate::i18n::Lang::Zh, args);
     let (mut prog, args) = command
         .split_first()
@@ -334,7 +374,8 @@ mod tests {
     ]}"#;
 
     #[test]
-    fn tc_ac4_1_multi_hooks_parse() {        let specs = parse_hooks_json(VALID).expect("合法");
+    fn tc_ac4_1_multi_hooks_parse() {
+        let specs = parse_hooks_json(VALID).expect("合法");
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].event, HookEventName::RunFinished);
         assert_eq!(specs[0].timeout_ms, 3000);
@@ -359,7 +400,11 @@ mod tests {
         let e = parse_hooks_json(r#"{"hooks":[{"event":"TextDelta","command":["/x"]}]}"#)
             .expect_err("delta 类不进 hooks");
         assert_eq!(e.field, "hooks[0].event");
-        assert!(e.reason.contains("RunFinished"), "错误须列合法值域：{}", e.reason);
+        assert!(
+            e.reason.contains("RunFinished"),
+            "错误须列合法值域：{}",
+            e.reason
+        );
     }
 
     #[test]
@@ -415,9 +460,11 @@ mod tests {
         // 缺 event / 缺 command / event 非串 / command 项非串（补齐定位矩阵）。
         let e = parse_hooks_json(r#"{"hooks":[{"command":["/x"]}]}"#).expect_err("fail-closed");
         assert_eq!(e.field, "hooks[0].event");
-        let e = parse_hooks_json(r#"{"hooks":[{"event":3,"command":["/x"]}]}"#).expect_err("fail-closed");
+        let e = parse_hooks_json(r#"{"hooks":[{"event":3,"command":["/x"]}]}"#)
+            .expect_err("fail-closed");
         assert_eq!(e.field, "hooks[0].event");
-        let e = parse_hooks_json(r#"{"hooks":[{"event":"RunFinished"}]}"#).expect_err("fail-closed");
+        let e =
+            parse_hooks_json(r#"{"hooks":[{"event":"RunFinished"}]}"#).expect_err("fail-closed");
         assert_eq!(e.field, "hooks[0].command");
     }
 
@@ -460,14 +507,13 @@ mod tests {
         assert!(e.contains("退出码"), "{e}");
         // 超时：sleep 10s + timeout 100ms ⇒ ~百 ms 返回（不阻塞）。
         let t = std::time::Instant::now();
-        let e = run_hook_process(
-            &["/bin/sh".into(), "-c".into(), "sleep 10".into()],
-            "",
-            150,
-        )
-        .expect_err("超时");
+        let e = run_hook_process(&["/bin/sh".into(), "-c".into(), "sleep 10".into()], "", 150)
+            .expect_err("超时");
         assert!(e.contains("超时"), "{e}");
-        assert!(t.elapsed() < std::time::Duration::from_secs(5), "超时未及时 kill");
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(5),
+            "超时未及时 kill"
+        );
     }
 
     /// AC-4 主路径不阻塞：dispatch_async 立即返回（即使 hook 睡 1s）。
@@ -481,7 +527,10 @@ mod tests {
         let runner = HookRunner::new(specs, Arc::clone(&sink), Arc::new(|_| {}));
         let t = std::time::Instant::now();
         runner.dispatch_async(HookEventName::RunFinished, serde_json::json!({}));
-        assert!(t.elapsed() < std::time::Duration::from_millis(300), "dispatch_async 阻塞了主路径");
+        assert!(
+            t.elapsed() < std::time::Duration::from_millis(300),
+            "dispatch_async 阻塞了主路径"
+        );
         // 注入面：Ignore 策略成功 ⇒ sink 空。
         std::thread::sleep(std::time::Duration::from_millis(1500));
         assert!(sink.lock().unwrap().is_empty());
@@ -496,7 +545,10 @@ mod tests {
         .unwrap();
         let sink: InjectSink = Arc::new(std::sync::Mutex::new(Vec::new()));
         let runner = HookRunner::new(specs, Arc::clone(&sink), Arc::new(|_| {}));
-        runner.dispatch_async(HookEventName::ToolFinished, serde_json::json!({"name":"git"}));
+        runner.dispatch_async(
+            HookEventName::ToolFinished,
+            serde_json::json!({"name":"git"}),
+        );
         // 等监控线程落地（有界等待）。
         for _ in 0..100 {
             if !sink.lock().unwrap().is_empty() {

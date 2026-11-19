@@ -212,9 +212,7 @@ mod tests {
         assert!(!plan.notices.is_empty(), "必须提示（不静默）");
         assert_eq!(
             plan.notices[0],
-            Notice::ReasoningDowngraded {
-                model: "m".into()
-            }
+            Notice::ReasoningDowngraded { model: "m".into() }
         );
         let zh = plan.notices[0].render(Lang::Zh);
         assert!(zh.contains("不支持推理"), "{zh}");
@@ -229,9 +227,7 @@ mod tests {
         assert!(!plan.use_tools);
         assert_eq!(
             plan.notices[0],
-            Notice::ToolsDowngraded {
-                model: "m".into()
-            }
+            Notice::ToolsDowngraded { model: "m".into() }
         );
         assert!(plan.notices[0].render(Lang::Zh).contains("不支持工具"));
     }

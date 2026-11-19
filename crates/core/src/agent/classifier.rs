@@ -17,11 +17,10 @@
 
 use crate::agent::run::RETRY_BACKOFF;
 use crate::i18n::{Key, Lang};
-use crate::provider::config::SelectedModel;
 use crate::provider::client::StreamUsage;
+use crate::provider::config::SelectedModel;
 use crate::provider::{
-    ChatMessage, ChatRequest, ChatTransport, ProviderError, StreamEvent,
-    ThinkingLevel,
+    ChatMessage, ChatRequest, ChatTransport, ProviderError, StreamEvent, ThinkingLevel,
 };
 use crate::session::model::Role;
 
@@ -107,7 +106,11 @@ pub fn classify(
             Err(e) if attempt < RETRY_BACKOFF.len() && e.is_retryable() => {
                 attempt += 1;
                 if cancel.load(Ordering::SeqCst) {
-                    return unavailable(Key::AgClassifierCancelled.render(lang, &[&e.to_string()]), 0, 0);
+                    return unavailable(
+                        Key::AgClassifierCancelled.render(lang, &[&e.to_string()]),
+                        0,
+                        0,
+                    );
                 }
                 std::thread::sleep(RETRY_BACKOFF[attempt - 1]);
                 continue;
@@ -215,11 +218,11 @@ pub fn outcome_fields(outcome: &ClassifyOutcome) -> [(&'static str, String); 3] 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::ChatStream;
     use crate::provider::config::{Api, ModelDef};
     use crate::provider::error::NetworkDetail;
-    use crate::provider::ChatStream;
-    use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
 
     fn sel() -> SelectedModel {
         SelectedModel {
@@ -281,12 +284,11 @@ mod tests {
                 "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n\
 data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
 data: [DONE]\n\n",
-                text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+                text.replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n")
             );
-            Ok(ChatStream::from_sse_text(
-                Api::OpenAiCompletions,
-                &body,
-            ))
+            Ok(ChatStream::from_sse_text(Api::OpenAiCompletions, &body))
         }
     }
 
@@ -296,7 +298,12 @@ data: [DONE]\n\n",
     fn t176_classify_hit_exact_label() {
         let t = FixedTransport::new("allow");
         let out = classify(
-            &t, &sel(), "bash rm -rf /tmp/x?", &OPTIONS, &AtomicBool::new(false), Lang::Zh,
+            &t,
+            &sel(),
+            "bash rm -rf /tmp/x?",
+            &OPTIONS,
+            &AtomicBool::new(false),
+            Lang::Zh,
         );
         assert_eq!(out.status, ClassifyStatus::Classified, "out={out:?}");
         assert_eq!(out.label, "allow");
@@ -305,7 +312,11 @@ data: [DONE]\n\n",
         let seen = t.seen.lock().expect("锁");
         assert!(seen[0].tools.is_empty(), "分类器恒无工具");
         assert_eq!(seen[0].max_output_tokens, 64);
-        assert!(seen[0].messages[0].text_cow().contains("EXACTLY one option"));
+        assert!(
+            seen[0].messages[0]
+                .text_cow()
+                .contains("EXACTLY one option")
+        );
         assert!(seen[0].messages[1].text_cow().contains("- allow"));
     }
 
@@ -313,21 +324,29 @@ data: [DONE]\n\n",
     fn t176_classify_unclear_on_non_option_text() {
         // 约定词 UNCLEAR ⇒ Unclear。
         let t = FixedTransport::new("UNCLEAR");
-        let out = classify(
-            &t, &sel(), "?", &OPTIONS, &AtomicBool::new(false), Lang::Zh,
-        );
+        let out = classify(&t, &sel(), "?", &OPTIONS, &AtomicBool::new(false), Lang::Zh);
         assert_eq!(out.status, ClassifyStatus::Unclear);
         assert_eq!(out.label, "UNCLEAR");
         // 任意非选项文本 ⇒ Unclear（大小写敏感，不猜归一化）。
         let t2 = FixedTransport::new("Allow");
         let out2 = classify(
-            &t2, &sel(), "?", &OPTIONS, &AtomicBool::new(false), Lang::Zh,
+            &t2,
+            &sel(),
+            "?",
+            &OPTIONS,
+            &AtomicBool::new(false),
+            Lang::Zh,
         );
         assert_eq!(out2.status, ClassifyStatus::Unclear);
         // 前后空白容忍（trim 后精确匹配）。
         let t3 = FixedTransport::new("  deny \n");
         let out3 = classify(
-            &t3, &sel(), "?", &OPTIONS, &AtomicBool::new(false), Lang::Zh,
+            &t3,
+            &sel(),
+            "?",
+            &OPTIONS,
+            &AtomicBool::new(false),
+            Lang::Zh,
         );
         assert_eq!(out3.status, ClassifyStatus::Classified);
         assert_eq!(out3.label, "deny");
@@ -341,15 +360,18 @@ data: [DONE]\n\n",
         let t = FixedTransport::new("allow");
         t.fail_first.store(4, Ordering::SeqCst);
         // 4 次 > RETRY_BACKOFF.len()=3 ⇒ 重试耗尽后仍失败 ⇒ Unavailable。
-        let out = classify(
-            &t, &sel(), "?", &OPTIONS, &AtomicBool::new(false), Lang::Zh,
-        );
+        let out = classify(&t, &sel(), "?", &OPTIONS, &AtomicBool::new(false), Lang::Zh);
         assert_eq!(out.status, ClassifyStatus::Unavailable);
         assert!(out.error.contains("注入失败"), "{}", out.error);
         // 成功路径：0 次失败 ⇒ Classified（retry 计数与正常路径不互扰）。
         let t2 = FixedTransport::new("escalate");
         let out2 = classify(
-            &t2, &sel(), "?", &OPTIONS, &AtomicBool::new(false), Lang::Zh,
+            &t2,
+            &sel(),
+            "?",
+            &OPTIONS,
+            &AtomicBool::new(false),
+            Lang::Zh,
         );
         assert_eq!(out2.status, ClassifyStatus::Classified);
         assert_eq!(out2.label, "escalate");

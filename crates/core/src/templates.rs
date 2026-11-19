@@ -50,7 +50,8 @@ impl TemplateLibrary {
                 continue;
             }
             let Ok(entries) = std::fs::read_dir(root) else {
-                errors.push(crate::i18n::Key::TplReadDirFail.render(crate::i18n::Lang::Zh, &[label]));
+                errors
+                    .push(crate::i18n::Key::TplReadDirFail.render(crate::i18n::Lang::Zh, &[label]));
                 continue;
             };
             let mut names: Vec<String> = entries
@@ -65,7 +66,9 @@ impl TemplateLibrary {
                     continue;
                 };
                 if !valid_command_name(&stem) {
-                    errors.push(crate::i18n::Key::TplNameDomain.render(crate::i18n::Lang::Zh, &[&fname]));
+                    errors.push(
+                        crate::i18n::Key::TplNameDomain.render(crate::i18n::Lang::Zh, &[&fname]),
+                    );
                     continue;
                 }
                 match std::fs::read_to_string(root.join(&fname)) {
@@ -83,10 +86,10 @@ impl TemplateLibrary {
                             source: root.join(&fname),
                         });
                     }
-                    Err(e) => errors.push(crate::i18n::Key::TplReadFail.render(
-                        crate::i18n::Lang::Zh,
-                        &[&fname, &e.to_string()],
-                    )),
+                    Err(e) => errors.push(
+                        crate::i18n::Key::TplReadFail
+                            .render(crate::i18n::Lang::Zh, &[&fname, &e.to_string()]),
+                    ),
                 }
             }
         }
@@ -112,7 +115,10 @@ impl TemplateLibrary {
             [one] => Ok(one),
             [] => Err(TemplateLookupError::NotFound),
             _ => Err(TemplateLookupError::Ambiguous {
-                candidates: hits.iter().map(|t| t.source.display().to_string()).collect(),
+                candidates: hits
+                    .iter()
+                    .map(|t| t.source.display().to_string())
+                    .collect(),
             }),
         }
     }
@@ -202,7 +208,10 @@ mod tests {
     #[test]
     fn tc_t1_6_expand_args_forms() {
         // 有参替换 / 无参展开空串 / 多处占位 / 无占位原样。
-        assert_eq!(expand_args("评审：$ARGS", Some("src/main.rs")), "评审：src/main.rs");
+        assert_eq!(
+            expand_args("评审：$ARGS", Some("src/main.rs")),
+            "评审：src/main.rs"
+        );
         assert_eq!(expand_args("评审：$ARGS", None), "评审：");
         assert_eq!(expand_args("$ARGS 再 $ARGS", Some("x")), "x 再 x");
         assert_eq!(expand_args("无占位", Some("x")), "无占位");
@@ -245,5 +254,4 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(lib.errors().len(), 1);
     }
-
 }

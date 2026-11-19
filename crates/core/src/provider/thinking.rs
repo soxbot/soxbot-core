@@ -194,10 +194,7 @@ impl ThinkingLevel {
     /// - `off` ⇒ `Ok(None)`（不发 `thinking`）。
     /// - **装不下 ⇒ `Err`**（fail-loud，不静默越界）：`max_tokens` 必须 >
     ///   `MIN_ANSWER_TOKENS`，且余量必须 ≥ `MIN_ANSWER_TOKENS`（否则连最小预算 1024 都摆不下）。
-    pub fn anthropic_budget_for(
-        self,
-        max_tokens: u64,
-    ) -> Result<Option<u64>, CapabilityErrorKind> {
+    pub fn anthropic_budget_for(self, max_tokens: u64) -> Result<Option<u64>, CapabilityErrorKind> {
         let Some(table) = self.anthropic_budget() else {
             return Ok(None);
         };
@@ -250,8 +247,7 @@ mod tests {
     #[test]
     fn t126_all_levels_round_trip() {
         for name in THINKING_LEVELS {
-            let lvl = ThinkingLevel::parse(name)
-                .unwrap_or_else(|_| panic!("{name} 应可解析"));
+            let lvl = ThinkingLevel::parse(name).unwrap_or_else(|_| panic!("{name} 应可解析"));
             assert_eq!(lvl.as_str(), name, "wire 名必须与全集一致");
         }
         // 顺序 = 强度递增（pi `EXTENDED_THINKING_LEVELS` 同序）。
@@ -370,7 +366,10 @@ mod tests {
     #[test]
     fn t_thinking_mode_parse() {
         assert_eq!(ThinkingMode::parse("budget"), Some(ThinkingMode::Budget));
-        assert_eq!(ThinkingMode::parse("adaptive"), Some(ThinkingMode::Adaptive));
+        assert_eq!(
+            ThinkingMode::parse("adaptive"),
+            Some(ThinkingMode::Adaptive)
+        );
         assert_eq!(ThinkingMode::parse("Adaptive"), None);
         assert_eq!(ThinkingMode::parse(""), None);
         assert_eq!(ThinkingMode::default(), ThinkingMode::Budget);

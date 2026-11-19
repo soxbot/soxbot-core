@@ -619,13 +619,12 @@ impl ConfigKind {
             Self::KeyPathEmptySegment { key } | Self::KeyPathParentNotObject { key } => {
                 vec![key.clone()]
             }
-            Self::KeyPathNonObjectDrill { key, at }
-            | Self::KeyPathNonObject { key, at } => vec![key.clone(), at.clone()],
-            Self::KeyPathNotFound {
-                key,
-                at,
-                siblings,
-            } => vec![key.clone(), at.clone(), siblings.clone()],
+            Self::KeyPathNonObjectDrill { key, at } | Self::KeyPathNonObject { key, at } => {
+                vec![key.clone(), at.clone()]
+            }
+            Self::KeyPathNotFound { key, at, siblings } => {
+                vec![key.clone(), at.clone(), siblings.clone()]
+            }
             Self::KeyNotFound { key, siblings } => vec![key.clone(), siblings.clone()],
             Self::InstallNameReserved { name } | Self::InstallNameInvalid { name } => {
                 vec![name.clone()]
@@ -803,7 +802,11 @@ impl RuntimeError {
             Self::Io { op, path, source } => match path {
                 Some(p) => Key::RtErrIoWithPath.render(
                     lang,
-                    &[&op.message(lang), &p.display().to_string(), &source.to_string()],
+                    &[
+                        &op.message(lang),
+                        &p.display().to_string(),
+                        &source.to_string(),
+                    ],
                 ),
                 None => Key::RtErrIoBare.render(lang, &[&op.message(lang), &source.to_string()]),
             },
@@ -822,9 +825,7 @@ impl RuntimeError {
             Self::StaleLockTakenOver { lock } => {
                 Key::RtErrStaleLockTakenOver.render(lang, &[&lock.display().to_string()])
             }
-            Self::Config { kind } => {
-                Key::RtErrConfigInvalid.render(lang, &[&kind.message(lang)])
-            }
+            Self::Config { kind } => Key::RtErrConfigInvalid.render(lang, &[&kind.message(lang)]),
             Self::Protocol { code, detail } => Key::RtErrProtocol.render(
                 lang,
                 &[
@@ -1070,10 +1071,7 @@ mod tests {
             );
             // 载荷原样出现在三语渲染里（不译）。
             for arg in w.args() {
-                assert!(
-                    en.contains(arg),
-                    "{w:?} 的载荷 {arg} 未原样出现：{en}"
-                );
+                assert!(en.contains(arg), "{w:?} 的载荷 {arg} 未原样出现：{en}");
             }
         }
     }
@@ -1098,23 +1096,32 @@ mod tests {
 #[cfg(test)]
 mod t4d_tests {
     use super::*;
-    use soxbot_core::i18n::{Lang, Key};
+    use soxbot_core::i18n::{Key, Lang};
 
     /// 全部 `IoOp`（穷尽；新增变体忘了登记 ⇒ 本数组与本函数不匹配，编译器报警）。
     const ALL_IO_OPS: &[IoOp] = &[
-        IoOp::ReadConfigJson, IoOp::CreateRuntimeDir, IoOp::CreateLogDir,
-        IoOp::OpenLogFile, IoOp::WriteLog, IoOp::LogLockPoisoned,
-        IoOp::ReadSocket, IoOp::WriteSocket, IoOp::FlushSocket,
-        IoOp::BindUnixSocket, IoOp::Accept, IoOp::CreateLockDir,
-        IoOp::OpenLockFile, IoOp::AcquireFlock,
+        IoOp::ReadConfigJson,
+        IoOp::CreateRuntimeDir,
+        IoOp::CreateLogDir,
+        IoOp::OpenLogFile,
+        IoOp::WriteLog,
+        IoOp::LogLockPoisoned,
+        IoOp::ReadSocket,
+        IoOp::WriteSocket,
+        IoOp::FlushSocket,
+        IoOp::BindUnixSocket,
+        IoOp::Accept,
+        IoOp::CreateLockDir,
+        IoOp::OpenLockFile,
+        IoOp::AcquireFlock,
     ];
 
     fn cjk(s: &str) -> Option<char> {
         s.chars().find(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
     }
     const FULLWIDTH: &[char] = &[
-        '：', '；', '，', '。', '、', '！', '？', '（', '）', '「', '」',
-        '『', '』', '【', '】', '《', '》', '〈', '〉', '～', '·', '・',
+        '：', '；', '，', '。', '、', '！', '？', '（', '）', '「', '」', '『', '』', '【', '】',
+        '《', '》', '〈', '〉', '～', '·', '・',
     ];
 
     /// #169 T4-D：**每个 `IoOp` 三语可取词**，且 en 面零 CJK / 零全角标点。
@@ -1142,44 +1149,93 @@ mod t4d_tests {
     fn t4d_every_config_kind_renders_cjk_free_english() {
         const P: &str = "pk";
         let kinds: Vec<ConfigKind> = vec![
-            ConfigKind::DirCreateFailed { path: P.into(), source: P.into() },
+            ConfigKind::DirCreateFailed {
+                path: P.into(),
+                source: P.into(),
+            },
             ConfigKind::JsonParse { source: P.into() },
-            ConfigKind::ReadPathFailed { path: P.into(), source: P.into() },
+            ConfigKind::ReadPathFailed {
+                path: P.into(),
+                source: P.into(),
+            },
             ConfigKind::ModelsJsonParse { source: P.into() },
-            ConfigKind::ReadFileFailed { path: P.into(), source: P.into() },
-            ConfigKind::UnknownTopKey { key: P.into(), known: P.into() },
+            ConfigKind::ReadFileFailed {
+                path: P.into(),
+                source: P.into(),
+            },
+            ConfigKind::UnknownTopKey {
+                key: P.into(),
+                known: P.into(),
+            },
             ConfigKind::NetEnabledEnvInvalid { raw: P.into() },
             ConfigKind::SchemaVersion { got: 2 },
             ConfigKind::DefaultProviderEmpty,
             ConfigKind::DefaultModelEmpty,
             ConfigKind::MaxConcurrentRunsZero,
             ConfigKind::PerSessionMaxZero,
-            ConfigKind::PerSessionExceedsGlobal { per_session: 2, global: 1 },
-            ConfigKind::LangInvalid { raw: P.into(), supported: P.into() },
+            ConfigKind::PerSessionExceedsGlobal {
+                per_session: 2,
+                global: 1,
+            },
+            ConfigKind::LangInvalid {
+                raw: P.into(),
+                supported: P.into(),
+            },
             ConfigKind::NetTimeoutZero,
             ConfigKind::NetMaxRetries { got: 9 },
             ConfigKind::NetDenyDomainInvalid { entry: P.into() },
-            ConfigKind::NetSearchProviderUnknown { provider: P.into(), available: P.into() },
+            ConfigKind::NetSearchProviderUnknown {
+                provider: P.into(),
+                available: P.into(),
+            },
             ConfigKind::NetSearchSearxngNeedsBaseUrl,
             ConfigKind::NetSearchApiKeyRefInvalid { raw: P.into() },
             ConfigKind::HomeMissing { env: P.into() },
-            ConfigKind::PiConfigMissing { settings: P.into(), models: P.into() },
+            ConfigKind::PiConfigMissing {
+                settings: P.into(),
+                models: P.into(),
+            },
             ConfigKind::PiSettingsJsonParse { source: P.into() },
             ConfigKind::PiModelsSerialize { source: P.into() },
             ConfigKind::PiConfigSerialize { source: P.into() },
-            ConfigKind::WritePathFailed { path: P.into(), source: P.into() },
-            ConfigKind::ReadFileMissingHint { path: P.into(), source: P.into() },
+            ConfigKind::WritePathFailed {
+                path: P.into(),
+                source: P.into(),
+            },
+            ConfigKind::ReadFileMissingHint {
+                path: P.into(),
+                source: P.into(),
+            },
             ConfigKind::KeyNameEmpty,
             ConfigKind::KeyPathEmptySegment { key: P.into() },
-            ConfigKind::KeyPathNonObjectDrill { key: P.into(), at: P.into() },
-            ConfigKind::KeyPathNotFound { key: P.into(), at: P.into(), siblings: P.into() },
+            ConfigKind::KeyPathNonObjectDrill {
+                key: P.into(),
+                at: P.into(),
+            },
+            ConfigKind::KeyPathNotFound {
+                key: P.into(),
+                at: P.into(),
+                siblings: P.into(),
+            },
             ConfigKind::KeyPathParentNotObject { key: P.into() },
-            ConfigKind::KeyPathNonObject { key: P.into(), at: P.into() },
-            ConfigKind::KeyNotFound { key: P.into(), siblings: P.into() },
+            ConfigKind::KeyPathNonObject {
+                key: P.into(),
+                at: P.into(),
+            },
+            ConfigKind::KeyNotFound {
+                key: P.into(),
+                siblings: P.into(),
+            },
             ConfigKind::ValueSerialize { source: P.into() },
             ConfigKind::Serialize { source: P.into() },
-            ConfigKind::WriteTempFailed { path: P.into(), source: P.into() },
-            ConfigKind::AtomicReplaceFailed { path: P.into(), source: P.into() },
+            ConfigKind::WriteTempFailed {
+                path: P.into(),
+                source: P.into(),
+            },
+            ConfigKind::AtomicReplaceFailed {
+                path: P.into(),
+                source: P.into(),
+            },
             ConfigKind::InstallNameReserved { name: P.into() },
             ConfigKind::InstallNameInvalid { name: P.into() },
             ConfigKind::NpmNameInvalid {
@@ -1190,37 +1246,77 @@ mod t4d_tests {
             ConfigKind::GitUrlNotAllowed,
             ConfigKind::UnknownSourcePrefix { prefix: P.into() },
             ConfigKind::PathSourceNoDirName,
-            ConfigKind::ReadRegistryFailed { path: P.into(), source: P.into() },
-            ConfigKind::RegistryBadJson { path: P.into(), source: P.into() },
+            ConfigKind::ReadRegistryFailed {
+                path: P.into(),
+                source: P.into(),
+            },
+            ConfigKind::RegistryBadJson {
+                path: P.into(),
+                source: P.into(),
+            },
             ConfigKind::RegistrySerialize { source: P.into() },
-            ConfigKind::WriteRegistryFailed { path: P.into(), source: P.into() },
-            ConfigKind::WalkDirFailed { dir: P.into(), source: P.into() },
-            ConfigKind::FileTypeFailed { path: P.into(), source: P.into() },
-            ConfigKind::CopyFailed { path: P.into(), source: P.into() },
+            ConfigKind::WriteRegistryFailed {
+                path: P.into(),
+                source: P.into(),
+            },
+            ConfigKind::WalkDirFailed {
+                dir: P.into(),
+                source: P.into(),
+            },
+            ConfigKind::FileTypeFailed {
+                path: P.into(),
+                source: P.into(),
+            },
+            ConfigKind::CopyFailed {
+                path: P.into(),
+                source: P.into(),
+            },
             ConfigKind::SkillMdMissing { marker: P.into() },
             ConfigKind::TargetExists { dest: P.into() },
-            ConfigKind::CleanupOldVersionFailed { dest: P.into(), source: P.into() },
-            ConfigKind::BinUnavailable { bin: P.into(), source: P.into() },
+            ConfigKind::CleanupOldVersionFailed {
+                dest: P.into(),
+                source: P.into(),
+            },
+            ConfigKind::BinUnavailable {
+                bin: P.into(),
+                source: P.into(),
+            },
             ConfigKind::InstallPathOnlyPathSource { got: P.into() },
-            ConfigKind::SourceDirUnreachable { src: P.into(), source: P.into() },
+            ConfigKind::SourceDirUnreachable {
+                src: P.into(),
+                source: P.into(),
+            },
             ConfigKind::SourceNotDirectory { src: P.into() },
             ConfigKind::StartGitFailed { source: P.into() },
             ConfigKind::GitCloneFailed { stderr: P.into() },
-            ConfigKind::StartNpmFailed { bin: P.into(), source: P.into() },
+            ConfigKind::StartNpmFailed {
+                bin: P.into(),
+                source: P.into(),
+            },
             ConfigKind::NpmPackFailed { stderr: P.into() },
             ConfigKind::NpmPackNoTgz,
             ConfigKind::StartTarFailed { source: P.into() },
             ConfigKind::TarUnpackFailed { stderr: P.into() },
-            ConfigKind::ReadFileMissingInit { path: P.into(), source: P.into() },
+            ConfigKind::ReadFileMissingInit {
+                path: P.into(),
+                source: P.into(),
+            },
         ];
         // 变体数守卫：`ConfigKind` 有 68 个变体（与文案表 `RtCfg*` 键数一致）。
-        assert_eq!(kinds.len(), 68, "ConfigKind 变体数与守卫清单不符（新增变体须补测）");
+        assert_eq!(
+            kinds.len(),
+            68,
+            "ConfigKind 变体数与守卫清单不符（新增变体须补测）"
+        );
         for k in &kinds {
             for lang in Lang::ALL {
                 assert!(!k.message(lang).is_empty(), "{k:?} 在 {lang} 面为空");
             }
             let en = k.message(Lang::En);
-            assert!(cjk(&en).is_none(), "ConfigKind::{k:?} 的 en 面含汉字（半翻译）：{en}");
+            assert!(
+                cjk(&en).is_none(),
+                "ConfigKind::{k:?} 的 en 面含汉字（半翻译）：{en}"
+            );
             assert!(
                 !en.chars().any(|c| FULLWIDTH.contains(&c)),
                 "ConfigKind::{k:?} 的 en 面含全角标点（半翻译）：{en}"
@@ -1236,8 +1332,11 @@ mod t4d_tests {
     /// #169 T4-D：`Display` **恒 zh 面**（AC-10：`lang=zh` 用户看到的一字未变）。
     #[test]
     fn t4d_display_is_always_zh() {
-        let e = RuntimeError::io(IoOp::CreateRuntimeDir, "/dev/null/x",
-            io::Error::new(io::ErrorKind::NotADirectory, "Not a directory"));
+        let e = RuntimeError::io(
+            IoOp::CreateRuntimeDir,
+            "/dev/null/x",
+            io::Error::new(io::ErrorKind::NotADirectory, "Not a directory"),
+        );
         assert_eq!(e.to_string(), e.message(Lang::Zh));
         assert!(e.to_string().contains("创建运行时目录 失败"));
         assert_eq!(
@@ -1262,51 +1361,103 @@ mod t4d_tests {
             assert!(!ProtoKind::HandshakeEof.message(lang).is_empty());
             assert!(!ProtoKind::HandshakeRejected.message(lang).is_empty());
             // 外来协议错误码名**原样不译**（三语相同是设计）。
-            assert_eq!(ProtoKind::Code("PEER_CLOSED".into()).message(lang), "PEER_CLOSED");
+            assert_eq!(
+                ProtoKind::Code("PEER_CLOSED".into()).message(lang),
+                "PEER_CLOSED"
+            );
             assert_eq!(ProtoKind::Empty.message(lang), "");
         }
-        assert!(ProtoKind::HandshakeEof.message(Lang::En).contains("handshake"));
+        assert!(
+            ProtoKind::HandshakeEof
+                .message(Lang::En)
+                .contains("handshake")
+        );
         assert!(cjk(&ProtoKind::HandshakeEof.message(Lang::En)).is_none());
     }
 
     /// #169 T4-D：文案表里 `RtCfg*` 键数 == `ConfigKind` 变体数（防两边漂移）。
     #[test]
     fn t4d_key_count_matches_variant_count() {
-        let cfg_keys = Key::ALL.iter().filter(|k| matches!(k,
-            Key::RtCfgDirCreateFailed | Key::RtCfgJsonParse | Key::RtCfgReadPathFailed
-            | Key::RtCfgModelsJsonParse | Key::RtCfgReadFileFailed | Key::RtCfgUnknownTopKey
-            | Key::RtCfgNetEnabledEnvInvalid | Key::RtCfgSchemaVersion
-            | Key::RtCfgDefaultProviderEmpty | Key::RtCfgDefaultModelEmpty
-            | Key::RtCfgMaxConcurrentRunsZero | Key::RtCfgPerSessionMaxZero
-            | Key::RtCfgPerSessionExceedsGlobal | Key::RtCfgLangInvalid
-            | Key::RtCfgNetTimeoutZero | Key::RtCfgNetMaxRetries
-            | Key::RtCfgNetDenyDomainInvalid | Key::RtCfgNetSearchProviderUnknown
-            | Key::RtCfgNetSearchSearxngNeedsBaseUrl | Key::RtCfgNetSearchApiKeyRefInvalid
-            | Key::RtCfgHomeMissing | Key::RtCfgPiConfigMissing
-            | Key::RtCfgPiSettingsJsonParse | Key::RtCfgPiModelsSerialize
-            | Key::RtCfgPiConfigSerialize | Key::RtCfgWritePathFailed
-            | Key::RtCfgReadFileMissingHint | Key::RtCfgKeyNameEmpty
-            | Key::RtCfgKeyPathEmptySegment | Key::RtCfgKeyPathNonObjectDrill
-            | Key::RtCfgKeyPathNotFound | Key::RtCfgKeyPathParentNotObject
-            | Key::RtCfgKeyPathNonObject | Key::RtCfgKeyNotFound
-            | Key::RtCfgValueSerialize | Key::RtCfgSerialize | Key::RtCfgWriteTempFailed
-            | Key::RtCfgAtomicReplaceFailed | Key::RtCfgInstallNameReserved
-            | Key::RtCfgInstallNameInvalid | Key::RtCfgNpmNameInvalid
-            | Key::RtCfgInstallSourceNoPrefix | Key::RtCfgPathSourceMissingDir
-            | Key::RtCfgGitUrlNotAllowed | Key::RtCfgUnknownSourcePrefix
-            | Key::RtCfgPathSourceNoDirName | Key::RtCfgReadRegistryFailed
-            | Key::RtCfgRegistryBadJson | Key::RtCfgRegistrySerialize
-            | Key::RtCfgWriteRegistryFailed | Key::RtCfgWalkDirFailed
-            | Key::RtCfgFileTypeFailed | Key::RtCfgCopyFailed | Key::RtCfgSkillMdMissing
-            | Key::RtCfgTargetExists | Key::RtCfgCleanupOldVersionFailed
-            | Key::RtCfgBinUnavailable | Key::RtCfgInstallPathOnlyPathSource
-            | Key::RtCfgSourceDirUnreachable | Key::RtCfgSourceNotDirectory
-            | Key::RtCfgStartGitFailed | Key::RtCfgGitCloneFailed
-            | Key::RtCfgStartNpmFailed | Key::RtCfgNpmPackFailed | Key::RtCfgNpmPackNoTgz
-            | Key::RtCfgStartTarFailed | Key::RtCfgTarUnpackFailed
-            | Key::RtCfgReadFileMissingInit
-        )).count();
-        assert_eq!(cfg_keys, 68, "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 68");
+        let cfg_keys = Key::ALL
+            .iter()
+            .filter(|k| {
+                matches!(
+                    k,
+                    Key::RtCfgDirCreateFailed
+                        | Key::RtCfgJsonParse
+                        | Key::RtCfgReadPathFailed
+                        | Key::RtCfgModelsJsonParse
+                        | Key::RtCfgReadFileFailed
+                        | Key::RtCfgUnknownTopKey
+                        | Key::RtCfgNetEnabledEnvInvalid
+                        | Key::RtCfgSchemaVersion
+                        | Key::RtCfgDefaultProviderEmpty
+                        | Key::RtCfgDefaultModelEmpty
+                        | Key::RtCfgMaxConcurrentRunsZero
+                        | Key::RtCfgPerSessionMaxZero
+                        | Key::RtCfgPerSessionExceedsGlobal
+                        | Key::RtCfgLangInvalid
+                        | Key::RtCfgNetTimeoutZero
+                        | Key::RtCfgNetMaxRetries
+                        | Key::RtCfgNetDenyDomainInvalid
+                        | Key::RtCfgNetSearchProviderUnknown
+                        | Key::RtCfgNetSearchSearxngNeedsBaseUrl
+                        | Key::RtCfgNetSearchApiKeyRefInvalid
+                        | Key::RtCfgHomeMissing
+                        | Key::RtCfgPiConfigMissing
+                        | Key::RtCfgPiSettingsJsonParse
+                        | Key::RtCfgPiModelsSerialize
+                        | Key::RtCfgPiConfigSerialize
+                        | Key::RtCfgWritePathFailed
+                        | Key::RtCfgReadFileMissingHint
+                        | Key::RtCfgKeyNameEmpty
+                        | Key::RtCfgKeyPathEmptySegment
+                        | Key::RtCfgKeyPathNonObjectDrill
+                        | Key::RtCfgKeyPathNotFound
+                        | Key::RtCfgKeyPathParentNotObject
+                        | Key::RtCfgKeyPathNonObject
+                        | Key::RtCfgKeyNotFound
+                        | Key::RtCfgValueSerialize
+                        | Key::RtCfgSerialize
+                        | Key::RtCfgWriteTempFailed
+                        | Key::RtCfgAtomicReplaceFailed
+                        | Key::RtCfgInstallNameReserved
+                        | Key::RtCfgInstallNameInvalid
+                        | Key::RtCfgNpmNameInvalid
+                        | Key::RtCfgInstallSourceNoPrefix
+                        | Key::RtCfgPathSourceMissingDir
+                        | Key::RtCfgGitUrlNotAllowed
+                        | Key::RtCfgUnknownSourcePrefix
+                        | Key::RtCfgPathSourceNoDirName
+                        | Key::RtCfgReadRegistryFailed
+                        | Key::RtCfgRegistryBadJson
+                        | Key::RtCfgRegistrySerialize
+                        | Key::RtCfgWriteRegistryFailed
+                        | Key::RtCfgWalkDirFailed
+                        | Key::RtCfgFileTypeFailed
+                        | Key::RtCfgCopyFailed
+                        | Key::RtCfgSkillMdMissing
+                        | Key::RtCfgTargetExists
+                        | Key::RtCfgCleanupOldVersionFailed
+                        | Key::RtCfgBinUnavailable
+                        | Key::RtCfgInstallPathOnlyPathSource
+                        | Key::RtCfgSourceDirUnreachable
+                        | Key::RtCfgSourceNotDirectory
+                        | Key::RtCfgStartGitFailed
+                        | Key::RtCfgGitCloneFailed
+                        | Key::RtCfgStartNpmFailed
+                        | Key::RtCfgNpmPackFailed
+                        | Key::RtCfgNpmPackNoTgz
+                        | Key::RtCfgStartTarFailed
+                        | Key::RtCfgTarUnpackFailed
+                        | Key::RtCfgReadFileMissingInit
+                )
+            })
+            .count();
+        assert_eq!(
+            cfg_keys, 68,
+            "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 68"
+        );
     }
 
     /// #169 T5-B：**每个 `NpmNameWhy` 三语可取词**，且 en/ja 面零 CJK / 零全角标点。
@@ -1324,10 +1475,7 @@ mod t4d_tests {
         ];
         for why in &whys {
             for lang in [Lang::Zh, Lang::En, Lang::Ja] {
-                assert!(
-                    !why.message(lang).is_empty(),
-                    "{why:?} 的 {lang:?} 面为空"
-                );
+                assert!(!why.message(lang).is_empty(), "{why:?} 的 {lang:?} 面为空");
             }
             let en = why.message(Lang::En);
             assert!(cjk(&en).is_none(), "{why:?} 的 en 面含汉字（半翻译）：{en}");
@@ -1395,11 +1543,11 @@ mod t4d_tests {
             why: NpmNameWhy::BadChar("Abc".into()),
         };
         let en = e.message(Lang::En);
+        assert!(cjk(&en).is_none(), "en 面含汉字（半翻译）：{en}");
         assert!(
-            cjk(&en).is_none(),
-            "en 面含汉字（半翻译）：{en}"
+            en.contains("invalid npm package name"),
+            "en 面缺外层模板：{en}"
         );
-        assert!(en.contains("invalid npm package name"), "en 面缺外层模板：{en}");
         assert!(en.contains("Abc"), "en 面丢了原样载荷：{en}");
         // 反向对照：zh 面仍含汉字（证明断言非恒真、语种确实切换了）
         assert!(cjk(&e.message(Lang::Zh)).is_some(), "zh 面不该无汉字");

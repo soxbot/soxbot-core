@@ -474,8 +474,10 @@ impl TuiDocument {
                                     .path
                                     .clone()
                                     .unwrap_or_else(|| format!("inline {}", r.mime));
-                                doc.push_text(&Key::TuiImageReplayPlaceholder
-                                    .render(crate::tui_style::lang(), &[&what]));
+                                doc.push_text(
+                                    &Key::TuiImageReplayPlaceholder
+                                        .render(crate::tui_style::lang(), &[&what]),
+                                );
                             }
                         }
                     }
@@ -576,45 +578,45 @@ impl TuiDocument {
                 rendered_count += 1;
                 let mut block_lines: Vec<String> = Vec::new();
                 match &self.blocks[i] {
-                Block::Text { source } => {
-                    push_text_block(&mut block_lines, source, width, &syntax);
-                }
-                Block::Thinking {
-                    source,
-                    duration_ms,
-                } => {
-                    if self.thinking_hidden {
-                        push_thinking_hidden_label(&mut block_lines, *duration_ms);
-                    } else {
-                        push_thinking_block(&mut block_lines, source, width, &syntax);
+                    Block::Text { source } => {
+                        push_text_block(&mut block_lines, source, width, &syntax);
                     }
-                }
-                Block::User { source } => {
-                    push_user_block(&mut block_lines, source, width);
-                }
-                Block::Tool {
-                    name,
-                    args,
-                    done,
-                    started_at,
-                } => {
-                    let owned = done.as_ref().map(|d| crate::tool_render::ToolOutcome {
-                        ok: d.ok,
-                        summary: &d.summary,
-                        duration_ms: d.duration_ms,
-                    });
-                    let running_for = running_for(done, started_at);
-                    let rendered = crate::tool_render::render_block(
+                    Block::Thinking {
+                        source,
+                        duration_ms,
+                    } => {
+                        if self.thinking_hidden {
+                            push_thinking_hidden_label(&mut block_lines, *duration_ms);
+                        } else {
+                            push_thinking_block(&mut block_lines, source, width, &syntax);
+                        }
+                    }
+                    Block::User { source } => {
+                        push_user_block(&mut block_lines, source, width);
+                    }
+                    Block::Tool {
                         name,
                         args,
-                        owned.as_ref(),
-                        width,
-                        self.tools_expanded,
-                        home,
-                        running_for,
-                    );
-                    push_raw_lines(&mut block_lines, &rendered, width);
-                }
+                        done,
+                        started_at,
+                    } => {
+                        let owned = done.as_ref().map(|d| crate::tool_render::ToolOutcome {
+                            ok: d.ok,
+                            summary: &d.summary,
+                            duration_ms: d.duration_ms,
+                        });
+                        let running_for = running_for(done, started_at);
+                        let rendered = crate::tool_render::render_block(
+                            name,
+                            args,
+                            owned.as_ref(),
+                            width,
+                            self.tools_expanded,
+                            home,
+                            running_for,
+                        );
+                        push_raw_lines(&mut block_lines, &rendered, width);
+                    }
                 }
                 self.block_caches[i] = BlockCache {
                     key: Some(key),
@@ -889,10 +891,6 @@ fn push_raw_lines(out: &mut Vec<String>, rendered: &str, width: usize) {
     }
 }
 
-
-
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1030,10 +1028,7 @@ mod tests {
         assert_eq!(header_row, Some(0), "块头在第 0 行：{rows:?}");
         // 块头同用 thinking 样式（斜体、无背景——既有口径：无 48;）。
         let header = &rows[0];
-        assert!(
-            header.contains("\u{1b}[3;"),
-            "块头随整块斜体：{header:?}"
-        );
+        assert!(header.contains("\u{1b}[3;"), "块头随整块斜体：{header:?}");
         assert!(!header.contains("48;"), "块头无背景：{header:?}");
         // ── 折叠档：1 行标签（含时长）+ 正文不显
         assert_eq!(t.toggle_thinking(), 1);
@@ -1096,10 +1091,7 @@ mod tests {
             }
         }
         assert!(seen_tool, "工具块在屏：{lines:?}");
-        assert_eq!(
-            blanks_between, 1,
-            "text → tool 之间恰好一个空行：{lines:?}"
-        );
+        assert_eq!(blanks_between, 1, "text → tool 之间恰好一个空行：{lines:?}");
         // 首块之前无空行。
         assert!(
             visible_cols(&lines[0]) > 0,
@@ -1929,8 +1921,8 @@ mod tests {
                 colors: soxbot_shell_tui::render::StatusColors::default(),
                 bg_task_line: None,
                 status_area: None,
-            activity_hint: None,
-            events: &[],
+                activity_hint: None,
+                events: &[],
                 width: 100,
                 height: 24,
             };
@@ -2017,8 +2009,16 @@ mod tests {
             }
         }
         // 日文特征词正面断言（防「英文照抄当译文」）。
-        assert!(seen[2].1[0].contains("推論"), "ja 短时长应用日文：{:?}", seen[2].1[0]);
-        assert!(seen[2].1[2].contains("推論"), "ja 无时长应用日文：{:?}", seen[2].1[2]);
+        assert!(
+            seen[2].1[0].contains("推論"),
+            "ja 短时长应用日文：{:?}",
+            seen[2].1[0]
+        );
+        assert!(
+            seen[2].1[2].contains("推論"),
+            "ja 无时长应用日文：{:?}",
+            seen[2].1[2]
+        );
     }
 
     /// TC-I18N-DOC-2：思考标签的**数值格式化**不因语种而变（只有词变）。
@@ -2034,12 +2034,20 @@ mod tests {
             // 短档（<10s）：一位小数，必须出现。
             let mut v = Vec::new();
             push_thinking_hidden_label(&mut v, 1_500);
-            assert!(v[0].contains("1.5s"), "{lang:?} 短档须保留一位小数：{:?}", v[0]);
+            assert!(
+                v[0].contains("1.5s"),
+                "{lang:?} 短档须保留一位小数：{:?}",
+                v[0]
+            );
             // 长档（≥10s）：整数秒，不得出现小数。
             let mut v2 = Vec::new();
             push_thinking_hidden_label(&mut v2, 42_000);
             assert!(v2[0].contains("42s"), "{lang:?} 长档须为整秒：{:?}", v2[0]);
-            assert!(!v2[0].contains("42.0s"), "{lang:?} 长档不得带小数：{:?}", v2[0]);
+            assert!(
+                !v2[0].contains("42.0s"),
+                "{lang:?} 长档不得带小数：{:?}",
+                v2[0]
+            );
         }
         crate::tui_style::set_lang(Lang::Zh);
     }
@@ -2053,13 +2061,19 @@ mod tests {
         let zh = Key::TuiImageReplayPlaceholder.render(crate::tui_style::lang(), &["/tmp/a.png"]);
         assert!(zh.contains("图片"), "zh 面：{zh:?}");
         assert!(zh.contains("/tmp/a.png"), "载荷路径须原样：{zh:?}");
-        assert!(zh.ends_with('\n'), "占位行须以换行结尾（原行为一致）：{zh:?}");
+        assert!(
+            zh.ends_with('\n'),
+            "占位行须以换行结尾（原行为一致）：{zh:?}"
+        );
 
         crate::tui_style::set_lang(Lang::En);
         let en = Key::TuiImageReplayPlaceholder.render(crate::tui_style::lang(), &["/tmp/a.png"]);
         assert!(en.contains("image"), "en 面：{en:?}");
         assert!(!en.contains("图片"), "en 面不得残留中文：{en:?}");
-        assert!(en.contains("/tmp/a.png"), "载荷路径须原样（不翻译）：{en:?}");
+        assert!(
+            en.contains("/tmp/a.png"),
+            "载荷路径须原样（不翻译）：{en:?}"
+        );
         crate::tui_style::set_lang(Lang::Zh);
     }
 
@@ -2103,7 +2117,11 @@ mod tests {
             }
             out
         };
-        for (ms, want) in [(1_500u64, "思考 (1.5s)"), (42_000, "思考 (42s)"), (0, "思考")] {
+        for (ms, want) in [
+            (1_500u64, "思考 (1.5s)"),
+            (42_000, "思考 (42s)"),
+            (0, "思考"),
+        ] {
             let mut v = Vec::new();
             push_thinking_hidden_label(&mut v, ms);
             assert_eq!(

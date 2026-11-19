@@ -21,11 +21,14 @@ pub use assembly::{
 };
 pub use builtin::{BASE_PROMPT_VERSION, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
-pub use roles::{RoleError, RoleSection, list_roles, load_role, load_role_policy, load_role_thinking, load_role_preferred, load_role_can_delegate, roles_dir};
+pub use roles::{
+    RoleError, RoleSection, list_roles, load_role, load_role_can_delegate, load_role_policy,
+    load_role_preferred, load_role_thinking, roles_dir,
+};
 pub use skills::{
     ReloadReport, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary, SkillLookupError,
-    SkillRoots, SkillSource,
-    discover as discover_skills, segment_content as skills_segment_content,
+    SkillRoots, SkillSource, discover as discover_skills,
+    segment_content as skills_segment_content,
 };
 
 /// 模块名（Issue #4 §4.1 的目录约定）。
@@ -69,9 +72,7 @@ mod tests {
             note: None,
         };
         assert!(cf.note.is_none());
-        assert!(
-            base_prompt(crate::i18n::Lang::En).starts_with("[Soxbot base prompt v7]")
-        );
+        assert!(base_prompt(crate::i18n::Lang::En).starts_with("[Soxbot base prompt v7]"));
         // #173：基座提示为**英文**（中文只允许出现在 Language 段的语种名里）。
         assert!(
             base_prompt(crate::i18n::Lang::En).contains("Reply in the language the user writes in"),

@@ -54,8 +54,7 @@ pub fn discover_context_files(
             read_if_exists(
                 &override_path,
                 false,
-                Some(&*crate::i18n::Key::DiscoveryOverrideNote
-                    .render(crate::i18n::Lang::Zh, &[])),
+                Some(&*crate::i18n::Key::DiscoveryOverrideNote.render(crate::i18n::Lang::Zh, &[])),
                 &mut found,
                 notes,
             );
@@ -98,7 +97,10 @@ fn read_if_exists(
             user_level,
             note: note.map(str::to_string),
         }),
-        Err(err) => notes.push(crate::i18n::Key::DscReadSkipped.render(crate::i18n::Lang::Zh, &[&path.display().to_string(), &err.to_string()])),
+        Err(err) => notes.push(crate::i18n::Key::DscReadSkipped.render(
+            crate::i18n::Lang::Zh,
+            &[&path.display().to_string(), &err.to_string()],
+        )),
     }
 }
 

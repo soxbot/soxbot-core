@@ -1,9 +1,9 @@
 //! TC-B2-1（#100 AC-2）：`orchestration` 语义落地——mode 值域 fail-closed + wire 向后兼容
 //! + 节点生命周期事件（M1b 批次 B 扩展，append-only）编解码。
 
-use soxbot_protocol::frame::{encode, Frame, FrameDecoder};
-use soxbot_protocol::negotiate::{route_client_message, ClientRoute};
-use soxbot_protocol::{parse_orchestration_mode, v1, ORCHESTRATION_MODE_SEQUENTIAL};
+use soxbot_protocol::frame::{Frame, FrameDecoder, encode};
+use soxbot_protocol::negotiate::{ClientRoute, route_client_message};
+use soxbot_protocol::{ORCHESTRATION_MODE_SEQUENTIAL, parse_orchestration_mode, v1};
 
 /// 编码 + 一次性解码往返（帧级；喂完整 wire 字节 ⇒ 恰 1 条结果）。
 fn round_trip(env: &Frame) -> Frame {
@@ -102,8 +102,5 @@ fn tc_b2_1_node_events_route_unsupported_from_client() {
         seq: 9,
         body: Some(v1::envelope::Body::NodeStarted(v1::NodeStarted::default())),
     };
-    assert_eq!(
-        route_client_message(&env),
-        ClientRoute::Unsupported
-    );
+    assert_eq!(route_client_message(&env), ClientRoute::Unsupported);
 }

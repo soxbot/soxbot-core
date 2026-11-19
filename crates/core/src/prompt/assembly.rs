@@ -221,9 +221,7 @@ impl AssembledPrompt {
     ///
     /// 层 6 与元数据明确分隔在「不计入缓存前缀」区（TC-AC3 判据的可判定出口）。
     pub fn view(&self) -> String {
-        let z = |k: crate::i18n::Key, a: &[&str]| {
-            k.render(crate::i18n::Lang::Zh, a)
-        };
+        let z = |k: crate::i18n::Key, a: &[&str]| k.render(crate::i18n::Lang::Zh, a);
         let mut out = z(
             crate::i18n::Key::ViewPromptHeader,
             &[&self.prefix_text.len().to_string()],
@@ -245,10 +243,7 @@ impl AssembledPrompt {
             out.push_str(&s.content);
             out.push('\n');
         }
-        out.push_str(&z(
-            crate::i18n::Key::ViewPromptNonPrefixDivider,
-            &[],
-        ));
+        out.push_str(&z(crate::i18n::Key::ViewPromptNonPrefixDivider, &[]));
         for s in self
             .segments
             .iter()
@@ -257,10 +252,7 @@ impl AssembledPrompt {
             let _ = writeln!(
                 out,
                 "{}",
-                z(
-                    crate::i18n::Key::ViewPromptUserTurn,
-                    &[&s.source],
-                )
+                z(crate::i18n::Key::ViewPromptUserTurn, &[&s.source],)
             );
             out.push_str(&s.content);
             out.push('\n');
@@ -277,13 +269,10 @@ impl AssembledPrompt {
         );
         if !self.notes.is_empty() {
             let _ = writeln!(
-            out,
-            "{}",
-            z(
-                crate::i18n::Key::ViewPromptNotes,
-                &[&self.notes.join("；")],
-            )
-        );
+                out,
+                "{}",
+                z(crate::i18n::Key::ViewPromptNotes, &[&self.notes.join("；")],)
+            );
         }
         out
     }
@@ -334,8 +323,9 @@ fn tools_section(tools: &[ToolDef]) -> String {
     if sorted.is_empty() {
         return "Tool definitions: (none)".into();
     }
-    let mut out =
-        String::from("Tool definitions (schemas are platform-identical; sorted by name; availability is not encoded here):");
+    let mut out = String::from(
+        "Tool definitions (schemas are platform-identical; sorted by name; availability is not encoded here):",
+    );
     for t in sorted {
         let schema = serde_json::to_string(&t.parameters_schema).unwrap_or_else(|_| "{}".into());
         let _ = write!(
@@ -916,7 +906,10 @@ Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /re
             "{:?}",
             p.notes
         );
-        assert!(p.prefix_text.contains("(no context files)"), "坏文件不进前缀");
+        assert!(
+            p.prefix_text.contains("(no context files)"),
+            "坏文件不进前缀"
+        );
     }
 
     /// Issue #99 A-3：层 4 技能段由发现驱动——给定列表逐条进入前缀（含层标签）。

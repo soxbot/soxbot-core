@@ -41,5 +41,10 @@ fn active_area_wrap_width_matches_tool_block_padding_cjk() {
 
     let avail = width.saturating_sub(1);
     let wrapped = wrap_ansi(&line, avail);
-    assert_eq!(wrapped.len(), 1, "CJK 铺底行不得折出幽灵空行：{:?}", wrapped);
+    assert_eq!(
+        wrapped.len(),
+        1,
+        "CJK 铺底行不得折出幽灵空行：{:?}",
+        wrapped
+    );
 }

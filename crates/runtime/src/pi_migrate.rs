@@ -27,18 +27,35 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
     let settings_path = pi_home.join("settings.json");
     let models_path = pi_home.join("models.json");
     if !settings_path.is_file() || !models_path.is_file() {
-        return Err(RuntimeError::config(ConfigKind::PiConfigMissing { settings: settings_path.display().to_string(), models: models_path.display().to_string() }));
+        return Err(RuntimeError::config(ConfigKind::PiConfigMissing {
+            settings: settings_path.display().to_string(),
+            models: models_path.display().to_string(),
+        }));
     }
     let settings: Value =
         serde_json::from_str(&std::fs::read_to_string(&settings_path).map_err(|e| {
-            RuntimeError::config(ConfigKind::ReadPathFailed { path: settings_path.display().to_string(), source: e.to_string() })
+            RuntimeError::config(ConfigKind::ReadPathFailed {
+                path: settings_path.display().to_string(),
+                source: e.to_string(),
+            })
         })?)
-        .map_err(|e| RuntimeError::config(ConfigKind::PiSettingsJsonParse { source: e.to_string() }))?;
+        .map_err(|e| {
+            RuntimeError::config(ConfigKind::PiSettingsJsonParse {
+                source: e.to_string(),
+            })
+        })?;
     let pi_models: Value =
         serde_json::from_str(&std::fs::read_to_string(&models_path).map_err(|e| {
-            RuntimeError::config(ConfigKind::ReadPathFailed { path: models_path.display().to_string(), source: e.to_string() })
+            RuntimeError::config(ConfigKind::ReadPathFailed {
+                path: models_path.display().to_string(),
+                source: e.to_string(),
+            })
         })?)
-        .map_err(|e| RuntimeError::config(ConfigKind::ModelsJsonParse { source: e.to_string() }))?;
+        .map_err(|e| {
+            RuntimeError::config(ConfigKind::ModelsJsonParse {
+                source: e.to_string(),
+            })
+        })?;
 
     let mut warnings: Vec<RuntimeWarning> = Vec::new();
     let empty = serde_json::Map::new();
@@ -100,8 +117,11 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
         );
     }
     let models_out = json!({ "providers": out_providers });
-    let models_str = serde_json::to_string_pretty(&models_out)
-        .map_err(|e| RuntimeError::config(ConfigKind::PiModelsSerialize { source: e.to_string() }))?;
+    let models_str = serde_json::to_string_pretty(&models_out).map_err(|e| {
+        RuntimeError::config(ConfigKind::PiModelsSerialize {
+            source: e.to_string(),
+        })
+    })?;
 
     let dp = settings["defaultProvider"].as_str().unwrap_or("jingyuan");
     let dm = settings["defaultModel"].as_str().unwrap_or("glm-5.3");
@@ -117,8 +137,11 @@ pub fn plan_from_pi(pi_home: &Path) -> Result<PiPlan, RuntimeError> {
         "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
         "logging": { "level": "info", "dir": "__LOG_DIR__" }
     });
-    let cfg_str = serde_json::to_string_pretty(&cfg)
-        .map_err(|e| RuntimeError::config(ConfigKind::PiConfigSerialize { source: e.to_string() }))?;
+    let cfg_str = serde_json::to_string_pretty(&cfg).map_err(|e| {
+        RuntimeError::config(ConfigKind::PiConfigSerialize {
+            source: e.to_string(),
+        })
+    })?;
     Ok(PiPlan {
         files: vec![
             ("config.json".into(), cfg_str),
@@ -142,10 +165,7 @@ mod tests {
     fn missing_files_fail_loud() {
         let tmp = tempfile::tempdir().unwrap();
         let err = plan_from_pi(tmp.path()).unwrap_err();
-        assert!(
-            err.to_string().contains("pi 配置缺失"),
-            "应报缺失：{err}"
-        );
+        assert!(err.to_string().contains("pi 配置缺失"), "应报缺失：{err}");
     }
 
     #[test]

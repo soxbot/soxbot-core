@@ -113,7 +113,10 @@ pub fn handshake_response(frame: &Envelope, server: &ServerEndpoint) -> Result<E
         Negotiation::Reject { .. } => Err(rejected(
             ErrorCode::ProtocolVersionMismatch,
             hs.protocol_version.clone(),
-            RpcDetail::VersionMismatch { server: crate::PLACEHOLDER_VERSION.to_string() }.zh(),
+            RpcDetail::VersionMismatch {
+                server: crate::PLACEHOLDER_VERSION.to_string(),
+            }
+            .zh(),
         )),
     }
 }
@@ -201,8 +204,9 @@ impl RpcDetail {
             Self::DegradedReason { client, server } => {
                 Key::RpcDetailDegradedReason.render(soxbot_core::i18n::Lang::Zh, &[client, server])
             }
-            Self::NoActiveCancel { run_id } => Key::RpcDetailNoActiveCancel
-                .render(soxbot_core::i18n::Lang::Zh, &[run_id.as_str()]),
+            Self::NoActiveCancel { run_id } => {
+                Key::RpcDetailNoActiveCancel.render(soxbot_core::i18n::Lang::Zh, &[run_id.as_str()])
+            }
             Self::UnsupportedRequests => {
                 Key::RpcDetailUnsupportedRequests.render(soxbot_core::i18n::Lang::Zh, &[])
             }
@@ -264,19 +268,18 @@ pub enum IntercomKind {
 }
 
 /// 执行核闭包类型（发起方会话 id / 正文；同步阻塞，serve 循环内调用）。
-pub type IntercomExecutor = dyn Fn(IntercomKind, &str, &str) -> Result<String, String> + Send + Sync;
+pub type IntercomExecutor =
+    dyn Fn(IntercomKind, &str, &str) -> Result<String, String> + Send + Sync;
 
 /// 构造 `AskReply` 响应帧（ask/handover 共用应答体）。
 fn ask_reply(ok: bool, answer: impl Into<String>, session_id: &str) -> Envelope {
     Envelope {
         seq: 0,
-        body: Some(envelope::Body::AskReply(
-            soxbot_protocol::v1::AskReply {
-                ok,
-                answer: answer.into(),
-                session_id: session_id.to_string(),
-            },
-        )),
+        body: Some(envelope::Body::AskReply(soxbot_protocol::v1::AskReply {
+            ok,
+            answer: answer.into(),
+            session_id: session_id.to_string(),
+        })),
     }
 }
 
@@ -373,7 +376,10 @@ pub fn route_request(
                 },
                 None => error_response(
                     ErrorCode::NotFound,
-                    RpcDetail::SessionNotFound { session_id: gs.session_id.clone() }.zh(),
+                    RpcDetail::SessionNotFound {
+                        session_id: gs.session_id.clone(),
+                    }
+                    .zh(),
                 ),
             }
         }
@@ -388,27 +394,33 @@ pub fn route_request(
                 },
                 None => error_response(
                     ErrorCode::NotFound,
-                    RpcDetail::SessionNotFound { session_id: gm.session_id.clone() }.zh(),
+                    RpcDetail::SessionNotFound {
+                        session_id: gm.session_id.clone(),
+                    }
+                    .zh(),
                 ),
             }
         }
         // ── #171 T4：会话树操作族（AC-5）——与 TUI 斜杠命令同库同语义（store 直调）。
         Some(envelope::Body::SessionFork(sf)) => {
             // upto_seq None = /clone 全量；Some = 复制至该 seq（含）。
-            let result = sf
-                .upto_seq
-                .map_or_else(
-                    || store.fork_session(&sf.session_id, None),
-                    |upto| store.fork_session(&sf.session_id, Some(upto)),
-                );
+            let result = sf.upto_seq.map_or_else(
+                || store.fork_session(&sf.session_id, None),
+                |upto| store.fork_session(&sf.session_id, Some(upto)),
+            );
             match result {
                 Ok(meta) => Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(store, &meta))),
+                    body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(
+                        store, &meta,
+                    ))),
                 },
                 Err(_) => error_response(
                     ErrorCode::NotFound,
-                    RpcDetail::SessionNotFound { session_id: sf.session_id.clone() }.zh(),
+                    RpcDetail::SessionNotFound {
+                        session_id: sf.session_id.clone(),
+                    }
+                    .zh(),
                 ),
             }
         }
@@ -420,7 +432,10 @@ pub fn route_request(
                 },
                 None => error_response(
                     ErrorCode::NotFound,
-                    RpcDetail::SessionNotFound { session_id: st.session_id.clone() }.zh(),
+                    RpcDetail::SessionNotFound {
+                        session_id: st.session_id.clone(),
+                    }
+                    .zh(),
                 ),
             }
         }
@@ -439,19 +454,25 @@ pub fn route_request(
             match store.import_journal(std::path::Path::new(&si.path), &title) {
                 Ok(meta) => Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(store, &meta))),
+                    body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(
+                        store, &meta,
+                    ))),
                 },
                 Err(e) => {
                     // 路径不存在 ⇒ NOT_FOUND；journal 解析失败（撕裂/非法行）⇒ DECODE_ERROR
                     //（fail-closed——与 import_journal 文件级校验语义分层一致）。
-                    let missing = matches!(
-                        &e,
-                        soxbot_core::session::SessionError::Io { .. }
-                    );
-                    let code = if missing { ErrorCode::NotFound } else { ErrorCode::DecodeError };
+                    let missing = matches!(&e, soxbot_core::session::SessionError::Io { .. });
+                    let code = if missing {
+                        ErrorCode::NotFound
+                    } else {
+                        ErrorCode::DecodeError
+                    };
                     error_response(
                         code,
-                        RpcDetail::ImportFailed { reason: e.to_string() }.zh(),
+                        RpcDetail::ImportFailed {
+                            reason: e.to_string(),
+                        }
+                        .zh(),
                     )
                 }
             }
@@ -461,11 +482,13 @@ pub fn route_request(
             match crate::switch::switch_model(paths, &ms.model, &ms.provider) {
                 Ok(msg) => Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::SwitchApplied(soxbot_protocol::v1::SwitchApplied {
-                        key: "default_model".into(),
-                        value: ms.model.clone(),
-                        message: msg,
-                    })),
+                    body: Some(envelope::Body::SwitchApplied(
+                        soxbot_protocol::v1::SwitchApplied {
+                            key: "default_model".into(),
+                            value: ms.model.clone(),
+                            message: msg,
+                        },
+                    )),
                 },
                 Err(e) => error_response(ErrorCode::DecodeError, e.message),
             }
@@ -474,11 +497,13 @@ pub fn route_request(
             match crate::switch::switch_thinking(paths, &ts.level) {
                 Ok(msg) => Envelope {
                     seq: 0,
-                    body: Some(envelope::Body::SwitchApplied(soxbot_protocol::v1::SwitchApplied {
-                        key: "default_thinking_level".into(),
-                        value: ts.level.clone(),
-                        message: msg,
-                    })),
+                    body: Some(envelope::Body::SwitchApplied(
+                        soxbot_protocol::v1::SwitchApplied {
+                            key: "default_thinking_level".into(),
+                            value: ts.level.clone(),
+                            message: msg,
+                        },
+                    )),
                 },
                 Err(e) => error_response(ErrorCode::DecodeError, e.message),
             }
@@ -486,19 +511,13 @@ pub fn route_request(
         // ── ADR-033 M3 slice 2：跨进程 ask / handover（同步请求-响应面）──
         Some(envelope::Body::RunAsk(ra)) => {
             if ra.peer_session_id.is_empty() {
-                return error_response(
-                    ErrorCode::DecodeError,
-                    RpcDetail::EmptyPeerSession.zh(),
-                );
+                return error_response(ErrorCode::DecodeError, RpcDetail::EmptyPeerSession.zh());
             }
             if ra.question.is_empty() {
                 return error_response(ErrorCode::DecodeError, RpcDetail::EmptyQuestion.zh());
             }
             match intercom {
-                None => error_response(
-                    ErrorCode::Unsupported,
-                    RpcDetail::IntercomUnavailable.zh(),
-                ),
+                None => error_response(ErrorCode::Unsupported, RpcDetail::IntercomUnavailable.zh()),
                 Some(exec) => match exec(IntercomKind::Ask, &ra.peer_session_id, &ra.question) {
                     Ok(answer) => ask_reply(true, answer, &ra.peer_session_id),
                     Err(e) => ask_reply(false, e, &ra.peer_session_id),
@@ -507,23 +526,19 @@ pub fn route_request(
         }
         Some(envelope::Body::RunHandover(rh)) => {
             if rh.target_session_id.is_empty() {
-                return error_response(
-                    ErrorCode::DecodeError,
-                    RpcDetail::EmptyPeerSession.zh(),
-                );
+                return error_response(ErrorCode::DecodeError, RpcDetail::EmptyPeerSession.zh());
             }
             if rh.payload.is_empty() {
                 return error_response(ErrorCode::DecodeError, RpcDetail::EmptyQuestion.zh());
             }
             match intercom {
-                None => error_response(
-                    ErrorCode::Unsupported,
-                    RpcDetail::IntercomUnavailable.zh(),
-                ),
-                Some(exec) => match exec(IntercomKind::Handover, &rh.target_session_id, &rh.payload) {
-                    Ok(answer) => ask_reply(true, answer, &rh.target_session_id),
-                    Err(e) => ask_reply(false, e, &rh.target_session_id),
-                },
+                None => error_response(ErrorCode::Unsupported, RpcDetail::IntercomUnavailable.zh()),
+                Some(exec) => {
+                    match exec(IntercomKind::Handover, &rh.target_session_id, &rh.payload) {
+                        Ok(answer) => ask_reply(true, answer, &rh.target_session_id),
+                        Err(e) => ask_reply(false, e, &rh.target_session_id),
+                    }
+                }
             }
         }
         // 以下由后续任务承接（T3/T8/T12）—— 显式 UNSUPPORTED，不静默、不崩（§4.9）。
@@ -540,7 +555,10 @@ pub fn route_request(
             } else {
                 error_response(
                     ErrorCode::Unsupported,
-                    RpcDetail::NoActiveCancel { run_id: rc.run_id.clone() }.zh(),
+                    RpcDetail::NoActiveCancel {
+                        run_id: rc.run_id.clone(),
+                    }
+                    .zh(),
                 )
             }
         }
@@ -550,10 +568,9 @@ pub fn route_request(
         | Some(envelope::Body::SessionResume(_))
         | Some(envelope::Body::RunStart(_))
         | Some(envelope::Body::ApprovalAnswer(_))
-        | Some(envelope::Body::EventsResume(_)) => error_response(
-            ErrorCode::Unsupported,
-            RpcDetail::UnsupportedRequests.zh(),
-        ),
+        | Some(envelope::Body::EventsResume(_)) => {
+            error_response(ErrorCode::Unsupported, RpcDetail::UnsupportedRequests.zh())
+        }
         // 服务端 → 客户端方向的消息出现在请求位 ⇒ 协议错误。
         Some(
             envelope::Body::Handshake(_)
@@ -586,32 +603,32 @@ pub fn route_request(
 }
 
 /// #171 T1：队列操作收尾——发布 `QueueUpdated` 事件（事件流）并返回**同步 ack 帧**。
-fn queue_ack(
-    steer: &crate::steer::SteerQueue,
-    bus: &EventBus,
-    action: &'static str,
-) -> Envelope {
+fn queue_ack(steer: &crate::steer::SteerQueue, bus: &EventBus, action: &'static str) -> Envelope {
     let snap = steer.snapshot(String::new(), action);
     let event = Envelope {
         seq: 0,
-        body: Some(envelope::Body::QueueUpdated(soxbot_protocol::v1::QueueUpdated {
-            session_id: snap.session_id.clone(),
-            steer_depth: snap.steer_depth,
-            follow_up_depth: snap.follow_up_depth,
-            action: action.to_string(),
-        })),
+        body: Some(envelope::Body::QueueUpdated(
+            soxbot_protocol::v1::QueueUpdated {
+                session_id: snap.session_id.clone(),
+                steer_depth: snap.steer_depth,
+                follow_up_depth: snap.follow_up_depth,
+                action: action.to_string(),
+            },
+        )),
     };
     // 事件流回执（多客户端可观测）；发布失败不阻断 ack（事件面尽力而为——
     // 请求方以同步 ack 为准；与 send 失败只影响该客户端的 AC-11 判例同向）。
     let _ = bus.publish(event);
     Envelope {
         seq: 0,
-        body: Some(envelope::Body::QueueUpdated(soxbot_protocol::v1::QueueUpdated {
-            session_id: snap.session_id,
-            steer_depth: snap.steer_depth,
-            follow_up_depth: snap.follow_up_depth,
-            action: action.to_string(),
-        })),
+        body: Some(envelope::Body::QueueUpdated(
+            soxbot_protocol::v1::QueueUpdated {
+                session_id: snap.session_id,
+                steer_depth: snap.steer_depth,
+                follow_up_depth: snap.follow_up_depth,
+                action: action.to_string(),
+            },
+        )),
     }
 }
 
@@ -646,15 +663,13 @@ where
     // ── 握手阶段：首帧必须是 Handshake ──
     // EOF 伴随**半帧** ⇒ `TRUNCATED_FRAME`（T1 fatal 语义，不是"正常关闭"）；
     // EOF 且无半帧 ⇒ 客户端未握手即断开 ⇒ 同样按协议错误关闭（不静默接受空连接）。
-    let first = match read_frame(stream, &mut decoder, &mut buf, &mut pending)
-        .await?
-    {
+    let first = match read_frame(stream, &mut decoder, &mut buf, &mut pending).await? {
         Some(f) => f,
         None => {
             return Err(RuntimeError::Protocol {
                 code: ErrorCode::TruncatedFrame,
                 detail: ProtoKind::HandshakeEof,
-            })
+            });
         }
     };
     let ack = handshake_response(&first, server);
@@ -751,12 +766,10 @@ where
         if let Some(f) = take_first_frame(&tail, pending)? {
             return Ok(Some(f));
         }
-        decoder
-            .finish()
-            .map_err(|e| RuntimeError::Protocol {
-                code: e.error_code(),
-                detail: ProtoKind::Code(e.as_str().to_string()),
-            })?;
+        decoder.finish().map_err(|e| RuntimeError::Protocol {
+            code: e.error_code(),
+            detail: ProtoKind::Code(e.as_str().to_string()),
+        })?;
         return Ok(None); // 空闲收口 ⇒ 正常关闭
     }
     let outcomes = decoder.feed(&buf[..n]);
@@ -922,7 +935,15 @@ pub async fn serve_until_shared(
 ) -> Result<(), RuntimeError> {
     let paths = Arc::new(crate::paths::RuntimePaths::resolve()?);
     serve_until_shared_at(
-        socket_path, identity, gate, cancel, bus, steer, intercom, shutdown, paths,
+        socket_path,
+        identity,
+        gate,
+        cancel,
+        bus,
+        steer,
+        intercom,
+        shutdown,
+        paths,
     )
     .await
 }
@@ -1154,17 +1175,36 @@ mod tests {
         let cancel = CancelRegistry::new();
         let endpoint = ServerIdentity::m1a("rt-t816").endpoint();
         let task = tokio::spawn(async move {
-            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &test_store(), &test_paths(), None).await }
+            {
+                let q = steer();
+                serve_connection(
+                    &mut server_stream,
+                    &endpoint,
+                    &gate,
+                    &cancel,
+                    &bus,
+                    &q,
+                    &test_store(),
+                    &test_paths(),
+                    None,
+                )
+                .await
+            }
         });
         write_frame(&mut client, &handshake_frame("1.0"))
             .await
             .expect("写握手");
         let mut dec = FrameDecoder::new();
         let mut buf = [0u8; 8192];
-        let ack = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new())
-            .await
-            .expect("读 ack")
-            .expect("有帧");
+        let ack = read_frame(
+            &mut client,
+            &mut dec,
+            &mut buf,
+            &mut std::collections::VecDeque::new(),
+        )
+        .await
+        .expect("读 ack")
+        .expect("有帧");
         assert!(
             matches!(ack.body, Some(envelope::Body::HandshakeAck(_))),
             "{ack:?}"
@@ -1179,10 +1219,15 @@ mod tests {
             )),
         };
         write_frame(&mut client, &req).await.expect("写请求");
-        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new())
-            .await
-            .expect("读响应")
-            .expect("有帧");
+        let resp = read_frame(
+            &mut client,
+            &mut dec,
+            &mut buf,
+            &mut std::collections::VecDeque::new(),
+        )
+        .await
+        .expect("读响应")
+        .expect("有帧");
         match resp.body.expect("有 body") {
             envelope::Body::DebugTasks(d) => assert_eq!(d.run_id, "r1", "echo"),
             other => panic!("期望 DebugTasks echo，得到 {other:?}"),
@@ -1204,12 +1249,7 @@ mod tests {
         // ── 臂 1：EOF 落在 payload 中途 ⇒ 截断（致命）上抛 ──
         {
             // 完整帧 + length=8 半帧头 + 3 字节 payload，随后读尽（EOF）。
-            let mut stream: &[u8] = &[
-                full.as_slice(),
-                &8u32.to_be_bytes(),
-                b"abc",
-            ]
-            .concat();
+            let mut stream: &[u8] = &[full.as_slice(), &8u32.to_be_bytes(), b"abc"].concat();
             let mut dec = FrameDecoder::new();
             let mut buf = [0u8; 8192];
             let mut pending = std::collections::VecDeque::new();
@@ -1260,16 +1300,35 @@ mod tests {
         let cancel = CancelRegistry::new();
         let endpoint = ServerIdentity::m1a("rt-t816b").endpoint();
         let task = tokio::spawn(async move {
-            { let q = steer(); serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &test_store(), &test_paths(), None).await }
+            {
+                let q = steer();
+                serve_connection(
+                    &mut server_stream,
+                    &endpoint,
+                    &gate,
+                    &cancel,
+                    &bus,
+                    &q,
+                    &test_store(),
+                    &test_paths(),
+                    None,
+                )
+                .await
+            }
         });
         write_frame(&mut client, &handshake_frame("1.0"))
             .await
             .expect("写握手");
         let mut dec = FrameDecoder::new();
         let mut buf = [0u8; 8192];
-        read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new())
-            .await
-            .expect("读 ack");
+        read_frame(
+            &mut client,
+            &mut dec,
+            &mut buf,
+            &mut std::collections::VecDeque::new(),
+        )
+        .await
+        .expect("读 ack");
         // 发一请求后整体弃连接：服务端路由后写响应 ⇒ EPIPE。
         let req = Envelope {
             seq: 1,
@@ -1307,10 +1366,8 @@ mod tests {
         // 走 ②——这是协议层正确行为（EOF = 对端正常关闭），不应判失败。
         let outcome = task.await.expect("join");
         match outcome {
-            Err(RuntimeError::Io { .. }) => { /* EPIPE 路径：写失败 */
-            }
-            Ok(Negotiation::Accept { .. }) => { /* EOF 路径：干净退出 */
-            }
+            Err(RuntimeError::Io { .. }) => { /* EPIPE 路径：写失败 */ }
+            Ok(Negotiation::Accept { .. }) => { /* EOF 路径：干净退出 */ }
             other => panic!("对端已弃，结果应为 Io 或 Ok(Accept)：{other:?}"),
         }
     }
@@ -1334,7 +1391,17 @@ mod tests {
         let q = steer();
         let ts = test_store();
         let tp = test_paths();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp, None);
+        let server_fut = serve_connection(
+            &mut server_stream,
+            &endpoint,
+            &gate,
+            &cancel,
+            &bus,
+            &q,
+            &ts,
+            &tp,
+            None,
+        );
         // 客户端发半截帧然后关连接 ⇒ 服务端在 EOF 判定截断（T1 fatal 语义）。
         client.write_all(&[0, 0, 0, 10]).await.expect("写长度");
         client.write_all(b"abc").await.expect("写半截 payload");
@@ -1368,7 +1435,17 @@ mod tests {
         let q = steer();
         let ts = test_store();
         let tp = test_paths();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp, None);
+        let server_fut = serve_connection(
+            &mut server_stream,
+            &endpoint,
+            &gate,
+            &cancel,
+            &bus,
+            &q,
+            &ts,
+            &tp,
+            None,
+        );
         drop(client); // 一字节不发即断 ⇒ 握手阶段 EOF
         let err = server_fut.await.expect_err("静默断开必须失败");
         assert!(
@@ -1393,7 +1470,17 @@ mod tests {
         let q = steer();
         let ts = test_store();
         let tp = test_paths();
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp, None);
+        let server_fut = serve_connection(
+            &mut server_stream,
+            &endpoint,
+            &gate,
+            &cancel,
+            &bus,
+            &q,
+            &ts,
+            &tp,
+            None,
+        );
         // 首帧直接发 SessionCreate（非 Handshake）。
         let frame = Envelope {
             seq: 0,
@@ -1542,7 +1629,18 @@ mod tests {
                 run_id: String::new(),
             })),
         };
-        let resp = route_request(&req, 3, 1, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths(), None);
+        let resp = route_request(
+            &req,
+            3,
+            1,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus_for_route_test(),
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp.body.expect("有 body") {
             envelope::Body::DebugTasks(d) => assert_eq!(d.run_id, ""),
             other => panic!("期望 DebugTasks，得到 {other:?}"),
@@ -1556,7 +1654,18 @@ mod tests {
             seq: 0,
             body: Some(envelope::Body::RunStart(Default::default())),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths(), None);
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus_for_route_test(),
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
@@ -1576,7 +1685,18 @@ mod tests {
                 run_id: "run-live".into(),
             })),
         };
-        let resp = route_request(&req, 1, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None, &test_store(), &test_paths(), None);
+        let resp = route_request(
+            &req,
+            1,
+            0,
+            &registry,
+            &mut crate::steer::SteerQueue::new(),
+            &EventBus::new(),
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp.body.expect("有 body") {
             envelope::Body::RunCancel(rc) => assert_eq!(rc.run_id, "run-live"),
             other => panic!("期望 RunCancel 回执，得到 {other:?}"),
@@ -1588,7 +1708,18 @@ mod tests {
                 run_id: "run-ghost".into(),
             })),
         };
-        let resp2 = route_request(&miss, 0, 0, &registry, &mut crate::steer::SteerQueue::new(), &EventBus::new(), None, &test_store(), &test_paths(), None);
+        let resp2 = route_request(
+            &miss,
+            0,
+            0,
+            &registry,
+            &mut crate::steer::SteerQueue::new(),
+            &EventBus::new(),
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
@@ -1606,7 +1737,18 @@ mod tests {
                 message: "x".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q(), &bus_for_route_test(), None, &test_store(), &test_paths(), None);
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus_for_route_test(),
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
@@ -1654,7 +1796,18 @@ mod tests {
                 text: "先看下测试结果".into(),
             })),
         };
-        let resp = route_request(&req, 1, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"), &test_store(), &test_paths(), None);
+        let resp = route_request(
+            &req,
+            1,
+            0,
+            &CancelRegistry::new(),
+            &mut q,
+            &bus,
+            Some("run-1"),
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.action, "steer");
@@ -1685,7 +1838,18 @@ mod tests {
                 text: "补充一点".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q,
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.steer_depth, 0, "高优先级臂空——已回落");
@@ -1708,7 +1872,18 @@ mod tests {
                 text: String::new(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, Some("run-1"), &test_store(), &test_paths(), None);
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q,
+            &bus,
+            Some("run-1"),
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
@@ -1728,8 +1903,30 @@ mod tests {
                 text: text.into(),
             })),
         };
-        let r1 = route_request(&mk("a"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
-        let r2 = route_request(&mk("b"), 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
+        let r1 = route_request(
+            &mk("a"),
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q,
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
+        let r2 = route_request(
+            &mk("b"),
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q,
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         for (r, want) in [(&r1, 1u32), (&r2, 2u32)] {
             match r.body.as_ref().expect("有 body") {
                 envelope::Body::QueueUpdated(qu) => assert_eq!(qu.follow_up_depth, want),
@@ -1747,7 +1944,18 @@ mod tests {
                 text: "x".into(),
             })),
         };
-        let resp = route_request(&bad, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
+        let resp = route_request(
+            &bad,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q,
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
@@ -1760,7 +1968,18 @@ mod tests {
                 text: String::new(),
             })),
         };
-        let resp = route_request(&bad_text, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
+        let resp = route_request(
+            &bad_text,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q,
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
@@ -1786,7 +2005,18 @@ mod tests {
                 session_id: "s1".into(),
             })),
         };
-        let resp = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q,
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.action, "clear");
@@ -1798,7 +2028,18 @@ mod tests {
         }
         assert!(q.is_empty());
         // 空队列再 clear：幂等（零深度回执，不报错）。
-        let resp2 = route_request(&req, 0, 0, &CancelRegistry::new(), &mut q, &bus, None, &test_store(), &test_paths(), None);
+        let resp2 = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q,
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+        );
         match resp2.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
                 assert_eq!(qu.steer_depth + qu.follow_up_depth, 0);
@@ -1847,15 +2088,21 @@ mod tests {
         let ts = test_store();
         let meta = ts.create_session("源").expect("create");
         for i in 0..3 {
-            ts.append_message(&meta.id, soxbot_core::session::model::Role::User, &format!("m{i}"))
-                .expect("append");
+            ts.append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::User,
+                &format!("m{i}"),
+            )
+            .expect("append");
         }
         let mk = |upto: Option<u64>| Envelope {
             seq: 0,
-            body: Some(envelope::Body::SessionFork(soxbot_protocol::v1::SessionFork {
-                session_id: meta.id.clone(),
-                upto_seq: upto,
-            })),
+            body: Some(envelope::Body::SessionFork(
+                soxbot_protocol::v1::SessionFork {
+                    session_id: meta.id.clone(),
+                    upto_seq: upto,
+                },
+            )),
         };
         // /clone 语义（upto 空）⇒ 全量 3 条。
         let resp = route_request(
@@ -1898,10 +2145,12 @@ mod tests {
         // ghost ⇒ NOT_FOUND。
         let ghost = Envelope {
             seq: 0,
-            body: Some(envelope::Body::SessionFork(soxbot_protocol::v1::SessionFork {
-                session_id: "ghost".into(),
-                upto_seq: None,
-            })),
+            body: Some(envelope::Body::SessionFork(
+                soxbot_protocol::v1::SessionFork {
+                    session_id: "ghost".into(),
+                    upto_seq: None,
+                },
+            )),
         };
         let resp3 = route_request(
             &ghost,
@@ -1946,153 +2195,284 @@ mod tests {
         let session_id = meta.id.clone();
         ts.append_message(&meta.id, soxbot_core::session::model::Role::User, "m0")
             .expect("append");
-        let server_fut = serve_connection(&mut server_stream, &endpoint, &gate, &cancel, &bus, &q, &ts, &tp, None);
+        let server_fut = serve_connection(
+            &mut server_stream,
+            &endpoint,
+            &gate,
+            &cancel,
+            &bus,
+            &q,
+            &ts,
+            &tp,
+            None,
+        );
         // ★future 惰性——server_fut 只创建不轮询；客户端要逐条读应答，必须与服务端
         //   **并发轮询**（否则首个 read_frame 永久阻塞）。客户端序列整体装进
         //   async move block，与 server_fut `join!` 同 driving。
         let client_fut = async move {
-        // 客户端：握手 → 逐条发新消息族 → 收应答。
-        write_frame(&mut client, &handshake_frame("1.0"))
-            .await
-            .expect("写握手");
-        let mut dec = FrameDecoder::new();
-        let mut buf = [0u8; 8192];
-        let ack = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new())
+            // 客户端：握手 → 逐条发新消息族 → 收应答。
+            write_frame(&mut client, &handshake_frame("1.0"))
+                .await
+                .expect("写握手");
+            let mut dec = FrameDecoder::new();
+            let mut buf = [0u8; 8192];
+            let ack = read_frame(
+                &mut client,
+                &mut dec,
+                &mut buf,
+                &mut std::collections::VecDeque::new(),
+            )
             .await
             .expect("读 ack")
             .expect("有帧");
-        assert!(matches!(ack.body, Some(envelope::Body::HandshakeAck(_))));
-        let send = |env: Envelope| env;
-        fn expect_body<'a>(label: &str, resp: &'a Envelope) -> &'a envelope::Body {
-            match resp.body.as_ref() {
-                Some(b) => b,
-                None => panic!("{label}: 空 body"),
+            assert!(matches!(ack.body, Some(envelope::Body::HandshakeAck(_))));
+            let send = |env: Envelope| env;
+            fn expect_body<'a>(label: &str, resp: &'a Envelope) -> &'a envelope::Body {
+                match resp.body.as_ref() {
+                    Some(b) => b,
+                    None => panic!("{label}: 空 body"),
+                }
             }
-        }
-        // ① steer（空 run_id ⇒ 落 steer 高优先级臂——钉板语义：仅「指定 run_id 且不匹配」
-        //   才回落 follow_up 臂；空 id 视为对当前 run 插话，经真实 socket 验证）。
-        write_frame(&mut client, &send(Envelope {
-            seq: 0,
-            body: Some(envelope::Body::RunSteer(soxbot_protocol::v1::RunSteer {
-                run_id: String::new(),
-                text: "插话".into(),
-            })),
-        })).await.expect("写 steer");
-        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
-        match expect_body("steer", &resp) {
-            envelope::Body::QueueUpdated(qu) => assert_eq!(qu.steer_depth, 1),
-            other => panic!("steer: {other:?}"),
-        }
-        // ② follow_up（steer 臂已有 1 条 ⇒ follow_up 臂独立计数 1）。
-        write_frame(&mut client, &send(Envelope {
-            seq: 0,
-            body: Some(envelope::Body::RunFollowUp(soxbot_protocol::v1::RunFollowUp {
-                session_id: session_id.clone(),
-                text: "追问".into(),
-            })),
-        })).await.expect("写 follow_up");
-        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
-        match expect_body("follow_up", &resp) {
-            envelope::Body::QueueUpdated(qu) => assert_eq!(qu.follow_up_depth, 1),
-            other => panic!("follow_up: {other:?}"),
-        }
-        // ③ queue_clear（幂等全清）。
-        write_frame(&mut client, &send(Envelope {
-            seq: 0,
-            body: Some(envelope::Body::QueueClear(soxbot_protocol::v1::QueueClear {
-                session_id: meta.id.clone(),
-            })),
-        })).await.expect("写 clear");
-        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
-        match expect_body("clear", &resp) {
-            envelope::Body::QueueUpdated(qu) => {
-                assert_eq!(qu.action, "clear");
-                assert_eq!(qu.steer_depth + qu.follow_up_depth, 0);
+            // ① steer（空 run_id ⇒ 落 steer 高优先级臂——钉板语义：仅「指定 run_id 且不匹配」
+            //   才回落 follow_up 臂；空 id 视为对当前 run 插话，经真实 socket 验证）。
+            write_frame(
+                &mut client,
+                &send(Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::RunSteer(soxbot_protocol::v1::RunSteer {
+                        run_id: String::new(),
+                        text: "插话".into(),
+                    })),
+                }),
+            )
+            .await
+            .expect("写 steer");
+            let resp = read_frame(
+                &mut client,
+                &mut dec,
+                &mut buf,
+                &mut std::collections::VecDeque::new(),
+            )
+            .await
+            .expect("读")
+            .expect("帧");
+            match expect_body("steer", &resp) {
+                envelope::Body::QueueUpdated(qu) => assert_eq!(qu.steer_depth, 1),
+                other => panic!("steer: {other:?}"),
             }
-            other => panic!("clear: {other:?}"),
-        }
-        // ④ get_state。
-        write_frame(&mut client, &send(Envelope {
-            seq: 0,
-            body: Some(envelope::Body::GetState(soxbot_protocol::v1::GetState {
-                session_id: meta.id.clone(),
-            })),
-        })).await.expect("写 get_state");
-        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
-        match expect_body("get_state", &resp) {
-            envelope::Body::StateSnapshot(snap) => {
-                assert_eq!(snap.session_id, meta.id);
-                assert_eq!(snap.message_count, 1);
+            // ② follow_up（steer 臂已有 1 条 ⇒ follow_up 臂独立计数 1）。
+            write_frame(
+                &mut client,
+                &send(Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::RunFollowUp(
+                        soxbot_protocol::v1::RunFollowUp {
+                            session_id: session_id.clone(),
+                            text: "追问".into(),
+                        },
+                    )),
+                }),
+            )
+            .await
+            .expect("写 follow_up");
+            let resp = read_frame(
+                &mut client,
+                &mut dec,
+                &mut buf,
+                &mut std::collections::VecDeque::new(),
+            )
+            .await
+            .expect("读")
+            .expect("帧");
+            match expect_body("follow_up", &resp) {
+                envelope::Body::QueueUpdated(qu) => assert_eq!(qu.follow_up_depth, 1),
+                other => panic!("follow_up: {other:?}"),
             }
-            other => panic!("get_state: {other:?}"),
-        }
-        // ⑤ get_messages（分页）。
-        write_frame(&mut client, &send(Envelope {
-            seq: 0,
-            body: Some(envelope::Body::GetMessages(soxbot_protocol::v1::GetMessages {
-                session_id: meta.id.clone(),
-                after_seq: 0,
-                limit: 10,
-            })),
-        })).await.expect("写 get_messages");
-        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
-        match expect_body("get_messages", &resp) {
-            envelope::Body::MessagePage(page) => {
-                assert_eq!(page.messages.len(), 1);
-                assert!(!page.has_more);
+            // ③ queue_clear（幂等全清）。
+            write_frame(
+                &mut client,
+                &send(Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::QueueClear(
+                        soxbot_protocol::v1::QueueClear {
+                            session_id: meta.id.clone(),
+                        },
+                    )),
+                }),
+            )
+            .await
+            .expect("写 clear");
+            let resp = read_frame(
+                &mut client,
+                &mut dec,
+                &mut buf,
+                &mut std::collections::VecDeque::new(),
+            )
+            .await
+            .expect("读")
+            .expect("帧");
+            match expect_body("clear", &resp) {
+                envelope::Body::QueueUpdated(qu) => {
+                    assert_eq!(qu.action, "clear");
+                    assert_eq!(qu.steer_depth + qu.follow_up_depth, 0);
+                }
+                other => panic!("clear: {other:?}"),
             }
-            other => panic!("get_messages: {other:?}"),
-        }
-        // ⑥ session_fork（/clone 语义）。
-        write_frame(&mut client, &send(Envelope {
-            seq: 0,
-            body: Some(envelope::Body::SessionFork(soxbot_protocol::v1::SessionFork {
-                session_id: meta.id.clone(),
-                upto_seq: None,
-            })),
-        })).await.expect("写 fork");
-        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
-        match expect_body("fork", &resp) {
-            envelope::Body::SessionMetaInfo(info) => {
-                assert_ne!(info.session_id, meta.id);
-                assert_eq!(info.message_count, 1);
+            // ④ get_state。
+            write_frame(
+                &mut client,
+                &send(Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::GetState(soxbot_protocol::v1::GetState {
+                        session_id: meta.id.clone(),
+                    })),
+                }),
+            )
+            .await
+            .expect("写 get_state");
+            let resp = read_frame(
+                &mut client,
+                &mut dec,
+                &mut buf,
+                &mut std::collections::VecDeque::new(),
+            )
+            .await
+            .expect("读")
+            .expect("帧");
+            match expect_body("get_state", &resp) {
+                envelope::Body::StateSnapshot(snap) => {
+                    assert_eq!(snap.session_id, meta.id);
+                    assert_eq!(snap.message_count, 1);
+                }
+                other => panic!("get_state: {other:?}"),
             }
-            other => panic!("fork: {other:?}"),
-        }
-        // ⑦ session_tree。
-        write_frame(&mut client, &send(Envelope {
-            seq: 0,
-            body: Some(envelope::Body::SessionTree(soxbot_protocol::v1::SessionTree {
-                session_id: meta.id.clone(),
-            })),
-        })).await.expect("写 tree");
-        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
-        match expect_body("tree", &resp) {
-            envelope::Body::TreeGraph(g) => assert!(g.nodes.is_empty(), "无事件 ⇒ 空树"),
-            other => panic!("tree: {other:?}"),
-        }
-        // ⑧ thinking_switch（合法值 ⇒ SwitchApplied）。
-        write_frame(&mut client, &send(Envelope {
-            seq: 0,
-            body: Some(envelope::Body::ThinkingSwitch(soxbot_protocol::v1::ThinkingSwitch {
-                level: "low".into(),
-            })),
-        })).await.expect("写 thinking");
-        let resp = read_frame(&mut client, &mut dec, &mut buf, &mut std::collections::VecDeque::new()).await.expect("读").expect("帧");
-        match expect_body("thinking", &resp) {
-            envelope::Body::SwitchApplied(sa) => assert_eq!(sa.value, "low"),
-            other => panic!("thinking: {other:?}"),
-        }
-        // 事件流侧：steer/follow_up/clear 的 QueueUpdated 回执已发布（多客户端可观测）。
-        let mut queue_events = 0usize;
-        while let Ok(ev) = ev_rx.try_recv() {
-            if matches!(ev.body, Some(envelope::Body::QueueUpdated(_))) {
-                queue_events += 1;
+            // ⑤ get_messages（分页）。
+            write_frame(
+                &mut client,
+                &send(Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::GetMessages(
+                        soxbot_protocol::v1::GetMessages {
+                            session_id: meta.id.clone(),
+                            after_seq: 0,
+                            limit: 10,
+                        },
+                    )),
+                }),
+            )
+            .await
+            .expect("写 get_messages");
+            let resp = read_frame(
+                &mut client,
+                &mut dec,
+                &mut buf,
+                &mut std::collections::VecDeque::new(),
+            )
+            .await
+            .expect("读")
+            .expect("帧");
+            match expect_body("get_messages", &resp) {
+                envelope::Body::MessagePage(page) => {
+                    assert_eq!(page.messages.len(), 1);
+                    assert!(!page.has_more);
+                }
+                other => panic!("get_messages: {other:?}"),
             }
-        }
-        assert_eq!(queue_events, 3, "三次队列操作各发一条事件流回执");
-        // 干净 EOF 收尾（服务端自然返回）。
-        drop(client);
+            // ⑥ session_fork（/clone 语义）。
+            write_frame(
+                &mut client,
+                &send(Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SessionFork(
+                        soxbot_protocol::v1::SessionFork {
+                            session_id: meta.id.clone(),
+                            upto_seq: None,
+                        },
+                    )),
+                }),
+            )
+            .await
+            .expect("写 fork");
+            let resp = read_frame(
+                &mut client,
+                &mut dec,
+                &mut buf,
+                &mut std::collections::VecDeque::new(),
+            )
+            .await
+            .expect("读")
+            .expect("帧");
+            match expect_body("fork", &resp) {
+                envelope::Body::SessionMetaInfo(info) => {
+                    assert_ne!(info.session_id, meta.id);
+                    assert_eq!(info.message_count, 1);
+                }
+                other => panic!("fork: {other:?}"),
+            }
+            // ⑦ session_tree。
+            write_frame(
+                &mut client,
+                &send(Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SessionTree(
+                        soxbot_protocol::v1::SessionTree {
+                            session_id: meta.id.clone(),
+                        },
+                    )),
+                }),
+            )
+            .await
+            .expect("写 tree");
+            let resp = read_frame(
+                &mut client,
+                &mut dec,
+                &mut buf,
+                &mut std::collections::VecDeque::new(),
+            )
+            .await
+            .expect("读")
+            .expect("帧");
+            match expect_body("tree", &resp) {
+                envelope::Body::TreeGraph(g) => assert!(g.nodes.is_empty(), "无事件 ⇒ 空树"),
+                other => panic!("tree: {other:?}"),
+            }
+            // ⑧ thinking_switch（合法值 ⇒ SwitchApplied）。
+            write_frame(
+                &mut client,
+                &send(Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::ThinkingSwitch(
+                        soxbot_protocol::v1::ThinkingSwitch {
+                            level: "low".into(),
+                        },
+                    )),
+                }),
+            )
+            .await
+            .expect("写 thinking");
+            let resp = read_frame(
+                &mut client,
+                &mut dec,
+                &mut buf,
+                &mut std::collections::VecDeque::new(),
+            )
+            .await
+            .expect("读")
+            .expect("帧");
+            match expect_body("thinking", &resp) {
+                envelope::Body::SwitchApplied(sa) => assert_eq!(sa.value, "low"),
+                other => panic!("thinking: {other:?}"),
+            }
+            // 事件流侧：steer/follow_up/clear 的 QueueUpdated 回执已发布（多客户端可观测）。
+            let mut queue_events = 0usize;
+            while let Ok(ev) = ev_rx.try_recv() {
+                if matches!(ev.body, Some(envelope::Body::QueueUpdated(_))) {
+                    queue_events += 1;
+                }
+            }
+            assert_eq!(queue_events, 3, "三次队列操作各发一条事件流回执");
+            // 干净 EOF 收尾（服务端自然返回）。
+            drop(client);
         };
         let (_, ()) = tokio::join!(server_fut, client_fut);
     }
@@ -2102,9 +2482,11 @@ mod tests {
         // 思考档位切换:合法 ⇒ SwitchApplied(key/value 回显)。
         let ok = Envelope {
             seq: 0,
-            body: Some(envelope::Body::ThinkingSwitch(soxbot_protocol::v1::ThinkingSwitch {
-                level: "high".into(),
-            })),
+            body: Some(envelope::Body::ThinkingSwitch(
+                soxbot_protocol::v1::ThinkingSwitch {
+                    level: "high".into(),
+                },
+            )),
         };
         let resp = route_request(
             &ok,
@@ -2128,9 +2510,11 @@ mod tests {
         // 非法档位 ⇒ Error(fail-closed——switch 单测已证配置不变)。
         let bad = Envelope {
             seq: 0,
-            body: Some(envelope::Body::ThinkingSwitch(soxbot_protocol::v1::ThinkingSwitch {
-                level: "ultra".into(),
-            })),
+            body: Some(envelope::Body::ThinkingSwitch(
+                soxbot_protocol::v1::ThinkingSwitch {
+                    level: "ultra".into(),
+                },
+            )),
         };
         let resp2 = route_request(
             &bad,
@@ -2151,10 +2535,12 @@ mod tests {
         // 模型切换:models.json 缺失/模型不可选 ⇒ Error(路由面透传失败原因)。
         let ghost = Envelope {
             seq: 0,
-            body: Some(envelope::Body::ModelSwitch(soxbot_protocol::v1::ModelSwitch {
-                model: "ghost-model".into(),
-                provider: String::new(),
-            })),
+            body: Some(envelope::Body::ModelSwitch(
+                soxbot_protocol::v1::ModelSwitch {
+                    model: "ghost-model".into(),
+                    provider: String::new(),
+                },
+            )),
         };
         let resp3 = route_request(
             &ghost,
@@ -2197,10 +2583,12 @@ mod tests {
         .expect("write models");
         let req = Envelope {
             seq: 0,
-            body: Some(envelope::Body::ModelSwitch(soxbot_protocol::v1::ModelSwitch {
-                model: "gpt-test".into(),
-                provider: String::new(),
-            })),
+            body: Some(envelope::Body::ModelSwitch(
+                soxbot_protocol::v1::ModelSwitch {
+                    model: "gpt-test".into(),
+                    provider: String::new(),
+                },
+            )),
         };
         let resp = route_request(
             &req,
@@ -2223,7 +2611,6 @@ mod tests {
         }
     }
 
-
     /// AC-5：SessionTree ⇒ `TreeGraph`（与 TUI /tree 同源）；SessionImport 缺省标题。
     #[test]
     fn session_tree_and_import_routes() {
@@ -2237,9 +2624,11 @@ mod tests {
         .expect("ev");
         let req = Envelope {
             seq: 0,
-            body: Some(envelope::Body::SessionTree(soxbot_protocol::v1::SessionTree {
-                session_id: meta.id.clone(),
-            })),
+            body: Some(envelope::Body::SessionTree(
+                soxbot_protocol::v1::SessionTree {
+                    session_id: meta.id.clone(),
+                },
+            )),
         };
         let resp = route_request(
             &req,
@@ -2264,10 +2653,12 @@ mod tests {
         // import：空路径 ⇒ DECODE_ERROR。
         let bad = Envelope {
             seq: 0,
-            body: Some(envelope::Body::SessionImport(soxbot_protocol::v1::SessionImport {
-                path: String::new(),
-                title: String::new(),
-            })),
+            body: Some(envelope::Body::SessionImport(
+                soxbot_protocol::v1::SessionImport {
+                    path: String::new(),
+                    title: String::new(),
+                },
+            )),
         };
         let resp2 = route_request(
             &bad,
@@ -2288,10 +2679,12 @@ mod tests {
         // import：不存在的路径 ⇒ NOT_FOUND（文件级校验 fail-closed）。
         let ghost_path = Envelope {
             seq: 0,
-            body: Some(envelope::Body::SessionImport(soxbot_protocol::v1::SessionImport {
-                path: "/nonexistent/soxbot-import-test.jsonl".into(),
-                title: String::new(),
-            })),
+            body: Some(envelope::Body::SessionImport(
+                soxbot_protocol::v1::SessionImport {
+                    path: "/nonexistent/soxbot-import-test.jsonl".into(),
+                    title: String::new(),
+                },
+            )),
         };
         let resp3 = route_request(
             &ghost_path,
@@ -2373,8 +2766,12 @@ mod tests {
         let ts = test_store();
         let meta = ts.create_session("T2 分页").expect("create");
         for i in 0..3 {
-            ts.append_message(&meta.id, soxbot_core::session::model::Role::User, &format!("u{i}"))
-                .expect("append");
+            ts.append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::User,
+                &format!("u{i}"),
+            )
+            .expect("append");
         }
         let mk = |after: u64| Envelope {
             seq: 0,
@@ -2458,9 +2855,16 @@ mod tests {
         use soxbot_core::i18n::Lang;
         let cases = [
             RpcDetail::FirstFrameNotHandshake,
-            RpcDetail::VersionMismatch { server: "1.2.3".into() },
-            RpcDetail::DegradedReason { client: "1.2".into(), server: "1.0".into() },
-            RpcDetail::NoActiveCancel { run_id: "r-1".into() },
+            RpcDetail::VersionMismatch {
+                server: "1.2.3".into(),
+            },
+            RpcDetail::DegradedReason {
+                client: "1.2".into(),
+                server: "1.0".into(),
+            },
+            RpcDetail::NoActiveCancel {
+                run_id: "r-1".into(),
+            },
             RpcDetail::UnsupportedRequests,
             RpcDetail::ServerFrameAsRequest,
             RpcDetail::EmptyFrame,
@@ -2475,11 +2879,17 @@ mod tests {
             let _ = Lang::Zh;
         }
         assert_eq!(
-            RpcDetail::VersionMismatch { server: "9.9.9".into() }.zh(),
+            RpcDetail::VersionMismatch {
+                server: "9.9.9".into()
+            }
+            .zh(),
             format!("客户端版本与服务端 9.9.9 不匹配")
         );
         assert_eq!(
-            RpcDetail::NoActiveCancel { run_id: "r-7".into() }.zh(),
+            RpcDetail::NoActiveCancel {
+                run_id: "r-7".into()
+            }
+            .zh(),
             "无活动可取消任务：r-7"
         );
     }
@@ -2721,7 +3131,10 @@ mod m3_pipelining_tests {
             .await
             .expect("读")
             .expect("首帧");
-        assert!(matches!(f1.body, Some(envelope::Body::Handshake(_))), "首帧=握手");
+        assert!(
+            matches!(f1.body, Some(envelope::Body::Handshake(_))),
+            "首帧=握手"
+        );
         let f2 = read_frame(&mut server, &mut dec, &mut buf, &mut pending)
             .await
             .expect("读")
@@ -2751,14 +3164,23 @@ mod m3_pipelining_tests {
             {
                 let q = steer();
                 serve_connection(
-                    &mut server_stream, &endpoint, &gate, &cancel, &bus, &q,
-                    &test_store(), &test_paths(), None,
+                    &mut server_stream,
+                    &endpoint,
+                    &gate,
+                    &cancel,
+                    &bus,
+                    &q,
+                    &test_store(),
+                    &test_paths(),
+                    None,
                 )
                 .await
             }
         });
         // minor 漂移握手 ⇒ Ack(degraded=true) 先行,再补一条 Warning 帧
-        write_frame(&mut client, &handshake_frame("1.9")).await.expect("写握手");
+        write_frame(&mut client, &handshake_frame("1.9"))
+            .await
+            .expect("写握手");
         let mut dec = FrameDecoder::new();
         let mut buf = [0u8; 8192];
         let mut pending = std::collections::VecDeque::new();
@@ -2769,7 +3191,11 @@ mod m3_pipelining_tests {
         match ack.body.expect("有 body") {
             envelope::Body::HandshakeAck(a) => {
                 assert!(a.degraded, "应标记降级");
-                assert!(a.reason.contains("1.9"), "降级 reason 应含客户端版本: {}", a.reason);
+                assert!(
+                    a.reason.contains("1.9"),
+                    "降级 reason 应含客户端版本: {}",
+                    a.reason
+                );
             }
             other => panic!("期望 HandshakeAck,得到 {other:?}"),
         }
@@ -2779,14 +3205,24 @@ mod m3_pipelining_tests {
             .expect("Warning 帧(不得静默)");
         match w.body.expect("有 body") {
             envelope::Body::Warning(msg) => {
-                assert!(msg.message.contains("1.9"), "降级提示应含客户端版本: {msg:?}");
+                assert!(
+                    msg.message.contains("1.9"),
+                    "降级提示应含客户端版本: {msg:?}"
+                );
             }
             other => panic!("期望 Warning,得到 {other:?}"),
         }
         // 降级后业务照常
         write_frame(
             &mut client,
-            &Envelope { seq: 1, body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks { run_id: "r1".into() })) },
+            &Envelope {
+                seq: 1,
+                body: Some(envelope::Body::DebugTasks(
+                    soxbot_protocol::v1::DebugTasks {
+                        run_id: "r1".into(),
+                    },
+                )),
+            },
         )
         .await
         .expect("写请求");
@@ -2817,8 +3253,16 @@ mod m3_pipelining_tests {
             })),
         };
         let resp = route_request(
-            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &bus, None,
-            &test_store(), &test_paths(), None,
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
         );
         match resp.body.expect("body") {
             envelope::Body::Error(e) => assert_eq!(
@@ -2836,8 +3280,16 @@ mod m3_pipelining_tests {
             })),
         };
         let resp = route_request(
-            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &bus, None,
-            &test_store(), &test_paths(), None,
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
         );
         assert!(
             matches!(resp.body, Some(envelope::Body::Error(_))),
@@ -2861,8 +3313,16 @@ mod m3_pipelining_tests {
             })),
         };
         let resp = route_request(
-            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &bus, None,
-            &test_store(), &test_paths(), Some(exec.as_ref()),
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            Some(exec.as_ref()),
         );
         match resp.body.expect("body") {
             envelope::Body::AskReply(ar) => {
@@ -2880,8 +3340,16 @@ mod m3_pipelining_tests {
             })),
         };
         let resp = route_request(
-            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &bus, None,
-            &test_store(), &test_paths(), Some(exec.as_ref()),
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            Some(exec.as_ref()),
         );
         match resp.body.expect("body") {
             envelope::Body::AskReply(ar) => {
@@ -2905,8 +3373,16 @@ mod m3_pipelining_tests {
             })),
         };
         let resp = route_request(
-            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &EventBus::new(), None,
-            &test_store(), &test_paths(), None,
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &EventBus::new(),
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
         );
         match resp.body.expect("body") {
             envelope::Body::Error(e) => {
@@ -2922,8 +3398,16 @@ mod m3_pipelining_tests {
             })),
         };
         let resp = route_request(
-            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &EventBus::new(), None,
-            &test_store(), &test_paths(), None,
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &EventBus::new(),
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
         );
         assert!(matches!(resp.body, Some(envelope::Body::Error(_))));
         // handover 两臂：空 target_session_id / 空 payload。
@@ -2936,8 +3420,16 @@ mod m3_pipelining_tests {
             })),
         };
         let resp = route_request(
-            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &EventBus::new(), None,
-            &test_store(), &test_paths(), None,
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &EventBus::new(),
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
         );
         match resp.body.expect("body") {
             envelope::Body::Error(e) => {
@@ -2953,8 +3445,16 @@ mod m3_pipelining_tests {
             })),
         };
         let resp = route_request(
-            &req, 0, 0, &CancelRegistry::new(), &mut crate::steer::SteerQueue::new(), &EventBus::new(), None,
-            &test_store(), &test_paths(), None,
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &EventBus::new(),
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
         );
         assert!(matches!(resp.body, Some(envelope::Body::Error(_))));
     }
@@ -2963,7 +3463,7 @@ mod m3_pipelining_tests {
     /// 往返不丢字段（新编号段 100/101/120 真实 wire 形态）。
     #[test]
     fn m3s2_frame_roundtrip_ask_handover() {
-        use soxbot_protocol::frame::{encode, FrameDecoder};
+        use soxbot_protocol::frame::{FrameDecoder, encode};
         use soxbot_protocol::v1::{AskReply, RunAsk, RunHandover};
         let frames = [
             Envelope {
@@ -3049,7 +3549,13 @@ mod m3_pipelining_tests {
             Ok(format!("ask[{peer}]:{body}"))
         });
         let srv = tokio::spawn(serve_until_intercom(
-            sock.clone(), identity, gate, cancel, bus, Some(exec), rx,
+            sock.clone(),
+            identity,
+            gate,
+            cancel,
+            bus,
+            Some(exec),
+            rx,
         ));
         let mut c = None;
         for _ in 0..100 {
@@ -3074,7 +3580,10 @@ mod m3_pipelining_tests {
         .expect("握手回执超时")
         .expect("握手回执")
         .expect("有帧");
-        assert!(matches!(ack.body, Some(envelope::Body::HandshakeAck(_))), "{ack:?}");
+        assert!(
+            matches!(ack.body, Some(envelope::Body::HandshakeAck(_))),
+            "{ack:?}"
+        );
         write_frame(
             &mut c,
             &Envelope {

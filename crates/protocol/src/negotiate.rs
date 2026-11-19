@@ -309,7 +309,10 @@ impl Negotiation {
     ///
     /// **T5-G**：正文由调用方注入（同 [`Negotiation::response`] 的文案面约定）。
     #[must_use]
-    pub fn warning_event(&self, render_reason: impl Fn(&str, &str) -> String) -> Option<v1::Envelope> {
+    pub fn warning_event(
+        &self,
+        render_reason: impl Fn(&str, &str) -> String,
+    ) -> Option<v1::Envelope> {
         match self {
             Self::Accept { .. } => None,
             Self::AcceptDegraded {
@@ -382,16 +385,13 @@ pub fn effective_capabilities(client: &[String], server: &[String]) -> Vec<Strin
 /// * 本文件测试（`#[cfg(test)]`，同豁免）→ 本地副本。
 ///
 /// 三处复刻由 runtime 测试与 conformance 的 wire 字节断言锁定；协议层本身不持渲染入口。
-pub const DEGRADED_REASON_ZH: &str =
-    "版本降级接受：客户端 = {}，服务端 = {}；major 相同而 minor 不同 ⇒ 能力取交集，连接继续（本提示不得静默）。";
+pub const DEGRADED_REASON_ZH: &str = "版本降级接受：客户端 = {}，服务端 = {}；major 相同而 minor 不同 ⇒ 能力取交集，连接继续（本提示不得静默）。";
 
 /// 行 1（`major` 不等）hint 的 zh 迁移参照（`{}`×2 = 客户端、服务端版本串）。
-pub const REJECT_HINT_MISMATCH_ZH: &str =
-    "协议版本不兼容：客户端 = {}，服务端 = {}；major 必须相等（本连接将被服务端关闭）。请改用 major 与服务端一致的客户端后重连。";
+pub const REJECT_HINT_MISMATCH_ZH: &str = "协议版本不兼容：客户端 = {}，服务端 = {}；major 必须相等（本连接将被服务端关闭）。请改用 major 与服务端一致的客户端后重连。";
 
 /// 畸形版本串 hint 的 zh 迁移参照（`{}`×2 = 原样回显客户端串、服务端版本串）。
-pub const REJECT_HINT_MALFORMED_ZH: &str =
-    "版本串 {:?} 不匹配 ^\\d+\\.\\d+$（须为两段十进制 major.minor）；服务端 = {}；请以 <major>.<minor> 形式（例如 \"1.0\"）重发握手（本连接将被服务端关闭）。";
+pub const REJECT_HINT_MALFORMED_ZH: &str = "版本串 {:?} 不匹配 ^\\d+\\.\\d+$（须为两段十进制 major.minor）；服务端 = {}；请以 <major>.<minor> 形式（例如 \"1.0\"）重发握手（本连接将被服务端关闭）。";
 
 /// 事件流序号发生器（Issue §4.2.4 / AC-6：`seq` **严格 +1**，缺口**可机械检出**）。
 ///
@@ -634,7 +634,8 @@ mod tests {
     fn ack(negotiation: &Negotiation) -> v1::HandshakeAck {
         let mut ack = match negotiation
             .response(local_degraded_reason, local_reject_hint)
-            .body {
+            .body
+        {
             Some(Body::HandshakeAck(ack)) => ack,
             Some(other) => panic!("期望 handshake.ack，实际 = {other:?}"),
             None => panic!("期望 handshake.ack，实际 body = None"),
@@ -654,7 +655,8 @@ mod tests {
     fn rejected(negotiation: &Negotiation) -> v1::HandshakeRejected {
         let mut rejected = match negotiation
             .response(local_degraded_reason, local_reject_hint)
-            .body {
+            .body
+        {
             Some(Body::HandshakeRejected(rejected)) => rejected,
             Some(other) => panic!("期望 handshake.rejected，实际 = {other:?}"),
             None => panic!("期望 handshake.rejected，实际 body = None"),
@@ -749,7 +751,10 @@ mod tests {
         });
         assert!(!negotiated.is_degraded(), "Accept ⇒ degraded == false");
         assert!(!negotiated.must_close_connection());
-        assert!(negotiated.warning_event(local_degraded_reason).is_none(), "Accept 不发 warning");
+        assert!(
+            negotiated.warning_event(local_degraded_reason).is_none(),
+            "Accept 不发 warning"
+        );
         assert_eq!(negotiated.rejected_error(), None);
 
         // 线上形态：handshake.ack { degraded = false, runtime_id, capabilities（排序去重）}
@@ -821,7 +826,10 @@ mod tests {
         );
         assert!(!negotiated.is_degraded());
         assert!(negotiated.capabilities().is_empty(), "Reject 无能力应答");
-        assert!(negotiated.warning_event(local_degraded_reason).is_none(), "Reject 不发 warning");
+        assert!(
+            negotiated.warning_event(local_degraded_reason).is_none(),
+            "Reject 不发 warning"
+        );
 
         // 线上形态：handshake.rejected { code, client_version, server_version, hint }
         let rejected = rejected(&negotiated);
@@ -934,10 +942,7 @@ mod tests {
             Some(Body::Warning(payload)) => {
                 // **T5-G**：warning 正文 = 注入渲染的结果 = 可操作 reason（消费边文案，
                 // 与 runtime catalog / loopback 副本逐字节同形）。
-                assert_eq!(
-                    payload.message, reason,
-                    "warning 正文 = 可操作 reason"
-                );
+                assert_eq!(payload.message, reason, "warning 正文 = 可操作 reason");
             }
             other => panic!("warning 事件的 body 必须是 Warning，实际 = {other:?}"),
         }
@@ -953,7 +958,10 @@ mod tests {
         };
         let negotiated = negotiate(&handshake("1.0", &[]), &server_12);
         assert!(negotiated.is_degraded());
-        assert_eq!(negotiated.warning_event(local_degraded_reason).map(|_| 1), Some(1));
+        assert_eq!(
+            negotiated.warning_event(local_degraded_reason).map(|_| 1),
+            Some(1)
+        );
     }
 
     /// **TC-T1-10（AC-4）**：畸形版本串 **全部** ⇒ `PROTOCOL_VERSION_MALFORMED`
@@ -1324,7 +1332,10 @@ mod tests {
                             DecisionRow::MinorDrift => {
                                 assert_eq!(variant_index(&negotiated), ACCEPT_DEGRADED);
                                 assert!(negotiated.is_degraded());
-                                assert_eq!(negotiated.warning_event(local_degraded_reason).map(|_| 1), Some(1));
+                                assert_eq!(
+                                    negotiated.warning_event(local_degraded_reason).map(|_| 1),
+                                    Some(1)
+                                );
                             }
                         }
 
@@ -1617,7 +1628,10 @@ mod tests {
         assert!(supports_capability(&caps, CAP_INTERCOM_ASK));
         assert!(supports_capability(&caps, CAP_INTERCOM_HANDOVER));
         assert!(!supports_capability(&caps, "intercom.unknown"));
-        assert!(!supports_capability(&[], CAP_INTERCOM_ASK), "空清单 ⇒ 不支持");
+        assert!(
+            !supports_capability(&[], CAP_INTERCOM_ASK),
+            "空清单 ⇒ 不支持"
+        );
         // 交集口径：客户端声明 ∩ 服务端支持（旧服务端无 intercom.* ⇒ 交集为空 ⇒ 发起方拒发）。
         let client_decl = vec![CAP_INTERCOM_ASK.to_string()];
         let old_server = vec!["protocol.v1".to_string()];

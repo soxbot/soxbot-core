@@ -27,10 +27,16 @@ pub fn config_path(paths: &RuntimePaths) -> PathBuf {
 fn load(paths: &RuntimePaths) -> Result<(Value, Vec<RuntimeWarning>), RuntimeError> {
     let path = config_path(paths);
     let raw = std::fs::read_to_string(&path).map_err(|e| {
-        RuntimeError::config(ConfigKind::ReadFileMissingHint { path: path.display().to_string(), source: e.to_string() })
+        RuntimeError::config(ConfigKind::ReadFileMissingHint {
+            path: path.display().to_string(),
+            source: e.to_string(),
+        })
     })?;
-    let value: Value =
-        serde_json::from_str(&raw).map_err(|e| RuntimeError::config(ConfigKind::JsonParse { source: e.to_string() }))?;
+    let value: Value = serde_json::from_str(&raw).map_err(|e| {
+        RuntimeError::config(ConfigKind::JsonParse {
+            source: e.to_string(),
+        })
+    })?;
     let (_cfg, warnings) = Config::from_json_with_warnings(&raw)?;
     Ok((value, warnings))
 }
@@ -49,7 +55,9 @@ fn split_path(key: &str) -> Result<Vec<&str>, RuntimeError> {
     }
     let segs: Vec<&str> = key.split('.').collect();
     if segs.iter().any(|s| s.trim().is_empty()) {
-        return Err(RuntimeError::config(ConfigKind::KeyPathEmptySegment { key: key.to_string() }));
+        return Err(RuntimeError::config(ConfigKind::KeyPathEmptySegment {
+            key: key.to_string(),
+        }));
     }
     Ok(segs)
 }
@@ -64,21 +72,31 @@ fn parent_object_mut<'a>(
     let mut cur = root;
     for (i, seg) in parents.iter().enumerate() {
         let obj = cur.as_object_mut().ok_or_else(|| {
-            RuntimeError::config(ConfigKind::KeyPathNonObjectDrill { key: key.to_string(), at: segs[..=i].join(".").to_string() })
+            RuntimeError::config(ConfigKind::KeyPathNonObjectDrill {
+                key: key.to_string(),
+                at: segs[..=i].join(".").to_string(),
+            })
         })?;
         if !obj.contains_key(*seg) {
             let mut sib: Vec<&String> = obj.keys().collect();
             sib.sort();
             let sibs = sib.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
-            return Err(RuntimeError::config(ConfigKind::KeyPathNotFound { key: key.to_string(), at: segs[..=i].join(".").to_string(), siblings: sibs.to_string() }));
+            return Err(RuntimeError::config(ConfigKind::KeyPathNotFound {
+                key: key.to_string(),
+                at: segs[..=i].join(".").to_string(),
+                siblings: sibs.to_string(),
+            }));
         }
         let next = obj
             .get_mut(*seg)
             .expect("contains_key 已断言，get_mut 不可失败");
         cur = next;
     }
-    cur.as_object_mut()
-        .ok_or_else(|| RuntimeError::config(ConfigKind::KeyPathParentNotObject { key: key.to_string() }))
+    cur.as_object_mut().ok_or_else(|| {
+        RuntimeError::config(ConfigKind::KeyPathParentNotObject {
+            key: key.to_string(),
+        })
+    })
 }
 
 /// `config get <点路径>`：读取并以 JSON 形式输出叶值。
@@ -89,13 +107,19 @@ pub fn get(paths: &RuntimePaths, key: &str) -> Result<String, RuntimeError> {
     let segs = split_path(key)?;
     let head = segs[0];
     if !Config::known_keys().contains_key(head) {
-        return Err(RuntimeError::config(ConfigKind::UnknownTopKey { key: head.to_string(), known: known_top_keys().join(" ").to_string() }));
+        return Err(RuntimeError::config(ConfigKind::UnknownTopKey {
+            key: head.to_string(),
+            known: known_top_keys().join(" ").to_string(),
+        }));
     }
     let (value, warnings) = load(paths)?;
     let mut cur = &value;
     for (i, seg) in segs.iter().enumerate() {
         let obj = cur.as_object().ok_or_else(|| {
-            RuntimeError::config(ConfigKind::KeyPathNonObject { key: key.to_string(), at: segs[..i].join(".").to_string() })
+            RuntimeError::config(ConfigKind::KeyPathNonObject {
+                key: key.to_string(),
+                at: segs[..i].join(".").to_string(),
+            })
         })?;
         cur = obj.get(*seg).ok_or_else(|| {
             RuntimeError::config(ConfigKind::KeyNotFound {
@@ -108,8 +132,11 @@ pub fn get(paths: &RuntimePaths, key: &str) -> Result<String, RuntimeError> {
             })
         })?;
     }
-    let rendered = serde_json::to_string_pretty(cur)
-        .map_err(|e| RuntimeError::config(ConfigKind::ValueSerialize { source: e.to_string() }))?;
+    let rendered = serde_json::to_string_pretty(cur).map_err(|e| {
+        RuntimeError::config(ConfigKind::ValueSerialize {
+            source: e.to_string(),
+        })
+    })?;
     Ok(render_warnings(rendered, &warnings))
 }
 
@@ -124,7 +151,10 @@ pub fn set(paths: &RuntimePaths, key: &str, raw_value: &str) -> Result<String, R
     let segs = split_path(key)?;
     let head = segs[0];
     if !Config::known_keys().contains_key(head) {
-        return Err(RuntimeError::config(ConfigKind::UnknownTopKey { key: head.to_string(), known: known_top_keys().join(" ").to_string() }));
+        return Err(RuntimeError::config(ConfigKind::UnknownTopKey {
+            key: head.to_string(),
+            known: known_top_keys().join(" ").to_string(),
+        }));
     }
     let parsed: Value = serde_json::from_str(raw_value).unwrap_or(Value::String(raw_value.into()));
     let (mut value, warnings) = load(paths)?;
@@ -132,16 +162,27 @@ pub fn set(paths: &RuntimePaths, key: &str, raw_value: &str) -> Result<String, R
     let leaf = segs[segs.len() - 1];
     parent.insert(leaf.to_string(), parsed);
     // 先复验后落盘：序列化新树 → from_json_with_warnings 全量校验（schema+值域）。
-    let new_raw = serde_json::to_string_pretty(&value)
-        .map_err(|e| RuntimeError::config(ConfigKind::Serialize { source: e.to_string() }))?;
+    let new_raw = serde_json::to_string_pretty(&value).map_err(|e| {
+        RuntimeError::config(ConfigKind::Serialize {
+            source: e.to_string(),
+        })
+    })?;
     Config::from_json_with_warnings(&new_raw)?;
     // 原子写：同目录 tmp + rename。
     let path = config_path(paths);
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, format!("{new_raw}\n"))
-        .map_err(|e| RuntimeError::config(ConfigKind::WriteTempFailed { path: tmp.display().to_string(), source: e.to_string() }))?;
-    std::fs::rename(&tmp, &path)
-        .map_err(|e| RuntimeError::config(ConfigKind::AtomicReplaceFailed { path: path.display().to_string(), source: e.to_string() }))?;
+    std::fs::write(&tmp, format!("{new_raw}\n")).map_err(|e| {
+        RuntimeError::config(ConfigKind::WriteTempFailed {
+            path: tmp.display().to_string(),
+            source: e.to_string(),
+        })
+    })?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        RuntimeError::config(ConfigKind::AtomicReplaceFailed {
+            path: path.display().to_string(),
+            source: e.to_string(),
+        })
+    })?;
     Ok(render_warnings(
         crate::error::doc_fixed_zh(soxbot_core::i18n::Key::RtOpsKeyUpdated, &[key]),
         &warnings,
@@ -166,8 +207,12 @@ pub fn list(paths: &RuntimePaths) -> Result<String, RuntimeError> {
 /// 文件缺失/解析/校验失败透传。
 pub fn validate_file(paths: &RuntimePaths) -> Result<Vec<RuntimeWarning>, RuntimeError> {
     let path = config_path(paths);
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| RuntimeError::config(ConfigKind::ReadFileFailed { path: path.display().to_string(), source: e.to_string() }))?;
+    let raw = std::fs::read_to_string(&path).map_err(|e| {
+        RuntimeError::config(ConfigKind::ReadFileFailed {
+            path: path.display().to_string(),
+            source: e.to_string(),
+        })
+    })?;
     let (_cfg, warnings) = Config::from_json_with_warnings(&raw)?;
     Ok(warnings)
 }

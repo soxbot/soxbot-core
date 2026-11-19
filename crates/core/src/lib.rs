@@ -7,10 +7,9 @@
 #![allow(dead_code)] // TODO(remove-allow): 骨架期占位豁免，M1a 收口时必须删除本属性（Issue #4 §4.5）
 
 pub mod agent;
-pub mod encoding;
 /// #173 多语言：语言判定链与 prompt 语种指令。
 pub mod custom_commands;
-pub mod templates;
+pub mod encoding;
 pub mod exposure;
 pub mod hooks;
 pub mod i18n;
@@ -19,6 +18,7 @@ pub mod mcp_config;
 pub mod prompt;
 pub mod provider;
 pub mod session;
+pub mod templates;
 pub mod tools;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。

@@ -179,41 +179,59 @@ impl SessionError {
         match self {
             Self::Io { op, path, source } => Key::SesErrIo.render(
                 lang,
-                &[&op.message(lang), &path.display().to_string(), &source.to_string()],
+                &[
+                    &op.message(lang),
+                    &path.display().to_string(),
+                    &source.to_string(),
+                ],
             ),
             Self::Db { op, source } => {
                 Key::SesErrDb.render(lang, &[&op.message(lang), &source.to_string()])
             }
-            Self::SchemaTooNew { what, found, current, path } => Key::SesErrSchemaTooNew.render(
+            Self::SchemaTooNew {
+                what,
+                found,
+                current,
+                path,
+            } => Key::SesErrSchemaTooNew.render(
                 lang,
-                &[&what.message(lang), &found.to_string(), &current.to_string(),
-                  &path.display().to_string()],
+                &[
+                    &what.message(lang),
+                    &found.to_string(),
+                    &current.to_string(),
+                    &path.display().to_string(),
+                ],
             ),
-            Self::JournalHeaderMismatch { path, expected, found } => {
-                Key::SesErrHeaderMismatch.render(
-                    lang,
-                    &[&path.display().to_string(), expected, found],
-                )
-            }
+            Self::JournalHeaderMismatch {
+                path,
+                expected,
+                found,
+            } => Key::SesErrHeaderMismatch
+                .render(lang, &[&path.display().to_string(), expected, found]),
             Self::CorruptJournal { path, line, detail } => Key::SesErrCorruptJournal.render(
                 lang,
                 &[&path.display().to_string(), &line.to_string(), detail],
             ),
-            Self::MigrationFailed { from, to, backup, detail } => {
-                Key::SesErrMigrationFailed.render(
-                    lang,
-                    &[&from.to_string(), &to.to_string(), detail,
-                      &backup.display().to_string()],
-                )
+            Self::MigrationFailed {
+                from,
+                to,
+                backup,
+                detail,
+            } => Key::SesErrMigrationFailed.render(
+                lang,
+                &[
+                    &from.to_string(),
+                    &to.to_string(),
+                    detail,
+                    &backup.display().to_string(),
+                ],
+            ),
+            Self::CorruptRow { table, id, detail } => {
+                Key::SesErrCorruptRow.render(lang, &[table, id, detail])
             }
-            Self::CorruptRow { table, id, detail } => Key::SesErrCorruptRow.render(
-                lang,
-                &[table, id, detail],
-            ),
-            Self::ImageRefUnavailable { path, detail } => Key::SesErrImageRef.render(
-                lang,
-                &[&path.display().to_string(), detail],
-            ),
+            Self::ImageRefUnavailable { path, detail } => {
+                Key::SesErrImageRef.render(lang, &[&path.display().to_string(), detail])
+            }
             Self::MissingMigration { from } => {
                 Key::SesErrMigrationGap.render(lang, &[&from.to_string(), &(from + 1).to_string()])
             }
@@ -364,134 +382,209 @@ mod tests {
         );
     }
 }
-    /// T5-D 守卫 ①：session 链穷尽三语渲染（Io/Db/各变体 + op 枚举），en 面零 CJK/全角。
-    #[test]
-    fn t5d_session_error_renders_three_langs_en_cjk_free() {
-        let cjk_or_fullwidth = |s: &str| {
-            s.chars().any(|c| {
-                ('\u{3040}'..='\u{30ff}').contains(&c)
-                    || ('\u{3400}'..='\u{4dbf}').contains(&c)
-                    || ('\u{4e00}'..='\u{9fff}').contains(&c)
-                    || ('\u{3000}'..='\u{303f}').contains(&c)
-                    || ('\u{ff00}'..='\u{ffef}').contains(&c)
-            })
-        };
-        let path = PathBuf::from("/tmp/x");
-        let io_err = std::io::Error::other("denied");
-        let db_err = rusqlite::Error::InvalidColumnType(0, "c".into(), rusqlite::types::Type::Null);
-        let ks = |k: &'static crate::i18n::Key| SessionIoOp::Store(k);
-        let cases: Vec<(SessionError, Vec<String>)> = vec![
-            (SessionError::io(ks(&crate::i18n::Key::SesOpCreateDir), &path, io_err), vec![]),
-            (SessionError::db(ks(&crate::i18n::Key::SesOpInsertSession), db_err), vec![]),
-            (SessionError::SchemaTooNew { what: SchemaWhat::Database, found: 9, current: 1, path: path.clone() }, vec![]),
-            (SessionError::JournalHeaderMismatch { path: path.clone(), expected: "a".into(), found: "b".into() }, vec![]),
-            (SessionError::CorruptJournal { path: path.clone(), line: 3, detail: "d".into() }, vec![]),
-            (SessionError::MigrationFailed { from: 1, to: 2, backup: path.clone(), detail: "d".into() }, vec![]),
-            (SessionError::CorruptRow { table: "t", id: "i".into(), detail: "d".into() }, vec![]),
-            (SessionError::ImageRefUnavailable { path: path.clone(), detail: "d".into() }, vec![]),
-            (SessionError::MissingMigration { from: 1 }, vec![]),
-            (SessionError::NotFound { entity: SessionEntity::Session, id: "x".into() }, vec![]),
-        ];
-        for (e, _) in &cases {
-            for lang in crate::i18n::Lang::ALL {
-                let m = e.message(lang);
-                assert!(!m.is_empty(), "{lang:?} 面不得为空：{e:?}");
-                if lang == crate::i18n::Lang::En {
-                    assert!(!cjk_or_fullwidth(&m), "en 面含 CJK/全角（半翻译）：{m}");
-                }
+/// T5-D 守卫 ①：session 链穷尽三语渲染（Io/Db/各变体 + op 枚举），en 面零 CJK/全角。
+#[test]
+fn t5d_session_error_renders_three_langs_en_cjk_free() {
+    let cjk_or_fullwidth = |s: &str| {
+        s.chars().any(|c| {
+            ('\u{3040}'..='\u{30ff}').contains(&c)
+                || ('\u{3400}'..='\u{4dbf}').contains(&c)
+                || ('\u{4e00}'..='\u{9fff}').contains(&c)
+                || ('\u{3000}'..='\u{303f}').contains(&c)
+                || ('\u{ff00}'..='\u{ffef}').contains(&c)
+        })
+    };
+    let path = PathBuf::from("/tmp/x");
+    let io_err = std::io::Error::other("denied");
+    let db_err = rusqlite::Error::InvalidColumnType(0, "c".into(), rusqlite::types::Type::Null);
+    let ks = |k: &'static crate::i18n::Key| SessionIoOp::Store(k);
+    let cases: Vec<(SessionError, Vec<String>)> = vec![
+        (
+            SessionError::io(ks(&crate::i18n::Key::SesOpCreateDir), &path, io_err),
+            vec![],
+        ),
+        (
+            SessionError::db(ks(&crate::i18n::Key::SesOpInsertSession), db_err),
+            vec![],
+        ),
+        (
+            SessionError::SchemaTooNew {
+                what: SchemaWhat::Database,
+                found: 9,
+                current: 1,
+                path: path.clone(),
+            },
+            vec![],
+        ),
+        (
+            SessionError::JournalHeaderMismatch {
+                path: path.clone(),
+                expected: "a".into(),
+                found: "b".into(),
+            },
+            vec![],
+        ),
+        (
+            SessionError::CorruptJournal {
+                path: path.clone(),
+                line: 3,
+                detail: "d".into(),
+            },
+            vec![],
+        ),
+        (
+            SessionError::MigrationFailed {
+                from: 1,
+                to: 2,
+                backup: path.clone(),
+                detail: "d".into(),
+            },
+            vec![],
+        ),
+        (
+            SessionError::CorruptRow {
+                table: "t",
+                id: "i".into(),
+                detail: "d".into(),
+            },
+            vec![],
+        ),
+        (
+            SessionError::ImageRefUnavailable {
+                path: path.clone(),
+                detail: "d".into(),
+            },
+            vec![],
+        ),
+        (SessionError::MissingMigration { from: 1 }, vec![]),
+        (
+            SessionError::NotFound {
+                entity: SessionEntity::Session,
+                id: "x".into(),
+            },
+            vec![],
+        ),
+    ];
+    for (e, _) in &cases {
+        for lang in crate::i18n::Lang::ALL {
+            let m = e.message(lang);
+            assert!(!m.is_empty(), "{lang:?} 面不得为空：{e:?}");
+            if lang == crate::i18n::Lang::En {
+                assert!(!cjk_or_fullwidth(&m), "en 面含 CJK/全角（半翻译）：{m}");
             }
         }
-        // zh 面与迁移前 Display 逐字节一致（AC-10 静态判据，抽样 3 变体）。
-        let e = SessionError::NotFound { entity: SessionEntity::Session, id: "x".into() };
-        assert_eq!(
-            e.message(crate::i18n::Lang::Zh),
-            "会话不存在：x；请用会话列表核对 ID（恢复最近会话可省略 ID）"
-        );
-        let e2 = SessionError::io(ks(&crate::i18n::Key::SesOpCreateDir), &path, std::io::Error::other("denied"));
-        assert_eq!(
-            e2.message(crate::i18n::Lang::Zh),
-            "创建会话目录 失败（/tmp/x）：denied；请检查目录权限与磁盘状态"
-        );
-        let e3 = SessionError::db(ks(&crate::i18n::Key::SesOpInsertSession), rusqlite::Error::InvalidColumnType(0, "c".into(), rusqlite::types::Type::Null));
-        assert_eq!(
-            e3.message(crate::i18n::Lang::Zh),
-            "SQLite 插入会话行 失败：Invalid column type Null at index: 0, name: c；若持续出现，请备份 sessions 目录后报告"
-        );
     }
+    // zh 面与迁移前 Display 逐字节一致（AC-10 静态判据，抽样 3 变体）。
+    let e = SessionError::NotFound {
+        entity: SessionEntity::Session,
+        id: "x".into(),
+    };
+    assert_eq!(
+        e.message(crate::i18n::Lang::Zh),
+        "会话不存在：x；请用会话列表核对 ID（恢复最近会话可省略 ID）"
+    );
+    let e2 = SessionError::io(
+        ks(&crate::i18n::Key::SesOpCreateDir),
+        &path,
+        std::io::Error::other("denied"),
+    );
+    assert_eq!(
+        e2.message(crate::i18n::Lang::Zh),
+        "创建会话目录 失败（/tmp/x）：denied；请检查目录权限与磁盘状态"
+    );
+    let e3 = SessionError::db(
+        ks(&crate::i18n::Key::SesOpInsertSession),
+        rusqlite::Error::InvalidColumnType(0, "c".into(), rusqlite::types::Type::Null),
+    );
+    assert_eq!(
+        e3.message(crate::i18n::Lang::Zh),
+        "SQLite 插入会话行 失败：Invalid column type Null at index: 0, name: c；若持续出现，请备份 sessions 目录后报告"
+    );
+}
 
-    /// T5-D 守卫 ②：ArtifactError / ResumeError / RoleError 的 en 面零 CJK。
-    #[test]
-    fn t5d_structured_errors_en_face_cjk_free() {
-        let cjk_or_fullwidth = |s: &str| {
-            s.chars().any(|c| {
-                ('\u{3040}'..='\u{30ff}').contains(&c)
-                    || ('\u{3400}'..='\u{4dbf}').contains(&c)
-                    || ('\u{4e00}'..='\u{9fff}').contains(&c)
-                    || ('\u{3000}'..='\u{303f}').contains(&c)
-                    || ('\u{ff00}'..='\u{ffef}').contains(&c)
-            })
-        };
-        let art = crate::session::artifact::ArtifactError::BadScheme("x".into());
-        let rsm = crate::session::resume::ResumeError::UnknownEvent { kind: "k".into(), seq: 1 };
-        let rol = crate::prompt::RoleError::NameInvalid { name: "n".into() };
-        for (name, m) in [
-            ("ArtifactError", art.message(crate::i18n::Lang::En)),
-            ("ResumeError", rsm.message(crate::i18n::Lang::En)),
-            ("RoleError", rol.message(crate::i18n::Lang::En)),
-        ] {
-            assert!(!cjk_or_fullwidth(&m), "{name} en 面含 CJK/全角：{m}");
-        }
-        // zh 面冻结抽样。
-        assert_eq!(
-            art.message(crate::i18n::Lang::Zh),
-            "artifact 引用方案非法：\"x\"（须 artifact://）"
-        );
-        assert_eq!(
-            rsm.message(crate::i18n::Lang::Zh),
-            "journal 含未知事件 kind=\"k\"（seq=1）——fail-closed 拒绝重放（F-7）；前向兼容走 migrate"
-        );
-        assert_eq!(
-            rol.message(crate::i18n::Lang::Zh),
-            "角色名非法：n（值域 [A-Za-z0-9._-]{1,64}）"
-        );
+/// T5-D 守卫 ②：ArtifactError / ResumeError / RoleError 的 en 面零 CJK。
+#[test]
+fn t5d_structured_errors_en_face_cjk_free() {
+    let cjk_or_fullwidth = |s: &str| {
+        s.chars().any(|c| {
+            ('\u{3040}'..='\u{30ff}').contains(&c)
+                || ('\u{3400}'..='\u{4dbf}').contains(&c)
+                || ('\u{4e00}'..='\u{9fff}').contains(&c)
+                || ('\u{3000}'..='\u{303f}').contains(&c)
+                || ('\u{ff00}'..='\u{ffef}').contains(&c)
+        })
+    };
+    let art = crate::session::artifact::ArtifactError::BadScheme("x".into());
+    let rsm = crate::session::resume::ResumeError::UnknownEvent {
+        kind: "k".into(),
+        seq: 1,
+    };
+    let rol = crate::prompt::RoleError::NameInvalid { name: "n".into() };
+    for (name, m) in [
+        ("ArtifactError", art.message(crate::i18n::Lang::En)),
+        ("ResumeError", rsm.message(crate::i18n::Lang::En)),
+        ("RoleError", rol.message(crate::i18n::Lang::En)),
+    ] {
+        assert!(!cjk_or_fullwidth(&m), "{name} en 面含 CJK/全角：{m}");
     }
+    // zh 面冻结抽样。
+    assert_eq!(
+        art.message(crate::i18n::Lang::Zh),
+        "artifact 引用方案非法：\"x\"（须 artifact://）"
+    );
+    assert_eq!(
+        rsm.message(crate::i18n::Lang::Zh),
+        "journal 含未知事件 kind=\"k\"（seq=1）——fail-closed 拒绝重放（F-7）；前向兼容走 migrate"
+    );
+    assert_eq!(
+        rol.message(crate::i18n::Lang::Zh),
+        "角色名非法：n（值域 [A-Za-z0-9._-]{1,64}）"
+    );
+}
 
-    /// T5-D 守卫 ③：crate::prompt::SkillLookupError 随 lang 变化 + ReloadReport.summary(lang) 三语。
-    #[test]
-    fn t5d_skills_lookup_and_reload_follow_lang() {
-        let e = crate::prompt::SkillLookupError::NotFound { id: "nope".into(), available: vec!["a".into()] };
-        let zh = e.message(crate::i18n::Lang::Zh, "");
-        let en = e.message(crate::i18n::Lang::En, "");
-        assert_ne!(zh, en, "crate::prompt::SkillLookupError 必须随 lang 变化");
-        assert!(en.starts_with("no such skill"), "en 面：{en}");
-        assert!(zh.starts_with("无此技能"), "zh 面：{zh}");
-        let mut r = crate::prompt::ReloadReport::default();
-        r.added.push("x".into());
-        r.count = 1;
-        let en = r.summary(crate::i18n::Lang::En);
-        assert!(en.contains("skill hot-reload"), "summary en 面：{en}");
-        assert!(!en.contains('⟳') || en.contains("⟳"), "符号保留：{en}");
-    }
+/// T5-D 守卫 ③：crate::prompt::SkillLookupError 随 lang 变化 + ReloadReport.summary(lang) 三语。
+#[test]
+fn t5d_skills_lookup_and_reload_follow_lang() {
+    let e = crate::prompt::SkillLookupError::NotFound {
+        id: "nope".into(),
+        available: vec!["a".into()],
+    };
+    let zh = e.message(crate::i18n::Lang::Zh, "");
+    let en = e.message(crate::i18n::Lang::En, "");
+    assert_ne!(zh, en, "crate::prompt::SkillLookupError 必须随 lang 变化");
+    assert!(en.starts_with("no such skill"), "en 面：{en}");
+    assert!(zh.starts_with("无此技能"), "zh 面：{zh}");
+    let mut r = crate::prompt::ReloadReport::default();
+    r.added.push("x".into());
+    r.count = 1;
+    let en = r.summary(crate::i18n::Lang::En);
+    assert!(en.contains("skill hot-reload"), "summary en 面：{en}");
+    assert!(!en.contains('⟳') || en.contains("⟳"), "符号保留：{en}");
+}
 
-    /// T5-D 守卫 ④：契约框架（build_contract）恒 zh（机器可读面判例）。
-    #[test]
-    fn t5d_contract_face_is_always_zh() {
-        let rep = crate::agent::report::RunReport {
-            outcome: crate::agent::events::RunOutcome::Failed("boom".into()),
-            final_text: String::new(),
-            final_answer: String::new(),
-            rounds: 0,
-            artifacts: Vec::new(),
-            tool_calls_executed: 0,
-            bash_denials: Vec::new(),
-            failure: None,
-            retry_count: 0,
-            last_retry_reason: None,
-            retry_elapsed_ms: 0,
-            degrade_count: 0,
-            risk_notes: Vec::new(),
-        };
-        let lines = crate::agent::contract::build_contract(&rep);
-        assert!(lines[0].starts_with("Run 失败："), "附注恒 zh：{}", lines[0]);
-        assert!(lines[0].contains("boom"), "失败正文保留：{}", lines[0]);
-    }
+/// T5-D 守卫 ④：契约框架（build_contract）恒 zh（机器可读面判例）。
+#[test]
+fn t5d_contract_face_is_always_zh() {
+    let rep = crate::agent::report::RunReport {
+        outcome: crate::agent::events::RunOutcome::Failed("boom".into()),
+        final_text: String::new(),
+        final_answer: String::new(),
+        rounds: 0,
+        artifacts: Vec::new(),
+        tool_calls_executed: 0,
+        bash_denials: Vec::new(),
+        failure: None,
+        retry_count: 0,
+        last_retry_reason: None,
+        retry_elapsed_ms: 0,
+        degrade_count: 0,
+        risk_notes: Vec::new(),
+    };
+    let lines = crate::agent::contract::build_contract(&rep);
+    assert!(
+        lines[0].starts_with("Run 失败："),
+        "附注恒 zh：{}",
+        lines[0]
+    );
+    assert!(lines[0].contains("boom"), "失败正文保留：{}", lines[0]);
+}

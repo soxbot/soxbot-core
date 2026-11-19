@@ -71,8 +71,7 @@ pub struct AgentLoop<'a> {
     pub delegate_executor: Option<crate::agent::delegate::DelegateExecutor<'a>>,
     /// **ADR-033 M2（fanout 路线甲）**：批量执行 seam（`tasks` 数组命中 ⇒ 走这里）。
     /// `None` + 模型仍发 `tasks` ⇒ fail-closed 错误文本（seam 未升级的调用方零假设）。
-    pub delegate_batch_executor:
-        Option<crate::agent::delegate::DelegateBatchExecutor<'a>>,
+    pub delegate_batch_executor: Option<crate::agent::delegate::DelegateBatchExecutor<'a>>,
     /// 重试退避计划（#152 §6.5；缺省 [`RETRY_BACKOFF`]）。测试接缝：注入零退避
     /// 可让可重试错误路径零睡眠（不改变退避语义——计划仍由 §6.5 单一真源定义）。
     retry_backoff: &'static [std::time::Duration],
@@ -249,8 +248,8 @@ fn council_member_round(
     cancel: &AtomicBool,
     backoff: &'static [std::time::Duration],
 ) -> crate::agent::council::CouncilMemberOutcome {
-    use crate::agent::council::CouncilMemberOutcome;
     use crate::agent::advisor::{AdvisorStatus, detect_outcome};
+    use crate::agent::council::CouncilMemberOutcome;
     // 成员请求 = 全量会话（AC-2）+ 成员 system 模板（替换主 System）。
     let mut msgs = Vec::with_capacity(messages.len());
     msgs.push(ChatMessage::new(
@@ -269,8 +268,7 @@ fn council_member_round(
         let msg = if reason.is_empty() {
             Key::AgAdvisorCancel.get(crate::i18n::Lang::Zh).to_string()
         } else {
-            Key::AgAdvisorCancelReason
-                .render(crate::i18n::Lang::Zh, &[&reason])
+            Key::AgAdvisorCancelReason.render(crate::i18n::Lang::Zh, &[&reason])
         };
         return CouncilMemberOutcome {
             member,
@@ -340,7 +338,11 @@ pub fn run_council(
     });
     slots
         .into_iter()
-        .map(|sl| sl.into_inner().expect("council slot filled").expect("council slot value"))
+        .map(|sl| {
+            sl.into_inner()
+                .expect("council slot filled")
+                .expect("council slot value")
+        })
         .collect()
 }
 
@@ -522,16 +524,17 @@ impl<'a> AgentLoop<'a> {
                 // RunOutcome::Failed(String) 是 64 处构造点的双面结构（契约①恒 zh + TUI），
                 // #169 T5-D 未整体结构化 ⇒ 本处取词固定 zh（同 approval.rs 判例）；
                 // 整体结构化已登记遗留（issue-169.md §34）。
-                outcome = RunOutcome::Failed(Key::AgToolLoopGuard.render(
-                    crate::i18n::Lang::Zh,
-                    &[&self.max_tool_rounds.to_string()],
-                ));
+                outcome = RunOutcome::Failed(
+                    Key::AgToolLoopGuard
+                        .render(crate::i18n::Lang::Zh, &[&self.max_tool_rounds.to_string()]),
+                );
                 break;
             }
             on_event(&RunEvent::RoundStarted(rounds));
             // ADR-031 D2：后台任务完成注入（非重试轮；Role::User + is_tool_output=true）。
             // 重试轮跳过（重试属于同一逻辑请求，不注入新 task.finished）。
-            if !is_retry_pass && let Some(bg) = self.bg_registry {                while let Some(finished) = bg.try_recv_finished() {
+            if !is_retry_pass && let Some(bg) = self.bg_registry {
+                while let Some(finished) = bg.try_recv_finished() {
                     on_event(&RunEvent::BackgroundTaskFinished {
                         task_id: finished.task_id.clone(),
                         exit_code: finished.exit_code,
@@ -539,7 +542,11 @@ impl<'a> AgentLoop<'a> {
                     });
                     let body = Key::AgBgDone.render(
                         crate::i18n::Lang::Zh,
-                        &[&finished.task_id, &finished.exit_code.to_string(), &finished.summary],
+                        &[
+                            &finished.task_id,
+                            &finished.exit_code.to_string(),
+                            &finished.summary,
+                        ],
                     );
                     let mut msg = ChatMessage::new(Role::User, body);
                     msg.is_tool_output = true;
@@ -554,9 +561,7 @@ impl<'a> AgentLoop<'a> {
             // #171 T1（AC-1）：steer 排水（非重试轮；bg 注入之后、请求组装之前）。
             // 插话 = Role::User（is_tool_output=false——用户输入，非工具输出）；
             // 逐条派发 SteerInjected（journal 由既有 on_event_journal 链落盘 ⇒ provenance 留痕）。
-            if !is_retry_pass
-                && let Some(source) = self.steer_source
-            {
+            if !is_retry_pass && let Some(source) = self.steer_source {
                 for text in source() {
                     on_event(&RunEvent::SteerInjected { text: text.clone() });
                     messages.push(ChatMessage::new(Role::User, text));
@@ -582,7 +587,10 @@ impl<'a> AgentLoop<'a> {
             if image_count > crate::tools::decode::MAX_IMAGES_PER_REQUEST {
                 outcome = RunOutcome::Failed(Key::AgImageCapExceeded.render(
                     crate::i18n::Lang::Zh,
-                    &[&image_count.to_string(), &crate::tools::decode::MAX_IMAGES_PER_REQUEST.to_string()],
+                    &[
+                        &image_count.to_string(),
+                        &crate::tools::decode::MAX_IMAGES_PER_REQUEST.to_string(),
+                    ],
                 ));
                 break;
             }
@@ -592,8 +600,7 @@ impl<'a> AgentLoop<'a> {
                 //（禁用/角色裁减一处生效，杜绝「看得见调不动」）。
                 tools: {
                     // #151 T2：advisor 注入（D5 工具选择层；未配置 ⇒ 不 push ⇒ AC-11 逐字节不变）。
-                    let mut defs: Vec<ToolDef> =
-                        self.registry.defs().into_iter().collect();
+                    let mut defs: Vec<ToolDef> = self.registry.defs().into_iter().collect();
                     // #174：deferred 存在 ⇒ tool_search 入工具段（治理入口；无 deferred 不注入
                     // ——零配置零变化，AC-5）。
                     if !self.registry.deferred_index().is_empty() {
@@ -604,9 +611,7 @@ impl<'a> AgentLoop<'a> {
                     }
                     // ADR-033 M4 slice 1：council 注入（advisor 已配置 + members≥1
                     // ⇒ council 与 advisor 同门控（rank 校验在 runtime 挂载点）。
-                    if self.advisor.is_some()
-                        && self.council_members.is_some_and(|n| n >= 1)
-                    {
+                    if self.advisor.is_some() && self.council_members.is_some_and(|n| n >= 1) {
                         defs.push(crate::agent::council::tool_def());
                     }
                     // #173 M4（AC-5）：delegate 注入（D5 同款工具选择层；seam 未接线 ⇒
@@ -787,8 +792,10 @@ impl<'a> AgentLoop<'a> {
                     });
                     retry_total += 1;
                     last_retry_reason = Some(e.to_string());
-                    retry_elapsed_ms +=
-                        sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
+                    retry_elapsed_ms += sleep_backoff_interruptible(
+                        cancel,
+                        self.retry_backoff[(attempt - 1) as usize],
+                    );
                     if cancel.load(Ordering::SeqCst) {
                         outcome = RunOutcome::Failed(e.to_string());
                         break;
@@ -805,8 +812,10 @@ impl<'a> AgentLoop<'a> {
                     // T5 台账：中途重试同样必录（③ 必写最终重试次数与末次原因，§6.5）。
                     retry_total += 1;
                     last_retry_reason = Some(e.to_string());
-                    retry_elapsed_ms +=
-                        sleep_backoff_interruptible(cancel, self.retry_backoff[(attempt - 1) as usize]);
+                    retry_elapsed_ms += sleep_backoff_interruptible(
+                        cancel,
+                        self.retry_backoff[(attempt - 1) as usize],
+                    );
                     // 退避中取消 ⇒ 不重试（诚实 Failed：错误是真因；取消只是打断退避）。
                     if cancel.load(Ordering::SeqCst) {
                         outcome = RunOutcome::Failed(e.to_string());
@@ -852,37 +861,37 @@ impl<'a> AgentLoop<'a> {
                                 Key::AgReasoningOnly.get(crate::i18n::Lang::Zh).to_string(),
                             )
                         } else {
-                        match thinking_now.downgrade() {
-                            Some(next) => {
-                                degrade_total += 1;
-                                on_event(&RunEvent::ThinkingDegraded {
-                                    from: thinking_now.as_str().to_string(),
-                                    to: next.as_str().to_string(),
-                                    note: Key::AgReasoningOnlyDegrade.render(
-                                        crate::i18n::Lang::Zh,
-                                        &[
-                                            thinking_now.as_str(),
-                                            next.as_str(),
-                                            &degrade_total.to_string(),
-                                        ],
-                                    ),
-                                });
-                                thinking_now = next;
-                                // 重发同请求（同 #152 重试轮语义：rounds 不递增、
-                                // skip bg/steer/usage 注入；无退避——换参重试无需等待）。
-                                retry_in_progress = true;
-                                continue;
+                            match thinking_now.downgrade() {
+                                Some(next) => {
+                                    degrade_total += 1;
+                                    on_event(&RunEvent::ThinkingDegraded {
+                                        from: thinking_now.as_str().to_string(),
+                                        to: next.as_str().to_string(),
+                                        note: Key::AgReasoningOnlyDegrade.render(
+                                            crate::i18n::Lang::Zh,
+                                            &[
+                                                thinking_now.as_str(),
+                                                next.as_str(),
+                                                &degrade_total.to_string(),
+                                            ],
+                                        ),
+                                    });
+                                    thinking_now = next;
+                                    // 重发同请求（同 #152 重试轮语义：rounds 不递增、
+                                    // skip bg/steer/usage 注入；无退避——换参重试无需等待）。
+                                    retry_in_progress = true;
+                                    continue;
+                                }
+                                // Off 已无档可降 ⇒ 诚实失败（AC-6：零行为变化面）。
+                                None => RunOutcome::Failed(
+                                    Key::AgReasoningOnly.get(crate::i18n::Lang::Zh).to_string(),
+                                ),
                             }
-                            // Off 已无档可降 ⇒ 诚实失败（AC-6：零行为变化面）。
-                            None => RunOutcome::Failed(
-                                Key::AgReasoningOnly.get(crate::i18n::Lang::Zh).to_string(),
-                            ),
-                        }
                         }
                     }
-                    Some("length") => {
-                        RunOutcome::Failed(Key::AgMaxTokensTrunc.get(crate::i18n::Lang::Zh).to_string())
-                    }
+                    Some("length") => RunOutcome::Failed(
+                        Key::AgMaxTokensTrunc.get(crate::i18n::Lang::Zh).to_string(),
+                    ),
                     _ => RunOutcome::Succeeded,
                 };
                 break;
@@ -891,7 +900,11 @@ impl<'a> AgentLoop<'a> {
             // 工具轮：聚合 → 执行 → 结果入史（裁定 #8：工具错误入史不致命）。
             let calls = acc.finish();
             if calls.is_empty() {
-                outcome = RunOutcome::Failed(Key::AgToolCallUnparseable.get(crate::i18n::Lang::Zh).to_string());
+                outcome = RunOutcome::Failed(
+                    Key::AgToolCallUnparseable
+                        .get(crate::i18n::Lang::Zh)
+                        .to_string(),
+                );
                 break;
             }
             messages.push(ChatMessage::assistant_with_calls(
@@ -983,8 +996,7 @@ impl<'a> AgentLoop<'a> {
                             tokens_out: m.tokens_out,
                         });
                     }
-                    let report =
-                        crate::agent::council::assemble_report(&question, &members);
+                    let report = crate::agent::council::assemble_report(&question, &members);
                     executed += 1;
                     on_event(&RunEvent::ToolFinished {
                         name: call.name.clone(),
@@ -1027,8 +1039,7 @@ impl<'a> AgentLoop<'a> {
                                     None => {
                                         // 批量 seam 缺位：fail-closed 拒文本 + 已 Started
                                         // 的 probe 节点逐个以 ok=false 终结（状态区树不悬挂）。
-                                        let duration_ms =
-                                            started_at.elapsed().as_millis() as u64;
+                                        let duration_ms = started_at.elapsed().as_millis() as u64;
                                         for pid in &probe_ids {
                                             on_event(&RunEvent::SubagentFinished {
                                                 id: pid.clone(),
@@ -1094,52 +1105,52 @@ impl<'a> AgentLoop<'a> {
                                 };
                                 out
                             } else {
-                            // 单任务臂（#173 M4 原逻辑，字节级不变）。
-                            // ADR-033 D1 观测面：派生**即刻**通知父事件流（子 Run 开跑前），
-                            // 使状态区在子任务运行期间就能显示它（而不是事后才知道）。
-                            // id 此时未知（子会话由 runtime 建）⇒ 用 goal+role 摘要占位，
-                            // 由执行核在拿到真 id 后经 `SubagentProgress` 补齐关联。
-                            let probe_id = format!("sub-{}", executed + 1);
-                            on_event(&RunEvent::SubagentStarted {
-                                id: probe_id.clone(),
-                                role: role.clone(),
-                                goal: goal.lines().next().unwrap_or(&goal).to_string(),
-                                parent_id: String::new(),
-                            });
-                            // 子 Run 事件转发：Progress 逐条透传（状态区据此显示子代理当前工具），
-                            // 其余子事件（TextDelta 等）**不**透传主事件流——子代理的输出属
-                            // 子会话 transcript，倒灌主会话会污染主 transcript（ADR-033 D1
-                            // 「上下文隔离」）。只转发观测面所需的最小集合。
-                            let mut fwd = |ev: &RunEvent| {
-                                if let RunEvent::ToolStarted { name, .. } = ev {
-                                    on_event(&RunEvent::SubagentProgress {
-                                        id: probe_id.clone(),
-                                        tool: name.clone(),
-                                    });
-                                }
-                            };
-                            let r = exec(&goal, role.as_deref(), &mut fwd);
-                            let duration_ms = started_at.elapsed().as_millis() as u64;
-                            match &r {
-                                Ok(o) => on_event(&RunEvent::SubagentFinished {
-                                    id: if o.child_session_id.is_empty() {
-                                        probe_id.clone()
-                                    } else {
-                                        o.child_session_id.clone()
-                                    },
-                                    ok: o.ok,
-                                    duration_ms,
-                                }),
-                                Err(_) => on_event(&RunEvent::SubagentFinished {
+                                // 单任务臂（#173 M4 原逻辑，字节级不变）。
+                                // ADR-033 D1 观测面：派生**即刻**通知父事件流（子 Run 开跑前），
+                                // 使状态区在子任务运行期间就能显示它（而不是事后才知道）。
+                                // id 此时未知（子会话由 runtime 建）⇒ 用 goal+role 摘要占位，
+                                // 由执行核在拿到真 id 后经 `SubagentProgress` 补齐关联。
+                                let probe_id = format!("sub-{}", executed + 1);
+                                on_event(&RunEvent::SubagentStarted {
                                     id: probe_id.clone(),
-                                    ok: false,
-                                    duration_ms,
-                                }),
-                            }
-                            match r {
-                                Ok(o) => (o.text, o.ok),
-                                Err(e) => (e, false),
-                            }
+                                    role: role.clone(),
+                                    goal: goal.lines().next().unwrap_or(&goal).to_string(),
+                                    parent_id: String::new(),
+                                });
+                                // 子 Run 事件转发：Progress 逐条透传（状态区据此显示子代理当前工具），
+                                // 其余子事件（TextDelta 等）**不**透传主事件流——子代理的输出属
+                                // 子会话 transcript，倒灌主会话会污染主 transcript（ADR-033 D1
+                                // 「上下文隔离」）。只转发观测面所需的最小集合。
+                                let mut fwd = |ev: &RunEvent| {
+                                    if let RunEvent::ToolStarted { name, .. } = ev {
+                                        on_event(&RunEvent::SubagentProgress {
+                                            id: probe_id.clone(),
+                                            tool: name.clone(),
+                                        });
+                                    }
+                                };
+                                let r = exec(&goal, role.as_deref(), &mut fwd);
+                                let duration_ms = started_at.elapsed().as_millis() as u64;
+                                match &r {
+                                    Ok(o) => on_event(&RunEvent::SubagentFinished {
+                                        id: if o.child_session_id.is_empty() {
+                                            probe_id.clone()
+                                        } else {
+                                            o.child_session_id.clone()
+                                        },
+                                        ok: o.ok,
+                                        duration_ms,
+                                    }),
+                                    Err(_) => on_event(&RunEvent::SubagentFinished {
+                                        id: probe_id.clone(),
+                                        ok: false,
+                                        duration_ms,
+                                    }),
+                                }
+                                match r {
+                                    Ok(o) => (o.text, o.ok),
+                                    Err(e) => (e, false),
+                                }
                             }
                         }
                     };
@@ -1170,10 +1181,7 @@ impl<'a> AgentLoop<'a> {
                 // #174：tool_search 拦截（虚拟工具——检索 deferred 索引 + promote 注入；
                 // 需 mutate Registry ⇒ 不走 `execute(&self)`，在分发位直调）。
                 let result = if call.name == "tool_search" && tool_search_active {
-                    let query = args
-                        .get("query")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                     Ok(ToolOutput::text(self.registry.tool_search(query)))
                 } else {
                     self.registry.execute(&call.name, &args, &ctx)
@@ -1291,7 +1299,13 @@ impl<'a> AgentLoop<'a> {
             } else {
                 Key::AgAdvisorCancelReason.render(crate::i18n::Lang::Zh, &[&reason])
             };
-            return (msg, false, AdvisorStatus::Unavailable, tokens_in, tokens_out);
+            return (
+                msg,
+                false,
+                AdvisorStatus::Unavailable,
+                tokens_in,
+                tokens_out,
+            );
         }
         // 流错误 + 零文本 ⇒ Unavailable（带原因，#155 ② 交付有效性）
         if text.is_empty()
@@ -1308,15 +1322,15 @@ impl<'a> AgentLoop<'a> {
         let (status, body) = detect_outcome(&text);
         let out_text = match status {
             AdvisorStatus::Reviewed => body,
-            AdvisorStatus::Declined => Key::AgAdvisorRefused.render(crate::i18n::Lang::Zh, &[&body]),
+            AdvisorStatus::Declined => {
+                Key::AgAdvisorRefused.render(crate::i18n::Lang::Zh, &[&body])
+            }
             AdvisorStatus::Unavailable => body,
         };
         (out_text, true, status, tokens_in, tokens_out)
     }
 
-
-
-#[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn finish(
         &self,
         outcome: RunOutcome,
@@ -1598,10 +1612,8 @@ mod tests {
         let registry = Registry::build();
         let cfg = BashConfig::default();
         // 可编程 steer 源：第一轮供 2 条，之后为空（排水一次即空）。
-        let pending: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![
-            "插话甲".into(),
-            "插话乙".into(),
-        ]);
+        let pending: std::sync::Mutex<Vec<String>> =
+            std::sync::Mutex::new(vec!["插话甲".into(), "插话乙".into()]);
         let source = || {
             let mut p = pending.lock().expect("锁");
             std::mem::take(&mut *p)
@@ -1693,8 +1705,16 @@ mod tests {
             ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
-        let loop_ = AgentLoop::new("系统", &model, &transport, &registry, &sandbox, &AllowAllGate, &cfg)
-            .with_lang(crate::i18n::Lang::En);
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        )
+        .with_lang(crate::i18n::Lang::En);
         assert!(matches!(loop_.lang, crate::i18n::Lang::En));
         // tool_def_count = registry.defs() 长度（正数即可——非空库）。
         assert!(tool_def_count(&registry) > 0);
@@ -1707,7 +1727,8 @@ mod tests {
 
     /// ADR-031 D2：后台任务完成注入——非重试轮 try_recv → 注入 task.finished（Role::User + is_tool_output=true）。
     #[test]
-    fn adr031_bg_task_finished_injected() {        let (_d, sandbox) = fixture();
+    fn adr031_bg_task_finished_injected() {
+        let (_d, sandbox) = fixture();
         let model = sel();
         let transport =
             ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
@@ -2921,9 +2942,7 @@ mod tests {
             let idx = self.main_served.fetch_add(1, Ordering::SeqCst);
             let body = self.main.get(idx).ok_or_else(|| ProviderError::Network {
                 url: "main://mock".into(),
-                detail: crate::provider::error::NetworkDetail::Transport(
-                    "主脚本轮次耗尽".into(),
-                ),
+                detail: crate::provider::error::NetworkDetail::Transport("主脚本轮次耗尽".into()),
             })?;
             Ok(ChatStream::from_sse_text(
                 crate::provider::config::Api::OpenAiCompletions,
@@ -2953,12 +2972,24 @@ mod tests {
                     ),
                     sse_done("tool_calls")
                 ),
-                format!("{}{}", sse_content("综合 council 意见完成。"), sse_done("stop")),
+                format!(
+                    "{}{}",
+                    sse_content("综合 council 意见完成。"),
+                    sse_done("stop")
+                ),
             ],
             vec![
-                format!("{}{}", sse_content("成员一：正确性视角意见。"), sse_done("stop")),
+                format!(
+                    "{}{}",
+                    sse_content("成员一：正确性视角意见。"),
+                    sse_done("stop")
+                ),
                 format!("{}{}", sse_content("DECLINED: 信息不足"), sse_done("stop")),
-                format!("{}{}", sse_content("成员三：简洁性视角意见。"), sse_done("stop")),
+                format!(
+                    "{}{}",
+                    sse_content("成员三：简洁性视角意见。"),
+                    sse_done("stop")
+                ),
             ],
         );
         let registry = Registry::build();
@@ -2979,7 +3010,11 @@ mod tests {
         let sink = collector.clone();
         let mut on_event = move |ev: &RunEvent| sink.push(ev);
         let report = loop_.run("问", &cancel, &mut on_event);
-        assert_eq!(report.outcome, RunOutcome::Succeeded, "council 后主循环成功");
+        assert_eq!(
+            report.outcome,
+            RunOutcome::Succeeded,
+            "council 后主循环成功"
+        );
         let evs = collector.events();
         // 事件面：3 个成员 AdvisingFinished（稳定序 = 视角序；成员 2 Declined）。
         let advising: Vec<_> = evs
@@ -3069,7 +3104,11 @@ mod tests {
         let sink = collector.clone();
         let mut on_event = move |ev: &RunEvent| sink.push(ev);
         let report = loop_.run("问", &cancel, &mut on_event);
-        assert_eq!(report.outcome, RunOutcome::Succeeded, "fail-closed 不炸会话");
+        assert_eq!(
+            report.outcome,
+            RunOutcome::Succeeded,
+            "fail-closed 不炸会话"
+        );
         let evs = collector.events();
         assert!(
             evs.iter().any(|e| matches!(
@@ -3079,7 +3118,8 @@ mod tests {
             "question 缺失 ⇒ ToolFinished(council, ok=false)"
         );
         assert!(
-            !evs.iter().any(|e| matches!(e, RunEvent::AdvisingFinished { .. })),
+            !evs.iter()
+                .any(|e| matches!(e, RunEvent::AdvisingFinished { .. })),
             "fail-closed 路径不发成员请求"
         );
     }
@@ -3127,7 +3167,8 @@ mod tests {
             "未注入 ⇒ 落 registry fail-loud（ok=false）"
         );
         assert!(
-            !evs.iter().any(|e| matches!(e, RunEvent::AdvisingFinished { .. })),
+            !evs.iter()
+                .any(|e| matches!(e, RunEvent::AdvisingFinished { .. })),
             "未注入路径不发成员请求"
         );
         let _ = report;
@@ -3149,16 +3190,16 @@ mod tests {
         ];
         // ① 流中取消（cancel 置位 + 正常流）⇒ Unavailable + AgAdvisorCancel 文案。
         {
-            let transport = DualTransport::new(vec![], vec![format!(
-                "{}{}",
-                sse_content("长响应"),
-                sse_done("stop")
-            )]);
-            let cancel = AtomicBool::new(true);
-            let out = council_member_round(
-                &transport, &adv, &msgs, 1, "correctness", &cancel, &Z,
+            let transport = DualTransport::new(
+                vec![],
+                vec![format!("{}{}", sse_content("长响应"), sse_done("stop"))],
             );
-            assert_eq!(out.status, crate::agent::advisor::AdvisorStatus::Unavailable);
+            let cancel = AtomicBool::new(true);
+            let out = council_member_round(&transport, &adv, &msgs, 1, "correctness", &cancel, &Z);
+            assert_eq!(
+                out.status,
+                crate::agent::advisor::AdvisorStatus::Unavailable
+            );
             assert!(!out.ok);
             assert!(
                 out.text.contains("已取消") || out.text.contains("cancel") || !out.text.is_empty(),
@@ -3172,10 +3213,11 @@ mod tests {
         {
             let transport = DualTransport::new(vec![], vec![]).with_adv_err();
             let cancel = AtomicBool::new(false);
-            let out = council_member_round(
-                &transport, &adv, &msgs, 2, "risk", &cancel, &Z,
+            let out = council_member_round(&transport, &adv, &msgs, 2, "risk", &cancel, &Z);
+            assert_eq!(
+                out.status,
+                crate::agent::advisor::AdvisorStatus::Unavailable
             );
-            assert_eq!(out.status, crate::agent::advisor::AdvisorStatus::Unavailable);
             assert!(!out.ok);
             assert!(out.text.contains("Advisor unavailable"), "{}", out.text);
             assert_eq!(out.member, 2);
@@ -4168,22 +4210,13 @@ mod tests {
         );
         // #179 AC-3：耗尽 ⇒ 台账三项齐（次数 / 末次原因 / 退避累计耗时 > 0）。
         assert_eq!(report.retry_count, 3, "重试次数 == 3");
-        assert!(
-            report.last_retry_reason.is_some(),
-            "末次原因必录"
-        );
+        assert!(report.last_retry_reason.is_some(), "末次原因必录");
         // 本测用零退避表 ⇒ 耗时 == 0（诚实语义：0 = 无退避路径，契约不写耗时行）。
         assert_eq!(report.retry_elapsed_ms, 0, "零退避 ⇒ 累计耗时 == 0");
         let contract = crate::agent::contract::build_contract(&report);
         let joined = contract.join("\n");
-        assert!(
-            joined.contains("重试 3 次"),
-            "契约含重试摘要：{joined}"
-        );
-        assert!(
-            !joined.contains("累计耗时"),
-            "零退避不写耗时行：{joined}"
-        );
+        assert!(joined.contains("重试 3 次"), "契约含重试摘要：{joined}");
+        assert!(!joined.contains("累计耗时"), "零退避不写耗时行：{joined}");
     }
 
     /// #179 AC-3：退避累计耗时透传——1ms 退避表 × 3 次重试 ⇒
@@ -4472,8 +4505,11 @@ mod tests {
         let mut model = sel();
         // 模型**不支持工具**（`supportsTools: false`）。
         model.caps.supports_tools = false;
-        let transport =
-            ScriptedTransport::new(vec![format!("{}{}", sse_content("纯文本"), sse_done("stop"))]);
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}",
+            sse_content("纯文本"),
+            sse_done("stop")
+        )]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
         let loop_ = AgentLoop::new(
@@ -4815,19 +4851,28 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut events: Vec<RunEvent> = Vec::new();
         let report = loop_.run("问", &cancel, &mut |e| events.push(e.clone()));
-        assert!(matches!(report.outcome, RunOutcome::Succeeded), "{:?}", report.outcome);
+        assert!(
+            matches!(report.outcome, RunOutcome::Succeeded),
+            "{:?}",
+            report.outcome
+        );
         assert_eq!(report.degrade_count, 1, "AC-1：恰好一次降档");
         assert_eq!(report.retry_count, 0, "降档 ≠ 原样重试（台账分列）");
         assert_eq!(report.final_text, "正文好了");
         let degraded: Vec<(&str, &str)> = events
             .iter()
             .filter_map(|e| match e {
-                RunEvent::ThinkingDegraded { from, to, note } => Some((from.as_str(), to.as_str()))
-                    .filter(|_| !note.is_empty()),
+                RunEvent::ThinkingDegraded { from, to, note } => {
+                    Some((from.as_str(), to.as_str())).filter(|_| !note.is_empty())
+                }
                 _ => None,
             })
             .collect();
-        assert_eq!(degraded, vec![("high", "medium")], "AC-1：事件含 from/to 且 note 非空");
+        assert_eq!(
+            degraded,
+            vec![("high", "medium")],
+            "AC-1：事件含 from/to 且 note 非空"
+        );
         assert_eq!(report.rounds, 1, "AC-5：降档重发 rounds 不递增");
     }
 
@@ -4837,12 +4882,13 @@ mod tests {
     fn t180_degrade_ladder_exhausts_then_honest_failure() {
         let reasoning = "data: {}\n\n".replace(
             "{}",
-            &serde_json::json!({"choices": [{"delta": {"reasoning_content": "思考"}}]})
-                .to_string(),
+            &serde_json::json!({"choices": [{"delta": {"reasoning_content": "思考"}}]}).to_string(),
         );
         // 脚本：5 请求全部仅推理截断（High 起 4 次降档 + Off 终局）。
         let transport = ScriptedTransport::new(
-            (0..5).map(|_| format!("{reasoning}{}", sse_done("length"))).collect(),
+            (0..5)
+                .map(|_| format!("{reasoning}{}", sse_done("length")))
+                .collect(),
         );
         let (_d, sandbox) = fixture();
         // 同 AC-1：降档链前提 = 模型支持推理（评审 A2 语义）。
@@ -4868,7 +4914,10 @@ mod tests {
             RunOutcome::Failed(m) => assert!(m.contains("仅推理"), "{m}"),
             other => panic!("期望诚实失败，得到 {other:?}"),
         }
-        assert_eq!(report.degrade_count, 4, "AC-2：High→Medium→Low→Minimal→Off 恰 4 次降档");
+        assert_eq!(
+            report.degrade_count, 4,
+            "AC-2：High→Medium→Low→Minimal→Off 恰 4 次降档"
+        );
         let ladders: Vec<(&str, &str)> = events
             .iter()
             .filter_map(|e| match e {
@@ -4878,7 +4927,12 @@ mod tests {
             .collect();
         assert_eq!(
             ladders,
-            vec![("high", "medium"), ("medium", "low"), ("low", "minimal"), ("minimal", "off")],
+            vec![
+                ("high", "medium"),
+                ("medium", "low"),
+                ("low", "minimal"),
+                ("minimal", "off")
+            ],
             "AC-2：逐级链序列"
         );
     }
@@ -4915,7 +4969,9 @@ mod tests {
         }
         assert_eq!(report.degrade_count, 0, "AC-3：有正文截断不降档");
         assert!(
-            !events.iter().any(|e| matches!(e, RunEvent::ThinkingDegraded { .. })),
+            !events
+                .iter()
+                .any(|e| matches!(e, RunEvent::ThinkingDegraded { .. })),
             "AC-3：零降档事件"
         );
     }
@@ -5070,16 +5126,19 @@ mod tests {
     fn m2_delegate_batch_interception_dispatch() {
         let (_d, sandbox) = fixture();
         let model = sel();
-        let transport = ScriptedTransport::new(vec![format!(
-            "{}{}",
-            sse_tool_call(
-                0,
-                Some("call_b1"),
-                Some("delegate"),
-                r#"{"tasks":[{"goal":"任务A"},{"goal":"任务B","role":"r1"}]}"#
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(
+                    0,
+                    Some("call_b1"),
+                    Some("delegate"),
+                    r#"{"tasks":[{"goal":"任务A"},{"goal":"任务B","role":"r1"}]}"#
+                ),
+                sse_done("tool_calls")
             ),
-            sse_done("tool_calls")
-        ), format!("{}{}", sse_content("收尾"), sse_done("stop"))]);
+            format!("{}{}", sse_content("收尾"), sse_done("stop")),
+        ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
         let mut loop_ = AgentLoop::new(
@@ -5095,51 +5154,55 @@ mod tests {
         let batch_calls: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>> =
             std::sync::Arc::default();
         let calls_cl = std::sync::Arc::clone(&batch_calls);
-        let single_calls: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
-            std::sync::Arc::default();
+        let single_calls: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
         let single_cl = std::sync::Arc::clone(&single_calls);
-        let single_exec = |goal: &str,
-                           role: Option<&str>,
-                           _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
-            single_cl.lock().expect("锁").push(format!("{goal}|{role:?}"));
-            Ok(crate::agent::delegate::DelegateOutcome {
-                child_session_id: "child-single".into(),
-                text: "单任务结果".into(),
-                ok: true,
-            })
-        };
+        let single_exec =
+            |goal: &str,
+             role: Option<&str>,
+             _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
+                single_cl
+                    .lock()
+                    .expect("锁")
+                    .push(format!("{goal}|{role:?}"));
+                Ok(crate::agent::delegate::DelegateOutcome {
+                    child_session_id: "child-single".into(),
+                    text: "单任务结果".into(),
+                    ok: true,
+                })
+            };
         loop_.delegate_executor = Some(&single_exec);
-        let batch_exec = |tasks: &[crate::agent::delegate::DelegateTask],
-                          probe_ids: &[String],
-                          on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
-            calls_cl.lock().expect("锁").push(
-                tasks
-                    .iter()
-                    .map(|t| format!("{}|{}", t.goal, t.role.as_deref().unwrap_or("-")))
-                    .collect(),
-            );
-            assert_eq!(tasks.len(), probe_ids.len(), "probe_ids 等长契约");
-            // 子任务工具活动以 ToolStarted 形态发回（拦截臂翻译成 SubagentProgress）。
-            on_event(&RunEvent::ToolStarted {
-                name: "grep".into(),
-                args: serde_json::json!({}),
-            });
-            Ok(crate::agent::delegate::DelegateBatchOutcome {
-                results: vec![
-                    crate::agent::delegate::ChildResult {
-                        child_session_id: "child-a".into(),
-                        text: "A 完成".into(),
-                        ok: true,
-                    },
-                    crate::agent::delegate::ChildResult {
-                        child_session_id: "child-b".into(),
-                        text: "B 失败".into(),
-                        ok: false,
-                    },
-                ],
-                ok: false,
-            })
-        };
+        let batch_exec =
+            |tasks: &[crate::agent::delegate::DelegateTask],
+             probe_ids: &[String],
+             on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
+                calls_cl.lock().expect("锁").push(
+                    tasks
+                        .iter()
+                        .map(|t| format!("{}|{}", t.goal, t.role.as_deref().unwrap_or("-")))
+                        .collect(),
+                );
+                assert_eq!(tasks.len(), probe_ids.len(), "probe_ids 等长契约");
+                // 子任务工具活动以 ToolStarted 形态发回（拦截臂翻译成 SubagentProgress）。
+                on_event(&RunEvent::ToolStarted {
+                    name: "grep".into(),
+                    args: serde_json::json!({}),
+                });
+                Ok(crate::agent::delegate::DelegateBatchOutcome {
+                    results: vec![
+                        crate::agent::delegate::ChildResult {
+                            child_session_id: "child-a".into(),
+                            text: "A 完成".into(),
+                            ok: true,
+                        },
+                        crate::agent::delegate::ChildResult {
+                            child_session_id: "child-b".into(),
+                            text: "B 失败".into(),
+                            ok: false,
+                        },
+                    ],
+                    ok: false,
+                })
+            };
         loop_.delegate_batch_executor = Some(&batch_exec);
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
@@ -5155,7 +5218,10 @@ mod tests {
             vec!["任务A|-".to_string(), "任务B|r1".to_string()],
             "tasks 等长同序"
         );
-        assert!(single_calls.lock().expect("锁").is_empty(), "单任务 seam 不被批量化调用");
+        assert!(
+            single_calls.lock().expect("锁").is_empty(),
+            "单任务 seam 不被批量化调用"
+        );
         // tool_result 正文 = 逐任务编号稳定序交付（经 ToolFinished summary 下发）。
         let ev = ev_iter(&collector);
         let summaries: Vec<&String> = ev
@@ -5207,11 +5273,18 @@ mod tests {
             .collect();
         assert_eq!(
             finished,
-            vec![(&"child-a".to_string(), true), (&"child-b".to_string(), false)],
+            vec![
+                (&"child-a".to_string(), true),
+                (&"child-b".to_string(), false)
+            ],
             "Finished 带真子会话 id 与逐任务 ok"
         );
         // tool_result 正文已逐任务交付（上方 ToolFinished summary 断言）。
-        assert!(report.final_text.contains("收尾"), "主循环继续收尾：{}", report.final_text);
+        assert!(
+            report.final_text.contains("收尾"),
+            "主循环继续收尾：{}",
+            report.final_text
+        );
     }
 
     /// 批量 seam 未接线（None）而模型仍发 `tasks` ⇒ fail-closed 拒文本入
@@ -5220,11 +5293,19 @@ mod tests {
     fn m2_delegate_batch_without_seam_fails_closed() {
         let (_d, sandbox) = fixture();
         let model = sel();
-        let transport = ScriptedTransport::new(vec![format!(
-            "{}{}",
-            sse_tool_call(0, Some("call_b2"), Some("delegate"), r#"{"tasks":[{"goal":"x"}]}"#),
-            sse_done("tool_calls")
-        ), format!("{}{}", sse_content("收尾"), sse_done("stop"))]);
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(
+                    0,
+                    Some("call_b2"),
+                    Some("delegate"),
+                    r#"{"tasks":[{"goal":"x"}]}"#
+                ),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("收尾"), sse_done("stop")),
+        ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
         let mut loop_ = AgentLoop::new(
@@ -5237,22 +5318,27 @@ mod tests {
             &cfg,
         );
         // 只接单任务 seam（旧调用方形态）；批量 seam 缺位。
-        let single_exec = |_goal: &str,
-                           _role: Option<&str>,
-                           _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
-            Ok(crate::agent::delegate::DelegateOutcome {
-                child_session_id: String::new(),
-                text: "不该被调".into(),
-                ok: true,
-            })
-        };
+        let single_exec =
+            |_goal: &str,
+             _role: Option<&str>,
+             _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
+                Ok(crate::agent::delegate::DelegateOutcome {
+                    child_session_id: String::new(),
+                    text: "不该被调".into(),
+                    ok: true,
+                })
+            };
         loop_.delegate_executor = Some(&single_exec);
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
         let sink = collector.clone();
         let mut on_event = move |ev: &RunEvent| sink.push(ev);
         let report = loop_.run("goal", &cancel, &mut on_event);
-        assert_eq!(report.outcome, RunOutcome::Succeeded, "fail-closed 不炸主会话");
+        assert_eq!(
+            report.outcome,
+            RunOutcome::Succeeded,
+            "fail-closed 不炸主会话"
+        );
         // 拒文本经 ToolFinished summary 下发（model 面正文是收尾轮）。
         let ev = ev_iter(&collector);
         let summaries: Vec<&String> = ev

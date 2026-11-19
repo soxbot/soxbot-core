@@ -157,7 +157,11 @@ impl KeySpec {
         let mut ctrl = false;
         let mut shift = false;
         let mut alt = false;
-        let parts: Vec<&str> = s.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+        let parts: Vec<&str> = s
+            .split('+')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
         if parts.is_empty() {
             return Err(());
         }
@@ -195,7 +199,12 @@ impl KeySpec {
                 }
             }
         };
-        Ok(Self { code: code_spec, ctrl, shift, alt })
+        Ok(Self {
+            code: code_spec,
+            ctrl,
+            shift,
+            alt,
+        })
     }
 
     /// 从 crossterm 事件元组构造（覆盖查找入口；与 `translate_event` 同源）。
@@ -216,7 +225,14 @@ impl KeySpec {
             KeyCode::End => KeyCodeSpec::End,
             KeyCode::PageUp => KeyCodeSpec::PageUp,
             KeyCode::PageDown => KeyCodeSpec::PageDown,
-            _ => return Self { code: KeyCodeSpec::Char('\0'), ctrl: false, shift: false, alt: false },
+            _ => {
+                return Self {
+                    code: KeyCodeSpec::Char('\0'),
+                    ctrl: false,
+                    shift: false,
+                    alt: false,
+                };
+            }
         };
         Self {
             code: code_spec,
@@ -249,7 +265,9 @@ impl Keymap {
     /// 覆盖查找（crossterm 事件元组 → 命中的动作；未命中 = `None` 落默认表）。
     #[must_use]
     pub fn lookup(&self, code: KeyCode, mods: KeyModifiers) -> Option<BindAction> {
-        self.overrides.get(&KeySpec::from_crossterm(code, mods)).copied()
+        self.overrides
+            .get(&KeySpec::from_crossterm(code, mods))
+            .copied()
     }
 
     /// 按 [`KeySpec`] 直查（cli 侧无 crossterm 依赖时的测试/诊断面；
@@ -297,19 +315,39 @@ mod tests {
     fn tc_t2_1_keyspec_parse_forms() {
         assert_eq!(
             KeySpec::parse("ctrl+shift+f").unwrap(),
-            KeySpec { code: KeyCodeSpec::Char('f'), ctrl: true, shift: true, alt: false }
+            KeySpec {
+                code: KeyCodeSpec::Char('f'),
+                ctrl: true,
+                shift: true,
+                alt: false
+            }
         );
         assert_eq!(
             KeySpec::parse("SHIFT+Enter").unwrap(),
-            KeySpec { code: KeyCodeSpec::Enter, ctrl: false, shift: true, alt: false }
+            KeySpec {
+                code: KeyCodeSpec::Enter,
+                ctrl: false,
+                shift: true,
+                alt: false
+            }
         );
         assert_eq!(
             KeySpec::parse("alt+b").unwrap(),
-            KeySpec { code: KeyCodeSpec::Char('b'), ctrl: false, shift: false, alt: true }
+            KeySpec {
+                code: KeyCodeSpec::Char('b'),
+                ctrl: false,
+                shift: false,
+                alt: true
+            }
         );
         assert_eq!(
             KeySpec::parse("ctrl+home").unwrap(),
-            KeySpec { code: KeyCodeSpec::Home, ctrl: true, shift: false, alt: false }
+            KeySpec {
+                code: KeyCodeSpec::Home,
+                ctrl: true,
+                shift: false,
+                alt: false
+            }
         );
     }
 
@@ -327,14 +365,18 @@ mod tests {
         // ctrl+shift+f 命中 SearchToggle；ctrl+g（无 shift）命中 SearchNext；
         // ctrl+shift+g 不在表内 ⇒ 未命中（默认表兜底，不误命中 ctrl+g）。
         assert_eq!(
-            key(KeyCode::Char('f'), KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+            key(
+                KeyCode::Char('f'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            ),
             Key::CtrlShiftF
         );
         assert_eq!(key(KeyCode::Char('g'), KeyModifiers::CONTROL), Key::CtrlG);
         assert_eq!(
-            km(&[("ctrl+g", "searchNext")])
-                .unwrap()
-                .lookup(KeyCode::Char('g'), KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+            km(&[("ctrl+g", "searchNext")]).unwrap().lookup(
+                KeyCode::Char('g'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            ),
             None
         );
         // 裸 f（无修饰）不命中 ctrl+shift+f。
@@ -343,7 +385,10 @@ mod tests {
 
     #[test]
     fn tc_t2_4_action_names_and_unknown_rejected() {
-        assert_eq!(BindAction::parse("searchToggle"), Some(BindAction::SearchToggle));
+        assert_eq!(
+            BindAction::parse("searchToggle"),
+            Some(BindAction::SearchToggle)
+        );
         assert_eq!(BindAction::parse("newLine"), Some(BindAction::NewLine));
         assert_eq!(BindAction::parse("SearchToggle"), None); // 大小写敏感
         assert_eq!(BindAction::parse("nope"), None);
@@ -352,7 +397,10 @@ mod tests {
     #[test]
     fn tc_t2_5_bind_replaces_same_key() {
         let mut m = km(&[("ctrl+o", "toolsToggle")]).unwrap();
-        m.bind(KeySpec::parse("ctrl+o").unwrap(), BindAction::ThinkingToggle);
+        m.bind(
+            KeySpec::parse("ctrl+o").unwrap(),
+            BindAction::ThinkingToggle,
+        );
         assert_eq!(m.len(), 1);
         assert_eq!(
             m.lookup(KeyCode::Char('o'), KeyModifiers::CONTROL),
@@ -370,19 +418,23 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(
-            m.lookup(KeyCode::Char('w'), KeyModifiers::CONTROL).map(BindAction::to_key),
+            m.lookup(KeyCode::Char('w'), KeyModifiers::CONTROL)
+                .map(BindAction::to_key),
             Some(Key::EditOp(EditAction::DeleteWordBackward))
         );
         assert_eq!(
-            m.lookup(KeyCode::PageUp, KeyModifiers::NONE).map(BindAction::to_key),
+            m.lookup(KeyCode::PageUp, KeyModifiers::NONE)
+                .map(BindAction::to_key),
             Some(Key::PageUp)
         );
         assert_eq!(
-            m.lookup(KeyCode::Home, KeyModifiers::CONTROL).map(BindAction::to_key),
+            m.lookup(KeyCode::Home, KeyModifiers::CONTROL)
+                .map(BindAction::to_key),
             Some(Key::CtrlHome)
         );
         assert_eq!(
-            m.lookup(KeyCode::Char('y'), KeyModifiers::ALT).map(BindAction::to_key),
+            m.lookup(KeyCode::Char('y'), KeyModifiers::ALT)
+                .map(BindAction::to_key),
             Some(Key::EditOp(EditAction::YankPop))
         );
     }
@@ -402,8 +454,16 @@ mod tests {
             ("pageDown", BindAction::PageDown, Key::PageDown),
             ("docTop", BindAction::DocTop, Key::CtrlHome),
             ("docBottom", BindAction::DocBottom, Key::CtrlEnd),
-            ("wordLeft", BindAction::WordLeft, Key::EditOp(EditAction::WordLeft)),
-            ("wordRight", BindAction::WordRight, Key::EditOp(EditAction::WordRight)),
+            (
+                "wordLeft",
+                BindAction::WordLeft,
+                Key::EditOp(EditAction::WordLeft),
+            ),
+            (
+                "wordRight",
+                BindAction::WordRight,
+                Key::EditOp(EditAction::WordRight),
+            ),
             (
                 "deleteWordBackward",
                 BindAction::DeleteWordBackward,
@@ -425,7 +485,11 @@ mod tests {
                 Key::EditOp(EditAction::DeleteToLineEnd),
             ),
             ("yank", BindAction::Yank, Key::EditOp(EditAction::Yank)),
-            ("yankPop", BindAction::YankPop, Key::EditOp(EditAction::YankPop)),
+            (
+                "yankPop",
+                BindAction::YankPop,
+                Key::EditOp(EditAction::YankPop),
+            ),
             ("undo", BindAction::Undo, Key::EditOp(EditAction::Undo)),
             (
                 "deleteForward",
@@ -444,26 +508,31 @@ mod tests {
     #[test]
     fn tc_t2_8_keyspec_named_keys_and_crossterm_fallback() {
         for name in [
-            "enter", "return", "tab", "esc", "escape", "backspace", "delete", "del",
-            "left", "right", "up", "down", "home", "end", "pageup", "pagedown",
+            "enter",
+            "return",
+            "tab",
+            "esc",
+            "escape",
+            "backspace",
+            "delete",
+            "del",
+            "left",
+            "right",
+            "up",
+            "down",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
         ] {
             assert!(KeySpec::parse(name).is_ok(), "{name}");
         }
         // 别名归一。
-        assert_eq!(
-            KeySpec::parse("return").unwrap().code,
-            KeyCodeSpec::Enter
-        );
+        assert_eq!(KeySpec::parse("return").unwrap().code, KeyCodeSpec::Enter);
         assert_eq!(KeySpec::parse("escape").unwrap().code, KeyCodeSpec::Esc);
         assert_eq!(KeySpec::parse("del").unwrap().code, KeyCodeSpec::Delete);
-        assert_eq!(
-            KeySpec::parse("option+w").unwrap().alt,
-            true
-        );
-        assert_eq!(
-            KeySpec::parse("control+w").unwrap().ctrl,
-            true
-        );
+        assert_eq!(KeySpec::parse("option+w").unwrap().alt, true);
+        assert_eq!(KeySpec::parse("control+w").unwrap().ctrl, true);
         // from_crossterm：14 键集内的码归一 + 集外码回落哨兵。
         assert_eq!(
             KeySpec::from_crossterm(KeyCode::F(1), KeyModifiers::NONE).code,
@@ -474,7 +543,10 @@ mod tests {
             KeyCodeSpec::Char('\0')
         );
         // 修饰位提取。
-        let s = KeySpec::from_crossterm(KeyCode::Char('x'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let s = KeySpec::from_crossterm(
+            KeyCode::Char('x'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        );
         assert!(s.ctrl && s.alt && !s.shift);
     }
 
@@ -505,6 +577,4 @@ mod tests {
             KeyCodeSpec::Char('q')
         );
     }
-
-
 }
