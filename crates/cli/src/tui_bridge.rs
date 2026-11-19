@@ -197,6 +197,10 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             }
             UiAction::Push(lines)
         }
+        // 业主方案 C（2026-11-06）：重试组三事件**保留 transcript 提示行**（Push，
+        // 禁止静默重试 AC-6 的台账面），current events 合并行由 tui_session 的
+        // 主循环分发前判定（合并口径需跨事件累积状态，翻译层是无状态纯函数）。
+        // （下方 StreamInterrupted / Retrying / ThinkingDegraded 三臂语义不变。）
         // ADR-033 D1：subagent 生命周期 ⇒ 状态区树（不混入 scrollback——树是活状态，
         // 历史留在 transcript 的 `delegate` 工具块里）。
         RunEvent::SubagentStarted { id, role, goal, .. } => {

@@ -2177,6 +2177,47 @@ catalog! { Key:
         ja: "⟳ {} 回目の再試行：{}"
     },
 
+    // ── current events 行（输入框下方瞬时告警通道；业主方案 C，2026-11-06） ──
+    // 纪律：进程内呈现事件（与 Retrying 同组，不上 wire）；不进 transcript。
+    // 载荷 = task_id / command 截断段等**原样不译**；只有模板按语言取词（整句一键）。
+    /// 后台任务失败告警（exit_code ≠ 0；红）。
+    TuiEvBgFailed = {
+        zh: "✗ 后台任务 {} 失败（exit {}）：{}",
+        en: "✗ background task {} failed (exit {}): {}",
+        ja: "✗ バックグラウンドタスク {} 失敗（exit {}）：{}"
+    },
+    /// 后台任务孤儿化告警（Run 结束时未完成被 kill；红）。
+    TuiEvBgOrphaned = {
+        zh: "✗ 后台任务 {} 被终止（未随会话完成）：{}",
+        en: "✗ background task {} was killed (not finished before session ended): {}",
+        ja: "✗ バックグラウンドタスク {} は終了されました（セッション終了時に未完了）：{}"
+    },
+    /// 子代理失败告警（ok=false；红）。
+    TuiEvSubagentFailed = {
+        zh: "✗ 子代理 {} 失败（{}ms）",
+        en: "✗ subagent {} failed ({}ms)",
+        ja: "✗ サブエージェント {} 失敗（{}ms）"
+    },
+    /// Run 失败摘要告警（RunOutcome::Failed；红）。
+    TuiEvRunFailed = {
+        zh: "✗ 本轮失败：{}",
+        en: "✗ run failed: {}",
+        ja: "✗ 実行失敗：{}"
+    },
+    /// 取消确认提示（Esc/CtrlC 取消；黄）。
+    TuiEvCancelled = {
+        zh: "⚠ 已中止（Esc 取消，部分产出保留）",
+        en: "⚠ cancelled (partial output retained)",
+        ja: "⚠ 中止しました（部分的な出力は保持）"
+    },
+    /// 重试合并提示（Retrying/StreamInterrupted/ThinkingDegraded 去重合并口径；黄）。
+    /// 载荷：{ count, reason }。首条直报；后续同窗口内只更新计数。
+    TuiEvRetrying = {
+        zh: "⟳ 已重试 {} 次·最近：{}",
+        en: "⟳ {} retries so far - latest: {}",
+        ja: "⟳ {} 回再試行·最新：{}"
+    },
+
     // ══════════════ 工具错误链（T4-E）—— `ToolError` 消息表 ══════════════
     // 判例同 `ProviderError` / `McpError` / `RuntimeError`（台账 §23.1 / §23.2）：
     // * 载荷（路径 / 键名 / 数字 / 底层 io·serde·HTTP reason / 外来错误体）**原样不译**；

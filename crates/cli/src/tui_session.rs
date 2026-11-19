@@ -1460,8 +1460,7 @@ fn copy_selection(
     };
     let chars = text.chars().count();
     // events 行颜色：成功 = ok（绿）、失败/超大 = err（红）；横幅文案取原 i18n 键。
-    const EV_OK: &str = "1;32";
-    const EV_ERR: &str = "1;31";
+    // （常量自方案 C 起上提到模块级 EV_OK / EV_ERR / EV_WARN，供主循环告警臂共用。）
     let push_ev = |sgr: &str, msg: String, events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>| {
         if events.len() >= 3 {
             events.pop_front();
@@ -1495,6 +1494,76 @@ fn copy_selection(
             events,
         ),
     }
+}
+
+// ─── current events 行（输入框下方瞬时告警通道）——业主方案 C（2026-11-06） ───
+//
+// 通道纪律与 copy_selection 同款：最多 3 行环形缓冲、5 s TTL（`EVENTS_TTL`）、
+// 每条带 SGR 参数、只渲活动区不进 transcript（不入 `sb`）。
+// SGR 参数串在此定义一次（渲染层只认串不认语义，主题热切随帧生效）：
+pub(crate) const EV_OK: &str = "1;32"; // 绿：成功类
+pub(crate) const EV_ERR: &str = "1;31"; // 红：失败/孤儿/子代理失败/Run 失败
+pub(crate) const EV_WARN: &str = "1;33"; // 黄：取消/重试/降档类
+
+/// 推一条事件行（满 3 条挤最老；时间戳 = now）。
+pub(crate) fn push_event_line(
+    events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>,
+    sgr: &str,
+    msg: String,
+) {
+    if events.len() >= 3 {
+        events.pop_front();
+    }
+    events.push_back((std::time::Instant::now(), sgr.to_string(), msg));
+}
+
+/// 载荷截断（一行内展示用；按**字符**数截，不动 SGR——载荷是原文不是渲染产物）。
+fn trunc_for_event(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.trim_end().to_string();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push('…');
+    out.trim_end().to_string()
+}
+
+/// RunEvent → 事件行的集中判定（主循环 `translate_run_event` **分发之前**调用）。
+///
+/// 覆盖面（业主方案 C）：A 类 #1/#2 由 BgTask 臂处理、#3 由 Subagent 臂处理、
+/// #4/#5 由 Transition 臂处理（Finished 翻译为 TuiEvent）；此处只接
+/// B 类**重试组**（Retrying / StreamInterrupted / ThinkingDegraded）的合并口径：
+/// * 首条：直报（`⟳ 已重试 N 次·最近：原因`）；
+/// * 后续：更新**同一条**行的计数与原因（不刷环——重试密集时 3 行环会被同文案挤爆）。
+///   实现口径：合并行恒占环上最后一位（先移除旧合并行再重推）。
+/// 调用位置必须**在翻译分发之前**：这三类事件被 `translate_run_event` 翻成
+/// `UiAction::Push`（AC-6 transcript 台账行），走 Push 臂，`_` 兜底臂收不到。
+/// 对其余事件（TextDelta / ToolStarted / Usage / NodeProgress / BgTask / Subagent /
+/// Finished / Compacted / Notices / SteerInjected…）一律直接 return（各有专属呈现面，
+/// 或已由对应 UiAction 臂处理）。
+pub(crate) fn push_event_line_raw(
+    ev: &RunEvent,
+    events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>,
+    retry_count: &mut u32,
+) {
+    let lang = crate::tui_style::lang();
+    let reason: Option<String> = match ev {
+        RunEvent::Retrying { reason, .. } => Some(reason.message(lang)),
+        // #166：流中断 = 重试的前奏（attempt 归入合并计数）。
+        RunEvent::StreamInterrupted { reason, .. } => Some(reason.message(lang)),
+        // B3（#180）：降档重试 = 换参重试（note 已是 zh 恒定机器面文本）。
+        RunEvent::ThinkingDegraded { note, .. } => Some(note.clone()),
+        _ => return,
+    };
+    *retry_count += 1;
+    let msg = soxbot_core::i18n::Key::TuiEvRetrying.render(
+        lang,
+        &[&retry_count.to_string(), &reason.unwrap_or_default()],
+    );
+    // 合并行只保留一条：移除上一次的合并行（按三语言文案锚点识别）再重推到环尾。
+    events.retain(|(_, _, m)| {
+        !(m.contains("⟳ 已重试") || m.contains("⟳ retries so far") || m.contains("⟳ 回再試行"))
+    });
+    push_event_line(events, EV_WARN, msg);
 }
 
 /// #142 DOC-2：把滚动条单元**覆盖**到行尾单元格（pi `replaceScrollbarCell` 的等价物）。
@@ -3980,6 +4049,9 @@ pub fn run_tui(
     let mut events: std::collections::VecDeque<(std::time::Instant, String, String)> =
         std::collections::VecDeque::new();
     const EVENTS_TTL: Duration = Duration::from_secs(5);
+    // 业主方案 C（2026-11-06）：重试组合并行的累计计数（Retrying/StreamInterrupted/
+    // ThinkingDegraded 跨事件累积；主循环分发前经 push_event_line_raw 更新）。
+    let mut retry_ev_count: u32 = 0;
 
     // CPU 优化：空闲时降低 poll 频率 + 缓存重算结果，避免 33Hz 全量渲染。
     // - `last_input_sig`：输入行文本+光标签名，没变 ⇒ resolve_menu 跳过重算。
@@ -4264,6 +4336,12 @@ pub fn run_tui(
                 live_thinking.push_str(t);
                 continue;
             }
+            // 业主方案 C（2026-11-06）：重试组（Retrying / StreamInterrupted /
+            // ThinkingDegraded）告警必须在**翻译分发之前**判定——这三类事件被
+            // translate_run_event 翻成 UiAction::Push（AC-6 transcript 台账行），
+            // 走 Push 臂，`_` 兜底臂收不到。push_event_line_raw 对非重试
+            // 事件直接 return，单点调用无副作用。
+            push_event_line_raw(&ev, &mut events, &mut retry_ev_count);
             match crate::tui_bridge::translate_run_event(&ev, &m.state()) {
                 crate::tui_bridge::UiAction::Push(t) => {
                     // #112-P0：流式块着色出口（正文块首开码；工具成败整行 badge）。
@@ -4283,6 +4361,33 @@ pub fn run_tui(
                             | soxbot_shell_tui::event::TuiEvent::RunFailed
                     ) {
                         awaiting_contract = true;
+                    }
+                    // 业主方案 C（2026-11-06）：Run 级失败/取消 ⇒ current events 行
+                    // （Finished(Failed) / Finished(Cancelled) 翻译成 Transition 臂，
+                    // 告警必须挂这里——重试组走分发前判定，见 push_event_line_raw）。
+                    if matches!(t, soxbot_shell_tui::event::TuiEvent::RunFailed) {
+                        match &ev {
+                            RunEvent::Finished(soxbot_core::agent::RunOutcome::Failed(reason)) => {
+                                push_event_line(
+                                    &mut events,
+                                    EV_ERR,
+                                    soxbot_core::i18n::Key::TuiEvRunFailed
+                                        .render(crate::tui_style::lang(), &[reason]),
+                                );
+                            }
+                            RunEvent::Finished(soxbot_core::agent::RunOutcome::Cancelled) => {
+                                push_event_line(
+                                    &mut events,
+                                    EV_WARN,
+                                    soxbot_core::i18n::Key::TuiEvCancelled
+                                        .get(crate::tui_style::lang())
+                                        .trim_end()
+                                        .to_string(),
+                                );
+                            }
+                            _ => {}
+                        }
+                        frame_dirty = true;
                     }
                 }
                 crate::tui_bridge::UiAction::Multi(v) => {
@@ -4306,18 +4411,73 @@ pub fn run_tui(
                     }
                 }
                 crate::tui_bridge::UiAction::BgTask(bg_ev) => {
+                    // 业主方案 C（2026-11-06）：后台任务失败/孤儿化 ⇒ current events 行
+                    // （红；任务树终态行会被清理，瞬时行保证「别错过」）。
+                    // 先取告警（借 `bg_ev`），再移交所有权给 `handle_bg_task_event`。
+                    let alarm: Option<(String, String)> = match &bg_ev {
+                        crate::tui_bridge::BgTaskEvent::Finished {
+                            task_id,
+                            exit_code,
+                            summary,
+                        } if *exit_code != 0 => Some((
+                            EV_ERR.to_string(),
+                            soxbot_core::i18n::Key::TuiEvBgFailed.render(
+                                crate::tui_style::lang(),
+                                &[
+                                    task_id,
+                                    &exit_code.to_string(),
+                                    &trunc_for_event(summary, 60),
+                                ],
+                            ),
+                        )),
+                        crate::tui_bridge::BgTaskEvent::Orphaned { task_id, command } => Some((
+                            EV_ERR.to_string(),
+                            soxbot_core::i18n::Key::TuiEvBgOrphaned.render(
+                                crate::tui_style::lang(),
+                                &[task_id, &trunc_for_event(command, 60)],
+                            ),
+                        )),
+                        _ => None,
+                    };
                     handle_bg_task_event(bg_ev, &mut bg_tasks);
                     // ADR-033 D1：后台任务同时进状态区树（与 subagent 同树——业主需求
                     // 「一次看清所有在跑的东西」）。摘要行保留给「有多少」的一眼结论。
                     sync_bg_into_tree(&bg_tasks, &mut status_area);
+                    if let Some((sgr, msg)) = alarm {
+                        push_event_line(&mut events, &sgr, msg);
+                    }
                     frame_dirty = true;
                 }
                 crate::tui_bridge::UiAction::Subagent(sub_ev) => {
+                    // 业主方案 C（2026-11-06）：子代理失败 ⇒ current events 行（红）。
+                    // 先取告警（借 `sub_ev`），再移交所有权给 `handle_subagent_event`。
+                    let alarm: Option<(String, String)> =
+                        if let crate::tui_bridge::SubagentEvent::Finished {
+                            id,
+                            ok,
+                            duration_ms,
+                        } = &sub_ev
+                        {
+                            (!ok).then(|| {
+                                (
+                                    EV_ERR.to_string(),
+                                    soxbot_core::i18n::Key::TuiEvSubagentFailed.render(
+                                        crate::tui_style::lang(),
+                                        &[id, &duration_ms.to_string()],
+                                    ),
+                                )
+                            })
+                        } else {
+                            None
+                        };
                     // 派生启动前先把根标签设好（树要能回答「谁派的」）。
                     if status_area.root_label.is_none() {
                         status_area.root_label = Some(root_label.clone());
                     }
                     handle_subagent_event(sub_ev, &mut status_area);
+                    if let Some((sgr, msg)) = alarm {
+                        push_event_line(&mut events, &sgr, msg);
+                    }
                     frame_dirty = true;
                 }
                 _ => {}
@@ -15921,6 +16081,198 @@ mod tests {
         let n = last.split("\r\n").filter(|l| l.contains("已复制")).count();
         assert!(n >= 1, "末帧应有事件行：{last:?}");
         assert!(n <= 3, "事件行最多 3 行（实际 {n}）：{last:?}");
+    }
+
+    // ══ 业主方案 C（2026-11-06）：RunEvent 告警 → current events 行 ══
+
+    /// A 类 #2：后台任务失败（exit ≠ 0）⇒ 红色事件行，含 task_id / exit / 摘要截断。
+    #[test]
+    fn ev_bg_task_failed_shows_red_event_line() {
+        let events = vec![
+            RunEvent::BackgroundTaskStarted {
+                task_id: "bg-1".into(),
+                command: "cargo test".into(),
+            },
+            RunEvent::BackgroundTaskFinished {
+                task_id: "bg-1".into(),
+                exit_code: 101,
+                summary: "test failed: panic at lib.rs".into(),
+            },
+        ];
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            events,
+        );
+        assert!(
+            backend.frames_contain("后台任务 bg-1 失败"),
+            "应有后台任务失败事件行"
+        );
+        let frames = backend.frames.lock().unwrap().clone();
+        assert!(
+            frames
+                .iter()
+                .any(|f| f.contains("\u{1b}[1;31m") && f.contains("后台任务 bg-1 失败")),
+            "事件行应带 err 色（1;31）"
+        );
+        // 不进 transcript。
+        let dump = backend.dumped().expect("退出 dump");
+        assert!(
+            !dump.iter().any(|l| l.contains("后台任务 bg-1 失败")),
+            "事件行不得进 transcript"
+        );
+    }
+
+    /// A 类 #2 反例：exit == 0 ⇒ 无事件行（成功走任务树，不打扰）。
+    #[test]
+    fn ev_bg_task_ok_is_silent() {
+        let events = vec![
+            RunEvent::BackgroundTaskStarted {
+                task_id: "bg-1".into(),
+                command: "cargo build".into(),
+            },
+            RunEvent::BackgroundTaskFinished {
+                task_id: "bg-1".into(),
+                exit_code: 0,
+                summary: "ok".into(),
+            },
+        ];
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            events,
+        );
+        assert!(
+            !backend.frames_contain("后台任务 bg-1"),
+            "成功完成不应进事件行"
+        );
+    }
+
+    /// A 类 #1：后台任务孤儿化（Run 结束被 kill）⇒ 红色事件行。
+    #[test]
+    fn ev_bg_task_orphaned_shows_red_event_line() {
+        let events = vec![RunEvent::BackgroundTaskOrphaned {
+            task_id: "bg-7".into(),
+            command: "sleep 60".into(),
+        }];
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            events,
+        );
+        assert!(
+            backend.frames_contain("后台任务 bg-7 被终止"),
+            "应有孤儿化事件行"
+        );
+    }
+
+    /// A 类 #3：子代理失败 ⇒ 红色事件行；成功 ⇒ 无。
+    #[test]
+    fn ev_subagent_failed_shows_red_event_line() {
+        let events = vec![
+            RunEvent::SubagentStarted {
+                id: "sa-1".into(),
+                parent_id: String::new(),
+                role: None,
+                goal: "查资料".into(),
+            },
+            RunEvent::SubagentFinished {
+                id: "sa-1".into(),
+                ok: false,
+                duration_ms: 1234,
+            },
+        ];
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            events,
+        );
+        assert!(
+            backend.frames_contain("子代理 sa-1 失败"),
+            "应有子代理失败事件行"
+        );
+    }
+
+    /// A 类 #4/#5：Run 失败 ⇒ 红；取消 ⇒ 黄。合并到一个 harness 各跑一遍。
+    #[test]
+    fn ev_run_failed_and_cancelled_show_event_lines() {
+        // 失败（红）。
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            vec![RunEvent::Finished(soxbot_core::agent::RunOutcome::Failed(
+                "provider 5xx".into(),
+            ))],
+        );
+        assert!(
+            backend.frames_contain("本轮失败：provider 5xx"),
+            "应有 Run 失败事件行"
+        );
+        let frames = backend.frames.lock().unwrap().clone();
+        assert!(
+            frames
+                .iter()
+                .any(|f| f.contains("\u{1b}[1;31m") && f.contains("本轮失败")),
+            "失败行应带 err 色（1;31）"
+        );
+
+        // 取消（黄）。
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            vec![RunEvent::Finished(soxbot_core::agent::RunOutcome::Cancelled)],
+        );
+        assert!(
+            backend.frames_contain("已中止"),
+            "应有取消事件行"
+        );
+        let frames = backend.frames.lock().unwrap().clone();
+        assert!(
+            frames
+                .iter()
+                .any(|f| f.contains("\u{1b}[1;33m") && f.contains("已中止")),
+            "取消行应带 warn 色（1;33）"
+        );
+    }
+
+    /// B 类：重试组合并口径——三条重试类事件在 events 行**只留一条**合并行
+    /// （计数累计 + 最近原因）；同时 transcript 台账行照旧（禁止静默重试 AC-6 不变）。
+    #[test]
+    fn ev_retry_group_merges_into_one_line() {
+        let mk_err = |msg: &str| {
+            soxbot_core::provider::ProviderError::Network {
+                url: "script://mock".into(),
+                detail: soxbot_core::provider::error::NetworkDetail::Transport(msg.into()),
+            }
+        };
+        let events = vec![
+            RunEvent::Retrying { attempt: 1, reason: mk_err("网络抖动") },
+            RunEvent::Retrying { attempt: 2, reason: mk_err("仍然失败") },
+            RunEvent::ThinkingDegraded { from: "high".into(), to: "low".into(), note: "降档重试".into() },
+        ];
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            events,
+        );
+        let frames = backend.frames.lock().unwrap().clone();
+        let last = frames.last().expect("至少一帧");
+        let n = last.split("\r\n").filter(|l| l.contains("已重试")).count();
+        assert_eq!(n, 1, "合并行只留一条（实际 {n}）：{last:?}");
+        assert!(
+            last.contains("已重试 3 次"),
+            "计数应累计到 3：{last:?}"
+        );
+        assert!(
+            last.contains("降档重试"),
+            "应显示最近原因：{last:?}"
+        );
+        // transcript 台账面不受影响：⟳ 提示行仍逐条入流（AC-6）。
+        let dump = backend.dumped().expect("退出 dump");
+        assert!(
+            dump.iter().any(|l| l.contains("⟳")),
+            "transcript 保留重试台账行（AC-6）"
+        );
     }
 
     /// **业主实测（轻轨 2026-11-04）**：第一次拖选复制后（「Copied N chars」提示入流），
