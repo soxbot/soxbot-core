@@ -11,13 +11,17 @@ const MAPPING_SH: &str = concat!(
     "/../../scripts/check-ac-tc-mapping.sh"
 );
 
-/// TC-AC9-1：覆盖率门禁强制阈值（≥95%）且把 JSON 报告落盘（target/coverage/）。
+/// TC-AC9-1：覆盖率门禁强制阈值（区域 ≥94%，#181）且把 JSON 报告落盘（target/coverage/）。
 #[test]
 fn tc_ac9_1_coverage_gate_enforces_and_persists() {
     let gate = include_str!("../../../scripts/gate.sh");
     assert!(
-        gate.contains("COV_LINE_THRESHOLD=95"),
-        "行覆盖阈值必须 95（fail-closed 判据）"
+        gate.contains("COV_REGION_THRESHOLD=94"),
+        "区域覆盖阈值必须 94（fail-closed 主判据；#181：行级计数对排版敏感，主判据改区域）"
+    );
+    assert!(
+        !gate.contains("COV_LINE_THRESHOLD"),
+        "旧行阈值常量必须移除（#181：行覆盖降级为打印证据，不得残留判据面）"
     );
     assert!(
         gate.contains("coverage.json"),

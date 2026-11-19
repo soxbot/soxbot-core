@@ -37,8 +37,11 @@ GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard locale-rob
 #   ⇒ `contract_check=1` ⇒ 按 Checkpoint 必跑 `scripts/check-contract-compat.sh`；#127 已修 fail-open）。
 #   **缺口登记在此**：`gate all` **不覆盖**契约检查 ⇒ 触发点只有轻轨 `contract_check` + 发布门兜底。
 
-# —— 覆盖率门禁阈值（Issue #69 TG-4：判据从"工具可运行"改为"阈值强制 + 缺仪器 fail-closed"）——
-COV_LINE_THRESHOLD=95     # 行覆盖率下限 %（stable/nightly 均强制）
+# —— 覆盖率门禁阈值（Issue #69 TG-4：判据从"工具可运行"改为"阈值强制 + 缺仪器 fail-closed"；
+#    Issue #181：主判据改**区域覆盖**——行级计数对排版结构性敏感，全仓 rustfmt 使行覆盖
+#    95.10%→93.94%（−1.16pp）纯排版即触红；区域覆盖敏感度低一个量级（−0.20pp），按 fmt 后
+#    新基线 94.54% 定阈值 94。行覆盖降级为打印证据（无阈值）。业主批准留痕于 Issue #181）——
+COV_REGION_THRESHOLD=94   # 区域覆盖率下限 %（主判据，stable/nightly 均强制；#181）
 COV_BRANCH_THRESHOLD=90   # 分支覆盖率下限 %（仅 nightly：本门禁在 nightly 下加 --branch）
 EXPECTED_GATE_COUNT=10
 
@@ -94,7 +97,7 @@ usage() {
 
   all          跑全部门禁 → 输出 GATE SUMMARY（有失败/未实现则退出码非零）
   unit         cargo test --workspace（判据：存在 ≥1 测试目标）
-  coverage     cargo llvm-cov 产出报告到 target/coverage/（判据：行覆盖 ≥95%，nightly 另加分支 ≥90%；缺仪器/缺数值 fail-closed）
+  coverage     cargo llvm-cov 产出报告到 target/coverage/（判据：区域覆盖 ≥94%，nightly 另加分支 ≥90%；行覆盖打印为证据；缺仪器/缺数值 fail-closed）
   conformance  协议一致性用例集 C-1~C-6（T1 起）
   smoke        冒烟脚本 + Epic §4.11 断言点（T13 起）
   perf         Epic §4.11 四类指标测量 harness（T11/T2 起）
@@ -116,7 +119,7 @@ USAGE
 gate_criteria() {
   case "$1" in
   unit) printf 'cargo test --workspace 可运行（存在 ≥1 测试目标）' ;;
-  coverage) printf '行覆盖 ≥%s%%（nightly 另加分支 ≥%s%%）+ 扫描面 ⊆ git ls-files crates/*/src/*.rs；缺仪器 fail-closed' "$COV_LINE_THRESHOLD" "$COV_BRANCH_THRESHOLD" ;;
+  coverage) printf '区域覆盖 ≥%s%%（nightly 另加分支 ≥%s%%）+ 行覆盖打印为证据（无阈值）+ 扫描面 ⊆ git ls-files crates/*/src/*.rs；缺仪器 fail-closed（#181）' "$COV_REGION_THRESHOLD" "$COV_BRANCH_THRESHOLD" ;;
   ci-check) printf 'gate.sh 自带，无需外部产物' ;;
   conformance) printf '一致性用例集 C-1~C-6 全部存在（T1 起）' ;;
   smoke) printf '冒烟脚本 + Epic §4.11 的断言点齐备（T13 起）' ;;
@@ -215,7 +218,7 @@ coverage_enforce_thresholds() {
   # 返回 0 = 通过；非 0 = FAIL。任何"取不到数值/取不到扫描面"的情形一律 FAIL（fail-closed）。
   # $1 = 排除正则（可选；#94：与 HTML 报告同源——排除清单必须同样作用于阈值数据源，
   #      否则 HTML 与 JSON 判定口径分裂，排除清单形同虚设）。
-  local want_regex="${1:-}" json totals nightly=0 pct_lines pct_branch bcount scanned git_files bad n_git n_scan
+  local want_regex="${1:-}" json totals nightly=0 pct_regions pct_lines pct_branch bcount scanned git_files bad n_git n_scan
   # **#167 T2**：`$2` = 数据来源。`run`（缺省）= 旧行为：**重跑全量测试**产 fresh profraw；
   # `file` = 读调用方已产出的 JSON（`run_coverage` 单遍化后走这条，避免第二遍测试）。
   # 负例套件（`negative-tests.sh` TC-G-4b）以 `cargo` 桩驱动本函数、**不传 $2** ⇒ 仍走 `run`，
@@ -266,16 +269,25 @@ coverage_enforce_thresholds() {
   #   失败只警告不阻断——sidecar 缺失时复用路径自身会 fail-closed，不会错放。
   { git ls-files 'crates/*/src/*.rs'; printf '%s\n' Cargo.toml Cargo.lock; } | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1 > "${ROOT_DIR}/target/coverage/coverage.src.sha" 2>/dev/null
   [ -s "${ROOT_DIR}/target/coverage/coverage.src.sha" ] || printf 'coverage: 警告：指纹 sidecar 未产出（复用功能不可用，本次判定不受影响）\n'
+  # 行覆盖：打印为证据（#181 降级，无阈值；行级计数对排版敏感，见常量区注释）。
+  #   提取失败只提示、不阻断（证据面非判据面）。
   totals="$(printf '%s' "$json" | grep -o '"totals":{.*' | grep -o '"lines":{[^}]*}' | head -1)"
   pct_lines="$(printf '%s' "$totals" | grep -o '"percent":[0-9.]*' | cut -d: -f2)"
   case "$pct_lines" in
-    '' | *[!0-9.]*) printf 'coverage: **fail-closed**：行覆盖数值不可解析 → FAIL\n'; return 1 ;;
+    '' | *[!0-9.]*) printf 'coverage: 提示：行覆盖数值不可解析（证据面缺失，不影响判定）\n' ;;
+    *) printf 'coverage: 行覆盖 %.2f%%（证据，无阈值；#181 起主判据为区域覆盖）\n' "$pct_lines" ;;
   esac
-  if ! awk -v v="$pct_lines" -v m="$COV_LINE_THRESHOLD" 'BEGIN { exit !(v + 0 >= m + 0) }'; then
-    printf 'coverage: **行覆盖 %.2f%% < 下限 %s%% → FAIL**\n' "$pct_lines" "$COV_LINE_THRESHOLD"
+  # 区域覆盖：主判据（#181）——缺 regions 键 fail-closed（不因缺数据而通过）。
+  totals="$(printf '%s' "$json" | grep -o '"totals":{.*' | grep -o '"regions":{[^}]*}' | head -1)"
+  pct_regions="$(printf '%s' "$totals" | grep -o '"percent":[0-9.]*' | cut -d: -f2)"
+  case "$pct_regions" in
+    '' | *[!0-9.]*) printf 'coverage: **fail-closed**：区域覆盖数值不可解析（缺 regions 仪器/报告）→ FAIL\n'; return 1 ;;
+  esac
+  if ! awk -v v="$pct_regions" -v m="$COV_REGION_THRESHOLD" 'BEGIN { exit !(v + 0 >= m + 0) }'; then
+    printf 'coverage: **区域覆盖 %.2f%% < 下限 %s%% → FAIL**\n' "$pct_regions" "$COV_REGION_THRESHOLD"
     return 1
   fi
-  printf 'coverage: 行覆盖 %.2f%%（下限 %s%%）✓\n' "$pct_lines" "$COV_LINE_THRESHOLD"
+  printf 'coverage: 区域覆盖 %.2f%%（下限 %s%%）✓\n' "$pct_regions" "$COV_REGION_THRESHOLD"
   totals="$(printf '%s' "$json" | grep -o '"totals":{.*' | grep -o '"branches":{[^}]*}' | head -1)"
   pct_branch="$(printf '%s' "$totals" | grep -o '"percent":[0-9.]*' | cut -d: -f2)"
   bcount="$(printf '%s' "$totals" | grep -o '"count":[0-9]*' | cut -d: -f2)"

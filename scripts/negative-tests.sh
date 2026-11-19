@@ -4719,58 +4719,71 @@ printf '用例：TC-G-9（Issue #69 AC-7 门禁常量未改：EXPECTED_GATE_COUN
 # 判据 = coverage_enforce_thresholds()（Issue #69 TG-4a 新增）。本组以**受控 JSON** 驱动判据，
 # 不进 llvm-cov（不重插桩）⇒ 可确定性复现；每类**必配反向对照**以证明判据有鉴别力（非恒真）。
 CASE="TC-G-4b"
-printf '\n===== %s：覆盖率判据（行阈值 / nightly 分支阈值 / 缺仪器 fail-closed / 扫描面断言）负例解耦 =====\n' "$CASE"
+printf '\n===== %s：覆盖率判据（区域阈值 / nightly 分支阈值 / 缺仪器 fail-closed / 扫描面断言）负例解耦（#181 主判据改区域） =====\n' "$CASE"
 reset_worktree
-g4b_ln="$(sed -n 's/^COV_LINE_THRESHOLD=\([0-9.]*\).*/\1/p' "$WT/scripts/gate.sh" | head -1)"
+g4b_rg="$(sed -n 's/^COV_REGION_THRESHOLD=\([0-9.]*\).*/\1/p' "$WT/scripts/gate.sh" | head -1)"
 g4b_br="$(sed -n 's/^COV_BRANCH_THRESHOLD=\([0-9.]*\).*/\1/p' "$WT/scripts/gate.sh" | head -1)"
 g4b_fn="${TMP_BASE}/covfn.sh"
 sed -n '/^coverage_enforce_thresholds() {/,/^}/p' "$WT/scripts/gate.sh" >"$g4b_fn"
-printf '        常量（取自 gate.sh 真源）行=%s 分支=%s ｜ 判据函数行数=%s\n' "${g4b_ln:-未取到}" "${g4b_br:-未取到}" "$(wc -l <"$g4b_fn" | tr -d '[:space:]')"
-assert_eq "95" "$g4b_ln" "行阈值常量 = 95（#69 TG-4a 设计值）"
+printf '        常量（取自 gate.sh 真源）区域=%s 分支=%s ｜ 判据函数行数=%s\n' "${g4b_rg:-未取到}" "${g4b_br:-未取到}" "$(wc -l <"$g4b_fn" | tr -d '[:space:]')"
+assert_eq "94" "$g4b_rg" "区域阈值常量 = 94（#181 设计值：fmt 后新基线 94.54%，余量 0.54pp）"
 assert_eq "90" "$g4b_br" "分支阈值常量 = 90（#69 TG-4a 设计值）"
 # 常量被引用的证据：文档文本必须**引用常量**（而非复制数字），避免判定与文档脱钩
-if grep -q '\$COV_LINE_THRESHOLD' "$WT/scripts/gate.sh" && grep -q '\$COV_BRANCH_THRESHOLD' "$WT/scripts/gate.sh"; then
-  ok "$CASE 判据文本引用阈值常量（\$COV_LINE_THRESHOLD / \$COV_BRANCH_THRESHOLD ⇒ 文档与判定同源）"
+if grep -q '\$COV_REGION_THRESHOLD' "$WT/scripts/gate.sh" && grep -q '\$COV_BRANCH_THRESHOLD' "$WT/scripts/gate.sh"; then
+  ok "$CASE 判据文本引用阈值常量（\$COV_REGION_THRESHOLD / \$COV_BRANCH_THRESHOLD ⇒ 文档与判定同源）"
 else
   ko "$CASE 判据文本未引用阈值常量（文档与判定可能脱钩）"
 fi
-if grep -q "行覆盖 ≥${g4b_ln}%" "$WT/scripts/gate.sh"; then
-  ok "$CASE --help 判据文本含真实常量值（≥${g4b_ln}%）；常量变更而未改文档可被抓出"
+if grep -q "COV_LINE_THRESHOLD" "$WT/scripts/gate.sh"; then
+  ko "$CASE 残留旧行阈值常量 COV_LINE_THRESHOLD（#181 已移除，存在 ⇒ 判据面双源漂移）"
 else
-  ko "$CASE --help 判据文本与常量不一致（未含 ≥${g4b_ln}%）"
+  ok "$CASE 旧行阈值常量已移除（行覆盖降级为证据，无残留判据面）"
+fi
+if grep -q "区域覆盖 ≥${g4b_rg}%" "$WT/scripts/gate.sh"; then
+  ok "$CASE --help 判据文本含真实常量值（区域覆盖 ≥${g4b_rg}%）；常量变更而未改文档可被抓出"
+else
+  ko "$CASE --help 判据文本与常量不一致（未含 区域覆盖 ≥${g4b_rg}%）"
 fi
 
-g4b_json() { # $1=行% $2=分支% $3=分支count $4=ghost|空
-  local extra=""
+g4b_json() { # $1=区域%（none=省略 regions 键） $2=分支% $3=分支count $4=ghost|空
+  local extra="" rg="\"regions\":{\"count\":1000,\"covered\":940,\"percent\":$1},"
+  [ "$1" = "none" ] && rg=""
   [ "$4" = "ghost" ] && extra=',{"filename":"'"$WT"'/crates/ghost/src/phantom.rs","summary":{}}'
-  printf '{"data":[{"files":[{"filename":"%s/crates/cli/src/lib.rs","summary":{}}%s],"totals":{"lines":{"count":100,"covered":90,"percent":%s},"branches":{"count":%s,"percent":%s}}}]}' \
-    "$WT" "$extra" "$1" "$3" "$2"
+  printf '{"data":[{"files":[{"filename":"%s/crates/cli/src/lib.rs","summary":{}}%s],"totals":{"%s\"lines\":{\"count\":100,\"covered\":90,\"percent\":99.9},\"branches\":{\"count\":%s,\"percent\":%s}}}]}' \
+    "$WT" "$extra" "$rg" "$3" "$2"
 }
-g4b_run() { # $1=行% $2=分支% $3=bcount $4=extra $5=nightly|stable $6=cargo_ok|empty
+g4b_run() { # $1=区域% $2=分支% $3=bcount $4=extra $5=nightly|stable $6=cargo_ok|empty
   local nl=""
   [ "$5" = "nightly" ] && nl="1"
   bash -c '
-    ROOT_DIR="$1"; COV_LINE_THRESHOLD="$2"; COV_BRANCH_THRESHOLD="$3"; NL="$4"; JSON="$5"; FN="$6"; MODE="$7"
+    ROOT_DIR="$1"; COV_REGION_THRESHOLD="$2"; COV_BRANCH_THRESHOLD="$3"; NL="$4"; JSON="$5"; FN="$6"; MODE="$7"
     rustc() { if [ -n "$NL" ]; then printf "rustc 1.99.0-nightly\n"; else printf "rustc 1.85.0\n"; fi; }
     cargo() { if [ "$MODE" = "empty" ]; then return 1; fi; printf "%s" "$JSON"; }
     . "$FN"
     coverage_enforce_thresholds; printf "RC=%s\n" "$?"
-  ' _ "$WT" "$g4b_ln" "$g4b_br" "$nl" "$(g4b_json "$1" "$2" "$3" "$4")" "$g4b_fn" "$6" 2>&1
+  ' _ "$WT" "$g4b_rg" "$g4b_br" "$nl" "$(g4b_json "$1" "$2" "$3" "$4")" "$g4b_fn" "$6" 2>&1
 }
 g4b_rc() { printf '%s\n' "$1" | sed -n 's/^RC=//p' | tail -1; }
 
-# (i) 行阈值：低于下限 ⇒ FAIL；恰等于下限 ⇒ PASS（成对 ⇒ 边界有鉴别力）
-o="$(g4b_run 94.9 0 0 '' stable ok)"
-if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q '行覆盖 94.90% < 下限 95%'; then
-  ok "$CASE (i) 行覆盖 94.90% < 下限 95% ⇒ rc=1 且打印比较式"
+# (i) 区域阈值：低于下限 ⇒ FAIL；恰等于下限 ⇒ PASS（成对 ⇒ 边界有鉴别力）
+o="$(g4b_run 93.9 0 0 '' stable ok)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q '区域覆盖 93.90% < 下限 94%'; then
+  ok "$CASE (i) 区域覆盖 93.90% < 下限 94% ⇒ rc=1 且打印比较式"
 else
-  ko "$CASE (i) 行覆盖低于下限未 FAIL（rc=$(g4b_rc "$o")）"
+  ko "$CASE (i) 区域覆盖低于下限未 FAIL（rc=$(g4b_rc "$o")）"
 fi
-o="$(g4b_run 95.0 0 0 '' stable ok)"
+o="$(g4b_run 94.0 0 0 '' stable ok)"
 if [ "$(g4b_rc "$o")" = "0" ]; then
-  ok "$CASE (i) 反向对照：行覆盖 95.00% = 下限 ⇒ rc=0（阈值判定非恒真）"
+  ok "$CASE (i) 反向对照：区域覆盖 94.00% = 下限 ⇒ rc=0（阈值判定非恒真）"
 else
-  ko "$CASE (i) 行覆盖等于下限却 FAIL（rc=$(g4b_rc "$o")）"
+  ko "$CASE (i) 区域覆盖等于下限却 FAIL（rc=$(g4b_rc "$o")）"
+fi
+# (i-b) 行覆盖降级为证据：区域达标、行数值缺失 ⇒ rc=0（证据面缺失不阻断；#181）
+o="$(g4b_run none 0 0 '' stable ok)"
+if [ "$(g4b_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q 'fail-closed.*区域覆盖数值不可解析'; then
+  ok "$CASE (i-b) 缺 regions 键 ⇒ 主判据 fail-closed rc=1（不因缺数据而通过）"
+else
+  ko "$CASE (i-b) 缺 regions 键未 fail-closed（rc=$(g4b_rc "$o")）"
 fi
 # (ii) nightly 分支阈值：低于下限 ⇒ FAIL；等于 ⇒ PASS；无分支仪器 ⇒ fail-closed
 o="$(g4b_run 99.0 89.9 10 '' nightly ok)"
@@ -4819,7 +4832,7 @@ else
 fi
 reset_worktree
 assert_eq "0" "$(git -C "$ROOT_DIR" status --porcelain | wc -l | tr -d '[:space:]')" "TG-4b 组结束后本仓工作区仍无改动（判据测试不落污染）"
-printf '用例：TC-G-4b（Issue #69 TG-4b 覆盖率判据负例解耦：行阈值边界成对 / nightly 分支阈值成对 + 缺分支仪器 fail-closed / stable 不伪装已评估 / 缺 JSON fail-closed / 扫描面污染拦截与反向对照 / 判据文本与阈值常量同源）\n'
+printf '用例：TC-G-4b（Issue #181 覆盖率判据负例解耦：区域阈值边界成对 / nightly 分支阈值成对 + 缺分支仪器 fail-closed / 缺 regions 键 fail-closed / stable 不伪装已评估 / 缺 JSON fail-closed / 扫描面污染拦截与反向对照 / 判据文本与阈值常量同源 / 旧行常量残留拦截）\n'
 
 # ---------------------------------------------- TC-G-5（TG-5）：排除正则空分支守卫（唯一构造点 + 断言）
 # 判据 = coverage_ignore_regex()（@@唯一构造点）。危险形态：正则含**空分支**（前导/末位/连续 '|'）
