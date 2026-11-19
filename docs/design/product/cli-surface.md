@@ -334,7 +334,7 @@
 | ------ | ------ | ------ | ------ |
 | **会话** | `/new` `/resume` `/compact` `/copy` `/quit` | pi 继承 | M1a |
 | **会话** | `/fork` `/clone` `/name` `/session` `/tree` `/export` `/import` | pi 继承 | M1c |
-| **模型与设置** | `/login` `/logout` | pi 继承 | M1c |
+| **模型与设置** | `/login`（裸命令 = **交互向导**：provider 凭据条目列表（ENV/已存/缺失实查）→ 掩码输入（不回显明文）→ 写 keychain（条目名 = `apiKeyRef` 变量名，C-1 口径回显）；OAuth 条目诚实占位不可选；`<account> <key>` 两参用法保留） `/logout` | pi 继承 + ★向导化 | M1c |
 | **模型与设置** | `/model` `/thinking` `/settings` | pi 继承 | M1a |
 | **角色** | `/role <name>`（**仅切换**；管理=编辑文件） | ★新增 | M1c |
 | **任务** | `/runs`（**一行**：当前 N 个 / 排队 M 个）、`/cancel` | ★新增（ADR-014） | M1c |

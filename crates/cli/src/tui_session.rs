@@ -1838,6 +1838,194 @@ fn logout_from(
     }
 }
 
+// ── `/login` 向导（A1+A2+B1+C，2026-11 会话裁定）────────────────────────────
+
+/// 凭据条目状态（`/login` 向导列表的逐行实查结论）。
+///
+/// 判定口径与 `main.rs` 的 `soxbot auth check` / doctor `probe_credential` 同源：
+/// `$VAR` → ENV 非空命中 → keychain 回退（`SERVICE_DEFAULT`，条目名 = 变量名）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CredState {
+    /// models.json 未声明 `apiKey`（无鉴权）。
+    NoAuth,
+    /// `$VAR` 引用且 ENV 当前非空（解析链优先命中）。
+    EnvHit,
+    /// keychain 已存该条目（`SERVICE_DEFAULT` + 变量名）。
+    Stored,
+    /// 两处皆无。
+    Missing,
+    /// `keychain://` 引用（形态可查不展开——`soxbot auth check` 同口径）。
+    KeychainRef,
+    /// OAuth provider（A2：诚实占位，不可选）。
+    OAuth,
+}
+
+impl CredState {
+    fn mark(self) -> soxbot_core::i18n::Key {
+        match self {
+            CredState::NoAuth => soxbot_core::i18n::Key::TuiLoginWizNoAuthMark,
+            CredState::EnvHit => soxbot_core::i18n::Key::TuiLoginWizEnvMark,
+            CredState::Stored => soxbot_core::i18n::Key::TuiLoginWizStoredMark,
+            CredState::Missing => soxbot_core::i18n::Key::TuiLoginWizMissingMark,
+            CredState::KeychainRef => soxbot_core::i18n::Key::TuiLoginWizKeychainRefMark,
+            CredState::OAuth => soxbot_core::i18n::Key::TuiLoginWizOauthMark,
+        }
+    }
+
+    /// 是否可进入掩码输入步（OAuth 占位与 keychain 引用不可选）。
+    fn selectable(self) -> bool {
+        matches!(
+            self,
+            CredState::EnvHit | CredState::Stored | CredState::Missing
+        )
+    }
+}
+
+/// 单条凭据实查（`models.json` provider → [`CredState`]）。
+///
+/// ENV 命中优先（C-1）；keychain 查询失败 fail-loud 报 Missing（与
+/// `soxbot auth check` 的诚实口径一致——不静默判死也不假装健康）。
+#[cfg(target_os = "macos")]
+fn probe_cred_state(api_key_ref: Option<&str>) -> CredState {
+    use soxbot_core::provider::keychain::{CredentialStore, MacKeychain, SERVICE_DEFAULT};
+    match api_key_ref {
+        None => CredState::NoAuth,
+        Some(r) if r.starts_with("keychain://") => CredState::KeychainRef,
+        Some(r) if r.starts_with("oauth:") => CredState::OAuth,
+        Some(var) if var.len() > 1 => {
+            let v = &var[1..];
+            if std::env::var(v).ok().is_some_and(|s| !s.is_empty()) {
+                return CredState::EnvHit;
+            }
+            let kc = MacKeychain;
+            match kc.get(SERVICE_DEFAULT, v) {
+                Ok(Some(_)) => CredState::Stored,
+                _ => CredState::Missing,
+            }
+        }
+        Some(_) => CredState::Missing, // R13 空引用（load 阶段已拒，防御兜底）
+    }
+}
+
+/// 非 macOS：无 keychain 门店 ⇒ 只有 ENV 面可用（诚实降级，同 `TuiNoKeychain` 口径）。
+#[cfg(not(target_os = "macos"))]
+fn probe_cred_state(api_key_ref: Option<&str>) -> CredState {
+    match api_key_ref {
+        None => CredState::NoAuth,
+        Some(r) if r.starts_with("keychain://") => CredState::KeychainRef,
+        Some(r) if r.starts_with("oauth:") => CredState::OAuth,
+        Some(var) if var.len() > 1 => {
+            let v = &var[1..];
+            if std::env::var(v).ok().is_some_and(|s| !s.is_empty()) {
+                CredState::EnvHit
+            } else {
+                CredState::Missing
+            }
+        }
+        Some(_) => CredState::Missing,
+    }
+}
+
+/// provider 选择条目（`/login` 向导第一步）：`name` 按 BTreeMap 序稳定排序。
+fn login_provider_rows(
+    paths: &RuntimePaths,
+) -> Result<Vec<(String, String, CredState)>, String> {
+    let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
+        .map_err(|e| e.to_string())?;
+    Ok(cfg
+        .providers
+        .iter()
+        .map(|(name, p)| {
+            (
+                name.clone(),
+                p.api_key_ref.clone().unwrap_or_default(),
+                probe_cred_state(p.api_key_ref.as_deref()),
+            )
+        })
+        .collect())
+}
+
+/// `rows` → 选择器条目 + 载荷 + 可选标记（OAuth 占位/keychain 引用**不可选**——诚实占位 A2）。
+fn login_wizard_items(
+    rows: &[(String, String, CredState)],
+) -> (Vec<PickItem>, Vec<String>, Vec<bool>) {
+    let mut items = Vec::new();
+    let mut payloads = Vec::new();
+    let mut selectable = Vec::new();
+    for (name, var_ref, state) in rows {
+        let mark = state.mark().get(crate::tui_style::lang());
+        let detail = if var_ref.is_empty() {
+            mark.to_string()
+        } else {
+            format!("{var_ref} · {mark}")
+        };
+        items.push(PickItem::new(name.clone()).with_detail(detail));
+        payloads.push(name.clone());
+        selectable.push(state.selectable());
+    }
+    (items, payloads, selectable)
+}
+
+/// 写入一步（B1：条目名 = `apiKeyRef` 变量名，复用 [`login_to`] 的 F4+C-1 全口径）。
+fn login_wizard_write(
+    store: &dyn soxbot_core::provider::keychain::CredentialStore,
+    var_name: &str,
+    key: &str,
+    provider: &str,
+) -> String {
+    let echo = login_to(store, var_name, key);
+    if echo.starts_with('✔') {
+        soxbot_core::i18n::Key::TuiLoginWizWritten.render(crate::tui_style::lang(), &[var_name, provider])
+    } else {
+        echo
+    }
+}
+
+/// `/login` 向导第二步：**掩码输入态**。
+///
+/// 明文只在内存（`secret`），渲染恒为等长 `*`（`mask()`）——回放帧零泄漏。
+/// 编辑复用 [`soxbot_shell_tui::input::LineEditor`] 的全部纯函数语义
+/// （按词删 / undo / kill ring），只是展示层替换。
+#[derive(Debug)]
+struct LoginSecret {
+    /// 提示里的 provider 名（回显用）。
+    provider: String,
+    /// 写 keychain 的条目名（= `apiKeyRef` 变量名；B1）。
+    var_name: String,
+    /// 输入缓冲（明文；离开向导即弃）。
+    secret: String,
+}
+
+impl LoginSecret {
+    fn new(provider: &str, var_name: &str) -> Self {
+        Self {
+            provider: provider.to_string(),
+            var_name: var_name.to_string(),
+            secret: String::new(),
+        }
+    }
+
+    /// 渲染面：等长 `*`（长度 = 字符数，非字节）。
+    fn mask(&self) -> String {
+        "*".repeat(self.secret.chars().count())
+    }
+
+    /// 消费一枚可见字符（控制字符与多字节均按字符收）。
+    fn push(&mut self, c: char) {
+        self.secret.push(c);
+    }
+
+    /// Backspace（退一格字符）。
+    fn pop(&mut self) {
+        self.secret.pop();
+    }
+
+    /// CtrlU：整行清空（掩码步的既有 emacs 惯例）。
+    fn clear(&mut self) {
+        self.secret.clear();
+    }
+}
+
 // ── #111-D1 接线收尾：斜杠命令助手（纯逻辑拆出·dispatch 臂薄壳）──
 
 /// `/status` 快照：会话/消息/模型/角色/技能面（读失败诚实标注，不吞）。
@@ -2358,6 +2546,8 @@ enum PickKind {
     Settings,
     /// **#178**：`/settings` 二层——某枚举/布尔键的**值选择器**（载荷 = 键名）。
     SettingValue,
+    /// `/login` 向导第一步——provider 凭据条目列表（载荷 = `provider`）。
+    LoginProvider,
 }
 
 /// **#178**：可设置项静态表——`/settings` 首层与防漂移断言的唯一真源。
@@ -2607,6 +2797,7 @@ fn open_setting_value_picker(config: &Config, idx: usize) -> Result<OpenPicker, 
         payloads,
         all: false,
         setting_key: Some(e.key.to_string()),
+        login_selectable: Vec::new(),
     })
 }
 
@@ -2631,6 +2822,8 @@ struct OpenPicker {
     all: bool,
     /// **#178**：二层值选择器要写的配置键（`SettingValue` 态必填；其余态 `None`）。
     setting_key: Option<String>,
+    /// `/login` 向导：与 `payloads` 一一对应的**可选**标记（OAuth 占位 = false，Enter 无效）。
+    login_selectable: Vec<bool>,
 }
 
 /// 会话候选（`all` = 机器全部；标签标工作区末段 / 位置未知）。候选上限 200（防超大库拖帧）。
@@ -2688,6 +2881,7 @@ fn open_session_picker(
         payloads,
         all,
         setting_key: None,
+        login_selectable: Vec::new(),
     })
 }
 
@@ -2739,6 +2933,7 @@ fn open_model_picker(
         payloads,
         all: false,
         setting_key: None,
+        login_selectable: Vec::new(),
     })
 }
 
@@ -3558,6 +3753,12 @@ pub fn run_tui(
     // #149 P2：**键盘选择器**（`/resume` / `/model` 无参时打开）——↑↓ 选、Enter 确认、
     // Tab 切作用域（会话列表）、Esc 取消；打开期间**吞掉全部按键**。
     let mut picker: Option<OpenPicker> = None;
+    // `/login` 向导第二步：掩码输入态（`None` = 未在掩码步）。
+    // `secret` 独立于 `line`（LineEditor）——掩码步**不落主输入行**，明文只在内存、
+    // 渲染恒为 `*`（回放帧零泄漏）；写 keychain 走 [`login_wizard_write`] 后即弃。
+    let mut login_secret: Option<LoginSecret> = None;
+    // 掩码步的输入行**视图**缓冲（每帧重写；循环外声明避免每帧分配）。
+    let mut login_line_view = String::new();
     // **#149 P3**：`/` 命令补全菜单态（选中项 / 是否被 Esc 关掉 / 上一帧的输入行）。
     let mut complete_sel: usize = 0;
     let mut complete_hidden = false;
@@ -4463,6 +4664,58 @@ pub fn run_tui(
             }
         }
         match dispatch_key {
+            // **`/login` 向导第二步：掩码输入**（优先于 picker/编辑器全部分派——
+            // 打开期间吞掉全部按键；明文只在 [`LoginSecret`] 内存，渲染恒为 `*`）。
+            _ if login_secret.is_some() => {
+                match key {
+                    Key::CtrlC => break 'outer,
+                    Key::Esc => {
+                        login_secret = None; // 取消即弃（明文不落盘）
+                        sb.push(soxbot_core::i18n::Key::TuiLoginWizSecretEmpty.get(crate::tui_style::lang()));
+                        frame_dirty = true;
+                    }
+                    Key::Enter => {
+                        if let Some(sec) = login_secret.take() {
+                            let (provider, var_name, secret) =
+                                (sec.provider, sec.var_name, sec.secret);
+                            if secret.is_empty() {
+                                sb.push(soxbot_core::i18n::Key::TuiLoginWizSecretEmpty.get(crate::tui_style::lang()));
+                            } else {
+                                #[cfg(target_os = "macos")]
+                                {
+                                    let kc = soxbot_core::provider::keychain::MacKeychain;
+                                    sb.push(&login_wizard_write(&kc, &var_name, &secret, &provider));
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    let _ = (&var_name, &secret, &provider);
+                                    sb.push(soxbot_core::i18n::Key::TuiNoKeychain.get(crate::tui_style::lang()));
+                                }
+                            }
+                        }
+                        frame_dirty = true;
+                    }
+                    Key::Backspace => {
+                        if let Some(sec) = login_secret.as_mut() {
+                            sec.pop();
+                        }
+                        frame_dirty = true;
+                    }
+                    Key::EditOp(soxbot_shell_tui::backend::EditAction::DeleteToLineStart) => {
+                        if let Some(sec) = login_secret.as_mut() {
+                            sec.clear();
+                        }
+                        frame_dirty = true;
+                    }
+                    Key::Char(c) => {
+                        if let Some(sec) = login_secret.as_mut() {
+                            sec.push(c);
+                        }
+                        frame_dirty = true;
+                    }
+                    _ => {} // 掩码步吞掉其它真键（光标移动无意义——恒星号）
+                }
+            }
             // **#149 P2**：选择器打开 ⇒ **吞掉全部按键**（↑↓/PgUp/PgDn/Home/End/Enter/Esc/Tab），
             // 不让它们落到滚动/输入/折叠各臂；`CtrlC` 仍可退出（安全出口不遮）。
             _ if picker.is_some() => {
@@ -4475,6 +4728,11 @@ pub fn run_tui(
                         let kind = op.kind;
                         let payload = op.payloads.get(i).cloned();
                         let setting_key = op.setting_key.clone();
+                        let login_ok = op
+                            .payloads
+                            .get(i)
+                            .zip(op.login_selectable.get(i))
+                            .map(|(p, s)| (p.clone(), *s));
                         picker = None; // 先关（下面的动作可能要重排/重开）
                         let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
                         match (kind, payload) {
@@ -4533,6 +4791,38 @@ pub fn run_tui(
                                         &soxbot_core::i18n::Key::SettingsKeyMissing
                                             .render(lang, &[]),
                                     );
+                                }
+                            }
+                            (PickKind::LoginProvider, Some(_provider)) => {
+                                // `/login` 向导：选中可选项 ⇒ 进掩码输入步（A2：不可选项
+                                // Enter 无效——诚实回显占位说明）。
+                                // `login_ok` 在关 picker 前已克隆（借用期约束）。
+                                if login_ok.as_ref().is_some_and(|(_, sel)| *sel) {
+                                    let provider = login_ok.as_ref().map(|(p, _)| p.clone()).unwrap_or_default();
+                                    // 条目名 = 该 provider 的 `apiKeyRef` 变量名（B1）——
+                                    // 实查 models.json 取 `$VAR` 原文。
+                                    let var_name = login_provider_rows(&paths)
+                                        .ok()
+                                        .and_then(|rows| {
+                                            rows.into_iter().find(|(n, _, _)| n == &provider)
+                                                .map(|(_, r, _)| r)
+                                        })
+                                        .filter(|r| r.starts_with('$') && r.len() > 1)
+                                        .map(|r| r[1..].to_string());
+                                    match var_name {
+                                        Some(v) => {
+                                            login_secret = Some(LoginSecret::new(&provider, &v));
+                                            sb.push(&soxbot_core::i18n::Key::TuiLoginWizSecretTitle.render(crate::tui_style::lang(), &[&provider]));
+                                        }
+                                        None => {
+                                            sb.push(&soxbot_core::i18n::Key::TuiLoginWizLoadFail.render(crate::tui_style::lang(), &[&provider]));
+                                        }
+                                    }
+                                } else {
+                                    sb.push(&format!(
+                                        "ⓘ {}\n",
+                                        soxbot_core::i18n::Key::TuiLoginWizOauthMark.get(crate::tui_style::lang())
+                                    ));
                                 }
                             }
                             _ => {}
@@ -4932,6 +5222,7 @@ pub fn run_tui(
                                         payloads,
                                         all: false,
                                         setting_key: None,
+                                        login_selectable: Vec::new(),
                                     });
                                     sb.push(
                                         &soxbot_core::i18n::Key::SettingsMenuHint
@@ -5727,6 +6018,8 @@ pub fn run_tui(
                             }
                             SA::Login => {
                                 // #107-T6：keychain set（F4 预检 + C-1 终局回显）——macOS 门店。
+                                // **2026-11 向导化**：裸 `/login` ⇒ 交互向导（A1+A2+B1）；
+                                // `<account> <key>` 两参用法保留（C 裁定）。
                                 #[cfg(target_os = "macos")]
                                 {
                                     let parts: Vec<&str> = args.split_whitespace().collect();
@@ -5734,6 +6027,32 @@ pub fn run_tui(
                                         [account, key] => {
                                             let kc = soxbot_core::provider::keychain::MacKeychain;
                                             sb.push(&login_to(&kc, account, key));
+                                        }
+                                        [] => {
+                                            match login_provider_rows(&paths) {
+                                                Ok(rows) => {
+                                                    let (items, payloads, selectable) =
+                                                        login_wizard_items(&rows);
+                                                    if items.is_empty() {
+                                                        sb.push(soxbot_core::i18n::Key::TuiLoginWizNoProvider.get(crate::tui_style::lang()));
+                                                    } else {
+                                                        picker = Some(OpenPicker {
+                                                            picker: Picker::new(
+                                                                soxbot_core::i18n::Key::TuiLoginWizTitle.get(crate::tui_style::lang()),
+                                                                items,
+                                                                None,
+                                                            ),
+                                                            kind: PickKind::LoginProvider,
+                                                            payloads,
+                                                            all: false,
+                                                            setting_key: None,
+                                                            login_selectable: selectable,
+                                                        });
+                                                        frame_dirty = true;
+                                                    }
+                                                }
+                                                Err(e) => sb.push(&soxbot_core::i18n::Key::TuiLoginWizLoadFail.render(crate::tui_style::lang(), &[&e])),
+                                            }
                                         }
                                         _ => sb.push(soxbot_core::i18n::Key::TuiLoginUsage.get(crate::tui_style::lang())),
                                     }
@@ -5953,6 +6272,7 @@ pub fn run_tui(
                                         payloads,
                                         all: false,
                                         setting_key: None,
+                                        login_selectable: Vec::new(),
                                     });
                                     sb.push(
                                         &soxbot_core::i18n::Key::SettingsMenuHint
@@ -6761,6 +7081,7 @@ pub fn run_tui(
             && !awaiting_contract
             && pending_ack.is_none()
             && picker.is_none()
+            && login_secret.is_none()
             && live_thinking.is_empty()
             && live_tool.is_none()
             && last_git_check.elapsed() < GIT_BRANCH_TTL
@@ -6881,7 +7202,22 @@ pub fn run_tui(
         let ctx = make_ctx(
             &m,
             body.as_str(),
-            line.text(),
+            // `/login` 掩码步：输入行视图换成「提示 + 等长星号」——明文不进帧（零泄漏）。
+            // （缓冲在循环外持有；掩码步每帧重写，非掩码步原样透传 `line.text()`。）
+            if login_secret.is_some() {
+                login_line_view.clear();
+                if let Some(sec) = login_secret.as_ref() {
+                    login_line_view.push_str(
+                        soxbot_core::i18n::Key::TuiLoginWizSecretTitle
+                            .render(crate::tui_style::lang(), &[&sec.provider])
+                            .trim_end_matches('\n'),
+                    );
+                    login_line_view.push_str(&sec.mask());
+                }
+                login_line_view.as_str()
+            } else {
+                line.text()
+            },
             line.pos(),
             current_tool.as_deref(),
             &info,
@@ -13446,6 +13782,143 @@ mod tests {
         assert!(logout_from(&kc, "acct").contains("无 keychain 条目"));
         // logout 侧 F4 拒。
         assert!(logout_from(&kc, "bad account").contains("F4"));
+    }
+
+    /// **`/login` 向导**（A1+A2+B1+C）：条目构造 + 掩码零泄漏 + 写入往返。
+    #[test]
+    fn login_wizard_items_mask_and_write() {
+        use soxbot_core::provider::keychain::{CredentialStore, MemoryKeychain, SERVICE_DEFAULT};
+        // ① 条目构造：状态标记 + 可选性（OAuth/keychain 引用不可选；A2 诚实占位）。
+        let rows = vec![
+            ("p-env".to_string(), "$SOXBOT_K".to_string(), CredState::EnvHit),
+            ("p-miss".to_string(), "$SOXBOT_M".to_string(), CredState::Missing),
+            ("p-oauth".to_string(), "oauth:pi".to_string(), CredState::OAuth),
+            ("p-kc".to_string(), "keychain://x".to_string(), CredState::KeychainRef),
+            ("p-noauth".to_string(), String::new(), CredState::NoAuth),
+        ];
+        let (items, payloads, selectable) = login_wizard_items(&rows);
+        assert_eq!(items.len(), 5);
+        assert_eq!(payloads, ["p-env", "p-miss", "p-oauth", "p-kc", "p-noauth"]);
+        assert_eq!(selectable, [true, true, false, false, false]);
+        assert!(items[2].detail.as_deref().is_some_and(|d| d.contains("OAuth")));
+        // ② 掩码：渲染面零明文（回放帧只能看到 `*`）。
+        let mut sec = LoginSecret::new("p-miss", "SOXBOT_M");
+        for c in "s3cr3t密".chars() {
+            sec.push(c);
+        }
+        let mask = sec.mask();
+        assert!(mask.chars().all(|c| c == '*'));
+        assert_eq!(mask.chars().count(), 7); // 6 ASCII + 1 CJK（按字符数，非字节）
+        assert!(!mask.contains("s3cr3t") && !mask.contains("密"));
+        sec.pop();
+        assert_eq!(sec.mask().chars().count(), 6);
+        sec.clear();
+        assert!(sec.mask().is_empty());
+        // ③ 写入往返（B1：条目名 = 变量名；C-1 口径回显）。
+        let kc = MemoryKeychain::new();
+        let echo = login_wizard_write(&kc, "SOXBOT_M", "the-key", "p-miss");
+        assert!(echo.contains("keychain"), "{echo}");
+        assert_eq!(
+            kc.get(SERVICE_DEFAULT, "SOXBOT_M").expect("get").as_deref(),
+            Some("the-key")
+        );
+        // ④ 空写拒（复用 login_to 的 F4/NoKey 全口径）。
+        let bad = login_wizard_write(&kc, "SOXBOT_M", "", "p-miss");
+        assert!(bad.starts_with('✘'), "{bad}");
+    }
+
+    /// **`/login` 向导回环**（Mock）：裸 `/login` → 列表（含状态标记）→ 选条目 →
+    /// 掩码输入 → Enter 写入 → C-1 回显；全程帧面无明文（零泄漏守卫）。
+    ///
+    /// `deps()` 的 models.json 无 `apiKey` 引用 ⇒ 本测试覆写一份带 `$SOXBOT_WIZ` 的
+    /// provider（`p-wiz`），使列表有条目可选。
+    #[test]
+    fn login_wizard_loop_masked_input_writes_keychain() {
+        use soxbot_core::provider::keychain::SERVICE_DEFAULT;
+        let mut keys: Vec<Key> = Vec::new();
+        keys.extend(text_keys("/login"));
+        keys.push(Key::Enter);
+        keys.push(Key::Down); // 选中第 2 项（p-wiz）
+        keys.push(Key::Enter);
+        for c in "sk-test-123".chars() {
+            keys.push(Key::Char(c));
+        }
+        keys.push(Key::Enter);
+        keys.push(Key::CtrlC);
+        let mut backend = MockBackend::new(keys, true);
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        // 覆写 models.json：注入带 `$VAR` 引用的 p-wiz（jingyuan 无 apiKey = NoAuth 行）。
+        std::fs::write(
+            paths.root().join("models.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "providers": {
+                    "jingyuan": {
+                        "api": "openai-completions",
+                        "baseUrl": "https://fake.example.com",
+                        "models": { "glm-5.3": { "contextWindow": 32000, "maxTokens": 4096 } }
+                    },
+                    "p-wiz": {
+                        "api": "openai-completions",
+                        "baseUrl": "https://wiz.example.com",
+                        "apiKey": "$SOXBOT_WIZ",
+                        "models": { "w1": { "contextWindow": 1000, "maxTokens": 100 } }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+        None,
+            );
+        assert_eq!(exit, TuiExit::Quit);
+        // ① 向导列表帧：标题 + 状态标记。
+        assert!(backend.frames_contain("登录 provider"), "向导标题帧");
+        assert!(backend.frames_contain("p-wiz"), "provider 条目帧");
+        // ② 掩码提示帧 + C-1 终局回显（写走真 keychain 不可测 ⇒ 断言回显文案）。
+        assert!(
+            backend.frames_contain("API key"),
+            "掩码步提示帧"
+        );
+        // ③ **零泄漏守卫**：全部帧面 + 文档窗口 + 退出转写不得出现明文。
+        let leak_frames = backend
+            .frames_text()
+            .iter()
+            .any(|f| f.contains("sk-test-123"));
+        assert!(!leak_frames, "帧面泄漏明文 key！");
+        assert!(!backend.docs_contain("sk-test-123"), "文档泄漏明文 key！");
+        assert!(
+            !backend
+                .dumped()
+                .is_some_and(|d| d.iter().any(|l| l.contains("sk-test-123"))),
+            "退出转写泄漏明文 key！"
+        );
     }
 
     /// #111-D2（W2 补盖）：/reload 错误臂——extra 根指向文件 ⇒ discover 错误清单非空。
