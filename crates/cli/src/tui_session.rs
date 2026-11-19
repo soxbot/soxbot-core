@@ -1498,12 +1498,28 @@ fn copy_selection(
 
 // ─── current events 行（输入框下方瞬时告警通道）——业主方案 C（2026-11-06） ───
 //
-// 通道纪律与 copy_selection 同款：最多 3 行环形缓冲、5 s TTL（`EVENTS_TTL`）、
+// 通道纪律与 copy_selection 同款：最多 3 行环形缓冲、分级 TTL（业主 B2，2026-11-06：
+// 红 30s / 黄 10s / 绿 5s——按 SGR 语义分级，见 `EV_TTL_*`）、
 // 每条带 SGR 参数、只渲活动区不进 transcript（不入 `sb`）。
 // SGR 参数串在此定义一次（渲染层只认串不认语义，主题热切随帧生效）：
 pub(crate) const EV_OK: &str = "1;32"; // 绿：成功类
 pub(crate) const EV_ERR: &str = "1;31"; // 红：失败/孤儿/子代理失败/Run 失败
 pub(crate) const EV_WARN: &str = "1;33"; // 黄：取消/重试/降档类
+
+/// 分级 TTL（业主 B2）：色 = 重要级。红（失败类）最长——用户回神要看得见；
+/// 黄（过渡类）中；绿（成功类）最短——「已复制」无需驻留。
+const EV_TTL_ERR: Duration = Duration::from_secs(30);
+const EV_TTL_WARN: Duration = Duration::from_secs(10);
+const EV_TTL_OK: Duration = Duration::from_secs(5);
+
+/// 按 SGR 串取该级 TTL（渲染层只认串 ⇒ 分级也只认串，单点映射）。
+fn ev_ttl(sgr: &str) -> Duration {
+    match sgr {
+        EV_ERR => EV_TTL_ERR,
+        EV_WARN => EV_TTL_WARN,
+        _ => EV_TTL_OK,
+    }
+}
 
 /// 推一条事件行（满 3 条挤最老；时间戳 = now）。
 pub(crate) fn push_event_line(
@@ -1511,10 +1527,36 @@ pub(crate) fn push_event_line(
     sgr: &str,
     msg: String,
 ) {
+    push_event_line_at(events, sgr, msg, std::time::Instant::now());
+}
+
+/// [`push_event_line`] 的注入时钟版（守卫测试用——TTL 无法快进真时钟）。
+fn push_event_line_at(
+    events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>,
+    sgr: &str,
+    msg: String,
+    at: std::time::Instant,
+) {
     if events.len() >= 3 {
         events.pop_front();
     }
-    events.push_back((std::time::Instant::now(), sgr.to_string(), msg));
+    events.push_back((at, sgr.to_string(), msg));
+}
+
+/// **业主 B2（2026-11-06）**：红行（EV_ERR）确认清除——任一**真实按键**视为
+/// 「用户已看到」（鼠标/超时哨兵不算），到点前提前清走；30s TTL 仍是兜底
+/// （用户切走半小时回来，屏幕不永久挂红字）。
+fn ack_red_events(events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>) {
+    events.retain(|(_, sgr, _)| sgr != EV_ERR);
+}
+
+/// 事件行分级 TTL 清理（带注入时钟；主循环每帧调用，`Instant::now()` 版）。
+/// 语义：`t + ev_ttl(sgr) <= now` ⇒ 过期移除。
+fn retain_events(
+    events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>,
+    now: std::time::Instant,
+) {
+    events.retain(|(t, sgr, _)| *t + ev_ttl(sgr) > now);
 }
 
 /// 载荷截断（一行内展示用；按**字符**数截，不动 SGR——载荷是原文不是渲染产物）。
@@ -1559,10 +1601,10 @@ pub(crate) fn push_event_line_raw(
         lang,
         &[&retry_count.to_string(), &reason.unwrap_or_default()],
     );
-    // 合并行只保留一条：移除上一次的合并行（按三语言文案锚点识别）再重推到环尾。
-    events.retain(|(_, _, m)| {
-        !(m.contains("⟳ 已重试") || m.contains("⟳ retries so far") || m.contains("⟳ 回再試行"))
-    });
+    // 合并行只保留一条：移除上一次的合并行再重推到环尾。锚点 = 语言无关前缀
+    // `⟳`（三语 TuiEvRetrying 均以它开头——i18n 棘轮禁裸中文锚点，且新增语言
+    // 不必再登记；文案首字符若变，ev_retry_group_merges_into_one_line 会红）。
+    events.retain(|(_, _, m)| !m.starts_with('\u{27f3}'));
     push_event_line(events, EV_WARN, msg);
 }
 
@@ -4044,11 +4086,12 @@ pub fn run_tui(
 
     // **业主需求（2026-11-04）**：current events 环形缓冲——输入框下方最多 3 行彩色
     // 瞬时事件（如复制提示）。纪律同 activity_hint：**只渲活动区，不入 sb**（不进
-    // transcript）。每条带时间戳，5 s 过期；超 3 条挤掉最老的。
+    // transcript）。每条带时间戳；分级 TTL（业主 B2，2026-11-06：红 30s / 黄 10s /
+    // 绿 5s，见 `EV_TTL_*`）；红行另有「任一真实按键 = 已确认」提前清除（30s 兜底）；
+    // 超 3 条挤掉最老的。
     // 条目 = (SGR 参数串, 文本)；SGR 渲染时填（token 级，主题热切随帧生效）。
     let mut events: std::collections::VecDeque<(std::time::Instant, String, String)> =
         std::collections::VecDeque::new();
-    const EVENTS_TTL: Duration = Duration::from_secs(5);
     // 业主方案 C（2026-11-06）：重试组合并行的累计计数（Retrying/StreamInterrupted/
     // ThinkingDegraded 跨事件累积；主循环分发前经 push_event_line_raw 更新）。
     let mut retry_ev_count: u32 = 0;
@@ -4109,7 +4152,16 @@ pub fn run_tui(
         // 16ms 固定超时：crossterm::event::poll 内部走 kqueue/epoll 阻塞等待，
         // 空闲时线程睡眠（CPU ≈ 0%），有键时立即返回（延迟 ≤ 16ms）。
         let key = match backend.poll_key(Duration::from_millis(16)) {
-            Ok(Some(k)) => k,
+            Ok(Some(k)) => {
+                // **业主 B2（2026-11-06）**：任一真实按键 = 红行「已确认」⇒ 提前清走
+                //（鼠标/超时哨兵不算——见 ack_red_events 注释）。清了就标 dirty。
+                let before = events.len();
+                ack_red_events(&mut events);
+                if events.len() != before {
+                    frame_dirty = true;
+                }
+                k
+            }
             Ok(None) => Key::Other,
             Err(e) => {
                 let _ = backend.leave();
@@ -7352,9 +7404,9 @@ pub fn run_tui(
         let sel_sgr = crate::tui_theme::selected_sgr();
         let desc_sgr = crate::tui_theme::token_sgr("muted");
         let bg_line = bg_task_summary_line(&bg_tasks);
-        // **业主需求（2026-11-04）**：current events——先清过期（5 s TTL），再组帧。
-        // 有活事件 ⇒ 帧内容变化（新入事件在入队处标 dirty，这里只做被动清理）。
-        events.retain(|(t, _, _)| t.elapsed() < EVENTS_TTL);
+        // **业主需求（2026-11-04）**：current events——先清过期（分级 TTL，业主 B2），
+        // 再组帧。有活事件 ⇒ 帧内容变化（新入事件在入队处标 dirty，这里只做被动清理）。
+        retain_events(&mut events, std::time::Instant::now());
         let events_view: Vec<(String, String)> = events
             .iter()
             .map(|(_, sgr, text)| (sgr.clone(), text.clone()))
@@ -16273,6 +16325,65 @@ mod tests {
             dump.iter().any(|l| l.contains("⟳")),
             "transcript 保留重试台账行（AC-6）"
         );
+    }
+
+    // ══ 业主 B2（2026-11-06）：事件行分级 TTL + 红行按键确认 ══
+
+    /// 分级 TTL：红 30s / 黄 10s / 绿 5s——注入时钟虚拟快进，同一条推入后
+    /// 在各档边界上验收「红比黄活得久、黄比绿活得久」。
+    #[test]
+    fn ev_ttl_graduated_red_outlives_warn_outlives_ok() {
+        let t0 = std::time::Instant::now();
+        let mut ev = std::collections::VecDeque::new();
+        push_event_line_at(&mut ev, EV_OK, "绿：已复制".into(), t0);
+        push_event_line_at(&mut ev, EV_WARN, "黄：已中止".into(), t0);
+        push_event_line_at(&mut ev, EV_ERR, "红：失败".into(), t0);
+        assert_eq!(ev.len(), 3);
+
+        // 5s 边界：绿死、黄/红活。
+        retain_events(&mut ev, t0 + Duration::from_secs(5));
+        assert_eq!(ev.len(), 2, "绿 5s 应过期");
+        assert!(ev.iter().all(|(_, s, _)| s != EV_OK));
+
+        // 10s 边界：黄也死、红活。
+        retain_events(&mut ev, t0 + Duration::from_secs(10));
+        assert_eq!(ev.len(), 1, "黄 10s 应过期");
+        assert_eq!(ev.iter().filter(|(_, s, _)| s == EV_ERR).count(), 1);
+
+        // 30s 边界内红仍在；30s 整点过期（兜底：切走也不会永久驻留）。
+        retain_events(&mut ev, t0 + Duration::from_secs(30) - Duration::from_millis(1));
+        assert_eq!(ev.len(), 1, "红 30s 兜底前应存活");
+        retain_events(&mut ev, t0 + Duration::from_secs(30));
+        assert!(ev.is_empty(), "红 30s 兜底应过期");
+    }
+
+    /// 红行按键确认：任一真实按键提前清红行；黄/绿行**不受**按键影响，
+    /// 仍按各自 TTL 存活（否则打字会清掉重试提示——回归守卫）。
+    #[test]
+    fn ev_ack_red_clears_only_err_lines() {
+        let mut ev = std::collections::VecDeque::new();
+        push_event_line(&mut ev, EV_OK, "绿：已复制".into());
+        push_event_line(&mut ev, EV_WARN, "黄：已中止".into());
+        push_event_line(&mut ev, EV_ERR, "红：失败".into());
+        ack_red_events(&mut ev);
+        assert_eq!(ev.len(), 2);
+        assert!(ev.iter().all(|(_, s, _)| s != EV_ERR), "红行应被确认清除");
+        assert!(
+            ev.iter().any(|(_, s, _)| s == EV_WARN) && ev.iter().any(|(_, s, _)| s == EV_OK),
+            "黄/绿行不受按键确认影响"
+        );
+    }
+
+    /// 空环 / 无红环上调用确认 = 幂等无害（主循环每键都调，不许 panic / 副作用）。
+    #[test]
+    fn ev_ack_red_is_idempotent_on_empty() {
+        let mut ev: std::collections::VecDeque<(std::time::Instant, String, String)> =
+            std::collections::VecDeque::new();
+        ack_red_events(&mut ev);
+        assert!(ev.is_empty());
+        push_event_line(&mut ev, EV_OK, "绿".into());
+        ack_red_events(&mut ev);
+        assert_eq!(ev.len(), 1, "无红行时确认不清任何行");
     }
 
     /// **业主实测（轻轨 2026-11-04）**：第一次拖选复制后（「Copied N chars」提示入流），
