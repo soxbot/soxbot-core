@@ -294,6 +294,7 @@ mod tests {
             home: None,
             skills: &[],
             user_turn: None,
+            session_mode: crate::session::model::SessionMode::Normal,
             context_limit: crate::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
             system_prompt: None,

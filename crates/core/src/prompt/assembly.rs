@@ -54,6 +54,9 @@ pub enum SegmentKind {
     Skills,
     ContextFiles,
     UserTurn,
+    /// **ADR-043 #184**：会话模式提示段（plan 模式注入；`normal` 时省略）。
+    /// 位于层 6 之前、**不计入前缀**——层 1–5 字节形状不变，黄金快照零破坏。
+    ModeNotice,
 }
 
 impl SegmentKind {
@@ -66,6 +69,7 @@ impl SegmentKind {
             SegmentKind::Skills => ("4", "skills"),
             SegmentKind::ContextFiles => ("5", "project context files"),
             SegmentKind::UserTurn => ("6", "user/turn"),
+            SegmentKind::ModeNotice => ("6+", "session mode notice"),
         }
     }
 }
@@ -94,6 +98,9 @@ pub struct AssemblyConfig<'a> {
     pub no_context_files: bool,
     /// 层 6 用户输入（易变；不计入前缀）。
     pub user_turn: Option<&'a str>,
+    /// **ADR-043 #184**：当前会话模式。`Plan` 时在层 6 之前前置模式提示段
+    ///（不进前缀字节；`Normal` 时零注入，前缀与无此字段时 byte-identical）。
+    pub session_mode: crate::session::model::SessionMode,
     /// **#173**：基座提示 `## Language` 段的「无语言信号时默认语言」。
     ///
     /// 只影响**该段一句话**，不改变任何段结构 ⇒ 两种取值下前缀长度结构一致
@@ -197,6 +204,36 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
     ];
     let prefix_text = render_prefix(&segments);
     let mut final_text = prefix_text.clone();
+    // ADR-043 #184：plan 模式 ⇒ 层 6 前前置模式提示段（不进前缀；normal ⇒ 零注入）。
+    let mode_notice = match config.session_mode {
+        crate::session::model::SessionMode::Normal => None,
+        crate::session::model::SessionMode::Plan => Some(
+            "# Session mode: PLAN\n\
+             \n\
+             You are in PLAN mode (switched by `/plan`). Strict constraints:\n\
+             \n\
+             - DO NOT modify any file. Do not call any tool that writes: `bash`, `fs_edit`,\n\
+             `fs_patch`, `fs_write`.\n\
+             - READ-ONLY analysis and design only: read code, search, discuss the plan,\n\
+             output a concrete plan with steps, files affected, and risks.\n\
+             - The host blocks all write tools mechanically at the tool gate. Do not attempt\n\
+             workarounds (e.g. asking the user to run commands for you).\n\
+             - Stay in this mode until the user switches back with `/plan off`.\n\
+             - If you write in the user's language, keep code, identifiers, file paths and\n\
+             commands verbatim."
+                .to_string(),
+        ),
+    };
+    if let Some(notice) = mode_notice {
+        let seg = Segment {
+            kind: SegmentKind::ModeNotice,
+            source: "builtin:mode-notice".into(),
+            content: notice,
+        };
+        final_text.push('\n');
+        final_text.push_str(&render_segment(&seg));
+        segments.push(seg);
+    }
     if let Some(turn) = config.user_turn {
         let seg = Segment {
             kind: SegmentKind::UserTurn,
@@ -460,6 +497,7 @@ mod tests {
             home: None,
             skills: &[],
             user_turn: turn,
+            session_mode: crate::session::model::SessionMode::Normal,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
             system_prompt: None,
@@ -723,6 +761,7 @@ Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /re
             home: Some(home.path()),
             skills: &[],
             user_turn: None,
+            session_mode: crate::session::model::SessionMode::Normal,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
             system_prompt: None,
@@ -756,6 +795,7 @@ Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /re
             home: None,
             skills: &[],
             user_turn: None,
+            session_mode: crate::session::model::SessionMode::Normal,
             context_limit: 12, // 只装得下两个 6 字节文件
             role_override: None,
             system_prompt: None,
@@ -788,6 +828,7 @@ Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /re
             home: None,
             skills: &[],
             user_turn: None,
+            session_mode: crate::session::model::SessionMode::Normal,
             context_limit: 9, // 3 个汉字（9 字节）后截断
             role_override: None,
             system_prompt: None,
@@ -805,6 +846,41 @@ Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /re
             "显式标记：{ctx}"
         );
         assert!(ctx.contains("truncated 1 in place"), "{ctx}");
+    }
+
+    /// ADR-043 #184：plan 模式段——不进前缀（层 1–5 字节不动）、normal 时零注入。
+    #[test]
+    fn mode_notice_outside_prefix_and_only_in_plan() {
+        let (_d, root) = fixture(&[]);
+        let caps = Capabilities::default();
+        let normal = assemble(&config(&root, &caps, &[], None));
+        let mut cfg_plan = config(&root, &caps, &[], None);
+        cfg_plan.session_mode = crate::session::model::SessionMode::Plan;
+        let plan = assemble(&cfg_plan);
+        assert_eq!(normal.prefix_text, plan.prefix_text, "模式段不进前缀");
+        assert!(
+            !normal.final_text.contains("Session mode: PLAN"),
+            "normal 零注入"
+        );
+        let idx_mode = plan
+            .segments
+            .iter()
+            .position(|s| s.kind == SegmentKind::ModeNotice)
+            .expect("plan 应有 ModeNotice 段");
+        assert_eq!(
+            plan.segments.last().expect("段序").kind,
+            SegmentKind::ModeNotice,
+            "无层 6 时 ModeNotice 置末"
+        );
+        let seg = &plan.segments[idx_mode];
+        assert_eq!(seg.source, "builtin:mode-notice");
+        assert!(seg.content.contains("DO NOT modify any file"));
+        assert!(seg.content.contains("bash"));
+        assert!(plan.final_text.contains("Session mode: PLAN"));
+        assert_eq!(
+            seg.kind.label(),
+            ("6+", "session mode notice")
+        );
     }
 
     /// 层 6：易变，置末尾，不计入前缀。
@@ -938,6 +1014,7 @@ Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /re
             home: None,
             skills: &skills,
             user_turn: None,
+            session_mode: crate::session::model::SessionMode::Normal,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
             system_prompt: None,
@@ -1001,6 +1078,7 @@ Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /re
             home: None,
             skills: lib.skills(),
             user_turn: None,
+            session_mode: crate::session::model::SessionMode::Normal,
             context_limit: AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
             role_override: None,
             system_prompt: None,

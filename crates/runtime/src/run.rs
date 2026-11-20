@@ -3155,6 +3155,8 @@ fn system_assembly_config<'a>(
         home: Some(soxbot_home),
         skills: lib.skills(),
         user_turn: None,
+        // ADR-043 #184：M1 阶段装配侧先落 Normal 缺省；plan 切换经 #186 接线后传入。
+        session_mode: soxbot_core::session::model::SessionMode::Normal,
         net_enabled,
         context_limit: soxbot_core::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
         role_override: role,
