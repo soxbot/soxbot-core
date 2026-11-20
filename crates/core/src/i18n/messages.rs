@@ -2473,6 +2473,12 @@ catalog! { Key:
         en: "git subcommand \"{}\" is not authorized (read-only allowlist: {}) — use bash + approval for write operations",
         ja: "git サブコマンド「{}」は未許可です（読み取り専用ホワイトリスト：{}）——書き込み操作は bash + 承認を使用してください"
     },
+    /// `ToolError` 消息（`TeMsg75`）。
+    TeMsg75 = {
+        zh: "plan 模式禁用工具：{}（仅只读组可用）——请先 /plan off 或换只读方案",
+        en: "tool blocked in plan mode: {} (read-only groups only) — run /plan off first or use a read-only alternative",
+        ja: "plan モードでは無効なツール：{}（読み取り専用グループのみ）——先に /plan off するか読み取り専用の方法にしてください"
+    },
     /// `ToolError` 消息（`TeMsg41`）。
     TeMsg41 = {
         zh: "git 参数过多（{} > {}）",

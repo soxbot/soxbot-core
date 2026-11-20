@@ -3341,7 +3341,8 @@ pub fn system_prompt_view_with(
         all_defs.push(soxbot_core::agent::advisor::tool_def());
     }
     // #115/#118：与 run 同一可用集函数（展示即实发）。
-    let tool_defs = soxbot_core::tools::registry::active_tool_defs(all_defs, net, role_policy);
+    let tool_defs =
+        soxbot_core::tools::registry::active_tool_defs(all_defs, net, role_policy, None);
     // #174 T3（AC-4）：阈值标注——视图不 fail（展示面），超限在尾部显式标注可核。
     let limit_note = match soxbot_core::exposure::check_prompt_chars_limit(
         soxbot_core::prompt::tools_section_bytes(&tool_defs),
@@ -3743,7 +3744,12 @@ pub fn run_once_with_prompt(
     }
     // #115：可用集唯一函数（角色策略一并生效；#118 接入角色 sidecar）。
     let tool_defs =
-        soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, role_policy);
+        soxbot_core::tools::registry::active_tool_defs(
+            all_defs,
+            &config.net,
+            role_policy,
+            None,
+        );
     // #174 T3（AC-4）：工具段阈值守卫——`tools.promptCharsLimit > 0` 且组装后工具段
     // 超限 ⇒ **前置失败交付契约**（fail-closed：宁可拒绝启动，不悄悄发超预算 prompt）。
     // 度量口径 = `tools_section_bytes`（与实发同源——量到的就是发出去的）。

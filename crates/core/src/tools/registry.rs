@@ -56,6 +56,11 @@ pub struct ToolContext<'a> {
     /// 按**值**携带（`Lang` 是 `Copy`）⇒ 既有 `new`/构造点全部不受影响（缺省 [`Lang::Zh`]，
     /// 与迁移前的中文行为逐字节一致）。生产路径经 [`Self::with_lang`] 注入。
     pub lang: crate::i18n::Lang,
+    /// ADR-043：会话模式（值携带，缺省 [`SessionMode::Normal`] = 既有调用点行为不变）。
+    ///
+    /// `Plan` ⇒ 执行面围栏：非只读组 fail-loud [`ToolErrorKind::ModeBlocked`]（#118
+    /// 同款纵深防御形态）；请求面同源裁减走 [`active_tool_defs`] 的 `mode` 参数。
+    pub mode: crate::session::model::SessionMode,
 }
 
 impl<'a> ToolContext<'a> {
@@ -77,6 +82,7 @@ impl<'a> ToolContext<'a> {
             skills: None,
             cancel: None,
             lang: crate::i18n::Lang::Zh,
+            mode: crate::session::model::SessionMode::Normal,
         }
     }
 
@@ -133,6 +139,16 @@ impl<'a> ToolContext<'a> {
     #[must_use]
     pub fn with_lang(mut self, lang: crate::i18n::Lang) -> Self {
         self.lang = lang;
+        self
+    }
+
+    /// ADR-043：附会话模式（构建式——`Normal` = 既有调用点行为不变）。
+    #[must_use]
+    pub fn with_mode(
+        mut self,
+        mode: crate::session::model::SessionMode,
+    ) -> Self {
+        self.mode = mode;
         self
     }
 }
@@ -705,6 +721,13 @@ pub fn tools_in_group(group: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// ADR-043：只读组判定（plan 模式围栏的唯一判据——`search`/`skill`/`mcp` 放行）。
+/// 未知组（动态新增）fail-closed：一律视为非只读。
+#[must_use]
+pub fn is_readonly_group(group: &str) -> bool {
+    matches!(group, "search" | "skill" | "mcp")
+}
+
 /// 分发执行：name → 查表 → 参数解析 → 工具函数。
 pub fn execute(
     name: &str,
@@ -718,6 +741,19 @@ pub fn execute(
         return Err(ToolError::new(
             ToolErrorCode::ToolNotAllowed,
             ToolErrorKind::RoleNotAllowed {
+                name: name.to_string(),
+            },
+        ));
+    }
+    // ADR-043 执行面围栏：plan 模式下非只读组 fail-loud（#118 同款纵深防御形态；
+    // 即使绕过请求面裁减，此处也机械拒绝——约束不靠 prompt 自觉）。
+    if ctx.mode == crate::session::model::SessionMode::Plan
+        && let Some(group) = group_of(name)
+        && !is_readonly_group(group)
+    {
+        return Err(ToolError::new(
+            ToolErrorCode::ToolNotAllowed,
+            ToolErrorKind::ModeBlocked {
                 name: name.to_string(),
             },
         ));
@@ -859,10 +895,19 @@ pub fn active_tool_defs(
     defs: Vec<ToolDef>,
     net: &NetConfig,
     role: Option<&RolePolicy>,
+    mode: Option<&crate::session::model::SessionMode>,
 ) -> Vec<ToolDef> {
     defs.into_iter()
         .filter(|d| net.enabled || !net_tools::is_net_tool(d.name.as_str()))
         .filter(|d| role.is_none_or(|p| p.allows(d.name.as_str())))
+        // ADR-043 请求面同源裁减：plan 模式下非只读组不进可用集（prompt 工具段
+        // 与 `request.tools` 同一函数 ⇒ 三方一致，杜绝「看得见调不动」）。
+        .filter(|d| {
+            mode.is_none_or(|m| {
+                *m != crate::session::model::SessionMode::Plan
+                    || group_of(&d.name).is_none_or(is_readonly_group)
+            })
+        })
         .collect()
 }
 
@@ -1633,12 +1678,102 @@ mod tests {
         assert_eq!(group_of("mcp_anything_echo"), Some("mcp"));
     }
 
+    /// ADR-043 #185 AC-1：plan 模式执行面围栏——写组 fail-loud `ModeBlocked`，
+    /// 只读组放行；normal 模式（缺省）行为逐字节不变。
+    #[test]
+    fn adr043_plan_mode_blocks_write_groups_at_execute() {
+        let (_d, s) = fixture();
+        let cfg = BashConfig::default();
+        let gate = AllowAllGate;
+        fn plan<'a>(
+            c: ToolContext<'a>,
+        ) -> ToolContext<'a> {
+            c.with_mode(crate::session::model::SessionMode::Plan)
+        }
+        // 写组：bash（整组禁，ADR-043 裁定 2=A）与 fs 写面。
+        let c = plan(ctx(&s, &gate, &cfg));
+        let e = execute("bash", &serde_json::json!({"command": "echo x"}), &c).unwrap_err();
+        assert_eq!(e.code, ToolErrorCode::ToolNotAllowed);
+        assert!(
+            e.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("plan 模式禁用"),
+            "fail-loud 文案：{e}"
+        );
+        let c2 = plan(ctx(&s, &gate, &cfg));
+        let e2 = execute(
+            "fs_write",
+            &serde_json::json!({"path": "a.txt", "content": "x"}),
+            &c2,
+        )
+        .unwrap_err();
+        assert!(
+            e2.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("plan 模式禁用"),
+            "fs 写面也拦：{e2}"
+        );
+        // 只读组放行：search_grep（正常执行，非 ModeBlocked）。
+        let c3 = plan(ctx(&s, &gate, &cfg));
+        let r3 = execute(
+            "search_grep",
+            &serde_json::json!({"path": ".", "pattern": "zzz_no_such"}),
+            &c3,
+        );
+        assert!(r3.is_ok(), "只读组放行：{r3:?}");
+        // normal 缺省：同样调用不经围栏（fs_write 真写成功）。
+        let c4 = ctx(&s, &gate, &cfg);
+        let r4 = execute(
+            "fs_write",
+            &serde_json::json!({"path": "a.txt", "content": "x"}),
+            &c4,
+        );
+        assert!(r4.is_ok(), "normal 缺省不受围栏影响：{r4:?}");
+        // en 文案键（T4-E 同款双语面）。
+        let c5 = plan(ctx(&s, &gate, &cfg));
+        let e5 = execute("bash", &serde_json::json!({"command": "echo x"}), &c5).unwrap_err();
+        assert!(
+            e5.message
+                .message(crate::i18n::Lang::En)
+                .contains("plan mode"),
+            "en 面：{e5}"
+        );
+    }
+
+    /// ADR-043 #185 AC-2：请求面同源裁减——plan 模式下非只读组不进可用集；
+    /// normal（None/Normal）可用集不变。
+    #[test]
+    fn adr043_plan_mode_filters_active_tool_defs() {
+        use crate::session::model::SessionMode;
+        let plan = SessionMode::Plan;
+        let active_plan = active_tool_defs(tool_defs(), &net_tools::NET_OFF, None, Some(&plan));
+        for d in &active_plan {
+            let g = group_of(&d.name).expect("native 工具必有组");
+            assert!(
+                is_readonly_group(g),
+                "plan 可用集混入写组工具：{}（组 {g}）",
+                d.name
+            );
+        }
+        assert!(
+            active_plan.iter().any(|d| d.name == "search_grep"),
+            "只读组在 plan 可用集内"
+        );
+        // None（未接线）与 Normal：全量可用（既有行为不变；基线 = net 过滤后集合）。
+        let normal = SessionMode::Normal;
+        let a_none = active_tool_defs(tool_defs(), &net_tools::NET_OFF, None, None);
+        let a_normal = active_tool_defs(tool_defs(), &net_tools::NET_OFF, None, Some(&normal));
+        let a_baseline = active_tool_defs(tool_defs(), &net_tools::NET_OFF, None, None);
+        assert_eq!(a_none, a_baseline);
+        assert_eq!(a_normal, a_baseline);
+    }
+
     /// #115 TC-AC4-1：可用集——net 禁用过滤 + 角色策略（deny 优先）。
     #[test]
     fn t115_ac4_active_set_and_deny_precedence() {
         let all = tool_defs();
         // net 禁用（NET_OFF）：fetch/web 不注册，其余在。
-        let active = active_tool_defs(all.clone(), &net_tools::NET_OFF, None);
+        let active = active_tool_defs(all.clone(), &net_tools::NET_OFF, None, None);
         assert!(!active.iter().any(|d| d.name == "fetch" || d.name == "web"));
         assert!(active.iter().any(|d| d.name == "fs_read"));
         // 角色白名单：仅 fs 组。
@@ -1649,7 +1784,7 @@ mod tests {
         };
         assert!(policy.allows("fs_read"));
         assert!(!policy.allows("bash"));
-        let active = active_tool_defs(all.clone(), &net_tools::NET_OFF, Some(&policy));
+        let active = active_tool_defs(all.clone(), &net_tools::NET_OFF, Some(&policy), None);
         assert!(active.iter().all(|d| d.name.starts_with("fs_")), "仅 fs");
         // deny 优先：allow net 但 deny net ⇒ net 不可用。
         let p2 = RolePolicy {
@@ -1662,7 +1797,7 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        let active = active_tool_defs(all, &net_on, Some(&p2));
+        let active = active_tool_defs(all, &net_on, Some(&p2), None);
         assert!(!active.iter().any(|d| d.name == "fetch" || d.name == "web"));
         assert!(active.iter().any(|d| d.name == "fs_read"));
     }
@@ -1734,7 +1869,7 @@ mod tests {
         assert_eq!(e.code, ToolErrorCode::ToolNotAllowed);
 
         // ⑧ 单一判定点：可用集（prompt 段与 request.tools 同源）随之收缩
-        let active = active_tool_defs(tool_defs(), &net_tools::NET_OFF, Some(&p));
+        let active = active_tool_defs(tool_defs(), &net_tools::NET_OFF, Some(&p), None);
         assert!(
             active.iter().all(|d| d.name.starts_with("fs_")),
             "可用集须与判定点一致：{:?}",

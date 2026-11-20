@@ -93,6 +93,12 @@ pub struct AgentLoop<'a> {
     /// 缺省 [`crate::i18n::Lang::Zh`]（`new` 不传 ⇒ 与迁移前逐字节一致）；生产路径经
     /// [`Self::with_lang`] 从 `runtime` 注入（与 prompt 面同一个 `lang` 单一真源）。
     pub lang: crate::i18n::Lang,
+    /// ADR-043：本轮会话模式（值携带，缺省 `Normal` = 既有调用点行为不变）。
+    ///
+    /// `Plan` ⇒ 请求面可用集裁减 + 执行面围栏（同一次调用内三面一致）。
+    /// 生产路径经 [`Self::with_mode`] 注入；#186 接线时与 prompt 面同一个
+    /// mode 单一真源。
+    pub mode: crate::session::model::SessionMode,
 }
 
 /// 重试退避计划（#152 §6.5）：指数 + 抖动 `1s, 2s, 4s`，**最多 3 次**，
@@ -380,7 +386,14 @@ impl<'a> AgentLoop<'a> {
             skills: None,
             steer_source: None,
             lang: crate::i18n::Lang::Zh,
+            mode: crate::session::model::SessionMode::Normal,
         }
+    }
+
+    /// ADR-043：本轮会话模式访问器（请求面同源裁减取用）。
+    #[must_use]
+    pub fn session_mode(&self) -> crate::session::model::SessionMode {
+        self.mode
     }
 
     /// #169 T4-E：注入生效语言（工具错误回传模型时的取词依据）。
@@ -624,6 +637,7 @@ impl<'a> AgentLoop<'a> {
                         defs,
                         &self.net_config,
                         self.role_policy.as_ref(),
+                        Some(&self.session_mode()),
                     )
                 },
                 max_output_tokens: self.model.caps.max_tokens,
