@@ -549,3 +549,5 @@
 | 2026-11-20 | ADR-043 Epic 立案（#182）+ M1 子 Issue #183/#184/#185/#186 建档（gates=none，无代码） | - | - |
 - 2026-11-30 `（本提交）` feat(session): **#183 Task A**（ADR-043 D1）journal `Mode` 行型 + schema v3→v4 纯加行型：`SessionMode` 枚举（normal/plan，parse fail-loud + i18n 三语 `SesMdlUnknownMode`）+ `JournalLine::Mode`（占 seq，seq 连续性/fork 复制 `copy_journal_lines` 同步穷尽）+ `append_mode`/`last_mode`（回放取最后一个）；DB schema 不动（CURRENT_DB_SCHEMA_VERSION=2）；新增测试：mode 往返小写/未知拒绝、Mode 行往返、append/last/reopen、v3 文件免迁移照读；版本钉子测试 3→4；core 706 绿 + gate unit/coverage/ci-check/locale 绿，clippy 本次文件零新增 | gates=unit,coverage,ci-check,i18n | PASS
 - 2026-XX d96428c feat(prompt): #184 装配层6前置ModeNotice段（ADR-043 D2）；plan 注入/normal 零注入；前缀 byte-identical 判据保持；gates=unit,coverage,ci-check,locale-robust 全绿
+| 2025-11-21 | feat(tools): ADR-043 #185 模式围栏——ToolContext.mode+with_mode、execute 执行面 ModeBlocked（只读组 search/skill/mcp 放行）、active_tool_defs 请求面同源裁减、TeMsg75 三语、core 2 测试（门禁 unit,coverage,ci-check,i18n；clippy 持平） | d6935e9 | #185 |
+| 2025-11-21 | feat(tools): ADR-043 #185 模式围栏记账（见上） | 0b0d3c0 | #185 |
