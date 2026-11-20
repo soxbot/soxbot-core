@@ -3820,7 +3820,7 @@ pub fn run_once_with_prompt(
     );
     // #169 T4-E：工具错误文案取词（AC-7）——与 prompt 面同一个 `lang` 单一真源。
     // 走 builder 入口（与其它注入面同构；绕过 builder 的直改字段留 dead-code 面）。
-    let mut loop_ = loop_.with_lang(lang);
+    let loop_ = loop_.with_lang(lang);
     // ADR-043 #186：会话模式 → AgentLoop（请求面裁减 + 执行面 ModeBlocked 围栏；
     // 与 prompt 面同一个 mode 单一真源）。
     let mut loop_ = loop_.with_mode(session_mode);
