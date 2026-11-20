@@ -403,6 +403,14 @@ impl<'a> AgentLoop<'a> {
         self
     }
 
+    /// **ADR-043 #186**：注入会话模式（`Plan` ⇒ 请求面裁减 + 执行面围栏）。
+    /// 与 prompt 面同一个 mode 单一真源（RunOverrides.session_mode）。
+    #[must_use]
+    pub fn with_mode(mut self, mode: crate::session::model::SessionMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
     /// 执行一次 Run（含失败/取消——返回 RunReport，不返回 Result）。
     pub fn run(
         &self,

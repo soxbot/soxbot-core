@@ -92,6 +92,9 @@ pub enum SlashAction {
     /// **ADR-033 M3 slice 2（跨进程 handover）**：`/handover <session-id>`——
     /// 把本会话任务移交给对端（journal 尾部 50 条 + 摘要；破坏性，前置确认）。
     Handover,
+    /// **ADR-043 #186**：会话模式切换——无参 ⇒ 进入 plan；`off` ⇒ 回 Normal。
+    /// 持久化（journal `Mode` 行）与围栏在上层；parse 保持纯逻辑。
+    Plan,
 }
 
 impl SlashAction {
@@ -123,6 +126,7 @@ impl SlashAction {
             SlashAction::Hotkeys => "/hotkeys",
             SlashAction::Changelog => "/changelog",
             SlashAction::Role => "/role",
+            SlashAction::Plan => "/plan",
             SlashAction::Skills => "/skills",
             SlashAction::Login => "/login",
             SlashAction::Logout => "/logout",
@@ -307,7 +311,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-pub const COMMANDS: [&str; 40] = [
+pub const COMMANDS: [&str; 41] = [
     "/new",
     "/resume",
     "/model",
@@ -348,6 +352,7 @@ pub const COMMANDS: [&str; 40] = [
     "/council",
     "/ask",
     "/handover",
+    "/plan",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -440,6 +445,7 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/council" => SlashAction::Council,
         "/ask" => SlashAction::Ask,
         "/handover" => SlashAction::Handover,
+        "/plan" => SlashAction::Plan,
         other => return Ok(skill_or_unknown(other, args)),
     };
     Ok(ParsedInput::Command(action, args))
@@ -710,6 +716,7 @@ mod tests {
             (SlashAction::Council, "/council"),
             (SlashAction::Ask, "/ask"),
             (SlashAction::Handover, "/handover"),
+            (SlashAction::Plan, "/plan"),
         ];
         for (action, lit) in want {
             assert_eq!(
@@ -718,7 +725,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 40);
+        assert_eq!(COMMANDS.len(), 41);
         // `as_str` 非命令表臂（Advisor / Skill / SkillCopy / Unknown——回显路径）。
         assert_eq!(SlashAction::Advisor.as_str(), "/advisor");
         assert_eq!(

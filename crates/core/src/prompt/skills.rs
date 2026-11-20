@@ -497,14 +497,16 @@ impl SkillLibrary {
 
     /// **#150**：指令名精确查找（显式调用 `/<name>` 的真源）。
     ///
-    /// **内置别名（2026-11 会话，业主裁定）**：短命令 → 全名的一层**单向**映射
-    /// （`plan → socratic-plan`、`debug → systematic-debug`）。裁定要点：
+    /// **内置别名（ADR-043 起）**：短命令 → 全名的一层**单向**映射
+    /// （`debug → systematic-debug`）。裁定要点：
     ///
     /// - `review` **不**进别名表——`code-review` / `pr-review` 一对二，按业主裁定 C
     ///   保持 fail-loud 报 NotFound（可用清单自带全名，用户点名消除歧义）；
-    /// - **精确 id 优先**：若存在 id 恰为别名名的技能（如用户自建 `plan.md`），
+    /// - `plan` **不**进别名表——ADR-043 将 `/plan` 收归会话模式命令（内置命令
+    ///   优先于技能降级）；规划技能仍可 `/socratic-plan` 点名直达；
+    /// - **精确 id 优先**：若存在 id 恰为别名名的技能（如用户自建 `debug.md`），
     ///   精确命中胜出，别名**不**生效——自定义技能不被内置别名静默遮蔽；
-    /// - 别名解析只发生在**精确未命中**之后：`/plan` ⇒ 转查 `socratic-plan`；
+    /// - 别名解析只发生在**精确未命中**之后：`/debug` ⇒ 转查 `systematic-debug`；
     ///   目标歧义（同 id 跨层）仍按原样报 `Ambiguous`，不静默取第一个。
     ///
     /// 判定（与 #150 §4.2 完全一致——**不猜、不静默取第一个**）：
@@ -546,14 +548,17 @@ impl SkillLibrary {
     }
 }
 
-/// **内置技能短名别名表**（业主裁定：core 层单点真源；`/plan`、`/debug` 直达）。
+/// **内置技能短名别名表**（业主裁定：core 层单点真源；`/debug` 直达）。
 ///
 /// - 只列**一对一**映射；`review`（一对二歧义）按裁定**不**入表；
+/// - `plan` **不入表**（ADR-043：`/plan` 收归会话模式命令，内置命令优先于
+///   技能降级——否则技能注入面会遮蔽模式切换）；
 /// - 仅内置技能参与；用户/工作区自定义技能不受别名影响（精确 id 优先，
 ///   见 [`SkillLibrary::find`]）；
-/// - 补全面（cli 侧 `TuiCommandCompletions`）**同源**读本表——不另抄一份。
-pub const SKILL_ALIASES: &[(&str, &str)] =
-    &[("plan", "socratic-plan"), ("debug", "systematic-debug")];
+/// - 补全面（cli 侧 `TuiCommandCompletions`）**同源**读本表——不另抄一份；
+/// - `plan` **不入表**（ADR-043 #186：`/plan` 收归会话模式命令——内置命令优先
+///   于技能降级；技能直达用 `/socratic-plan`）。
+pub const SKILL_ALIASES: &[(&str, &str)] = &[("debug", "systematic-debug")];
 
 /// **#150**：技能查找失败面（fail-loud 的载体；调用方应回显给用户）。
 ///
@@ -1092,10 +1097,10 @@ mod tests {
         assert!(msg.contains("无此技能：demo"), "{msg}");
     }
 
-    /// **内置别名（业主裁定：plan/debug 直达；review 不入表）**：`find` 别名解析面。
+    /// **内置别名（ADR-043 起：`plan` 收归模式命令；`debug` 直达；review 不入表）**：`find` 别名解析面。
     ///
-    /// 覆盖四臂：① 别名命中 → 目标技能；② 精确 id 优先（自建 `plan` 遮蔽别名）；
-    /// ③ `review` 一对二歧义按裁定不入表 ⇒ NotFound；④ 目标歧义（同 id 跨层）仍报 Ambiguous。
+    /// 覆盖四臂：① 别名命中 → 目标技能；② 精确 id 优先（自建 `debug` 遮蔽别名）；
+    /// ③ `plan` 按裁定不入表（收归 ADR-043 模式命令）⇒ NotFound；④ 目标歧义（同 id 跨层）仍报 Ambiguous。
     #[test]
     fn find_resolves_builtin_aliases_with_exact_id_priority() {
         let home = tempfile::tempdir().expect("home");
@@ -1107,44 +1112,38 @@ mod tests {
         };
         let lib = SkillLibrary::discover(&roots); // #162：内置层已带 6 技能
 
-        // ① 别名命中：`plan` ⇒ `socratic-plan`（内容/来源都是目标技能的）。
-        let s = lib.find("plan").expect("别名 plan");
-        assert_eq!(s.id, "socratic-plan");
+        // ① 别名命中：`debug` ⇒ `systematic-debug`（内容/来源都是目标技能的）。
         let s = lib.find("debug").expect("别名 debug");
         assert_eq!(s.id, "systematic-debug");
         // 同一技能全名直呼与别名等价。
-        assert_eq!(lib.find("plan"), lib.find("socratic-plan"));
+        assert_eq!(lib.find("debug"), lib.find("systematic-debug"));
 
-        // ② 精确 id 优先：用户自建名为 `plan` 的技能 ⇒ 遮蔽别名（不被静默替换）。
-        make_skill(&home.path().join("skills"), "plan", "用户自建\n");
+        // ② 精确 id 优先：用户自建名为 `debug` 的技能 ⇒ 遮蔽别名（不被静默替换）。
+        make_skill(&home.path().join("skills"), "debug", "用户自建\n");
         let lib2 = SkillLibrary::discover(&roots);
-        let s = lib2.find("plan").expect("精确 id");
-        assert_eq!(s.id, "plan");
+        let s = lib2.find("debug").expect("精确 id");
+        assert_eq!(s.id, "debug");
         assert_eq!(s.content, "用户自建\n");
-        let s = lib2.find("debug").expect("别名不受影响");
+        let s = lib2.find("systematic-debug").expect("全名仍可达");
         assert_eq!(s.id, "systematic-debug");
 
-        // ③ `review` 按裁定**不**入别名表（code-review / pr-review 一对二）⇒ NotFound。
-        let err = lib.find("review").expect_err("review 不别名");
+        // ③ `plan` 按裁定**不**入别名表（ADR-043：`/plan` 收归会话模式命令）⇒ NotFound。
+        let err = lib.find("plan").expect_err("plan 不别名");
         assert!(
-            matches!(err, SkillLookupError::NotFound { ref id, .. } if id == "review"),
+            matches!(err, SkillLookupError::NotFound { ref id, .. } if id == "plan"),
             "{err:?}"
         );
-        // fail-loud 文案自带全名，用户可点名消除歧义。
+        // fail-loud 文案自带全名，用户可点名直达：/socratic-plan。
         let msg = err.message(crate::i18n::Lang::Zh, "");
-        assert!(
-            msg.contains("code-review") && msg.contains("pr-review"),
-            "{msg}"
-        );
+        assert!(msg.contains("socratic-plan"), "{msg}");
 
         // ④ 目标歧义仍如实报 Ambiguous（别名只做转发，不做消歧决策）：
-        // 独立目录（避开 ② 的自建 plan）——工作区自建同名 `socratic-plan`
-        // 与内置并存 ⇒ `/plan` 转查后 Ambiguous。
+        // 独立目录——工作区自建同名 `systematic-debug` 与内置并存 ⇒ `/debug` 转查后 Ambiguous。
         let home2 = tempfile::tempdir().expect("home2");
         let ws2 = tempfile::tempdir().expect("ws2");
         make_skill(
             &ws2.path().join(SKILLS_DIR_REL),
-            "socratic-plan",
+            "systematic-debug",
             "工作区版\n",
         );
         let lib3 = SkillLibrary::discover(&SkillRoots {
@@ -1152,10 +1151,10 @@ mod tests {
             workspace: Some(ws2.path().join(SKILLS_DIR_REL)),
             extra: Vec::new(),
         });
-        let err = lib3.find("plan").expect_err("目标歧义");
+        let err = lib3.find("debug").expect_err("目标歧义");
         assert!(
             matches!(err, SkillLookupError::Ambiguous { ref candidates, .. }
-                if candidates.iter().any(|c| c.contains("socratic-plan"))),
+                if candidates.iter().any(|c| c.contains("systematic-debug"))),
             "{err:?}"
         );
     }

@@ -380,6 +380,10 @@ pub struct RunOverrides {
     /// `None` = 现状（spawn 面 `tui:/spawn`、resume 面 `tui:/send`）；链棒入口
     /// 传 `Some("tui:/chain")` —— 留痕如实区分发起面，不静默混标。
     pub origin_label: Option<String>,
+    /// **ADR-043 #186**：本次运行的会话模式（`plan` ⇒ 层 6 前置模式段 + 请求面
+    /// 写组裁减 + 执行面 `ModeBlocked` 围栏）。`Default` = `Normal`（现状零变化）。
+    /// resume 链（`run_once_in_session`）由调用方从 journal `last_mode` 恢复。
+    pub session_mode: soxbot_core::session::model::SessionMode,
 }
 
 /// 系统提示面 CLI 覆盖（#124 CLI-5；口径对齐 pi 的 `--system-prompt`/`--append-system-prompt`/`-nc`）。
@@ -2461,6 +2465,7 @@ pub fn run_once(
             delegate_executor,
             delegate_batch_executor,
             None, // no-session 路径：无排水口（会话面才接——无会话即无子代理语境）
+            overrides.session_mode.clone(), // ADR-043 #186：会话模式真值
         );
         return Ok(RunOnceOutcome {
             session_id: String::new(),
@@ -2559,6 +2564,7 @@ pub fn run_once(
         // **ADR-033 D2（B 批次）**：steer 排水口（overrides.steer_inbox Some ⇒ 注入；
         // 生命周期 = 本函数内——`run_once_with_prompt` 返回前排干完）。
         steer_inj.as_ref(),
+        overrides.session_mode.clone(), // ADR-043 #186：会话模式真值
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -2848,6 +2854,7 @@ pub fn run_once_in_session(
         None,               // delegate seam（续跑面待后续接线——B 批 resume 设计）
         None,               // 批量 seam 同上（续跑面待后续接线）
         steer_inj.as_ref(), // **ADR-033 D2**：子代理 resume 的插话排水口（None = 现状）
+        overrides.session_mode.clone(), // ADR-043 #186：resume 链模式真值（调用方从 journal last_mode 恢复）
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -3146,6 +3153,8 @@ fn system_assembly_config<'a>(
     net_enabled: bool,
     // #173：生效语言（基座提示 `## Language` 段的默认语言）。
     lang: soxbot_core::i18n::Lang,
+    // **ADR-043 #186**：会话模式（plan ⇒ 层 6 前置模式段；Default 链缺省 Normal）。
+    session_mode: &soxbot_core::session::model::SessionMode,
 ) -> soxbot_core::prompt::AssemblyConfig<'a> {
     soxbot_core::prompt::AssemblyConfig {
         lang,
@@ -3155,8 +3164,8 @@ fn system_assembly_config<'a>(
         home: Some(soxbot_home),
         skills: lib.skills(),
         user_turn: None,
-        // ADR-043 #184：M1 阶段装配侧先落 Normal 缺省；plan 切换经 #186 接线后传入。
-        session_mode: soxbot_core::session::model::SessionMode::Normal,
+        // ADR-043 #186：会话模式真值（调用方传入；Default 链缺省 Normal）。
+        session_mode: session_mode.clone(),
         net_enabled,
         context_limit: soxbot_core::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
         role_override: role,
@@ -3188,6 +3197,7 @@ fn assemble_system_prompt(
         tool_defs,
         net_enabled,
         soxbot_core::i18n::Lang::En,
+        &soxbot_core::session::model::SessionMode::Normal,
     )
 }
 
@@ -3203,6 +3213,8 @@ fn assemble_system_prompt_with(
     net_enabled: bool,
     // #173：生效语言（`## Language` 段默认语言；不影响段结构）。
     lang: soxbot_core::i18n::Lang,
+    // **ADR-043 #186**：会话模式（plan ⇒ 层 6 前置模式段）。
+    session_mode: &soxbot_core::session::model::SessionMode,
 ) -> String {
     let caps = soxbot_core::prompt::Capabilities {
         tool_groups: tool_groups_of(tool_defs),
@@ -3217,6 +3229,7 @@ fn assemble_system_prompt_with(
         tool_defs,
         net_enabled,
         lang,
+        session_mode,
     );
     soxbot_core::prompt::assemble(&cfg).final_text
 }
@@ -3364,6 +3377,9 @@ pub fn system_prompt_view_with(
         &tool_defs,
         net.enabled,
         lang,
+        // ADR-043 #186：view 面无会话上下文 ⇒ Normal（与实发缺省同源；plan 视图
+        // 经会话内 `/view-prompt` 另行接线，M1 不做）。
+        &soxbot_core::session::model::SessionMode::Normal,
     );
     let mut out = soxbot_core::prompt::assemble(&cfg).view();
     for w in &warnings {
@@ -3635,6 +3651,7 @@ pub fn run_once_with_selected(
         None, // run_once_with_selected 兼容入口：无角色 ⇒ 无 delegate seam（现状零变化）
         None, // 批量 seam 同上
         None, // steer 排水口（兼容入口不接——派生链经 RunOverrides.steer_inbox 承载）
+        soxbot_core::session::model::SessionMode::Normal, // ADR-043 #186：兼容入口无 overrides ⇒ Normal
     )
 }
 
@@ -3690,6 +3707,8 @@ pub fn run_once_with_prompt(
     // **ADR-033 D2（B 批次）**：steer 排水口（Some ⇒ `loop_.steer_source` 接线——
     // 每轮开始排水，`Role::User` 注入 + `SteerInjected` 派发；None = 现状零变化）。
     steer: Option<&crate::steer::SteerInjector>,
+    // **ADR-043 #186**：会话模式真值（plan ⇒ 层 6 模式段 + 请求面裁减 + 执行面围栏）。
+    session_mode: soxbot_core::session::model::SessionMode,
 ) -> RunOnceOutcome {
     let sandbox = match PathSandbox::new(workspace) {
         Ok(s) => s,
@@ -3769,6 +3788,7 @@ pub fn run_once_with_prompt(
         &tool_defs,
         config.net.enabled,
         lang,
+        &session_mode, // ADR-043 #186：层 6 前置模式段真值
     );
     // #126：档位来源 = `config.default_thinking_level`（CLI/角色段已在 CLI 侧归并进 config）。
     // 非法值 ⇒ 前置失败 fail-loud（不把「配置写错」静默当成 off）。
@@ -3801,6 +3821,9 @@ pub fn run_once_with_prompt(
     // #169 T4-E：工具错误文案取词（AC-7）——与 prompt 面同一个 `lang` 单一真源。
     // 走 builder 入口（与其它注入面同构；绕过 builder 的直改字段留 dead-code 面）。
     let mut loop_ = loop_.with_lang(lang);
+    // ADR-043 #186：会话模式 → AgentLoop（请求面裁减 + 执行面 ModeBlocked 围栏；
+    // 与 prompt 面同一个 mode 单一真源）。
+    let mut loop_ = loop_.with_mode(session_mode);
     // #101-T4：config.json `net` 段 → AgentLoop（缺省全禁用 = fail-closed）。
     loop_.net_config = config.net.clone();
     // #118：角色工具策略 → AgentLoop（request.tools 过滤 + 执行层纵深拒绝）。
@@ -9392,6 +9415,7 @@ data: [DONE]\n\n";
             &defs,
             true,
             soxbot_core::i18n::Lang::En,
+            &soxbot_core::session::model::SessionMode::Normal,
         );
         assert!(p.contains("覆盖版系统提示"), "覆盖应在");
         assert!(p.contains("追加段"), "追加应在");
@@ -9426,6 +9450,7 @@ data: [DONE]\n\n";
             &defs,
             true,
             soxbot_core::i18n::Lang::En,
+            &soxbot_core::session::model::SessionMode::Normal,
         );
         assert!(!p.contains("项目规则甲"), "-nc 不得加载上下文文件：{p}");
         assert!(
@@ -9457,6 +9482,7 @@ data: [DONE]\n\n";
                 &defs,
                 true,
                 lang,
+                &soxbot_core::session::model::SessionMode::Normal,
             );
             assert!(p.contains(sentence), "lang={lang:?} 未落进前缀：{p}");
             assert!(

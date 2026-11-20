@@ -147,10 +147,11 @@ impl SessionStatus {
 /// 会话模式（**ADR-043** M1：两值；M2 再议扩展）。
 ///
 /// journal `Mode` 行型负载；缺省（无 Mode 行）= [`SessionMode::Normal`]。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionMode {
     /// 常规模式（缺省）：无特殊约束。
+    #[default]
     Normal,
     /// 方案模式：禁写（bash 组整组禁用；写类工具入口 fail-loud，#123 F-4 教训——
     /// 约束在工具路径内实现，不靠 prompt 自觉）。

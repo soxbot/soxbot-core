@@ -492,6 +492,11 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Inter-process handover (<session-id>; this session suspends, peer takes over)",
             ja: "プロセス間ハンドオーバー（<session-id>；このセッションは中断し、ピアが引き継ぐ）",
         },
+        "/plan" => Str {
+            zh: "会话模式切换（无参=进入 plan；off=回 normal；下一回合生效）",
+            en: "Session mode toggle (no arg = plan; off = normal; effective next turn)",
+            ja: "セッションモード切替（無引数=plan；off=normal；次ターンから有効）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",

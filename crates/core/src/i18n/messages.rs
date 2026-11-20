@@ -4800,6 +4800,8 @@ catalog! { Key:
  TuiStatusNetOn = { zh: "已启用（web/fetch 在可用集；缺省免审批，ADR-019）", en: "enabled (web/fetch in available set; approval-free by default, ADR-019)", ja: "有効（web/fetch が利用可能集合内; 既定で承認不要, ADR-019）" },
  TuiStatusNetOff = { zh: "已禁用（config `net.enabled=false` 或 `SOXBOT_NET_ENABLED=0`）", en: "disabled (config `net.enabled=false` or `SOXBOT_NET_ENABLED=0`)", ja: "無効（config `net.enabled=false` または `SOXBOT_NET_ENABLED=0`）" },
  TuiStatusRole = { zh: "角色：{}\n", en: "Role: {}\n", ja: "ロール: {}\n" },
+    /// **ADR-043 #186**：TuiStatusMode（会话模式显式可感）。
+    TuiStatusMode = { zh: "模式：{}\n", en: "Mode: {}\n", ja: "モード: {}\n" },
  TuiStatusRoleNone = { zh: "（无）", en: "(none)", ja: "（なし）" },
  TuiStatusSkills = { zh: "技能：{} 个\n", en: "Skills: {}\n", ja: "スキル: {} 件\n" },
  TuiSkillGoalHdr = { zh: "「技能 {}」\n{}", en: "[Skill {}]\n{}", ja: "「スキル {}」\n{}" },
@@ -5021,6 +5023,10 @@ catalog! { Key:
     TuiImportReject = { zh: "导入拒绝（fail-closed）：{}\n", en: "Import rejected (fail-closed): {}\n", ja: "インポート拒否（fail-closed）: {}\n" },
     /// TuiLockRoleCell（恒 zh（expect 载荷/持久化 title 判例））。
     TuiLockRoleCell = { zh: "角色 cell", en: "role cell", ja: "ロール cell" },
+    /// TuiLockSessionCell（恒 zh，同上判例）。
+    TuiLockSessionCell = { zh: "会话 cell", en: "session cell", ja: "セッション cell" },
+    /// TuiLockModeCell（ADR-043 #186；恒 zh，同上判例）。
+    TuiLockModeCell = { zh: "模式 cell", en: "mode cell", ja: "モード cell" },
     /// ADR-033（/spawn 手动面）：无参用法回显。
     TuiSpawnUsage = { zh: "用法：/spawn [role:]goal（role 可省 = 无角色；goal 不能为空）\n", en: "Usage: /spawn [role:]goal (role optional = none; goal must not be empty)\n", ja: "使い方: /spawn [role:]goal（role 省略可 = なし; goal は空不可）\n" },
     /// ADR-033（/spawn）：派生受理回显（goal 首行摘要 + 角色段）。
@@ -5104,6 +5110,12 @@ catalog! { Key:
     TuiRoleOff = { zh: "已关闭角色（回 base prompt）\n", en: "Role disabled (back to base prompt)\n", ja: "ロール停止（base prompt へ）\n" },
     /// TuiRoleSet。
     TuiRoleSet = { zh: "已切换角色：{}（下一轮生效）\n", en: "Role switched: {} (effective next turn)\n", ja: "ロール切替: {}（次ターンから有効）\n" },
+    /// **ADR-043 #186**：会话模式切换回显（prev → next；下一回合生效）。
+    TuiModeSet = { zh: "会话模式：{} → {}（下一回合生效）\n", en: "Session mode: {} → {} (effective next turn)\n", ja: "セッションモード: {} → {}（次ターンから有効）\n" },
+    /// **ADR-043 #186**：未知模式参数（fail-loud；合法值：plan / off）。
+    TuiModeUnknown = { zh: "未知模式「{}」（合法值：plan / off）\n", en: "Unknown mode \"{}\" (valid: plan / off)\n", ja: "不明なモード「{}」（有効値: plan / off）\n" },
+    /// **ADR-043 #186**：journal 落盘失败（fail-loud；cell 已回滚）。
+    TuiModePersistFailed = { zh: "模式落盘失败（已回滚）：{}\n", en: "Mode persist failed (rolled back): {}\n", ja: "モード保存失敗（ロールバック済み）: {}\n" },
     /// TuiLoginUsage。
     TuiLoginUsage = { zh: "用法：/login <account> <key>\n", en: "Usage: /login <account> <key>\n", ja: "使い方: /login <account> <key>\n" },
     /// TuiNoKeychain。

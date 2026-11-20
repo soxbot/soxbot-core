@@ -591,6 +591,8 @@ fn cmd_run_print(
         skip_recover: false,
         steer_inbox: None,  // CLI 主面：无 /send 排水口（TUI 派生链专属）
         origin_label: None, // CLI 主面 origin 如实为 spawn/send 语义；chain 标签由 /chain 入口自带
+        // ADR-043 #186：新建会话缺省 Normal（会话内 `/plan` 切换在 TUI 面）。
+        session_mode: soxbot_core::session::model::SessionMode::Normal,
     };
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
@@ -1231,6 +1233,8 @@ fn run_tui_round(
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
     cell_r: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
     role_r: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    // **ADR-043 #186**：会话模式 cell（每轮重放；`/plan` 切换面）。
+    mode_r: &std::sync::Arc<std::sync::Mutex<soxbot_core::session::model::SessionMode>>,
     paths_r: &std::sync::Arc<RuntimePaths>,
     workspace_r: &std::sync::Arc<std::path::Path>,
     skill_roots_r: &soxbot_core::prompt::SkillRoots,
@@ -1305,6 +1309,9 @@ fn run_tui_round(
         // None = intercom 未启用 ⇒ 既有行为）。
         steer_inbox: steer,
         origin_label: None, // 主面标签由入口语义决定（spawn/send/chain 各自自带）
+        // **ADR-043 #186**：TUI 每轮重放会话模式——`mode_cell`（`/plan` 切换面）
+        // 是单一真源，与 role/thinking 每轮重放同款纪律。
+        session_mode: mode_r.lock().expect("模式 cell").clone(),
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
@@ -1558,6 +1565,17 @@ fn cmd_tui(
         no_session: matches!(plan.choice, soxbot_cli::args::SessionChoice::NoSession),
         session_title: plan.name.clone(),
     };
+    // **ADR-043 #186**：resume 面从 journal `last_mode` 恢复模式（与 seeded 同源判定）。
+    let seeded_mode = match &seeded {
+        Some(id) => {
+            let p = sessions_dir.join(id).join("journal.jsonl");
+            soxbot_core::session::SessionJournal::open(&p)
+                .ok()
+                .and_then(|j| j.last_mode())
+                .unwrap_or(soxbot_core::session::model::SessionMode::Normal)
+        }
+        None => soxbot_core::session::model::SessionMode::Normal,
+    };
     let (mut config, paths, workspace) = (
         std::sync::Arc::new(config),
         std::sync::Arc::new(paths),
@@ -1640,6 +1658,12 @@ fn cmd_tui(
     let role_cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(role));
     let role_r = std::sync::Arc::clone(&role_cell);
+    // **ADR-043 #186**：会话模式 cell（`/plan` `/plan off` 切换；每轮重放给 runner）。
+    // resume 面：journal `last_mode` 恢复（无 Mode 行 = Normal，Task A 回放语义）。
+    let mode_cell: std::sync::Arc<
+        std::sync::Mutex<soxbot_core::session::model::SessionMode>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(seeded_mode));
+    let mode_r = std::sync::Arc::clone(&mode_cell);
     let skill_roots_r = skill_roots.clone();
     // #108-T3：MCP 池（旗面构造一次；整个 TUI 会话存活——Drop reap）。
     let mcp_pool = build_mcp_pool(&mcp, lang, paths.root()).unwrap_or_else(|e| {
@@ -1712,6 +1736,7 @@ fn cmd_tui(
                             on_ask,
                             &cell_r,
                             &role_r,
+                            &mode_r,
                             &paths_r,
                             &workspace_r,
                             &skill_roots_r,
@@ -1827,6 +1852,7 @@ fn cmd_tui(
         paths,
         std::sync::Arc::clone(&session_cell),
         std::sync::Arc::clone(&role_cell),
+        std::sync::Arc::clone(&mode_cell),
         workspace,
         info,
         runner,
