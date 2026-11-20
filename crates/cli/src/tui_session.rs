@@ -2460,28 +2460,52 @@ impl soxbot_shell_tui::slash::CommandCompletions for TuiCommandCompletions<'_> {
     fn commands_for(&self, prefix: &str) -> Vec<soxbot_shell_tui::slash::Candidate> {
         // 前缀不含 `/`（与 `COMMANDS` 的 `starts_with` 同口径需要带上）。
         let bare = prefix.strip_prefix('/').unwrap_or(prefix);
-        let mut out: Vec<soxbot_shell_tui::slash::Candidate> = self
-            .skills
-            .skills()
-            .iter()
-            .filter(|s| s.id.starts_with(bare))
-            .map(|s| {
-                let collides = soxbot_shell_tui::slash::COMMANDS
-                    .iter()
-                    .any(|n| *n == format!("/{}", s.id));
-                let insert = if collides {
-                    format!("/skill:{}", s.id)
-                } else {
-                    format!("/{}", s.id)
-                };
-                soxbot_shell_tui::slash::Candidate {
-                    label: insert.clone(),
-                    insert,
-                    // 描述 = SKILL.md 首行（与 `/skills` 台账同源口径）。
-                    desc: Some(skill_first_line(s)),
-                }
-            })
-            .collect();
+        let mut out: Vec<soxbot_shell_tui::slash::Candidate> =
+            // **内置别名候选（业主裁定 3：补全显示别名）**：`/plan`、`/debug` 直达
+            //（真源 = core 层 `SKILL_ALIASES` 单点表，不另抄一份）。插入在技能候选
+            // **之前**——菜单里短名先于全名。精确 id 被用户技能占用时该别名**不**出现
+            //（与 `find` 的「精确 id 优先」同一裁决，避免补全可达性与运行期不一致）。
+            soxbot_core::prompt::SKILL_ALIASES
+                .iter()
+                .filter(|(alias, target)| {
+                    alias.starts_with(bare)
+                        && !self.skills.skills().iter().any(|s| s.id == *alias)
+                        && self.skills.skills().iter().any(|s| s.id == *target)
+                })
+                .map(|(alias, target)| {
+                    let insert = format!("/{alias}");
+                    soxbot_shell_tui::slash::Candidate {
+                        label: insert.clone(),
+                        desc: Some(format!(
+                            "技能 {target}（别名）"
+                        )),
+                        insert,
+                    }
+                })
+                .collect();
+        out.extend(
+            self.skills
+                .skills()
+                .iter()
+                .filter(|s| s.id.starts_with(bare))
+                .map(|s| {
+                    let collides = soxbot_shell_tui::slash::COMMANDS
+                        .iter()
+                        .any(|n| *n == format!("/{}", s.id));
+                    let insert = if collides {
+                        format!("/skill:{}", s.id)
+                    } else {
+                        format!("/{}", s.id)
+                    };
+                    soxbot_shell_tui::slash::Candidate {
+                        label: insert.clone(),
+                        insert,
+                        // 描述 = SKILL.md 首行（与 `/skills` 台账同源口径）。
+                        desc: Some(skill_first_line(s)),
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
         // #173 M2：自定义命令候选（技能胜出面：同 id 已被技能候选占位的不再追加——
         // `complete_with` 还有一道按 insert 精确去重，这里先按名字挡一层）。
         for c in self.custom.commands() {
@@ -9332,9 +9356,11 @@ mod tests {
             templates: &templates,
         };
         let v = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src, "/de");
-        assert_eq!(v.len(), 1, "{v:?}");
-        assert_eq!(v[0].insert, "/deploy");
-        assert_eq!(v[0].desc.as_deref(), Some("# 模板部署"));
+        // 别名 `/debug`（内置 SKILL_ALIASES）在模板候选之前——裁定 3：补全显示别名。
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert_eq!(v[0].insert, "/debug");
+        assert_eq!(v[1].insert, "/deploy");
+        assert_eq!(v[1].desc.as_deref(), Some("# 模板部署"));
         // 自定义命令同 id 存在 ⇒ 模板候选被挡（review 有 custom 版）。
         let cdir = tempfile::tempdir().unwrap();
         let cu = cdir.path().join("commands");
@@ -9427,11 +9453,12 @@ mod tests {
             custom: &custom,
             templates: &templates_empty,
         };
-        // 前缀 /de ⇒ 只有 deploy。
+        // 前缀 /de ⇒ 别名 /debug（内置表）+ deploy（custom；别名在前——裁定 3）。
         let v = soxbot_shell_tui::slash::CommandCompletions::commands_for(&src, "/de");
-        assert_eq!(v.len(), 1, "{v:?}");
-        assert_eq!(v[0].insert, "/deploy");
-        assert_eq!(v[0].desc.as_deref(), Some("# 部署"));
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert_eq!(v[0].insert, "/debug");
+        assert_eq!(v[1].insert, "/deploy");
+        assert_eq!(v[1].desc.as_deref(), Some("# 部署"));
         // 技能胜出面：同名技能存在 ⇒ custom 候选不出现。
         let ws = tempfile::tempdir().unwrap();
         let roots = soxbot_core::prompt::SkillRoots::from_layout(ws.path(), ws.path());
@@ -16101,18 +16128,22 @@ mod tests {
         };
 
         // ① 前缀过滤 + **裸名**形状（无内置同名）。
+        // 别名候选（内置 `SKILL_ALIASES`：`/debug` 等）排最前——裁定 3：补全显示别名。
         let v = src.commands_for("/de");
-        assert_eq!(v.len(), 1, "{v:?}");
-        assert_eq!(v[0].insert, "/demo", "非撞名 ⇒ 裸名（parse step 4）");
-        assert_eq!(v[0].label, v[0].insert, "label 恒等于 insert（N3F-1）");
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert_eq!(v[0].insert, "/debug", "别名候选在前");
+        assert_eq!(v[0].desc.as_deref(), Some("技能 systematic-debug（别名）"));
+        assert_eq!(v[1].insert, "/demo", "非撞名 ⇒ 裸名（parse step 4）");
+        assert_eq!(v[1].label, v[1].insert, "label 恒等于 insert（N3F-1）");
         assert_eq!(
-            v[0].desc.as_deref(),
+            v[1].desc.as_deref(),
             Some("# 演示技能"),
             "desc = SKILL.md 首行"
         );
         // **可达性**：Tab 写入的整行回灌 `parse` 必须命中技能。
+        // （v[0] = 别名 /debug；v[1] = /demo——见 ① 的断言。）
         assert_eq!(
-            soxbot_shell_tui::slash::parse(&v[0].insert),
+            soxbot_shell_tui::slash::parse(&v[1].insert),
             Ok(soxbot_shell_tui::slash::ParsedInput::Command(
                 SlashAction::Skill {
                     name: "demo".into()
@@ -16156,21 +16187,42 @@ mod tests {
             })
             .collect();
         from_ledger.sort();
+        // 别名候选（内置 `SKILL_ALIASES`）加入台账侧集合——集合等值含别名（裁定 3）。
+        for (alias, target) in soxbot_core::prompt::SKILL_ALIASES {
+            if !lib.skills().iter().any(|s| s.id == *alias)
+                && lib.skills().iter().any(|s| s.id == *target)
+            {
+                from_ledger.push(format!("/{alias}"));
+            }
+        }
+        from_ledger.sort();
         assert_eq!(
             from_menu, from_ledger,
             "补全候选与台账同源同集合（N1 集合等值）"
         );
 
-        // ④ **无技能**（AC-7）：目录缺失 ⇒ 空集（不硬塞）。
+        // ④ **无用户技能**（AC-7）：目录缺失 ⇒ 无裸名技能候选、custom/模板不硬塞。
+        // **别名例外（裁定 3）**：内置层仍在 ⇒ 别名 `/debug` 可达——机制意图即
+        // 「短命令不依赖用户装没装技能」；非别名前缀仍空集。
         let empty = SkillLibrary::discover(&SkillRoots::default());
         let custom_empty2 = soxbot_core::custom_commands::CustomCommands::default();
+        let v = TuiCommandCompletions {
+            skills: &empty,
+            custom: &custom_empty2,
+            templates: &templates_empty,
+        }
+        .commands_for("/de");
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].insert, "/debug");
+        assert_eq!(v[0].desc.as_deref(), Some("技能 systematic-debug（别名）"));
+        // 非别名前缀（如 /z）仍空集（不硬塞）。
         assert!(
             TuiCommandCompletions {
                 skills: &empty,
                 custom: &custom_empty2,
                 templates: &templates_empty
             }
-            .commands_for("/de")
+            .commands_for("/z")
             .is_empty()
         );
         let _ = SKILLS_DIR_REL;
