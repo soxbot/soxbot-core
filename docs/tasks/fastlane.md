@@ -544,3 +544,4 @@
 - 2026-11-07 `fd02333` Issue #181 T1/T2:coverage 主判据改区域覆盖 ≥94%(gate.sh + TC-G-4b 负例 + testing-gates.md 真源同步);commit A|gates=unit,coverage,conformance,ci-check,i18n ✓
 - 2026-11-07 `af54583` Issue #181 T4:判定面审计表回写 N 1484→1490(漂移史第 29 次,负例 TC-G-1 拦截后同批回写);commit A 附属|gates=negative ✓
 - 2026-11-07 `0a93a1c` Issue #181 T3:全仓 rustfmt 欠账收口(93 文件纯格式化 + run.rs t5c 归一化修复);全量 1850 测试 0 失败,coverage 区域 94.54% ≥94 PASS;commit B|gates=unit,coverage,conformance,ci-check,i18n ✓
+- 2026-11-21 `7a989e0` feat(skill): 内置技能短名别名 /plan /debug——core `SKILL_ALIASES` 单点表（plan→socratic-plan、debug→systematic-debug；review 一对二歧义按业主裁定 C 不入表 fail-loud）+ `find` 别名解析（精确 id 优先，用户技能遮蔽别名）；cli 补全注入别名候选（裁定 3：菜单显示别名，desc=「技能 <target>（别名）」），无用户技能时别名仍可达；core 四臂测试 + cli 可达性/集合等值/无技能例外测试；全量 core 702 + cli 434 + tui 293 绿，clippy 84→84 存量持平 | gates=unit,ci-check | PASS
