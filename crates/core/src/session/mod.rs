@@ -44,7 +44,7 @@ mod tests {
     /// 版本常量与再导出一致（防两处定义漂移）。
     #[test]
     fn reexports_are_stable() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 3);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 4);
         assert_eq!(CURRENT_DB_SCHEMA_VERSION, 2);
         assert_eq!(
             run_state_names(),

@@ -1242,6 +1242,10 @@ fn copy_journal_lines(
                     *compact_cost_tokens,
                 )?;
             }
+            // ADR-043：Mode 标记原样复制（fork/import 保持模式状态一致）。
+            JournalLine::Mode { mode, .. } => {
+                dest.append_mode(*mode)?;
+            }
             JournalLine::Header { .. } => {}
         }
         // seq 上限裁剪：当前行 seq ≥ upto ⇒ 停（lines 顺序即 seq 序）。
@@ -1249,7 +1253,8 @@ fn copy_journal_lines(
             JournalLine::Message { seq, .. }
             | JournalLine::Event { seq, .. }
             | JournalLine::RunState { seq, .. }
-            | JournalLine::Compact { seq, .. } => Some(*seq),
+            | JournalLine::Compact { seq, .. }
+            | JournalLine::Mode { seq, .. } => Some(*seq),
             JournalLine::Header { .. } => None,
         };
         if let (Some(cap), Some(sq)) = (upto, seq)

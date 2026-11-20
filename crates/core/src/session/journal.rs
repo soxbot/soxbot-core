@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::error::{SchemaWhat, SessionError, SessionIoOp};
 use super::model::{
     CURRENT_SCHEMA_VERSION, EventRecord, JournalLine, MessageBlock, MessageRecord, Role, RunState,
-    now_ms,
+    SessionMode, now_ms,
 };
 
 /// 一条会话文件的读写句柄（内存持有已解析行；磁盘为 append-only 真相）。
@@ -193,7 +193,8 @@ impl SessionJournal {
                 JournalLine::Message { seq, .. }
                 | JournalLine::Event { seq, .. }
                 | JournalLine::RunState { seq, .. }
-                | JournalLine::Compact { seq, .. } => *seq,
+                | JournalLine::Compact { seq, .. }
+                | JournalLine::Mode { seq, .. } => *seq,
                 JournalLine::Header { .. } => {
                     return Err(SessionError::CorruptJournal {
                         path: path.clone(),
@@ -380,6 +381,29 @@ impl SessionJournal {
                 summary,
                 ..
             } => Some((*cut_seq, *kept_from_seq, summary.as_str())),
+            _ => None,
+        })
+    }
+
+    /// **ADR-043**：追加 `Mode` 行型（模式切换标记；resume 回放取最后一个恢复）。
+    pub fn append_mode(&mut self, mode: SessionMode) -> Result<u64, SessionError> {
+        let seq = self.next_seq;
+        let ts_ms = now_ms();
+        let line = JournalLine::Mode {
+            seq,
+            ts_ms,
+            mode,
+        };
+        self.write_and_remember(line)?;
+        self.sync()?;
+        Ok(seq)
+    }
+
+    /// **ADR-043**：最后一个 `Mode` 行（`None` = 从未切换 ⇒ 缺省 [`SessionMode::Normal`]）。
+    #[must_use]
+    pub fn last_mode(&self) -> Option<SessionMode> {
+        self.lines.iter().rev().find_map(|l| match l {
+            JournalLine::Mode { mode, .. } => Some(*mode),
             _ => None,
         })
     }
@@ -626,6 +650,46 @@ mod tests {
     }
 
     #[test]
+    fn append_mode_and_last_mode_roundtrip() {
+        let (_d, p) = tmp();
+        let mut j = SessionJournal::create(&p, "s1").expect("create");
+        assert_eq!(j.last_mode(), None, "未切换 ⇒ None（缺省 Normal）");
+        let seq = j.append_mode(SessionMode::Plan).expect("append");
+        assert_eq!(seq, 1, "Header 后首个 seq");
+        j.append_message(Role::User, "hi").expect("msg");
+        let seq2 = j.append_mode(SessionMode::Normal).expect("append2");
+        assert_eq!(seq2, 3, "占独立 seq（与 Message 同口径）");
+        assert_eq!(
+            j.last_mode(),
+            Some(SessionMode::Normal),
+            "只认最后一个 Mode 行"
+        );
+
+        // 重开回放：模式标记持久化。
+        let j2 = SessionJournal::open(&p).expect("reopen");
+        assert_eq!(j2.last_mode(), Some(SessionMode::Normal));
+    }
+
+    #[test]
+    fn v3_journal_without_mode_lines_reads_clean() {
+        // v3 文件（schema_version=3，无 Mode 行）在 v4 代码下必须照读。
+        let (_d, p) = tmp();
+        let header = format!(
+            "{}\n",
+            serde_json::to_string(&JournalLine::Header {
+                schema_version: 3,
+                session_id: "s1".into(),
+                created_at_ms: 1
+            })
+            .expect("序列化")
+        );
+        std::fs::write(&p, header).expect("写");
+        let j = SessionJournal::open(&p).expect("v3 文件必须可读");
+        assert_eq!(j.schema_version(), 3);
+        assert_eq!(j.last_mode(), None);
+    }
+
+    #[test]
     fn create_writes_header_and_syncs() {
         let (_d, p) = tmp();
         let j = SessionJournal::create(&p, "abc").expect("创建");
@@ -835,7 +899,7 @@ mod tests {
                 err,
                 SessionError::SchemaTooNew {
                     found: 99,
-                    current: 3,
+                    current: 4,
                     ..
                 }
             ),

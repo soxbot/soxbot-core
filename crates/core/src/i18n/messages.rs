@@ -4449,6 +4449,8 @@ catalog! { Key:
     SesMdlUnknownRunState = { zh: "未知 Run 状态 {}（合法：queued/running/completed/cancelled/failed/interrupted）", en: "unknown run state {} (valid: queued/running/completed/cancelled/failed/interrupted)", ja: "未知の Run 状態 {}（正当：queued/running/completed/cancelled/failed/interrupted）" },
     /// model（other）。
     SesMdlUnknownSesState = { zh: "未知会话状态 {}（合法：active/archived）", en: "unknown session state {} (valid: active/archived)", ja: "未知のセッション状態 {}（正当：active/archived）" },
+    /// model（other）。ADR-043：会话模式解析失败。
+    SesMdlUnknownMode = { zh: "未知会话模式 {}（合法：normal/plan）", en: "unknown session mode {} (valid: normal/plan)", ja: "未知のセッションモード {}（正当：normal/plan）" },
     /// store 附件（e）。
     SesStRefUnreadable = { zh: "引用文件不可读（{}）", en: "referenced file unreadable ({})", ja: "参照ファイルが読めない（{}）" },
     /// store 附件（e）。

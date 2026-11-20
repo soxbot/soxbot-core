@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 /// 记录会话所属工作区，供 `/resume`/`-c` 的作用域过滤）。v1→v2 = 纯加列（可读 N-1）。
 /// `3` = **ADR-032 上下文压缩**（journal 新增 `Compact` 行型——纯 JSONL 加变体，serde 后向兼容；
 /// DB schema 不变）。v2→v3 = 纯加行型（旧 v2 文件无 Compact 行，新代码读取不报错）。
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+/// `4` = **ADR-043 会话模式**（journal 新增 `Mode` 行型——纯 JSONL 加变体；DB schema 不变；
+/// resume 回放取最后一个 Mode 行恢复会话模式）。v3→v4 = 纯加行型。
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// **DB** schema 版本（ADR-032：DB 不随 journal 行型变更——`Compact` 纯 JSONL）。
 ///
@@ -135,6 +137,42 @@ impl SessionStatus {
             "active" => Ok(Self::Active),
             "archived" => Ok(Self::Archived),
             other => Err(crate::i18n::Key::SesMdlUnknownSesState.render(
+                crate::i18n::Lang::Zh,
+                &[&format!("{other:?}", other = other)],
+            )),
+        }
+    }
+}
+
+/// 会话模式（**ADR-043** M1：两值；M2 再议扩展）。
+///
+/// journal `Mode` 行型负载；缺省（无 Mode 行）= [`SessionMode::Normal`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionMode {
+    /// 常规模式（缺省）：无特殊约束。
+    Normal,
+    /// 方案模式：禁写（bash 组整组禁用；写类工具入口 fail-loud，#123 F-4 教训——
+    /// 约束在工具路径内实现，不靠 prompt 自觉）。
+    Plan,
+}
+
+impl SessionMode {
+    /// DB/journal 存储用小写串。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Plan => "plan",
+        }
+    }
+
+    /// 从小写串解析；未知值报错不猜测。
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "normal" => Ok(Self::Normal),
+            "plan" => Ok(Self::Plan),
+            other => Err(crate::i18n::Key::SesMdlUnknownMode.render(
                 crate::i18n::Lang::Zh,
                 &[&format!("{other:?}", other = other)],
             )),
@@ -354,6 +392,18 @@ pub enum JournalLine {
         /// 压缩请求自身消耗（诚实计量，不隐藏成本）。
         compact_cost_tokens: u64,
     },
+    /// **ADR-043 会话模式**：模式切换标记（resume 回放取最后一个恢复）。
+    ///
+    /// append-only；占一个 seq（与 Message/Event/RunState/Compact 同口径）。
+    /// DB schema 不变（纯 JSONL 行型）；v3 文件无此行型，v4 代码读取不报错。
+    Mode {
+        /// 会话内行序号。
+        seq: u64,
+        /// 时间（Unix 毫秒）。
+        ts_ms: i64,
+        /// 切换后的模式。
+        mode: SessionMode,
+    },
 }
 
 impl JournalLine {
@@ -365,7 +415,8 @@ impl JournalLine {
             Self::Message { seq, .. }
             | Self::Event { seq, .. }
             | Self::RunState { seq, .. }
-            | Self::Compact { seq, .. } => Some(*seq),
+            | Self::Compact { seq, .. }
+            | Self::Mode { seq, .. } => Some(*seq),
         }
     }
 }
@@ -400,11 +451,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn current_schema_version_is_three() {
+    fn current_schema_version_is_four() {
         assert_eq!(
-            CURRENT_SCHEMA_VERSION, 3,
-            "ADR-032 上下文压缩 ⇒ journal 新增 Compact 行型（v3）；再改动必须走迁移（`migrate.rs` + 生产注册表）"
+            CURRENT_SCHEMA_VERSION, 4,
+            "ADR-043 会话模式 ⇒ journal 新增 Mode 行型（v4）；再改动必须走迁移（`migrate.rs` + 生产注册表）"
         );
+    }
+
+    #[test]
+    fn session_mode_roundtrip_is_lowercase() {
+        for (m, s) in [(SessionMode::Normal, "normal"), (SessionMode::Plan, "plan")] {
+            assert_eq!(m.as_str(), s);
+            assert_eq!(SessionMode::parse(s).ok(), Some(m));
+            assert_eq!(
+                serde_json::to_string(&m).expect("序列化"),
+                format!("\"{s}\"")
+            );
+        }
+        assert!(SessionMode::parse("yolo").is_err(), "未知模式必须报错不猜测");
+    }
+
+    #[test]
+    fn mode_line_roundtrip_and_seq() {
+        let line = JournalLine::Mode {
+            seq: 9,
+            ts_ms: 42,
+            mode: SessionMode::Plan,
+        };
+        let json = serde_json::to_string(&line).expect("序列化");
+        assert!(json.contains("\"type\":\"mode\""), "内部标签：{json}");
+        assert!(json.contains("\"mode\":\"plan\""), "模式负载：{json}");
+        let back: JournalLine = serde_json::from_str(&json).expect("反序列化");
+        assert_eq!(back, line);
+        assert_eq!(back.seq(), Some(9));
     }
 
     #[test]
