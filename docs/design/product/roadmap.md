@@ -11,17 +11,17 @@
 - 「agent core 集成」半场：**当前最薄的一层**（RPC 面窄、无契约文档、无参考客户端），且不依赖扩展机制——性价比最高，列 Wave 1。
 - 产品化欠账：0.5.0 发布门收口（见 Wave 0）先钉死「在用的版本」。
 
-## Wave 0 —— 在途收口（不新立案，尽快钉死）
+## Wave 0 —— 在途收口（已收官：2026-11 第三轮发布门 v0.6.0 交付）
 
 | 项 | 类型 | 状态 |
 | --- | --- | --- |
-| 0.5.0 发布门收口（§3 结果待跑 / backlog 6 项清 5） | 发布门 | 🟡 运行中，唯一阻塞 = 收尾 |
-| #112 epic(polish-cli) TUI 呈现层 + 全切换热生效 | epic | 🟡 收口待业主实测验证 |
-| #169 epic(i18n) 第二刀 | epic | 🟡 收口待验证 |
+| 0.5.0 发布门收口 | 发布门 | ✅ 已收口（v0.5.0 已发布）；后续 0.6.0 / 0.7.0 发布门亦已交付（0.7.0 = ADR-043/044 两 Epic 收口） |
+| #112 epic(polish-cli) TUI 呈现层 + 全切换热生效 | epic | ✅ 已收口（业主实测验证通过） |
+| #169 epic(i18n) 第二刀 | epic | ✅ 已收口（验证通过） |
 
-> Wave 0 不是独立工作线——**发布门收口是 Wave 1 开工的准入**。
+> Wave 0 不是独立工作线——**发布门收口是 Wave 1 开工的准入**。本轮（第一轮四波次）已整体收官，见下方状态。
 
-## Wave 1 —— agent core 主攻（最高优先级）
+## Wave 1 —— agent core 主攻（✅ 已收官：#171/#172 全部 closed as completed）
 
 | # | 标题 | 类型 | 依赖 |
 | --- | --- | --- | --- |
@@ -30,14 +30,14 @@
 
 > 里程碑判据：集成方**不读 soxbot 源码**即可经 RPC 驱动一个 agent（插话/排队/读状态/热切模型/树操作），且有 TS 参考客户端实证。
 
-## Wave 2 —— 扩展生态（ADR-020 落地）
+## Wave 2 —— 扩展生态（✅ 已收官：#173 M1–M4 全落地，ADR-033 已转 accepted；#174 交付）
 
 | # | 标题 | 类型 | 依赖 |
 | --- | --- | --- | --- |
 | [#173](https://github.com/soxbot/soxbot-core/issues/173) | epic(ext): 扩展形态补齐——mcp.json / 自定义斜杠 / hooks / 子 agent 完整化（M1→M4） | epic | ADR-033 转 accepted（M4 前置，**待业主裁定**） |
 | [#174](https://github.com/soxbot/soxbot-core/issues/174) | feature(protocol): 工具暴露治理——exposure 档位 / tool_search / deferred | feature | #173 M1（mcp.json 先行，多 server 场景才成立） |
 
-## Wave 3 —— 长会话与模型面
+## Wave 3 —— 长会话与模型面（✅ 已收官：#175/#176/#179 交付）
 
 | # | 标题 | 类型 | 依赖 |
 | --- | --- | --- | --- |
@@ -45,7 +45,7 @@
 | [#176](https://github.com/soxbot/soxbot-core/issues/176) | feature(models): provider 矩阵加宽（本地模型 / 云专有 / auth 命令 / 分类器模型） | feature | 无硬依赖 |
 | [#179](https://github.com/soxbot/soxbot-core/issues/179) | feature(reliability): 编排层 transient 错误重试（backlog 第 6 项设计议题转正） | feature | 无硬依赖；T1 ADR 与 ADR-031/#152 语义合并 |
 
-## Wave 4 —— 体验与分发
+## Wave 4 —— 体验与分发（✅ 已收官：#177/#178 交付；brew 评估结论「暂缓」）
 
 | # | 标题 | 类型 | 依赖 |
 | --- | --- | --- | --- |
@@ -89,9 +89,9 @@ flowchart TD
 
 | # | 事项 | 默认推荐（不回复则按此执行） |
 | --- | --- | --- |
-| 1 | ADR-033（子 agent 完整形态）转 accepted——#173 M4 前置 | 转 accepted，M4 与 M1~M3 解耦推进 |
-| 2 | brew formula 是否实施——#178 T3 评估产出后裁定 | 先完成评估，评估结论为「formula 可行」则实施 |
-| 3 | 0.5.0 发布门收口节奏 | 立即收口（Wave 1 准入） |
+| 1 | ADR-033（子 agent 完整形态）转 accepted——#173 M4 前置 | 转 accepted，M4 与 M1~M3 解耦推进——✅ 已裁定（2026-11-08，d58aefa 前批次留痕） |
+| 2 | brew formula 是否实施——#178 T3 评估产出后裁定 | 先完成评估，评估结论为「formula 可行」则实施——✅ 已裁定（评估结论「暂缓」，#178 T3） |
+| 3 | 0.5.0 发布门收口节奏 | 立即收口（Wave 1 准入）——✅ 已裁定并执行（2026-11） |
 
 ## 维护纪律
 
@@ -104,3 +104,4 @@ flowchart TD
 | 日期 | 变更 |
 | --- | --- |
 | 2026-11 | 初版：9 项立案（#171–#179），四波次 + 挂起清单 + 裁定清单 |
+| 2026-11-30 | 第一轮四波次整体收官（#171–#179 + 追加 #182–#186 ADR-043 立案项全部 closed as completed）；三项业主裁定闭环（ADR-033 转 accepted / brew 评估「暂缓」 / 0.5.0 收口）；v0.5.0–v0.7.0 三轮发布门交付；状态行随收口更新 |
