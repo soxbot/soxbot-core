@@ -151,6 +151,17 @@ impl SessionJournal {
                     schema_version = *v;
                     session_id = s.clone();
                     created_at_ms = *c;
+                    // m-2（0.7.0 评审备忘）：版本校验先行——先于头行之后各行的行型
+                    // 反序列化。旧二进制读未来版本文件时，在首个未知行型之前即报
+                    // SchemaTooNew，不会被后续行的 serde 失败误分类为 CorruptJournal。
+                    if schema_version > CURRENT_SCHEMA_VERSION {
+                        return Err(SessionError::SchemaTooNew {
+                            what: SchemaWhat::SessionFile,
+                            found: schema_version,
+                            current: CURRENT_SCHEMA_VERSION,
+                            path: path.clone(),
+                        });
+                    }
                 }
                 (JournalLine::Header { .. }, _) => {
                     return Err(SessionError::CorruptJournal {
@@ -175,14 +186,7 @@ impl SessionJournal {
             lines.push(parsed);
         }
 
-        if schema_version > CURRENT_SCHEMA_VERSION {
-            return Err(SessionError::SchemaTooNew {
-                what: SchemaWhat::SessionFile,
-                found: schema_version,
-                current: CURRENT_SCHEMA_VERSION,
-                path: path.clone(),
-            });
-        }
+        // 版本校验已前移至头行臂内（m-2，0.7.0 评审备忘）——此处不再重复。
 
         // seq 连续性：非头行从 1 起严格 +1（本文件只由本实现写入，断裂⇒损坏）。
         // 非头行四变体全部携带 seq ⇒ 用穷尽匹配，不存在「缺 seq」路径。
@@ -687,6 +691,30 @@ mod tests {
         let j = SessionJournal::open(&p).expect("v3 文件必须可读");
         assert_eq!(j.schema_version(), 3);
         assert_eq!(j.last_mode(), None);
+    }
+
+    #[test]
+    fn schema_too_new_fires_before_later_line_parse() {
+        // m-2 回归（0.7.0 评审备忘）：版本校验必须先于头行之后各行的行型反序列化。
+        // 头行为未来版本 + 尾行为当前二进制不可反序列化的未知行型 ⇒ 必须报
+        // SchemaTooNew（版本诊断）而非 CorruptJournal（损坏误报）。
+        let (_d, p) = tmp();
+        let header = format!(
+            "{}\n",
+            serde_json::to_string(&JournalLine::Header {
+                schema_version: CURRENT_SCHEMA_VERSION + 1,
+                session_id: "s1".into(),
+                created_at_ms: 1
+            })
+            .expect("序列化")
+        );
+        let unknown_line = r#"{"type":"mode_from_the_future","seq":1}"#;
+        std::fs::write(&p, format!("{header}{unknown_line}\n")).expect("写");
+        let err = SessionJournal::open(&p).expect_err("未来版本必须拒读");
+        assert!(
+            matches!(err, SessionError::SchemaTooNew { .. }),
+            "应报 SchemaTooNew（先于行型解析），实际：{err:?}"
+        );
     }
 
     #[test]

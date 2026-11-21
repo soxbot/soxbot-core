@@ -343,8 +343,12 @@ fn has_flag_level_write(command: &str) -> bool {
     if lower.contains("system(") || lower.contains("open(") {
         return true;
     }
-    // sort 的原地写 flag。
-    if lower.contains(" -o ") || lower.contains("--output") {
+    // sort 的原地写 flag（m-1：token 级判定，`sort -ofile.txt` 粘连形式也命中）。
+    // 词首前缀扫 token：`-o` / `-o<arg>`（含 `-o=` 粘连）+ 长形式 `--output` / `--output=`。
+    // 注：grep `-o`（only-matching）读类用法会被一并误拒——沿用「宁可误拒」既定口径。
+    if lower.split_whitespace().any(|t| {
+        (t.starts_with("-o") && !t.starts_with("--")) || t == "--output" || t.starts_with("--output=")
+    }) {
         return true;
     }
     false
@@ -453,6 +457,9 @@ mod tests {
             "awk 'BEGIN{open(\"o.txt\",\"w\")}'",
             "sort -o out.txt in.txt",
             "sort --output=f.txt in.txt",
+            // m-1 回归：粘连形式（flag 与参数无空格）此前被层一放行。
+            "sort -ofile.txt in.txt",
+            "sort -o=out.txt in.txt",
         ] {
             assert_eq!(
                 plan_bash_allowed(cmd),
