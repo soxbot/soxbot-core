@@ -319,6 +319,64 @@ pub fn is_outside_workspace(target: &str, workspace: &Path) -> bool {
     scope_is_outside(target)
 }
 
+/// ADR-044 层二：白名单内命令的 flag 级写面否定扫描（宁可误拒，fail-closed）。
+///
+/// 层一 `assess_bash` 只按**命令位**分类，白名单内命令携带的 flag 级写面会被
+/// 误放行（ADR-031 语境有人工审批兜底，plan 模式层二是唯一防线，故必须补）：
+/// - `find -delete` / `-exec ...` / `-fprint*`（删除/代执行/写文件）
+/// - `awk 'system(' / `open(`（shell 逃逸 / 隐式写重定向）
+/// - `sort -o` / `--output`（原地写）
+///
+/// 注：`xargs` 不在 `READ_COMMANDS` 白名单内，层一 fail-closed 已把一切
+/// xargs 用法判写类（plan 模式不支持管道代执行），层二无需再扫。
+fn has_flag_level_write(command: &str) -> bool {
+    let lower = command.to_lowercase();
+    // find 的 flag 级写面。
+    if lower.contains("-delete")
+        || lower.contains("-exec ")
+        || lower.contains("-execdir ")
+        || lower.contains("-fprint")
+    {
+        return true;
+    }
+    // awk：system() 调用 / open() 重定向写（引号内字符串也扫——宁可误拒）。
+    if lower.contains("system(") || lower.contains("open(") {
+        return true;
+    }
+    // sort 的原地写 flag。
+    if lower.contains(" -o ") || lower.contains("--output") {
+        return true;
+    }
+    false
+}
+
+/// plan 模式 bash 白名单判定（ADR-044，Epic #187 M2-A）。
+///
+/// 单一判定源 = 层一 `assess_bash`（复用，无平行表）+ 层二 flag 级否定扫描。
+/// 返回 `Err(原因)` = 拒绝；拒绝原因供 fail-loud 三语回显选键。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanBashDenial {
+    /// 层一判写类（重定向 / 写命令位 / 未知命令 / git 写子命令 / 无法解析）。
+    WriteClass,
+    /// 层二命中 flag 级写面（`find -delete` / `awk system(` / `sort -o` 等）。
+    FlagLevel,
+}
+
+/// 判定一条命令在 plan 模式下是否放行；`Err` = 拒绝及原因。
+///
+/// # Errors
+/// 层一写类 ⇒ `WriteClass`；层二 flag 写面 ⇒ `FlagLevel`（宁可误拒）。
+pub fn plan_bash_allowed(command: &str) -> Result<(), PlanBashDenial> {
+    if assess_bash(command).write_class {
+        Err(PlanBashDenial::WriteClass)
+    } else if has_flag_level_write(command) {
+        // 层一放行但层二命中（白名单内隐性写面）。
+        Err(PlanBashDenial::FlagLevel)
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,6 +414,58 @@ mod tests {
         // fd 复制不算文件重定向：`cmd 2>&1` 仍按命令本体分类。
         let a = assess_bash("ls 2>&1");
         assert!(!a.write_class, "ls 2>&1 应为只读：{a:?}");
+    }
+
+    /// ADR-044 M2-A：plan 白名单判定（层一复用 + 层二 flag 否定）。
+    #[test]
+    fn adr044_plan_bash_allowlist() {
+        // AC-1：层一只读放行（含 git 只读子命令、管道只读链）。
+        for cmd in [
+            "ls",
+            "cat foo.txt",
+            "grep -r pattern .",
+            "git status",
+            "git log --oneline",
+            "find . -name x",
+            "ls | wc -l",
+            "rg foo src/",
+        ] {
+            assert!(plan_bash_allowed(cmd).is_ok(), "{cmd} 应放行");
+        }
+        // AC-2：层一写类拒（原因 = WriteClass）。
+        for cmd in [
+            "echo hi > out.txt",
+            "rm -rf build",
+            "touch a",
+            "git commit -m x",
+            "sed -i s/a/b f.txt",
+            "someunknownutil --flag",
+            "echo \"unclosed",
+        ] {
+            assert_eq!(plan_bash_allowed(cmd), Err(PlanBashDenial::WriteClass), "{cmd}");
+        }
+        // AC-3：层二 flag 级写面拒（层一误放行的真实缺口）。
+        for cmd in [
+            "find . -name x -delete",
+            "find . -exec rm {} \\;",
+            "find . -fprint out.txt",
+            "awk '{system(\"rm x\")}' f.txt",
+            "awk 'BEGIN{open(\"o.txt\",\"w\")}'",
+            "sort -o out.txt in.txt",
+            "sort --output=f.txt in.txt",
+        ] {
+            assert_eq!(
+                plan_bash_allowed(cmd),
+                Err(PlanBashDenial::FlagLevel),
+                "{cmd} 应被层二拒"
+            );
+        }
+        // xargs 一律层一拒（不在 READ_COMMANDS，fail-closed 白名单口径）。
+        assert_eq!(plan_bash_allowed("ls | xargs rm"), Err(PlanBashDenial::WriteClass));
+        assert_eq!(plan_bash_allowed("ls | xargs wc -l"), Err(PlanBashDenial::WriteClass));
+        // 层二不误伤：awk 无 system( / 普通 sort。
+        assert!(plan_bash_allowed("awk '{print $1}' f.txt").is_ok());
+        assert!(plan_bash_allowed("sort in.txt").is_ok());
     }
 
     /// TC-A5-2（T3）：未知命令按写类（fail-closed）；越界向量逐格。

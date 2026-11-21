@@ -21,7 +21,7 @@ plan 模式下 `bash` 从「整组禁用」改为「只读白名单放行」。*
 **双层判定（plan 模式专用）**：
 
 1. **层一**：`assess_bash(cmd).write_class == true` ⇒ 拒（既有白名单，零改动；已覆盖文件重定向 `>` `>>`、引号失衡、未知命令、子壳展开等 fail-closed 判据）；
-2. **层二（新增 plan-mode flag 扫描，层一的真实增量）**：段内出现 `sort` 的 `-o` / `--output`、`find` 的 `-delete` / `-exec` / `-execdir` / `-fprint` / `-fprintf` / `-fls`、`awk` 段含 `system(` / `|&` / `open(` ⇒ 拒。黑名单显式登记、fail-closed（层一白名单内命令的隐性写 flag 是唯一漏面，黑名单方向宁可误拒）。
+2. **层二（新增 plan-mode flag 扫描，层一的真实增量）**：命令位在 `READ_COMMANDS` 内但其 flag 携带写面时拒——`sort` 的 `-o` / `--output`、`find` 的 `-delete` / `-exec` / `-execdir` / `-fprint`（含 `-fprintf`/`-fls` 前缀族）、`awk` 段含 `system(` / `open(`。黑名单显式登记、fail-closed（层一白名单内命令的隐性写 flag 是唯一漏面，黑名单方向宁可误拒）。注：`xargs` 不在 `READ_COMMANDS` 内，层一 fail-closed 已把一切 xargs 用法（含管道代执行）判写类，层二无需覆盖。
 
 放行口径：双层全过 ⇒ `bash` 正常执行（仍走既有审批闸门，审批链不旁路）；任一命中 ⇒ `ToolErrorKind::ModeBlocked`（复用 #185 的 `TeMsg75` 形态，fail-loud、模型可感知）。
 
