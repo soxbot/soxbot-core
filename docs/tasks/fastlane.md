@@ -553,3 +553,4 @@
 | 2025-11-21 | chore(smoke): ADR-043 M1 真机 PTY 冒烟 6/6 PASS（/plan 切换//status//plan abc fail-loud/off/补全）；修 run.rs unused_mut；证据 docs/tasks/evidence-mode-smoke/；gates=unit,coverage,ci-check,i18n | 7b2d1f5 | #186 |
 | 2026-11-21 | feat(core): ADR-044 M2-A plan 模式 bash 白名单判定（assess_bash 层一复用 + 层二 flag 否定扫描；xargs 校准归层一 fail-closed） | b3d389c | unit,coverage,ci-check,i18n |
 | 2026-11-21 | feat(session): ADR-044 M2-B plan 白名单三面接线（ModeBashDenied+TeMsg76 三语；请求面 bash 例外保留；层6 白名单文案） | <commit> | unit,coverage,ci-check,i18n |
+| 2026-11-21 | feat(session): ADR-044 M2-C 真机冒烟 6/6 + /view-prompt 模式真值接线修复（#186 遗漏，展示即实发） | 143f6ff | unit,coverage,ci-check,i18n |
