@@ -1,11 +1,11 @@
 # Release Note — 0.7.0（会话级 /plan 真·模式 ADR-043/044 收口 + TUI 体验 + intercom M3 收尾）
 
-> **状态：发布门运行中**（业主明示触发——「A. 确认启动 0.7.0 发布门」）。
-> 按 AGENTS.md §5「版本号在发布门递增」，发布门通过后抬升 Cargo.toml 0.6.0 → 0.7.0 + 打 tag v0.7.0。
+> **状态：发布门已通过并完成发布**（业主明示触发——「A. 确认启动 0.7.0 发布门」）。
+> 五步 `passed=5 failed=0 not_implemented=0 manual=1`；MANUAL 评审「通过」；Cargo.toml 已抬升 0.6.0 → 0.7.0；tag `v0.7.0` 已推送（`2b5983a`）。
 
-- 版本：`0.7.0-{commit-short-hash}`（**待抬升**：Cargo.toml 0.6.0 → 0.7.0，发布门五步通过后提交）
+- 版本：`0.7.0-2b5983a`（Cargo.toml 已抬升 0.6.0 → 0.7.0，commit `29b3ed6` + Cargo.lock 同步 `2b5983a`）
 - 用户友好版：`0-7-0`
-- Tag：`v0.7.0`（版本抬升提交后打 tag 并 push）
+- Tag：`v0.7.0`（已创建于 `2b5983a` 并随 `main` 一并推送远端）
 - 分支：`main`（本批各批次均直推 main 载体，无 release/* 分支）
 - 触发条件：**业主明示**
 - 日期：2026-11-14（0.6.0 tag 后首 commit 批）～ 2026-11-30（批次末 / 发布门首启）
@@ -97,9 +97,9 @@ bash scripts/release-gate.sh --version 0.7.0
 
 ## 7. 发布动作清单
 
-- [ ] 发布门 `failed=0`
-- [ ] 独立评审完成且无未决 finding
-- [ ] `not_implemented` 已由业主明示接受（或本批无）
-- [ ] 版本号已按规则递增并提交（0.6.0 → 0.7.0：ADR-043/044 两个 Epic 收口）
-- [ ] tag 已创建并推送
-- [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
+- [x] 发布门 `failed=0`（五步 `passed=5 failed=0 not_implemented=0 manual=1`）
+- [x] 独立评审完成且无未决 finding（结论「通过」，m-1/m-2 为不阻塞备忘）
+- [x] `not_implemented` 已由业主明示接受（本批无，五步输出 `not_implemented=0`）
+- [x] 版本号已按规则递增并提交（0.6.0 → 0.7.0：ADR-043/044 两个 Epic 收口；`29b3ed6` + lock 同步 `2b5983a`）
+- [x] tag 已创建并推送（`v0.7.0` → `2b5983a`，远端已见）
+- [x] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`——本批无分支，直推 main）
