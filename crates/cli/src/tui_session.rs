@@ -7882,6 +7882,16 @@ pub fn run_tui(
                                             .lang,
                                         // #174 T3：与实发同源的暴露治理配置（config.tools）。
                                         &config.tools,
+                                        // ADR-044 #189：与实发同源——mode_cell 真值（展示即实发）。
+                                        *mode_cell
+                                            .lock()
+                                            .unwrap_or_else(|_| {
+                                                panic!(
+                                                    "{}",
+                                                    soxbot_core::i18n::Key::TuiLockRoleCell
+                                                        .get(crate::tui_style::lang())
+                                                )
+                                            }),
                                     )
                                 })();
                                 sb.push(&match result {

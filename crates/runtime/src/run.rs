@@ -3251,8 +3251,7 @@ pub fn system_prompt_view(
     lang: Option<soxbot_core::i18n::Lang>,
     // #174 T3：暴露治理配置（`config.tools`；缺省空 = 全 Full + 不设限）。
     tools_cfg: &crate::config::ToolsExposureConfig,
-) -> Result<String, String> {
-    system_prompt_view_with(
+) -> Result<String, String> {    system_prompt_view_with(
         &PromptOverrides::default(),
         paths,
         workspace,
@@ -3264,6 +3263,8 @@ pub fn system_prompt_view(
         None,
         lang.unwrap_or_else(|| soxbot_core::i18n::resolve_lang(None).lang),
         tools_cfg,
+        // ADR-044 #189：无会话上下文的委派入口缺省 Normal（会话内 `/view-prompt` 传真值）。
+        soxbot_core::session::model::SessionMode::Normal,
     )
 }
 
@@ -3342,6 +3343,8 @@ pub fn system_prompt_view_with(
     lang: soxbot_core::i18n::Lang,
     // #174 T3：与实发同源的暴露治理配置（`config.tools`——视图不再假装全量）。
     tools_cfg: &crate::config::ToolsExposureConfig,
+    // ADR-044 #189：与实发同源的会话模式（`/view-prompt` 从 mode_cell 取真值）。
+    mode: soxbot_core::session::model::SessionMode,
 ) -> Result<String, String> {
     let lib = SkillLibrary::discover(skills);
     // #174 T3：视图层接 exposure（消 T1+T2 期登记的「视图全量」待办——展示即实发）。
@@ -3377,9 +3380,8 @@ pub fn system_prompt_view_with(
         &tool_defs,
         net.enabled,
         lang,
-        // ADR-043 #186：view 面无会话上下文 ⇒ Normal（与实发缺省同源；plan 视图
-        // 经会话内 `/view-prompt` 另行接线，M1 不做）。
-        &soxbot_core::session::model::SessionMode::Normal,
+        // ADR-044 #189：view 面接真值——`/view-prompt` 从 mode_cell 传入（展示即实发）。
+        &mode,
     );
     let mut out = soxbot_core::prompt::assemble(&cfg).view();
     for w in &warnings {
@@ -8520,6 +8522,7 @@ data: [DONE]\n\n";
             Some(&advisor),
             soxbot_core::i18n::Lang::En,
             &crate::config::ToolsExposureConfig::default(),
+                soxbot_core::session::model::SessionMode::Normal,
         )
         .expect("view");
         assert!(
@@ -8547,6 +8550,7 @@ data: [DONE]\n\n";
             Some(&advisor),
             soxbot_core::i18n::Lang::En,
             &crate::config::ToolsExposureConfig::default(),
+                soxbot_core::session::model::SessionMode::Normal,
         )
         .expect("view2");
         assert!(
