@@ -71,16 +71,16 @@ bash scripts/release-gate.sh --version 0.7.0
 
 | 项 | 内容 |
 | --- | --- |
-| 评审者 | （待 MANUAL 步：独立子代理，只读白名单 + deny/offline，判例同 0.5.0/0.6.0） |
-| 评审范围 | 自 v0.6.0 以来的 diff（安全 / 资源 / 架构偏离；重点：plan 模式白名单判定面、journal schema v4 兼容、intercom 排水/ask 语义、TUI 输入语义变更 ctrl+c/ctrl+d） |
-| 结论 | （待填） |
+| 评审者 | 独立评审（未参与本批实现；方式与判例同 0.5.0/0.6.0，报告落 `release-0.7.0-review.md`） |
+| 评审范围 | `v0.6.0..HEAD` diff（安全 / 资源 / 架构偏离；重点：plan 模式白名单判定面、journal schema v4 兼容、intercom 排水/ask 语义、TUI 输入语义变更 ctrl+c/ctrl+d） |
+| 结论 | **通过**——无 B/M 级 finding；0.6.0 遗留已知问题 M-4 已在本批闭环（`server.rs` EOF 臂接入 `decoder.finish()` + 回归钉板）；机械核对补齐 0.6.0 评审因工具受限未完成项 |
 | 产出文件 | `docs/tasks/release-0.7.0-review.md` |
-| 未决 finding | （待填） |
+| 未决 finding | 无未决。2 项 m 级备忘（不阻塞，建议随下批轻轨修复并登记）：**m-1** 层二 flag 扫描 `sort -ofile` 粘连形式漏报（`bash_assess.rs:392` 要求两侧空格）；**m-2** 旧版本二进制读 v4 journal 报 `CorruptJournal` 而非 `SchemaTooNew`（fail-closed 方向正确，仅诊断文案失真） |
 
 ## 5. 评分与评级
 
 - 评级：`A / B / C / D`（口径见 testing-gates.md §4）
-- 得分：待评 / 100
+- 得分：待业主评 / 100（评审结论为「通过」，无 B/M 级 finding，无 `not_implemented`）
 - 扣分台账：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
