@@ -747,16 +747,42 @@ pub fn execute(
     }
     // ADR-043 执行面围栏：plan 模式下非只读组 fail-loud（#118 同款纵深防御形态；
     // 即使绕过请求面裁减，此处也机械拒绝——约束不靠 prompt 自觉）。
+    // ADR-044 M2-B：bash 组放宽——只读白名单（plan_bash_allowed 双层判定）放行，
+    // 写类/flag 级写面仍 fail-loud（区分拒绝原因键，模型可感知引导）。
     if ctx.mode == crate::session::model::SessionMode::Plan
         && let Some(group) = group_of(name)
         && !is_readonly_group(group)
     {
-        return Err(ToolError::new(
-            ToolErrorCode::ToolNotAllowed,
-            ToolErrorKind::ModeBlocked {
-                name: name.to_string(),
-            },
-        ));
+        if group == "bash" {
+            // bash：双层白名单判定（层一 assess_bash + 层二 flag 否定）。
+            let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            if let Err(denial) =
+                crate::tools::bash_assess::plan_bash_allowed(cmd)
+            {
+                return Err(ToolError::new(
+                    ToolErrorCode::ToolNotAllowed,
+                    ToolErrorKind::ModeBashDenied {
+                        name: name.to_string(),
+                        denial: match denial {
+                            crate::tools::bash_assess::PlanBashDenial::WriteClass => {
+                                "write_class"
+                            }
+                            crate::tools::bash_assess::PlanBashDenial::FlagLevel => {
+                                "flag_level"
+                            }
+                        }
+                        .to_string(),
+                    },
+                ));
+            }
+        } else {
+            return Err(ToolError::new(
+                ToolErrorCode::ToolNotAllowed,
+                ToolErrorKind::ModeBlocked {
+                    name: name.to_string(),
+                },
+            ));
+        }
     }
     match TOOL_TABLE.iter().find(|t| t.name == name) {
         Some(t) => match t.exec_rich {
@@ -902,9 +928,12 @@ pub fn active_tool_defs(
         .filter(|d| role.is_none_or(|p| p.allows(d.name.as_str())))
         // ADR-043 请求面同源裁减：plan 模式下非只读组不进可用集（prompt 工具段
         // 与 `request.tools` 同一函数 ⇒ 三方一致，杜绝「看得见调不动」）。
+        // ADR-044 M2-B：bash 例外——工具本体保留（模型可见可调，只读命令放行；
+        // 写命令由执行面围栏 fail-loud 拒绝并给原因）。
         .filter(|d| {
             mode.is_none_or(|m| {
                 *m != crate::session::model::SessionMode::Plan
+                    || d.name == "bash"
                     || group_of(&d.name).is_none_or(is_readonly_group)
             })
         })
@@ -1690,16 +1719,7 @@ mod tests {
         ) -> ToolContext<'a> {
             c.with_mode(crate::session::model::SessionMode::Plan)
         }
-        // 写组：bash（整组禁，ADR-043 裁定 2=A）与 fs 写面。
-        let c = plan(ctx(&s, &gate, &cfg));
-        let e = execute("bash", &serde_json::json!({"command": "echo x"}), &c).unwrap_err();
-        assert_eq!(e.code, ToolErrorCode::ToolNotAllowed);
-        assert!(
-            e.message
-                .message(crate::i18n::Lang::Zh)
-                .contains("plan 模式禁用"),
-            "fail-loud 文案：{e}"
-        );
+        // 写组：fs 写面（ADR-044 后 bash 不再整组禁——走白名单判定，见 ADR-044 测试）。
         let c2 = plan(ctx(&s, &gate, &cfg));
         let e2 = execute(
             "fs_write",
@@ -1729,14 +1749,72 @@ mod tests {
             &c4,
         );
         assert!(r4.is_ok(), "normal 缺省不受围栏影响：{r4:?}");
-        // en 文案键（T4-E 同款双语面）。
+        // en 文案键（T4-E 同款双语面）——ADR-044 后 bash 走白名单判定，
+        // en 面改用 fs_write（仍整组禁）验证 ModeBlocked 键。
         let c5 = plan(ctx(&s, &gate, &cfg));
-        let e5 = execute("bash", &serde_json::json!({"command": "echo x"}), &c5).unwrap_err();
+        let e5 = execute(
+            "fs_write",
+            &serde_json::json!({"path": "a.txt", "content": "x"}),
+            &c5,
+        )
+        .unwrap_err();
         assert!(
             e5.message
                 .message(crate::i18n::Lang::En)
                 .contains("plan mode"),
             "en 面：{e5}"
+        );
+    }
+
+    /// ADR-044 M2-B：plan 模式 bash 白名单三面接线——
+    /// 执行面（层一只读放行 / 层一写类拒 / 层二 flag 拒）+ 请求面（bash 保留在可用集）。
+    #[test]
+    fn adr044_plan_mode_bash_allowlist_wiring() {
+        use crate::session::model::SessionMode;
+        let (_d, s) = fixture();
+        let cfg = BashConfig::default();
+        let gate = AllowAllGate;
+        fn plan<'a>(c: ToolContext<'a>) -> ToolContext<'a> {
+            c.with_mode(SessionMode::Plan)
+        }
+        // 执行面：只读放行（正常执行非 ModeBlocked）。
+        let c = plan(ctx(&s, &gate, &cfg));
+        let r = execute("bash", &serde_json::json!({"command": "echo ok"}), &c);
+        assert!(r.is_ok(), "plan 下白名单只读命令应放行：{r:?}");
+        // 执行面：层一写类拒（TeMsg76，denial=write_class）。
+        let c1 = plan(ctx(&s, &gate, &cfg));
+        let e1 = execute("bash", &serde_json::json!({"command": "rm -rf x"}), &c1).unwrap_err();
+        assert_eq!(e1.code, ToolErrorCode::ToolNotAllowed);
+        assert!(
+            e1.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("白名单拒绝"),
+            "层一拒文案：{e1}"
+        );
+        // 执行面：层二 flag 级写面拒（denial=flag_level）。
+        let c2 = plan(ctx(&s, &gate, &cfg));
+        let e2 = execute(
+            "bash",
+            &serde_json::json!({"command": "find . -name x -delete"}),
+            &c2,
+        )
+        .unwrap_err();
+        assert!(
+            e2.message
+                .message(crate::i18n::Lang::Zh)
+                .contains("白名单拒绝"),
+            "层二拒文案：{e2}"
+        );
+        // 请求面：bash 本体保留在 plan 可用集（模型可见可调，写命令执行面拒）。
+        let p = SessionMode::Plan;
+        let active_plan = active_tool_defs(tool_defs(), &net_tools::NET_OFF, None, Some(&p));
+        assert!(
+            active_plan.iter().any(|d| d.name == "bash"),
+            "plan 可用集应保留 bash（ADR-044 白名单口径）"
+        );
+        assert!(
+            !active_plan.iter().any(|d| d.name == "fs_write"),
+            "fs 写面仍裁出 plan 可用集"
         );
     }
 
@@ -1749,6 +1827,10 @@ mod tests {
         let active_plan = active_tool_defs(tool_defs(), &net_tools::NET_OFF, None, Some(&plan));
         for d in &active_plan {
             let g = group_of(&d.name).expect("native 工具必有组");
+            // ADR-044：bash 白名单例外——本体保留，写命令由执行面拒。
+            if d.name == "bash" {
+                continue;
+            }
             assert!(
                 is_readonly_group(g),
                 "plan 可用集混入写组工具：{}（组 {g}）",

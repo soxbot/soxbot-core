@@ -212,11 +212,14 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
              \n\
              You are in PLAN mode (switched by `/plan`). Strict constraints:\n\
              \n\
-             - DO NOT modify any file. Do not call any tool that writes: `bash`, `fs_edit`,\n\
-             `fs_patch`, `fs_write`.\n\
+             - DO NOT modify any file. Do not call any writing tool: `fs_edit`, `fs_patch`,\n\
+             `fs_write`.\n\
+             - `bash` is allowlist-only: read-only commands run (`ls`, `cat`, `grep`,\n\
+             `git status/log/diff`, ...); write-class or hidden-write-flag commands\n\
+             (e.g. redirection, `find -delete`, `sort -o`) are mechanically denied.\n\
              - READ-ONLY analysis and design only: read code, search, discuss the plan,\n\
              output a concrete plan with steps, files affected, and risks.\n\
-             - The host blocks all write tools mechanically at the tool gate. Do not attempt\n\
+             - The host blocks write tools mechanically at the tool gate. Do not attempt\n\
              workarounds (e.g. asking the user to run commands for you).\n\
              - Stay in this mode until the user switches back with `/plan off`.\n\
              - If you write in the user's language, keep code, identifiers, file paths and\n\

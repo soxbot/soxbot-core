@@ -2479,6 +2479,12 @@ catalog! { Key:
         en: "tool blocked in plan mode: {} (read-only groups only) — run /plan off first or use a read-only alternative",
         ja: "plan モードでは無効なツール：{}（読み取り専用グループのみ）——先に /plan off するか読み取り専用の方法にしてください"
     },
+    /// `ToolError` 消息（`TeMsg76`，ADR-044：plan 白名单拒绝，denial = write_class/flag_level）。
+    TeMsg76 = {
+        zh: "plan 模式 bash 白名单拒绝 {}（{}）——只读命令可用；写类与隐性写 flag 一律拒；/plan off 后恢复完整 bash",
+        en: "plan-mode bash allowlist rejected {} ({}) — read-only commands only; write-class and hidden write flags are denied; full bash returns after /plan off",
+        ja: "plan モードの bash 許可リストが {} を拒否（{}）——読み取り専用コマンドのみ可。書き込み系と隠れた書き込みフラグは拒否。/plan off で完全な bash に戻ります"
+    },
     /// `ToolError` 消息（`TeMsg41`）。
     TeMsg41 = {
         zh: "git 参数过多（{} > {}）",

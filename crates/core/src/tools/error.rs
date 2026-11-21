@@ -154,6 +154,8 @@ pub enum ToolErrorKind {
     RoleNotAllowed { name: String },
     /// ADR-043：`{} 工具在 plan 模式下被禁（只读组放行）——先退出 plan 模式或换只读方案`
     ModeBlocked { name: String },
+    /// ADR-044：`{} 在 plan 模式下被白名单拒（{}）——只读命令可用；退出 plan 后恢复完整 bash`
+    ModeBashDenied { name: String, denial: String },
     /// `未知工具：{}——可用工具：{}`
     UnknownTool { name: String, available: String },
     /// `MCP 未桥接（未提供 --mcp）：{}`
@@ -308,6 +310,7 @@ impl ToolErrorKind {
             Self::BashBgNeedsRegistry => Key::TeMsg30,
             Self::RoleNotAllowed { .. } => Key::TeMsg31,
             Self::ModeBlocked { .. } => Key::TeMsg75,
+            Self::ModeBashDenied { .. } => Key::TeMsg76,
             Self::UnknownTool { .. } => Key::TeMsg32,
             Self::McpNotBridged { .. } => Key::TeMsg33,
             Self::McpToolNotRegistered { .. } => Key::TeMsg34,
@@ -417,6 +420,7 @@ impl ToolErrorKind {
             Self::BashBgNeedsRegistry => Vec::new(),
             Self::RoleNotAllowed { name } => vec![name.as_str()],
             Self::ModeBlocked { name } => vec![name.as_str()],
+            Self::ModeBashDenied { name, denial } => vec![name.as_str(), denial.as_str()],
             Self::UnknownTool { name, available } => vec![name.as_str(), available.as_str()],
             Self::McpNotBridged { name } => vec![name.as_str()],
             Self::McpToolNotRegistered { name } => vec![name.as_str()],
