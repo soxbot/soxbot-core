@@ -552,3 +552,4 @@
 | 2025-11-21 | feat(tools): ADR-043 #185 模式围栏——ToolContext.mode+with_mode、execute 执行面 ModeBlocked（只读组 search/skill/mcp 放行）、active_tool_defs 请求面同源裁减、TeMsg75 三语、core 2 测试 | 0b0d3c0 | #185 |- 2026-11-29 ef41a04 feat(session): ADR-043 #186 /plan 会话模式接线——TUI SA::Plan 臂 + journal 持久化 + resume 恢复 + runner 每轮重放真值；/status 模式行；`plan` 技能别名收归模式命令。门禁: unit,coverage,ci-check,locale-robust #186
 | 2025-11-21 | chore(smoke): ADR-043 M1 真机 PTY 冒烟 6/6 PASS（/plan 切换//status//plan abc fail-loud/off/补全）；修 run.rs unused_mut；证据 docs/tasks/evidence-mode-smoke/；gates=unit,coverage,ci-check,i18n | 7b2d1f5 | #186 |
 | 2026-11-21 | feat(core): ADR-044 M2-A plan 模式 bash 白名单判定（assess_bash 层一复用 + 层二 flag 否定扫描；xargs 校准归层一 fail-closed） | b3d389c | unit,coverage,ci-check,i18n |
+| 2026-11-21 | feat(session): ADR-044 M2-B plan 白名单三面接线（ModeBashDenied+TeMsg76 三语；请求面 bash 例外保留；层6 白名单文案） | <commit> | unit,coverage,ci-check,i18n |
