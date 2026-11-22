@@ -80,7 +80,7 @@ flowchart TD
 | 项 | 挂起理由 | 唤醒条件 |
 | --- | --- | --- |
 | F-6 a2a（agent 间通信） | 丙类，四家均无通用形态，交业主裁定 | 业主明示需求 |
-| codemode（QuickJS 沙箱） | ~~依赖 #173 + #174~~ **已评估完毕**（P0 spike #191 → ADR-045：rquickjs 可行，P1 可立案） | P1 Epic 立案待业主批准 |
+| codemode（QuickJS 沙箱） | ~~依赖 #173 + #174~~ **P1 已落地**（P0 spike #191 → ADR-045 → Epic #192 T1–T5 全部收口，`code` 动态条目 + `tools.codeTool` 配置启用；CVE 审计通过） | 已收官；P2（并行/deferred 脚本面/usage 上卷）与 P3（models/store）待需求驱动 |
 | npm 包分发 / Pi Packages 式包生态 | 依赖 #173 扩展机制 + #178 分发基础 | #178 收口后 |
 | Windows 专项（powershell 工具）/ tmux / 终端专有键位（Kitty/iTerm2/Ghostty）/ Android·Termux | P3，按场景驱动 | 业主实际场景出现 |
 | F-1「TOOL_TABLE 动态化」的深度重构 | 已并入 #173 M1 | — |
