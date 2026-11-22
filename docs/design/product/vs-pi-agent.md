@@ -15,7 +15,7 @@
 |---|---|---|
 | 语言 / 运行时 | TypeScript / Bun + Node（dist 约 20 MB） | Rust（workspace，46.5k 行） |
 | 进程拓扑 | **单进程** | **常驻 Runtime + 多 Shell**（daemon，ADR-002） |
-| 内置工具 | `read` `bash` `powershell` `edit` `write` `grep` `find` `ls`（默认 `read/bath/edit/write`）+ 内置扩展 `codemode` `tool_search`（默认关） | 12 个：`bash` `fs_read` `fs_write` `fs_edit` `fs_patch` `fs_list` `glob` `search_grep` `search_find` `git` `web` `fetch`（`registry.rs` `TOOL_TABLE`） |
+| 内置工具 | `read` `bash` `powershell` `edit` `write` `grep` `find` `ls`（默认 `read/bath/edit/write`）+ 内置扩展 `codemode` `tool_search`（默认关） | 12 个：`bash` `fs_read` `fs_write` `fs_edit` `fs_patch` `fs_list` `glob` `search_grep` `search_find` `git` `web` `fetch`（`registry.rs` `TOOL_TABLE`）+ 动态条目 `code`（#192，`tools.codeTool` 配置启用，QuickJS 沙箱） |
 | 主要可扩展点 | **TypeScript 扩展**（进程内） | **无**（工具表编译期静态） |
 | 界面 | TUI（1.0 起**默认全屏**）+ print / JSON / RPC / SDK | TUI（`shell-tui`）+ `-p` / `--mode json\|rpc` |
 | 分发 | npm 包 + Pi Packages（npm/git）+ 安装脚本 + Nix flake | 源码构建（`soxbot install` 仍在设计） |

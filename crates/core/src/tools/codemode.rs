@@ -46,6 +46,8 @@ pub const CODE_TOOL_NAME: &str = "code";
 
 /// 内存上限（字节）——防御脚本构造巨对象拖垮宿主。
 const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+/// JS 栈上限（字节）：QuickJS 用它拦截递归/深调用炸弹，fail-closed 为 RangeError。
+const STACK_LIMIT: usize = 1024 * 1024;
 
 /// 输出截断标注（`char` 计数 ⇒ 多字节安全）。
 const TRUNCATE_PREFIX: &str = "…[truncated ";
@@ -299,11 +301,13 @@ fn run_script(resolved: &Resolved, executor: &Executor) -> Result<ScriptOutcome,
         })));
     }
     rt.set_memory_limit(MEMORY_LIMIT);
+    // 显式栈上限：递归/深调用炸弹在 native 栈溢出（进程级段错误）之前由 QuickJS
+    // RangeError fail-closed——比超时中断更早、更干净的失败形态（AC-6）。
+    rt.set_max_stack_size(STACK_LIMIT);
     let ctx = Context::full(&rt).map_err(js_err)?;
 
     let console: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
-    // 执行结果经 std::cell::RefCell 传出（ctx.with 同步返回，无跨线程借用）。
     // 执行结果经 std::cell::RefCell 传出（ctx.with 同步返回，无跨线程借用）。
     let out_value: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
 
@@ -669,5 +673,79 @@ mod tests {
         let d = code_tool_def();
         assert_eq!(d.name, "code");
         assert_eq!(d.parameters_schema["required"][0], "script");
+    }
+
+    // ── TC-CT4 补齐：资源防线与 drop 卫生 ─────────────────────────────
+    fn test_seam() -> CodeSeam {
+        CodeSeam::new(
+            CodeToolConfig::default(),
+            Arc::new(|name: &str, args: &serde_json::Value| {
+                Ok(ToolOutput::text(format!("ran:{name}:{args}")))
+            }),
+        )
+    }
+
+    /// TC-CT4：递归炸弹 ⇒ 栈上限 fail-closed（RangeError 归类 CodeScriptFailed，
+    /// 先于超时中断触发——进程不段错误）。
+    #[test]
+    fn tc_ct4_recursion_bomb_stack_limit() {
+        let script = "function f(){ return f() + 1 } return f()";
+        let args = serde_json::json!({"script": script, "options": {"timeoutMs": 3000}});
+        let seam = test_seam();
+        let err = execute(&args, &seam).expect_err("must fail");
+        assert_eq!(err.code, ToolErrorCode::CodeScriptFailed, "got: {err}");
+        assert!(
+            !matches!(err.message, ToolErrorKind::CodeTimeout { .. }),
+            "栈上限应先于超时触发"
+        );
+    }
+
+    /// TC-CT4：内存炸弹 ⇒ memory limit fail-closed（归类 CodeScriptFailed，
+    /// 无 panic、无宿主资源泄漏路径）。
+    #[test]
+    fn tc_ct4_memory_bomb_fails_closed() {
+        // 256MB 上限内构造大字符串拼接——分配超出即 fail-closed。
+        let script = "let a = 'x'; for (let i = 0; i < 30; i++) a = a + a; return a.length";
+        let args = serde_json::json!({"script": script, "options": {"timeoutMs": 5000}});
+        // 断言不 panic 且返回 Err（内存上限触发）——具体形态随 QuickJS 分配器实现，
+        // 允许 CodeScriptFailed 或 CodeTimeout（分配慢时被中断），但绝不 panic/挂死。
+        let seam = test_seam();
+        let r = execute(&args, &seam);
+        assert!(r.is_err(), "memory bomb must fail-closed");
+        if let Err(e) = r {
+            assert!(
+                matches!(
+                    e.message,
+                    ToolErrorKind::CodeScriptFailed { .. } | ToolErrorKind::CodeTimeout { .. }
+                ),
+                "got: {e}"
+            );
+        }
+    }
+
+    /// TC-CT4：drop 卫生——超时失败后的后继调用状态新鲜（每次调用新建 Runtime
+    /// 即弃的结构性保证 + 黑盒等价断言：失败不污染后继执行）。
+    #[test]
+    fn tc_ct4_state_fresh_after_timeout() {
+        let dead = serde_json::json!({"script": "while(true){}", "options": {"timeoutMs": 50}});
+        let seam = test_seam();
+        assert!(execute(&dead, &seam).is_err());
+        // 后继调用一切正常——无残留状态/泄漏影响。
+        let ok = serde_json::json!({"script": "return 1 + 1"});
+        let out = execute(&ok, &seam).expect("post-timeout call must work");
+        assert_eq!(out.text, "2");
+    }
+
+    /// TC-CT4：异常路径后 console/桥面不残留（连续 3 次失败后正常调用仍干净）。
+    #[test]
+    fn tc_ct4_state_fresh_after_failures() {
+        let seam = test_seam();
+        for _ in 0..3 {
+            let bad = serde_json::json!({"script": "throw new Error('x')"});
+            assert!(execute(&bad, &seam).is_err());
+        }
+        let ok = serde_json::json!({"script": "console.log('noise'); return 'fresh'"});
+        let out = execute(&ok, &seam).expect("must work");
+        assert_eq!(out.text, "fresh");
     }
 }
