@@ -1313,22 +1313,6 @@ mod tests {
         }
     }
 
-    fn route_ok(req: &Envelope, store: &soxbot_core::session::SessionStore) -> Envelope {
-        route_request(
-            req,
-            0,
-            0,
-            &CancelRegistry::new(),
-            &mut q(),
-            &bus_for_route_test(),
-            None,
-            store,
-            &test_paths(),
-            None,
-            None,
-        )
-    }
-
     /// T12-T2（#193）：RunStart 路由直测辅助（fail-loud 三臂共用——**带 driver**，
     /// 校验臂在 spawn 前短路，测试内不会触发 tokio::spawn）。
     fn route_with_driver(
@@ -4369,5 +4353,32 @@ mod m3_pipelining_tests {
             .expect("停机及时")
             .expect("任务不 panic")
             .expect("serve Ok");
+    }
+
+    /// T12-T5（#193 AC-2）：**防重投钉板**——串行闸 `try_register` 在已有活动 run 时
+    /// 必须拒绝（返回 `Some(run)` 归还调用方），执行核发 FAILED 终态帧且不启动第二 run。
+    /// （成本灾害防线：关键操作不可重复执行。）
+    #[test]
+    fn duplicate_run_start_is_rejected_by_serial_gate() {
+        let active = std::sync::Arc::new(crate::run_driver::ActiveRuns::default());
+        let first = crate::run_driver::ActiveRun {
+            run_id: "run-1".into(),
+            session_id: "sess-a".into(),
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        assert!(
+            active.try_register(first).is_none(),
+            "首个 run 登记成功 ⇒ None"
+        );
+        let second = crate::run_driver::ActiveRun {
+            run_id: "run-2".into(),
+            session_id: "sess-a".into(),
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let rejected = active.try_register(second).expect("第二个 run 被拒绝 ⇒ Some");
+        assert_eq!(rejected.run_id, "run-2", "归还调用方（拒绝不静默吞）");
+        assert_eq!(active.active_run_id().as_deref(), Some("run-1"));
+        active.take();
+        assert_eq!(active.active_run_id(), None, "take 后槽清空 ⇒ 可再启");
     }
 }

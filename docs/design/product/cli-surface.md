@@ -235,6 +235,18 @@
 >   业主要求**不留「一半可用」的假旗面** ⇒ 整件**后置到 T12**（daemon Run 通道），
 >   与 M7 `/attach`（跨设备）一起规划。本仓**不**实现 `--runtime` / `--runtime-url` 的任何旗面。
 
+### 6.1 daemon Run 通道（#193 T12，2026-11-23 落地——CLI 旗面仍待 CLI-8）
+
+> **server 侧执行核已通**（R2-1 收官）：`SessionList/Create/Get/Resume` 四请求承接
+> （ADR-046 `SessionMetaPage`=150）+ `RunStart` 执行核（`run_driver.rs`：串行闸防重投、
+> fail-loud 三臂在 spawn 前拦截、`spawn_blocking` 承载 `run_once_in_session`）+
+> 审批闭环（`ApprovalAnswer` → 阻塞桥 → `recv_timeout` 超时 fail-closed Deny；
+> 断线 `deny_all` 清扫）+ 事件回流（EventBus 历史缓冲 + serve 循环 `select!` 转发 +
+> `EventsResume` 回放，缺口 fail-closed 不回半段历史，ADR-047 `EventsResumed`=151）。
+> 无 driver 装配时 RunStart/ApprovalAnswer 保持结构化 UNSUPPORTED（诚实降级钉板）。
+> **CLI `--runtime`/`--runtime-url` 旗面仍不存在**（同上裁定：等 CLI-8 attach 客户端，
+> 与 M7 `/attach` 一并规划）；`soxbot runtime start` 仍未接 serve 循环（装配属 CLI-8）。
+
 ### 6.2 CLI-6 工具面语义（[#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-6）
 
 > 口径对齐 pi（`pi --tools read,grep …`）：`-t` **替换**缺省选择、`-xt` **最后生效**、

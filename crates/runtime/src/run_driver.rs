@@ -470,3 +470,77 @@ impl RunDriverHandle {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// T4 钉板①：审批超时 ⇒ fail-closed Deny，且**不悬挂**（recv_timeout 到点返回）。
+    #[test]
+    fn approval_hook_times_out_fail_closed() {
+        let bus = Arc::new(EventBus::default());
+        let pending = Arc::new(ApprovalPending::default());
+        let run_id = Arc::new(new_run_id());
+        let hook = rpc_approval_hook(run_id, bus, pending, Duration::from_millis(50));
+        let t0 = std::time::Instant::now();
+        let ans = hook("cargo test --locked");
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "hook 应在超时窗内返回，不应悬挂"
+        );
+        assert_eq!(ans, soxbot_core::tools::approval::PromptAnswer::Deny);
+    }
+
+    /// T4 钉板②：deny_all 断线清扫 ⇒ 全部 pending 解除阻塞并落 Deny（fail-closed）。
+    #[test]
+    fn deny_all_releases_all_pending_with_deny() {
+        let pending = ApprovalPending::default();
+        let rx1 = pending.register("appr-1");
+        let rx2 = pending.register("appr-2");
+        pending.deny_all();
+        assert_eq!(
+            rx1.recv_timeout(Duration::from_secs(1)).ok(),
+            Some(soxbot_core::tools::approval::PromptAnswer::Deny)
+        );
+        assert_eq!(
+            rx2.recv_timeout(Duration::from_secs(1)).ok(),
+            Some(soxbot_core::tools::approval::PromptAnswer::Deny)
+        );
+        // 清扫后表空：再 answer 未知 id ⇒ false（无复活）。
+        assert!(!pending.answer("appr-1", soxbot_core::tools::approval::PromptAnswer::AllowOnce));
+    }
+
+    /// T4 钉板③：重复 `ApprovalAnswer`（重放/竞态双击）⇒ 仅首个生效，后续回 false
+    ///（幂等钉板——NOT_FOUND 语义由 server 层映射）。
+    #[test]
+    fn duplicate_answer_is_idempotent_single_winner() {
+        let pending = ApprovalPending::default();
+        let rx = pending.register("appr-3");
+        assert!(pending.answer("appr-3", soxbot_core::tools::approval::PromptAnswer::AllowOnce));
+        assert!(!pending.answer("appr-3", soxbot_core::tools::approval::PromptAnswer::Deny));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).ok(),
+            Some(soxbot_core::tools::approval::PromptAnswer::AllowOnce)
+        );
+    }
+
+    /// T4 钉板④：hook 触发 ⇒ bus 收到 `ApprovalRequested` 下行帧（带 run_id 补章，
+    /// 多客户端可观测——事件流面证据钉板）。
+    #[test]
+    fn approval_hook_publishes_requested_frame() {
+        let bus = Arc::new(EventBus::default());
+        let pending = Arc::new(ApprovalPending::default());
+        let run_id = Arc::new(new_run_id());
+        let hook = rpc_approval_hook(run_id.clone(), bus.clone(), pending, Duration::from_millis(50));
+        let _ = hook("cargo test --locked");
+        // 短超时（50ms）必然到点 ⇒ Deny；期间 ApprovalRequested 已入 bus 历史。
+        let hist = bus.replay_since(0).expect("首条存在 ⇒ Some");
+        assert_eq!(hist.len(), 1, "恰好一条 ApprovalRequested 下行帧");
+        let env = &hist[0];
+        assert!(matches!(
+            &env.body,
+            Some(Body::ApprovalRequested(m)) if m.run_id == *run_id
+        ));
+    }
+}
