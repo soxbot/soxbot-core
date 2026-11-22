@@ -75,6 +75,21 @@ flowchart TD
     end
 ```
 
+## 第二轮（R2）—— daemon Run 通道主攻（2026-11-30 立项：业主裁定主攻 T12，方案讨论产出）
+
+> 主攻理由：daemon 起了却不能跑 Run 是「agent core」故事最明显的断链——protocol `Run*` 消息族当年已预留（含 `RunAsk` 审批回流 + capability 防呆），断链集中在 runtime 装配层（server.rs 只答 `DebugTasks`，Session/Run 全部结构化 UNSUPPORTED）与 CLI attach 客户端。CLI-8 / M7 `/attach` / GUI attach 三条线全等它，且无未决设计问题。
+
+| 波次 | 内容 | 类型 | 依赖 |
+| --- | --- | --- | --- |
+| **R2-1** | **T12a**：`Session*` 面（建/开/恢复/列表）+ `RunStart`/`RunCancel` 执行核接线（复用 `AgentLoop` 管线）+ 事件回流（`RunStateChanged`/agent 事件流）——**daemon 能跑一次 Run** | epic | 无（protocol 已备） |
+| **R2-2** | **CLI-8**：`--runtime <auto\|spawn\|attach>` / `--runtime-url` + attach 客户端（本地 socket / `host:port`） | feature | R2-1 |
+| **R2-3** | **M7 `/attach`**：TUI 跨设备监看接 daemon | feature | R2-2 |
+| **R2-4** | **发布门 0.8.0** + #172 契约文档补 `Run*` 族 | chore | R2-1 主干落地后 |
+
+**穿插小片（不占波次，随时插）**：#2 spike 方案讨论（唯一 open Issue）；MM-5 `ctrl+v` 粘贴图片（与 #2 渲染路径共用，宜同议）；ADR-020 索引漂移修正（`decisions/README.md` 标 proposed，实为 accepted）；`ctrl+z`/`ctrl+g`（低优）。
+
+**立案时需定死的三个设计点**：① attach 端事件粒度（只状态变化 vs 含 stream delta——倾向按 pi RPC 口径）；② daemon 并发模型（首版倾向单会话串行，会话树 fork 已有底子）；③ 审批回流闭环（`RunAsk` → 客户端应答 → 执行核——需定超时/断线 fail-closed 语义）。
+
 ## 未立案项（明确挂起，防止遗忘）
 
 | 项 | 挂起理由 | 唤醒条件 |
@@ -105,3 +120,4 @@ flowchart TD
 | --- | --- |
 | 2026-11 | 初版：9 项立案（#171–#179），四波次 + 挂起清单 + 裁定清单 |
 | 2026-11-30 | 第一轮四波次整体收官（#171–#179 + 追加 #182–#186 ADR-043 立案项全部 closed as completed）；三项业主裁定闭环（ADR-033 转 accepted / brew 评估「暂缓」 / 0.5.0 收口）；v0.5.0–v0.7.0 三轮发布门交付；状态行随收口更新 |
+| 2026-11-30 | **第二轮立项**：业主裁定主攻 daemon Run 通道（T12a → CLI-8 → M7 /attach → 发布门 0.8.0），R2-1~R2-4 波次落盘；穿插小片与三个立案设计点登记 |
