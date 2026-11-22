@@ -189,6 +189,12 @@ pub(crate) enum RpcDetail {
     IntercomUnavailable,
     /// **ADR-033 M3 slice 2**：ask/handover 正文为空（协议错误——同 EmptyText 判例）。
     EmptyQuestion,
+    /// **T12-T2（#193）**：审批应答的 approval_id 不存在（已超时/已应答/未知——
+    /// fail-closed：都按 NOT_FOUND 拒，不静默吞）。
+    ApprovalNotFound {
+        /// 请求中的 approval_id（原样）。
+        approval_id: String,
+    },
 }
 
 impl RpcDetail {
@@ -233,6 +239,8 @@ impl RpcDetail {
             Self::EmptyQuestion => {
                 Key::RpcDetailEmptyQuestion.render(soxbot_core::i18n::Lang::Zh, &[])
             }
+            Self::ApprovalNotFound { approval_id } => Key::RpcDetailApprovalNotFound
+                .render(soxbot_core::i18n::Lang::Zh, &[approval_id.as_str()]),
         }
     }
 }
@@ -293,6 +301,8 @@ fn ask_reply(ok: bool, answer: impl Into<String>, session_id: &str) -> Envelope 
 /// `store` 为 #171 T2 注入：状态读取族（`GetState`/`GetMessages`）的 journal 读取面。
 /// `intercom` 为 **ADR-033 M3 slice 2** 注入：跨进程 ask/handover 执行核（`None` =
 /// 本 serve 未启用跨进程面 ⇒ 显式 `UNSUPPORTED`，不静默降级为排队）。
+/// `run_driver` 为 **T12-T2（#193）** 注入：RunStart 执行核依赖包（`None` = 本 serve
+/// 未装配执行环境 ⇒ RunStart 显式 `UNSUPPORTED`——诚实降级，不静默、不半成品）。
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn route_request(
@@ -306,6 +316,7 @@ pub fn route_request(
     store: &soxbot_core::session::SessionStore,
     paths: &RuntimePaths,
     intercom: Option<&IntercomExecutor>,
+    run_driver: Option<&crate::run_driver::RunDriverHandle>,
 ) -> Envelope {
     match req.body.as_ref() {
         // ★T2 交付：活动/排队任务数（AC-2/AC-11 机械判定；Epic「→ debug.tasks」）。
@@ -655,11 +666,82 @@ pub fn route_request(
                 )
             }
         }
-        // ★T12 T1（#193）：Session{Create,List,Get,Resume} 已承接（见上）；本节保留
-        //   RunStart（T2 执行核）/ ApprovalAnswer / EventsResume 三项。
-        Some(envelope::Body::RunStart(_))
-        | Some(envelope::Body::ApprovalAnswer(_))
-        | Some(envelope::Body::EventsResume(_)) => {
+        // ★T12 T1（#193）：Session{Create,List,Get,Resume} 已承接（见上）。
+        // ★T12 T2（#193）：RunStart 执行核——`run_driver` 为 `None`（serve 未装配
+        //   执行环境）⇒ 保持结构化 `UNSUPPORTED`（诚实降级 AC-7）；`Some` ⇒ 装配 +
+        //   spawn（AC-2/AC-4/AC-5）。ApprovalAnswer 同口径：pending 表在 handle 内，
+        //   未装配 ⇒ UNSUPPORTED。EventsResume 仍保留（T3 事件回放面）。
+        Some(envelope::Body::RunStart(rs)) => match run_driver {
+            None => error_response(ErrorCode::Unsupported, RpcDetail::UnsupportedRequests.zh()),
+            Some(handle) => {
+                // fail-loud：goal 空串无语义（同 EmptyText 判例）；session_id 空 ⇒
+                // 用 store 当前活动会话？——首版诚实要求显式 id（MissingSession 判例）。
+                if rs.goal.is_empty() {
+                    error_response(ErrorCode::DecodeError, RpcDetail::EmptyText.zh())
+                } else if rs.session_id.is_empty() {
+                    error_response(ErrorCode::DecodeError, RpcDetail::MissingSession.zh())
+                } else if store.get(&rs.session_id).is_err() {
+                    // 未知会话拒启（run_once_in_session fail-closed 同口径——
+                    // 在 spawn 前拦下，不产生伪 RUNNING 状态帧）。
+                    error_response(
+                        ErrorCode::NotFound,
+                        RpcDetail::SessionNotFound {
+                            session_id: rs.session_id.clone(),
+                        }
+                        .zh(),
+                    )
+                } else {
+                    handle.start(rs.goal.clone(), rs.session_id.clone());
+                    // 请求-响应面：run 已受理（异步执行）⇒ RunStateChanged(RUNNING)
+                    // 已由执行核发事件流；同步 ack 用 RunStart 回显（同 RunCancel 判例）。
+                    Envelope {
+                        seq: 0,
+                        body: Some(envelope::Body::RunStart(soxbot_protocol::v1::RunStart {
+                            goal: rs.goal.clone(),
+                            session_id: rs.session_id.clone(),
+                            orchestration: rs.orchestration.clone(),
+                        })),
+                    }
+                }
+            }
+        },
+        Some(envelope::Body::ApprovalAnswer(aa)) => match run_driver {
+            None => error_response(ErrorCode::Unsupported, RpcDetail::UnsupportedRequests.zh()),
+            Some(handle) => {
+                if handle
+                    .answer(
+                        &aa.approval_id,
+                        crate::run_driver::decision_from_wire(
+                            aa.decision
+                                .try_into()
+                                .unwrap_or(soxbot_protocol::v1::ApprovalDecision::Deny),
+                        ),
+                    )
+                    .is_some()
+                {
+                    // 同步 ack：回显 ApprovalAnswer（机器判定以 pending 解除为准——
+                    // 事件流的 ApprovalResolved/RunStateChanged 属 T3 面）。
+                    Envelope {
+                        seq: 0,
+                        body: Some(envelope::Body::ApprovalAnswer(
+                            soxbot_protocol::v1::ApprovalAnswer {
+                                approval_id: aa.approval_id.clone(),
+                                decision: aa.decision,
+                            },
+                        )),
+                    }
+                } else {
+                    error_response(
+                        ErrorCode::NotFound,
+                        RpcDetail::ApprovalNotFound {
+                            approval_id: aa.approval_id.clone(),
+                        }
+                        .zh(),
+                    )
+                }
+            }
+        },
+        Some(envelope::Body::EventsResume(_)) => {
             error_response(ErrorCode::Unsupported, RpcDetail::UnsupportedRequests.zh())
         }
         // 服务端 → 客户端方向的消息出现在请求位 ⇒ 协议错误。
@@ -740,6 +822,7 @@ pub async fn serve_connection<S>(
     store: &soxbot_core::session::SessionStore,
     paths: &RuntimePaths,
     intercom: Option<&IntercomExecutor>,
+    run_driver: Option<&crate::run_driver::RunDriverHandle>,
 ) -> Result<Negotiation, RuntimeError>
 where
     S: AsyncReadExt + AsyncWriteExt + Unpin,
@@ -799,16 +882,17 @@ where
         write_frame(stream, &w).await?;
     }
 
-    // ── 请求循环：T2 只回答 DebugTasks（任务计数），其余显式 UNSUPPORTED ──
+    // ── 请求循环：Session* / RunSteer / GetState / RunStart（有 driver）等按路由承接；
+    //    未装配面显式 UNSUPPORTED（§4.9——不静默、不半成品）──
     loop {
         let req = match read_frame(stream, &mut decoder, &mut buf, &mut pending).await? {
             Some(f) => f,
             None => break, // 对端正常关闭（EOF）。
         };
-        // #171 T1：steer 路由需要 run 存活判定——daemon run 驱动（T12/T5）尚未接线
-        // 活动注册表，此阶段恒 `None` ⇒ steer 一律落 follow_up 臂（回落语义，契约钉板）；
-        // active registry（#171 T5）就位后由 `active_run()` 替换。
-        let active_run: Option<String> = None;
+        // #171 T5 / T12-T2（#193）：steer 路由的 run 存活判定——活动注册表就位后
+        // 由 `active_run()` 提供（serve 未装配 driver ⇒ 恒 `None` ⇒ steer 落
+        // follow_up 臂——回落语义契约钉板不变）。
+        let active_run: Option<String> = run_driver.map(|h| h.active_run_id()).flatten();
         let resp = {
             let mut q = steer.lock().expect("steer 队列锁");
             route_request(
@@ -822,6 +906,7 @@ where
                 store,
                 &paths,
                 intercom,
+                run_driver,
             )
         };
         write_frame(stream, &resp).await?;
@@ -1000,7 +1085,7 @@ async fn serve_with(
                     // ★连接任务**不**等停机信号（否则与客户端的请求循环互等⇒假死）：
                     //   EOF / 握手失败 / 协议错误都会让 serve_connection 自然返回；
                     //   停机时 accept 循环先退出，未完成连接由进程退出收尾。
-                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths, intercom.as_deref())
+                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths, intercom.as_deref(), None)
                         .await;
                 });
             }
@@ -1087,7 +1172,7 @@ pub async fn serve_until_shared_at(
                 let _shutdown = shutdown.clone();
                 tokio::spawn(async move {
                     let mut stream = stream;
-                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths, intercom.as_deref())
+                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths, intercom.as_deref(), None)
                         .await;
                 });
             }
@@ -1164,6 +1249,196 @@ mod tests {
                 .as_nanos()
         ));
         soxbot_core::session::SessionStore::open(dir, None).expect("test store")
+    }
+
+    /// T12-T2（#193）：RunStart 路由直测辅助（fail-loud 三臂共用）。
+    fn run_start_req(goal: &str, session_id: &str) -> Envelope {
+        Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RunStart(soxbot_protocol::v1::RunStart {
+                goal: goal.to_string(),
+                session_id: session_id.to_string(),
+                orchestration: None,
+            })),
+        }
+    }
+
+    fn route_ok(req: &Envelope, store: &soxbot_core::session::SessionStore) -> Envelope {
+        route_request(
+            req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus_for_route_test(),
+            None,
+            store,
+            &test_paths(),
+            None,
+            None,
+        )
+    }
+
+    /// T12-T2（#193）：RunStart 路由直测辅助（fail-loud 三臂共用——**带 driver**，
+    /// 校验臂在 spawn 前短路，测试内不会触发 tokio::spawn）。
+    fn route_with_driver(
+        req: &Envelope,
+        store: &soxbot_core::session::SessionStore,
+        handle: &crate::run_driver::RunDriverHandle,
+    ) -> Envelope {
+        route_request(
+            req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus_for_route_test(),
+            None,
+            store,
+            &test_paths(),
+            None,
+            Some(handle),
+        )
+    }
+
+    /// T12-T2（#193 AC-2 前置）：RunStart fail-loud 三臂——空 goal / 空 session /
+    /// 未知会话都**在 spawn 前拦截**（不产生伪 RUNNING 状态帧）。
+    #[test]
+    fn run_start_fail_loud_guards() {
+        let store = test_store();
+        let handle = test_driver_handle();
+        // ① 空 goal ⇒ DecodeError。
+        let resp = route_with_driver(&run_start_req("", "s1"), &store, &handle);
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
+            }
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+        // ② 空 session_id ⇒ DecodeError（MissingSession）。
+        let resp = route_with_driver(&run_start_req("做事", ""), &store, &handle);
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
+            }
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+        // ③ 未知会话 ⇒ NOT_FOUND（fail-closed 同 run_once_in_session 口径）。
+        let resp = route_with_driver(&run_start_req("做事", "ghost-session"), &store, &handle);
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::NotFound as i32));
+            }
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+    }
+
+    /// T12-T2（#193）：driver 句柄装配辅助（测试共用）。
+    fn test_driver_handle() -> crate::run_driver::RunDriverHandle {
+        crate::run_driver::RunDriverHandle::new(
+            crate::run_driver::RunDriver {
+                config: std::sync::Arc::new(test_config_for_driver()),
+                paths: std::sync::Arc::new(test_paths()),
+                workspace: std::sync::Arc::new(std::path::PathBuf::from("/tmp")),
+                skills: std::sync::Arc::new(soxbot_core::prompt::SkillRoots::default()),
+                policy: crate::ApprovalPolicy::Ask,
+                approval_timeout_ms: 5_000,
+                steer_inbox: None,
+            },
+            std::sync::Arc::new(RunGate::new(&ConcurrencyConfig {
+                max_concurrent_runs: 1,
+                per_session_max: 1,
+                queue_policy: crate::config::QueuePolicy::Fifo,
+            })),
+            std::sync::Arc::new(CancelRegistry::new()),
+            std::sync::Arc::new(bus_for_route_test()),
+        )
+    }
+
+    /// T12-T2（#193 AC-4）：审批闭环路由面——`ApprovalAnswer` 命中 pending ⇒ 同步
+    /// ack 回显；未知 id ⇒ NOT_FOUND。pending 生命周期经 `RunDriverHandle` 装配。
+    #[test]
+    fn approval_answer_route_closes_loop() {
+        let handle = test_driver_handle();
+        // 未知 approval_id ⇒ NOT_FOUND（fail-closed：已超时/已应答/未知同拒）。
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::ApprovalAnswer(
+                soxbot_protocol::v1::ApprovalAnswer {
+                    approval_id: "appr-ghost".to_string(),
+                    decision: soxbot_protocol::v1::ApprovalDecision::Allow as i32,
+                },
+            )),
+        };
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus_for_route_test(),
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+            Some(&handle),
+        );
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::NotFound as i32));
+            }
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+    }
+
+    /// T12-T2（#193 AC-4 配套）：`decision_from_wire` 危险默认——UNSPECIFIED ⇒ Deny
+    /// （common.proto 口径：忘填 ≠ 批准）。
+    #[test]
+    fn decision_from_wire_unspecified_is_deny() {
+        use crate::run_driver::decision_from_wire;
+        use soxbot_core::tools::approval::PromptAnswer;
+        use soxbot_protocol::v1::ApprovalDecision;
+        assert_eq!(decision_from_wire(ApprovalDecision::Allow), PromptAnswer::AllowOnce);
+        assert_eq!(
+            decision_from_wire(ApprovalDecision::AllowSession),
+            PromptAnswer::AlwaysAllow
+        );
+        assert_eq!(decision_from_wire(ApprovalDecision::Deny), PromptAnswer::Deny);
+        // UNSPECIFIED（i32 0）⇒ Deny（危险默认 fail-closed）。
+        assert_eq!(
+            decision_from_wire(ApprovalDecision::try_from(0i32).unwrap_or(ApprovalDecision::Deny)),
+            PromptAnswer::Deny
+        );
+    }
+
+    /// T12-T2（#193）：RunDriverHandle 装配面——config 缺 `answerTimeoutMs` ⇒ 120s 缺省。
+    #[test]
+    fn run_driver_config_defaults() {
+        let cfg = test_config_for_driver();
+        let d = crate::run_driver::RunDriver::from_config(
+            std::sync::Arc::new(cfg),
+            std::sync::Arc::new(test_paths()),
+            std::sync::Arc::new(std::path::PathBuf::from("/tmp")),
+            std::sync::Arc::new(soxbot_core::prompt::SkillRoots::default()),
+        );
+        assert_eq!(d.approval_timeout_ms, 120_000, "缺省 120s");
+        assert!(d.steer_inbox.is_none());
+    }
+
+    fn test_config_for_driver() -> crate::config::Config {
+        crate::config::Config::from_json_validated(
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "ask" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+            }"#,
+        )
+        .expect("黄金形状配置")
     }
 
     fn handshake_frame(version: &str) -> Envelope {
@@ -1278,6 +1553,7 @@ mod tests {
                     &q,
                     &test_store(),
                     &test_paths(),
+                    None,
                     None,
                 )
                 .await
@@ -1404,6 +1680,7 @@ mod tests {
                     &test_store(),
                     &test_paths(),
                     None,
+                    None,
                 )
                 .await
             }
@@ -1493,6 +1770,7 @@ mod tests {
             &ts,
             &tp,
             None,
+            None,
         );
         // 客户端发半截帧然后关连接 ⇒ 服务端在 EOF 判定截断（T1 fatal 语义）。
         client.write_all(&[0, 0, 0, 10]).await.expect("写长度");
@@ -1537,6 +1815,7 @@ mod tests {
             &ts,
             &tp,
             None,
+            None,
         );
         drop(client); // 一字节不发即断 ⇒ 握手阶段 EOF
         let err = server_fut.await.expect_err("静默断开必须失败");
@@ -1571,6 +1850,7 @@ mod tests {
             &q,
             &ts,
             &tp,
+            None,
             None,
         );
         // 首帧直接发 SessionCreate（非 Handshake）。
@@ -1732,6 +2012,7 @@ mod tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::DebugTasks(d) => assert_eq!(d.run_id, ""),
@@ -1743,11 +2024,38 @@ mod tests {
     #[test]
     fn unsupported_requests_are_explicit() {
         // T12 T1（#193）：Session{Create,List,Get,Resume} 已承接——UNSUPPORTED 集合收缩为
-        // RunStart（T2 执行核）/ ApprovalAnswer / EventsResume；本钉板防「半成品」提前接线。
+        // EventsResume（T3 事件回放面）+ **无 driver 时的** RunStart / ApprovalAnswer
+        // （T2 已承接——但 serve 未装配执行环境 ⇒ 诚实降级 UNSUPPORTED，AC-7）。
+        // 有 driver 的承接面见 `run_start_*` 系测试。
+        for body in [envelope::Body::EventsResume(Default::default())] {
+            let req = Envelope {
+                seq: 0,
+                body: Some(body),
+            };
+            let resp = route_request(
+                &req,
+                0,
+                0,
+                &CancelRegistry::new(),
+                &mut q(),
+                &bus_for_route_test(),
+                None,
+                &test_store(),
+                &test_paths(),
+                None,
+                None,
+            );
+            match resp.body.expect("有 body") {
+                envelope::Body::Error(e) => {
+                    assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
+                }
+                other => panic!("期望 Error，得到 {other:?}"),
+            }
+        }
+        // 无 driver ⇒ RunStart / ApprovalAnswer 结构化 UNSUPPORTED（AC-7 钉板）。
         for body in [
             envelope::Body::RunStart(Default::default()),
             envelope::Body::ApprovalAnswer(Default::default()),
-            envelope::Body::EventsResume(Default::default()),
         ] {
             let req = Envelope {
                 seq: 0,
@@ -1763,6 +2071,7 @@ mod tests {
                 None,
                 &test_store(),
                 &test_paths(),
+                None,
                 None,
             );
             match resp.body.expect("有 body") {
@@ -1799,6 +2108,7 @@ mod tests {
             &store,
             &test_paths(),
             None,
+            None,
         );
         let new_id = match created.body.expect("有 body") {
             envelope::Body::SessionMetaInfo(info) => {
@@ -1829,6 +2139,7 @@ mod tests {
             &store,
             &test_paths(),
             None,
+            None,
         );
         match listed.body.expect("有 body") {
             envelope::Body::SessionMetaPage(page) => {
@@ -1857,6 +2168,7 @@ mod tests {
             &store,
             &test_paths(),
             None,
+            None,
         );
         match got.body.expect("有 body") {
             envelope::Body::SessionMetaInfo(info) => assert_eq!(info.session_id, new_id),
@@ -1881,6 +2193,7 @@ mod tests {
             None,
             &store,
             &test_paths(),
+            None,
             None,
         );
         match resumed.body.expect("有 body") {
@@ -1911,6 +2224,7 @@ mod tests {
                 None,
                 &store,
                 &test_paths(),
+                None,
                 None,
             );
             match resp.body.expect("有 body") {
@@ -1944,6 +2258,7 @@ mod tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::RunCancel(rc) => assert_eq!(rc.run_id, "run-live"),
@@ -1966,6 +2281,7 @@ mod tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
             None,
         );
         match resp2.body.expect("有 body") {
@@ -1996,6 +2312,7 @@ mod tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
@@ -2018,6 +2335,7 @@ mod tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
             None,
         );
         match resp.body.expect("有 body") {
@@ -2054,6 +2372,7 @@ mod tests {
             Some("run-1"),
             &test_store(),
             &test_paths(),
+            None,
             None,
         );
         match resp.body.expect("有 body") {
@@ -2097,6 +2416,7 @@ mod tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
@@ -2131,6 +2451,7 @@ mod tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
@@ -2162,6 +2483,7 @@ mod tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         let r2 = route_request(
             &mk("b"),
@@ -2173,6 +2495,7 @@ mod tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
             None,
         );
         for (r, want) in [(&r1, 1u32), (&r2, 2u32)] {
@@ -2203,6 +2526,7 @@ mod tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
@@ -2226,6 +2550,7 @@ mod tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
             None,
         );
         match resp.body.expect("有 body") {
@@ -2264,6 +2589,7 @@ mod tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::QueueUpdated(qu) => {
@@ -2286,6 +2612,7 @@ mod tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
             None,
         );
         match resp2.body.expect("有 body") {
@@ -2318,6 +2645,7 @@ mod tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
             None,
         );
         match resp.body.expect("有 body") {
@@ -2364,6 +2692,7 @@ mod tests {
             &ts,
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::SessionMetaInfo(info) => {
@@ -2384,6 +2713,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
             None,
         );
         match resp2.body.expect("有 body") {
@@ -2410,6 +2740,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
             None,
         );
         match resp3.body.expect("有 body") {
@@ -2452,6 +2783,7 @@ mod tests {
             &q,
             &ts,
             &tp,
+            None,
             None,
         );
         // ★future 惰性——server_fut 只创建不轮询；客户端要逐条读应答，必须与服务端
@@ -2747,6 +3079,7 @@ mod tests {
             &test_store(),
             &tp,
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::SwitchApplied(sa) => {
@@ -2775,6 +3108,7 @@ mod tests {
             &test_store(),
             &tp,
             None,
+            None,
         );
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
@@ -2800,6 +3134,7 @@ mod tests {
             None,
             &test_store(),
             &tp,
+            None,
             None,
         );
         match resp3.body.expect("有 body") {
@@ -2849,6 +3184,7 @@ mod tests {
             &test_store(),
             &tp,
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::SwitchApplied(sa) => {
@@ -2889,6 +3225,7 @@ mod tests {
             &ts,
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::TreeGraph(g) => {
@@ -2919,6 +3256,7 @@ mod tests {
             &ts,
             &test_paths(),
             None,
+            None,
         );
         match resp2.body.expect("有 body") {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
@@ -2944,6 +3282,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
             None,
         );
         match resp3.body.expect("有 body") {
@@ -2974,6 +3313,7 @@ mod tests {
             &ts,
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::StateSnapshot(snap) => {
@@ -3000,6 +3340,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
             None,
         );
         match resp2.body.expect("有 body") {
@@ -3040,6 +3381,7 @@ mod tests {
             &ts,
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::MessagePage(page) => {
@@ -3060,6 +3402,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
             None,
         );
         match resp2.body.expect("有 body") {
@@ -3088,6 +3431,7 @@ mod tests {
             None,
             &ts,
             &test_paths(),
+            None,
             None,
         );
         match resp3.body.expect("有 body") {
@@ -3421,6 +3765,7 @@ mod m3_pipelining_tests {
                     &test_store(),
                     &test_paths(),
                     None,
+                    None,
                 )
                 .await
             }
@@ -3511,6 +3856,7 @@ mod m3_pipelining_tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("body") {
             envelope::Body::Error(e) => assert_eq!(
@@ -3537,6 +3883,7 @@ mod m3_pipelining_tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
             None,
         );
         assert!(
@@ -3571,6 +3918,7 @@ mod m3_pipelining_tests {
             &test_store(),
             &test_paths(),
             Some(exec.as_ref()),
+            None,
         );
         match resp.body.expect("body") {
             envelope::Body::AskReply(ar) => {
@@ -3598,6 +3946,7 @@ mod m3_pipelining_tests {
             &test_store(),
             &test_paths(),
             Some(exec.as_ref()),
+            None,
         );
         match resp.body.expect("body") {
             envelope::Body::AskReply(ar) => {
@@ -3631,6 +3980,7 @@ mod m3_pipelining_tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         match resp.body.expect("body") {
             envelope::Body::Error(e) => {
@@ -3656,6 +4006,7 @@ mod m3_pipelining_tests {
             &test_store(),
             &test_paths(),
             None,
+            None,
         );
         assert!(matches!(resp.body, Some(envelope::Body::Error(_))));
         // handover 两臂：空 target_session_id / 空 payload。
@@ -3677,6 +4028,7 @@ mod m3_pipelining_tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
             None,
         );
         match resp.body.expect("body") {
@@ -3702,6 +4054,7 @@ mod m3_pipelining_tests {
             None,
             &test_store(),
             &test_paths(),
+            None,
             None,
         );
         assert!(matches!(resp.body, Some(envelope::Body::Error(_))));

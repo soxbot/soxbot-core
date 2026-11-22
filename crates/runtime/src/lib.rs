@@ -26,6 +26,8 @@ pub mod pi_migrate;
 pub mod queue;
 /// `-p` 单次 Run 组合层（T10）：config→models→沙箱→审批→循环→交付契约。
 pub mod run;
+/// #193 T12-T2：daemon Run 执行核（RunStart 承接 / 审批闭环 / 事件回流）。
+pub mod run_driver;
 pub use graph::{GraphError, RunGraph};
 pub use run::ApprovalPolicy;
 pub mod server;

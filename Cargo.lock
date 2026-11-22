@@ -1248,6 +1248,7 @@ dependencies = [
 name = "soxbot-runtime"
 version = "0.7.0"
 dependencies = [
+ "prost",
  "rustix",
  "serde",
  "serde_json",
@@ -1256,6 +1257,7 @@ dependencies = [
  "soxbot-protocol",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

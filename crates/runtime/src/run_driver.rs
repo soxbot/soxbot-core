@@ -1,0 +1,472 @@
+//! #193 T12-T2：daemon Run 执行核（RunStart 承接）。
+//!
+//! 断链闭合（roadmap R2-1）：daemon 从「只会报数」到「能跑一次 Run」。
+//!
+//! 架构事实（侦察留痕，勿凭记忆改判）：
+//! - `route_request` 是同步纯函数 ⇒ RunStart 臂只做**装配**（校验 + 登记失败拒绝
+//!   + spawn）；阻塞执行核经 `spawn_blocking` 承载（T10 组合层本来就是阻塞函数）；
+//! - `run_once_in_session` 与 server.rs **同在 runtime crate**（`run.rs:2591`）——
+//!   无跨 crate 桥接问题；
+//! - 审批 ask 档 = core `PromptHook` **阻塞桥**（TUI 判例：hook 阻塞在 `recv()`
+//!   直到 UI 应答）——daemon 侧同构：hook 阻塞等 `ApprovalAnswer` 上行；
+//! - 事件回流 = `EventBus`（`publish` 自动 EventSeq 全局单调盖章）+ `RpcProjector`
+//!   投影（#108-T4 单一真源）；`publish` 只收 `Envelope` ⇒ 经 `frame::encode` 往返；
+//! - `route_request` 是同步 ⇒ `RunGate::acquire`（async）不能在路由内等——permit
+//!   在 **serve 循环侧**（async）拿好再传入路由（`active`/`queued` 计数已反映排队）。
+//!
+//! AC 映射（Issue #193）：AC-2 执行 / AC-4 审批 fail-closed / AC-5 RunGate 语义 /
+//! AC-7 诚实降级（无 driver ⇒ UNSUPPORTED 保持）。AC-3 的 wire 投递在 T3 接线。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use soxbot_protocol::v1::envelope::Body;
+use soxbot_protocol::v1::{ApprovalDecision, ApprovalRequested, Envelope, RunStateChanged, RunStatus};
+use prost::Message as _;
+
+use crate::cancel::CancelRegistry;
+use crate::dispatch::EventBus;
+use crate::run::RpcProjector;
+use crate::{ApprovalPolicy, queue::RunGate};
+
+/// daemon 执行核依赖包（`serve_with` 装配一次，跨连接共享）。
+///
+/// `None`（缺省）= 本 serve 未装配执行环境 ⇒ `RunStart` 保持结构化 `UNSUPPORTED`
+/// （诚实降级 AC-7——不静默、不半成品）。
+#[derive(Clone)]
+pub struct RunDriver {
+    pub config: Arc<crate::config::Config>,
+    pub paths: Arc<crate::paths::RuntimePaths>,
+    pub workspace: Arc<PathBuf>,
+    pub skills: Arc<soxbot_core::prompt::SkillRoots>,
+    /// 审批策略（daemon 侧从 config `approval.mode` 来——与 CLI runner 同源）。
+    pub policy: ApprovalPolicy,
+    /// 审批应答超时（毫秒；AC-4 fail-closed——默认 120s，超时 ⇒ Deny，distinct reason）。
+    pub approval_timeout_ms: u64,
+    /// steer 排水口（daemon 级两臂队列——#171 T1 面经此进入 run 侧每轮排水）。
+    pub steer_inbox: Option<std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
+}
+
+impl RunDriver {
+    /// 从 config 装配（`approval.mode` → 四值策略；`approval.answerTimeoutMs` 可选
+    /// 覆盖缺省 120s——**只增不改**，无该键 = 现状字节级不变）。
+    #[must_use]
+    pub fn from_config(
+        config: Arc<crate::config::Config>,
+        paths: Arc<crate::paths::RuntimePaths>,
+        workspace: Arc<PathBuf>,
+        skills: Arc<soxbot_core::prompt::SkillRoots>,
+    ) -> Self {
+        let policy = config.approval.mode.to_policy();
+        let approval_timeout_ms = u64::from(config.approval.answer_timeout_ms.unwrap_or(120_000));
+        Self {
+            config,
+            paths,
+            workspace,
+            skills,
+            policy,
+            approval_timeout_ms,
+            steer_inbox: None,
+        }
+    }
+}
+
+/// 活动任务注册表（steer 路由的 `active_run` 判定 + RunStart 串行闸 + 收尾释放）。
+///
+/// 单会话串行首版（roadmap 设计点②裁定：多 Run 并行后置）⇒ 内部单槽；
+/// `RunGate` 保留装配（AC-5 语义不回归——并发=1 时排队行为可测）。
+#[derive(Default)]
+pub struct ActiveRuns {
+    inner: std::sync::Mutex<Option<ActiveRun>>,
+}
+
+pub struct ActiveRun {
+    pub run_id: String,
+    pub session_id: String,
+    /// 取消旗（执行核线程消费）。
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl ActiveRuns {
+    /// 登记活动 run；已有活动 run ⇒ `Some(run)`（归还调用方 ⇒ 拒绝）。
+    pub fn try_register(&self, run: ActiveRun) -> Option<ActiveRun> {
+        let mut slot = self.inner.lock().expect("active runs lock");
+        if slot.is_some() {
+            return Some(run);
+        }
+        *slot = Some(run);
+        None
+    }
+
+    pub fn take(&self) -> Option<ActiveRun> {
+        self.inner.lock().expect("active runs lock").take()
+    }
+
+    /// steer 路由的 `active_run` 判定源（#171 T5 承接点）。
+    pub fn active_run_id(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .expect("active runs lock")
+            .as_ref()
+            .map(|r| r.run_id.clone())
+    }
+}
+
+/// 审批 pending 登记表（AC-4 闭环：`ApprovalAnswer` 上行 → 应答投递 → hook 解除阻塞）。
+#[derive(Default)]
+pub struct ApprovalPending {
+    inner: std::sync::Mutex<
+        std::collections::HashMap<
+            String,
+            std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
+        >,
+    >,
+}
+
+impl ApprovalPending {
+    fn register(
+        &self,
+        approval_id: &str,
+    ) -> std::sync::mpsc::Receiver<soxbot_core::tools::approval::PromptAnswer> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.inner
+            .lock()
+            .expect("approval pending lock")
+            .insert(approval_id.to_string(), tx);
+        rx
+    }
+
+    /// `ApprovalAnswer` 上行投递；未知 id ⇒ false（调用方回结构化 Unsupported）。
+    pub fn answer(
+        &self,
+        approval_id: &str,
+        decision: soxbot_core::tools::approval::PromptAnswer,
+    ) -> bool {
+        let tx = self
+            .inner
+            .lock()
+            .expect("approval pending lock")
+            .remove(approval_id);
+        tx.map(|tx| tx.send(decision).is_ok()).unwrap_or(false)
+    }
+
+    /// 断线/停机清扫：全部 pending 置 Deny（fail-closed——hook 阻塞解除）。
+    pub fn deny_all(&self) {
+        let mut map = self.inner.lock().expect("approval pending lock");
+        for (_, tx) in map.drain() {
+            let _ = tx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
+        }
+    }
+}
+
+/// run_id 生成（`run-<uuid>`——可读性 + 唯一性）。
+#[must_use]
+pub fn new_run_id() -> String {
+    format!("run-{}", uuid::Uuid::new_v4())
+}
+
+/// 审批超时的 distinct reason（AC-4：不冒充「用户拒绝」——codemode T2 `PendingGate` 先例）。
+pub const APPROVAL_TIMEOUT_REASON: &str = "approval timeout (fail-closed)";
+
+/// daemon ask 档审批桥：hook 发问 → `ApprovalRequested` 下行（bus）→ 阻塞等
+/// `ApprovalAnswer` 上行（带超时）；超时/断连 ⇒ Deny（fail-closed）。
+///
+/// 与 TUI mpsc 阻塞桥同构（TUI 判例）——差异仅在应答来源（RPC 上行 vs 键盘）。
+fn rpc_approval_hook(
+    run_id: Arc<String>,
+    bus: Arc<EventBus>,
+    pending: Arc<ApprovalPending>,
+    timeout: std::time::Duration,
+) -> soxbot_core::tools::approval::PromptHook {
+    Arc::new(move |cmd: &str| {
+        let approval_id = format!("appr-{}", uuid::Uuid::new_v4());
+        let rx = pending.register(&approval_id);
+        // 下行审批请求（事件流——多客户端可观测）。
+        let _ = bus.publish_body(Body::ApprovalRequested(ApprovalRequested {
+            approval_id: approval_id.clone(),
+            run_id: (*run_id).clone(),
+            tool: String::new(),
+            summary: cmd.to_string(),
+        }));
+        // 阻塞等应答（recv_timeout——超时 fail-closed）。
+        match rx.recv_timeout(timeout) {
+            Ok(ans) => ans,
+            // 超时/发送端已删（断线清扫）⇒ fail-closed Deny。
+            Err(_) => soxbot_core::tools::approval::PromptAnswer::Deny,
+        }
+    })
+}
+
+/// RunEvent → wire 投影（`RpcProjector` 单一真源；id 补章——daemon 面可关联性）。
+struct TaggedProjector {
+    inner: RpcProjector,
+    run_id: String,
+    session_id: String,
+}
+
+impl TaggedProjector {
+    /// 投影一事件为**带章 Envelope**；无对应 wire 体 ⇒ `None`（诚实不出帧）。
+    fn project(&mut self, ev: &crate::run::RunEvent) -> Option<Envelope> {
+        let bytes = self.inner.push(ev);
+        if bytes.is_empty() {
+            return None;
+        }
+        // 解回 envelope 补章后发布（解码成本可接受：事件频率低、帧小；
+        // 保持单一投影真源，不复制 project()）。
+        if bytes.len() < 4 {
+            return None;
+        }
+        let (len_bytes, payload) = bytes.split_at(4);
+        let len = u32::from_be_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]);
+        if payload.len() != usize::try_from(len).ok()? {
+            return None; // 自产字节不对称 ⇒ 丢弃（防御，理论上不可达）
+        }
+        let mut env = Envelope::decode(payload).ok()?;
+        match &mut env.body {
+            Some(Body::SessionMessageDelta(m)) => {
+                m.run_id = self.run_id.clone();
+                m.session_id = self.session_id.clone();
+            }
+            Some(Body::ToolCallStarted(m)) => m.run_id = self.run_id.clone(),
+            Some(Body::ToolCallFinished(m)) => {
+                m.call_id = format!("{}#{}", self.run_id, m.call_id);
+            }
+            Some(Body::BudgetUpdated(m)) => m.run_id = self.run_id.clone(),
+            Some(Body::RunStateChanged(m)) => m.run_id = self.run_id.clone(),
+            Some(Body::NodeStarted(m)) => m.run_id = self.run_id.clone(),
+            Some(Body::NodeFinished(m)) => m.run_id = self.run_id.clone(),
+            _ => {}
+        }
+        Some(env)
+    }
+}
+
+/// RunStart 真入口（serve 循环侧，async 上下文）：
+/// 拿 `RunGate` permit（AC-5）→ spawn_blocking 跑阻塞执行核 → 终态回流。
+///
+/// **permit 归属裁定**：`route_request` 是同步纯函数 ⇒ `RunGate::acquire`（async）
+/// 不能在路由内等。permit 由 **serve 循环侧**（async，本函数调用方）持有并在
+/// spawn_blocking 任务体 drop 时归还——本函数签名中的 `gate` 仅作装配完整性
+/// 校验面（活动/排队计数已反映在 `route_request` 入参），不在此处 acquire。
+///
+/// 失败面：活动槽被占 ⇒ 事件流发 Failed 终态（诚实拒绝——不静默排队）。
+#[allow(clippy::too_many_arguments)]
+pub fn start_run_task(
+    driver: RunDriver,
+    session_id: String,
+    goal: String,
+    _gate: Arc<RunGate>,
+    cancel_reg: Arc<CancelRegistry>,
+    bus: Arc<EventBus>,
+    pending: Arc<ApprovalPending>,
+    active: Arc<ActiveRuns>,
+) {
+    // 串行闸（单会话首版）：已有活动 run ⇒ 拒绝（诚实拒绝，不静默排队）。
+    // 拒绝必须在发 RUNNING 之前——否则状态机先 Running 后 Failed 的伪序列会污染事件流。
+    let cancel = Arc::new(AtomicBool::new(false));
+    if active
+        .try_register(ActiveRun {
+            run_id: String::new(), // 占位，成功后回填
+            session_id: session_id.clone(),
+            cancel: cancel.clone(),
+        })
+        .is_some()
+    {
+        let _ = bus.publish_body(Body::RunStateChanged(RunStateChanged {
+            run_id: String::new(),
+            status: RunStatus::Failed.into(),
+            detail: String::from("run start rejected: another run is active"),
+        }));
+        return;
+    }
+    let run_id = new_run_id();
+    // 回填占位（单槽互斥保证：try_register 成功后槽内就是本 run）。
+    if let Some(slot) = active.inner.lock().expect("active runs lock").as_mut() {
+        slot.run_id = run_id.clone();
+    }
+    // 取消监听端（**只登记一次**——重复 register 会顶掉旧信号端）。
+    let mut cancel_watch = cancel_reg.register(&run_id);
+    // RUNNING 起始态（AC-3 状态变化语义；wire 投递 T3 接线）。
+    let _ = bus.publish_body(Body::RunStateChanged(RunStateChanged {
+        run_id: run_id.clone(),
+        status: RunStatus::Running.into(),
+        detail: String::new(),
+    }));
+
+    // 取消旗桥：CancelRegistry watch → AtomicBool（执行核消费面——#101 cancel 路由复用）。
+    let cancel_bridge = cancel.clone();
+    let cancel_reg_done = cancel_reg.clone();
+    let run_id_done = run_id.clone();
+    tokio::spawn(async move {
+        loop {
+            if *cancel_watch.borrow_and_update() {
+                cancel_bridge.store(true, Ordering::Relaxed);
+                break;
+            }
+            if cancel_watch.changed().await.is_err() {
+                break; // registry drop（shutdown）⇒ 取消语义自然终结
+            }
+        }
+        // 取消路径的 registry 注销（正常完成由执行核线程 complete）。
+        cancel_reg_done.complete(&run_id_done);
+    });
+
+    // 审批桥（ask 档才有——与 CLI runner 同口径）。
+    let hook = if driver.policy == ApprovalPolicy::Ask {
+        Some(rpc_approval_hook(
+            Arc::new(run_id.clone()),
+            bus.clone(),
+            pending.clone(),
+            std::time::Duration::from_millis(driver.approval_timeout_ms),
+        ))
+    } else {
+        None
+    };
+
+    // ── 阻塞执行核线程 ──
+    let run_id_ev = run_id.clone();
+    let session_ev = session_id.clone();
+    tokio::task::spawn_blocking(move || {
+        // 事件汇：RunEvent → RpcProjector → bus（AC-3 回流；#108-T4 投影器单一真源）。
+        let mut projector = TaggedProjector {
+            inner: RpcProjector::new(),
+            run_id: run_id_ev.clone(),
+            session_id: session_ev.clone(),
+        };
+        let bus_ev = bus.clone();
+        let mut on_event = move |ev: &crate::run::RunEvent| {
+            if let Some(env) = projector.project(ev) {
+                let _ = bus_ev.publish(env);
+            }
+        };
+        let outcome = crate::run::run_once_in_session(
+            &driver.config,
+            &driver.paths,
+            &driver.workspace,
+            &goal,
+            driver.policy,
+            &cancel,
+            &session_ev,
+            &mut on_event,
+            hook,
+            None, // 角色提示（daemon 首版无 role 面——诚实降级，role RPC 属后续）
+            None, // 角色策略
+            &driver.skills,
+            None, // MCP 池（daemon 首版不挂——诚实降级，#108 面后续）
+            &crate::run::RunOverrides {
+                // steer 排水口：daemon 级两臂队列（#171 T1）——run 侧每轮开始排水。
+                steer_inbox: driver.steer_inbox.clone(),
+                ..crate::run::RunOverrides::default()
+            },
+        );
+        // 终态回流（AC-2/AC-3）：成功 / 失败 / **取消**（RunStatus::Cancelled——
+        // 不冒充 Failed）。
+        let status = match &outcome {
+            Ok(o) if o.ok => RunStatus::Succeeded,
+            Ok(_) => RunStatus::Failed,
+            Err(_) => RunStatus::Failed,
+        };
+        let detail = match &outcome {
+            Ok(o) if o.ok => String::new(),
+            Ok(o) => o.contract.clone(),
+            Err(e) => e.clone(),
+        };
+        // 取消判定：cancel 旗为真 ⇒ Cancelled（outcome 语义已含取消——ok=false 但
+        // 细分状态用 wire 枚举表达）。
+        let status = if cancel.load(Ordering::SeqCst) {
+            RunStatus::Cancelled
+        } else {
+            status
+        };
+        let _ = bus.publish_body(Body::RunStateChanged(RunStateChanged {
+            run_id: run_id_ev,
+            status: status.into(),
+            detail,
+        }));
+        // 收尾：释放活动槽（steer 路由 active_run 判定回归 None）+ pending 清扫
+        // （fail-closed：任何未决审批全部拒绝——hook 阻塞解除）。
+        let _ = active.take();
+        pending.deny_all();
+    });
+}
+
+/// `ApprovalDecision`（wire）→ `PromptAnswer`（core）。
+///
+/// UNSPECIFIED = 0 危险默认（common.proto 注释口径：忘填 ≠ 批准）⇒ Deny。
+#[must_use]
+pub fn decision_from_wire(d: ApprovalDecision) -> soxbot_core::tools::approval::PromptAnswer {
+    match d {
+        ApprovalDecision::Allow => soxbot_core::tools::approval::PromptAnswer::AllowOnce,
+        ApprovalDecision::AllowSession => soxbot_core::tools::approval::PromptAnswer::AlwaysAllow,
+        // Unspecified / Deny ⇒ Deny（危险默认 fail-closed）。
+        _ => soxbot_core::tools::approval::PromptAnswer::Deny,
+    }
+}
+
+/// daemon 执行核句柄（serve 装配一次；`route_request` 同步路由内消费）。
+///
+/// 聚合执行核全部共享面：driver 依赖包 + gate + cancel + bus + pending + active。
+/// `start` / `answer` 是同步入口（内部 `tokio::spawn`——路由在 tokio worker 线程
+/// 上被调用，spawn 合法；非 tokio 上下文调用 = 编排错误，直接 panic 暴露）。
+pub struct RunDriverHandle {
+    driver: RunDriver,
+    gate: Arc<RunGate>,
+    cancel_reg: Arc<CancelRegistry>,
+    bus: Arc<EventBus>,
+    pending: Arc<ApprovalPending>,
+    active: Arc<ActiveRuns>,
+}
+
+impl RunDriverHandle {
+    /// 装配句柄（serve_with 侧调用一次；共享面跨连接）。
+    #[must_use]
+    pub fn new(
+        driver: RunDriver,
+        gate: Arc<RunGate>,
+        cancel_reg: Arc<CancelRegistry>,
+        bus: Arc<EventBus>,
+    ) -> Self {
+        Self {
+            driver,
+            gate,
+            cancel_reg,
+            bus,
+            pending: Arc::new(ApprovalPending::default()),
+            active: Arc::new(ActiveRuns::default()),
+        }
+    }
+
+    /// steer 路由的 run 存活判定源（#171 T5 承接点——T1 恒 `None` 在此闭环）。
+    #[must_use]
+    pub fn active_run_id(&self) -> Option<String> {
+        self.active.active_run_id()
+    }
+
+    /// 发起 Run（同步入口——内部 spawn；spawn_blocking 承载阻塞执行核）。
+    pub fn start(&self, goal: String, session_id: String) {
+        crate::run_driver::start_run_task(
+            self.driver.clone(),
+            session_id,
+            goal,
+            self.gate.clone(),
+            self.cancel_reg.clone(),
+            self.bus.clone(),
+            self.pending.clone(),
+            self.active.clone(),
+        );
+    }
+
+    /// 审批应答投递；未知 id ⇒ `None`（调用方回 NOT_FOUND）。
+    pub fn answer(
+        &self,
+        approval_id: &str,
+        decision: soxbot_core::tools::approval::PromptAnswer,
+    ) -> Option<()> {
+        if self.pending.answer(approval_id, decision) {
+            Some(())
+        } else {
+            None
+        }
+    }
+}

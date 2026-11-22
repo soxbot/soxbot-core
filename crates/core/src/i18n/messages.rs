@@ -3315,6 +3315,12 @@ catalog! { Key:
         en: "inter-process request text is empty",
         ja: "プロセス間リクエストの本文が空です"
     },
+    /// T12-T2（#193）：审批应答的 approval_id 不存在（已超时/已应答/未知；wire 恒 zh）。
+    RpcDetailApprovalNotFound = {
+        zh: "审批请求不存在或已处理: {}",
+        en: "approval request not found or already resolved: {}",
+        ja: "承認リクエストが存在しないか処理済みです: {}"
+    },
     // ── 业主需求（2026-11-06，轻轨）：intercom 客户端错误面出表（i18n 棘轮清零）──
     // ★ 占位符只承载 Debug 输出 / 底层 reason / 数字等「不翻译载荷」；wire 恒 zh
     //   （对齐 `RpcDetail*` 判例，所有调用点 `render(Lang::Zh)`，zh 输出逐字节不变）。

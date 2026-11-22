@@ -19,6 +19,9 @@ workspace = true
 soxbot-core = { path = "../core" }
 soxbot-host = { path = "../host" }
 soxbot-protocol = { path = "../protocol" }
+# #193 T12-T2：run_driver 侧投影回解（`Message::decode`——protocol 生成类型实现）。
+prost = "=0.14.4"
+uuid = { version = "=1.26.1", features = ["v4"] }
 rustix = { version = "=1.1.5", features = ["fs"] }
 serde = { version = "=1", features = ["derive"] }
 serde_json = "=1.0.151"

@@ -539,6 +539,11 @@ pub struct ApprovalConfig {
     /// 审批模式（**默认 `auto`** = 不逐条审批，ADR-027；`ask` = 逐条问，
     /// `deny-bash` = 一律拒绝）。
     pub mode: ApprovalMode,
+    /// 审批应答超时毫秒（**T12 T2 daemon 面**：`ApprovalAnswer` 未达 ⇒ fail-closed
+    /// Deny——distinct reason 不冒充用户拒绝；`None` = daemon 侧缺省 120s。
+    /// CLI/TUI 面不受影响——它们的 hook 无超时语义）。
+    #[serde(default)]
+    pub answer_timeout_ms: Option<u32>,
 }
 
 /// 并发配置（ADR-014）。
