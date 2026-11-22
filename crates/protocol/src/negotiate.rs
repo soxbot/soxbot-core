@@ -566,6 +566,8 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::TreeGraph(_)
             | Body::SwitchApplied(_)
             | Body::AskReply(_)
+            // T12 T1（#193）：SessionList 应答（服务端 → 客户端方向）。
+            | Body::SessionMetaPage(_)
             | Body::AgentSpawned(_)
             | Body::AgentMessage(_)
             | Body::AgentCompleted(_),
@@ -1550,7 +1552,7 @@ mod tests {
             assert_eq!(
                 route_client_message(&v1::Envelope {
                     seq: 0,
-                    body: Some(body)
+                    body: Some(body),
                 }),
                 ClientRoute::Accepted
             );
@@ -1580,7 +1582,7 @@ mod tests {
             assert_eq!(
                 route_client_message(&v1::Envelope {
                     seq: 0,
-                    body: Some(body)
+                    body: Some(body),
                 }),
                 ClientRoute::Unsupported
             );

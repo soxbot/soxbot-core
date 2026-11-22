@@ -88,6 +88,8 @@ message Envelope {
     // ADR-033 M3 slice 2：`run.ask` / `run.handover` 同步应答（自服务端新批 120..149
     // 取 120；请求-响应面，非事件流）。
     AskReply ask_reply = 120;
+    // T12 T1（#193）：SessionList 应答（批量元数据；服务端应答扩展位自 150 起）。
+    SessionMetaPage session_meta_page = 150;
   }
 
   // 编号分配图（只增不改；下列区间**永不复用**）：
@@ -98,7 +100,7 @@ message Envelope {
   reserved 60 to 99;  // 未来事件预留位
   // ADR-033 M3 slice 2：新客户端批 102..119（100~101 已分配；后续客户端扩展自此取号）。
   reserved 102 to 119;
-  // ADR-033 M3 slice 2：新服务端应答批 121..149（120 已分配；后续应答扩展自此取号）。
+  // ADR-033 M3 slice 2：新服务端应答批 121..149（120 已分配；后续应答扩展自 150 起）。
   reserved 121 to 149;
 }
 
@@ -187,6 +189,13 @@ message SessionMetaInfo {
   int64 updated_at_ms = 5;
   uint64 message_count = 6;
   reserved 7 to 15; // 扩展位
+}
+
+// T12 T1（#193）：`session.list` 应答（批量元数据，`updated_at` 降序——store.list 同序）。
+message SessionMetaPage {
+  // include_archived=false ⇒ 仅 active；true ⇒ 全部。
+  repeated SessionMetaInfo items = 1;
+  reserved 2 to 15; // 扩展位
 }
 
 // `session.tree` 应答：journal 事件只读投影（与 TUI `/tree` 同源——AC-5 一致性判据）。

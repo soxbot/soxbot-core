@@ -541,7 +541,100 @@ pub fn route_request(
                 }
             }
         }
-        // 以下由后续任务承接（T3/T8/T12）—— 显式 UNSUPPORTED，不静默、不崩（§4.9）。
+        // ── T12 T1（#193）：会话管理族（Session* 四请求承接；store 直调——与 fork/tree
+        //    同库同语义。RunStart 仍 UNSUPPORTED：执行核属 T2）。
+        Some(envelope::Body::SessionList(sl)) => {
+            let metas = if sl.include_archived {
+                store.list()
+            } else {
+                store.list().map(|all| {
+                    all.into_iter()
+                        .filter(|m| {
+                            m.status == soxbot_core::session::model::SessionStatus::Active
+                        })
+                        .collect::<Vec<_>>()
+                })
+            };
+            match metas {
+                Ok(all) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SessionMetaPage(
+                        soxbot_protocol::v1::SessionMetaPage {
+                            items: all
+                                .iter()
+                                .map(|m| crate::state::meta_to_wire(store, m))
+                                .collect(),
+                        },
+                    )),
+                },
+                Err(_) => error_response(
+                    ErrorCode::NotFound,
+                    RpcDetail::SessionNotFound {
+                        session_id: String::new(),
+                    }
+                    .zh(),
+                ),
+            }
+        }
+        Some(envelope::Body::SessionCreate(sc)) => {
+            // 显式 id 优先（幂等建名）；空串 ⇒ 服务端生成 UUID。
+            let result = if sc.session_id.is_empty() {
+                store.create_session(&sc.title)
+            } else {
+                store.create_session_with_id(&sc.session_id, &sc.title)
+            };
+            match result {
+                Ok(meta) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(
+                        store, &meta,
+                    ))),
+                },
+                Err(_) => error_response(
+                    ErrorCode::DecodeError,
+                    RpcDetail::SessionNotFound {
+                        session_id: sc.session_id.clone(),
+                    }
+                    .zh(),
+                ),
+            }
+        }
+        Some(envelope::Body::SessionGet(sg)) => match store.get(&sg.session_id) {
+            Ok(view) => Envelope {
+                seq: 0,
+                body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(
+                    store,
+                    &view.meta,
+                ))),
+            },
+            Err(_) => error_response(
+                ErrorCode::NotFound,
+                RpcDetail::SessionNotFound {
+                    session_id: sg.session_id.clone(),
+                }
+                .zh(),
+            ),
+        },
+        Some(envelope::Body::SessionResume(sr)) => {
+            // resume = get 语义别名（core 判例：恢复绝不自动续跑，只如实返回状态）。
+            match store.resume(&sr.session_id) {
+                Ok(view) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(
+                        store,
+                        &view.meta,
+                    ))),
+                },
+                Err(_) => error_response(
+                    ErrorCode::NotFound,
+                    RpcDetail::SessionNotFound {
+                        session_id: sr.session_id.clone(),
+                    }
+                    .zh(),
+                ),
+            }
+        }
+        // 以下由后续任务承接（T3/T8/T12-T2）—— 显式 UNSUPPORTED，不静默、不崩（§4.9）。
         // ★T5 交付（#101 AC-5）：cancel 路由——命中活动任务 ⇒ 回执（执行任务收到
         //   取消信号后释放 RunPermit ⇒ 活动数归零）；未知 id ⇒ 显式 Unsupported。
         Some(envelope::Body::RunCancel(rc)) => {
@@ -562,11 +655,9 @@ pub fn route_request(
                 )
             }
         }
-        Some(envelope::Body::SessionCreate(_))
-        | Some(envelope::Body::SessionList(_))
-        | Some(envelope::Body::SessionGet(_))
-        | Some(envelope::Body::SessionResume(_))
-        | Some(envelope::Body::RunStart(_))
+        // ★T12 T1（#193）：Session{Create,List,Get,Resume} 已承接（见上）；本节保留
+        //   RunStart（T2 执行核）/ ApprovalAnswer / EventsResume 三项。
+        Some(envelope::Body::RunStart(_))
         | Some(envelope::Body::ApprovalAnswer(_))
         | Some(envelope::Body::EventsResume(_)) => {
             error_response(ErrorCode::Unsupported, RpcDetail::UnsupportedRequests.zh())
@@ -591,6 +682,7 @@ pub fn route_request(
             | envelope::Body::StateSnapshot(_)
             | envelope::Body::MessagePage(_)
             | envelope::Body::SessionMetaInfo(_)
+            | envelope::Body::SessionMetaPage(_)
             | envelope::Body::TreeGraph(_)
             | envelope::Body::SwitchApplied(_)
             | envelope::Body::AskReply(_)
@@ -1650,27 +1742,183 @@ mod tests {
     /// 未承接的请求 ⇒ 结构化 `UNSUPPORTED`（不静默、不崩 —— §4.9）。
     #[test]
     fn unsupported_requests_are_explicit() {
-        let req = Envelope {
-            seq: 0,
-            body: Some(envelope::Body::RunStart(Default::default())),
-        };
-        let resp = route_request(
-            &req,
+        // T12 T1（#193）：Session{Create,List,Get,Resume} 已承接——UNSUPPORTED 集合收缩为
+        // RunStart（T2 执行核）/ ApprovalAnswer / EventsResume；本钉板防「半成品」提前接线。
+        for body in [
+            envelope::Body::RunStart(Default::default()),
+            envelope::Body::ApprovalAnswer(Default::default()),
+            envelope::Body::EventsResume(Default::default()),
+        ] {
+            let req = Envelope {
+                seq: 0,
+                body: Some(body),
+            };
+            let resp = route_request(
+                &req,
+                0,
+                0,
+                &CancelRegistry::new(),
+                &mut q(),
+                &bus_for_route_test(),
+                None,
+                &test_store(),
+                &test_paths(),
+                None,
+            );
+            match resp.body.expect("有 body") {
+                envelope::Body::Error(e) => {
+                    assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
+                }
+                other => panic!("期望 Error，得到 {other:?}"),
+            }
+        }
+    }
+
+    /// T12 T1（#193 AC-1）：Session* 四请求承接——list/create/get/resume 的路由面。
+    #[test]
+    fn session_management_family_is_routed() {
+        let store = test_store();
+
+        // ① SessionCreate（服务端生成 id）⇒ SessionMetaInfo（新会话元数据）。
+        let created = route_request(
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::SessionCreate(
+                    soxbot_protocol::v1::SessionCreate {
+                        session_id: String::new(),
+                        title: "T12 建会话".into(),
+                    },
+                )),
+            },
             0,
             0,
             &CancelRegistry::new(),
             &mut q(),
             &bus_for_route_test(),
             None,
-            &test_store(),
+            &store,
             &test_paths(),
             None,
         );
-        match resp.body.expect("有 body") {
-            envelope::Body::Error(e) => {
-                assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
+        let new_id = match created.body.expect("有 body") {
+            envelope::Body::SessionMetaInfo(info) => {
+                assert_eq!(info.title, "T12 建会话");
+                assert_eq!(info.session_status, "active");
+                assert!(!info.session_id.is_empty(), "服务端生成 id 非空");
+                info.session_id
             }
-            other => panic!("期望 Error，得到 {other:?}"),
+            other => panic!("期望 SessionMetaInfo，得到 {other:?}"),
+        };
+
+        // ② SessionList（include_archived=false）⇒ SessionMetaPage 含 ① 会话。
+        let listed = route_request(
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::SessionList(
+                    soxbot_protocol::v1::SessionList {
+                        include_archived: false,
+                    },
+                )),
+            },
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus_for_route_test(),
+            None,
+            &store,
+            &test_paths(),
+            None,
+        );
+        match listed.body.expect("有 body") {
+            envelope::Body::SessionMetaPage(page) => {
+                assert!(
+                    page.items.iter().any(|m| m.session_id == new_id),
+                    "新建会话必须入列"
+                );
+            }
+            other => panic!("期望 SessionMetaPage，得到 {other:?}"),
+        }
+
+        // ③ SessionGet ⇒ 同会话元数据；未知 id ⇒ NOT_FOUND。
+        let got = route_request(
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::SessionGet(soxbot_protocol::v1::SessionGet {
+                    session_id: new_id.clone(),
+                })),
+            },
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus_for_route_test(),
+            None,
+            &store,
+            &test_paths(),
+            None,
+        );
+        match got.body.expect("有 body") {
+            envelope::Body::SessionMetaInfo(info) => assert_eq!(info.session_id, new_id),
+            other => panic!("期望 SessionMetaInfo，得到 {other:?}"),
+        }
+
+        // ④ SessionResume ⇒ get 语义别名（不自动续跑）；未知 id ⇒ NOT_FOUND。
+        let resumed = route_request(
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::SessionResume(
+                    soxbot_protocol::v1::SessionResume {
+                        session_id: new_id.clone(),
+                    },
+                )),
+            },
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus_for_route_test(),
+            None,
+            &store,
+            &test_paths(),
+            None,
+        );
+        match resumed.body.expect("有 body") {
+            envelope::Body::SessionMetaInfo(info) => assert_eq!(info.session_id, new_id),
+            other => panic!("期望 SessionMetaInfo，得到 {other:?}"),
+        }
+
+        for (label, body) in [
+            ("get", envelope::Body::SessionGet(soxbot_protocol::v1::SessionGet {
+                session_id: "ghost".into(),
+            })),
+            ("resume", envelope::Body::SessionResume(
+                soxbot_protocol::v1::SessionResume {
+                    session_id: "ghost".into(),
+                },
+            )),
+        ] {
+            let resp = route_request(
+                &Envelope {
+                    seq: 0,
+                    body: Some(body),
+                },
+                0,
+                0,
+                &CancelRegistry::new(),
+                &mut q(),
+                &bus_for_route_test(),
+                None,
+                &store,
+                &test_paths(),
+                None,
+            );
+            match resp.body.expect("有 body") {
+                envelope::Body::Error(e) => {
+                    assert_eq!(e.code, Some(ErrorCode::NotFound as i32), "{label}");
+                }
+                other => panic!("{label}：期望 Error(NotFound)，得到 {other:?}"),
+            }
         }
     }
 
