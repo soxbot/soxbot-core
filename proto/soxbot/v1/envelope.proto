@@ -90,6 +90,8 @@ message Envelope {
     AskReply ask_reply = 120;
     // T12 T1（#193）：SessionList 应答（批量元数据；服务端应答扩展位自 150 起）。
     SessionMetaPage session_meta_page = 150;
+    // T12 T3（#193）：EventsResume 应答（回放批次 + 实时衔接确认）。
+    EventsResumed events_resumed = 151;
   }
 
   // 编号分配图（只增不改；下列区间**永不复用**）：
@@ -100,8 +102,25 @@ message Envelope {
   reserved 60 to 99;  // 未来事件预留位
   // ADR-033 M3 slice 2：新客户端批 102..119（100~101 已分配；后续客户端扩展自此取号）。
   reserved 102 to 119;
-  // ADR-033 M3 slice 2：新服务端应答批 121..149（120 已分配；后续应答扩展自 150 起）。
+  // ADR-033 M3 slice 2：新服务端应答批 121..149（120 已分配）。
+  // T12 T3（#193）：服务端应答扩展自 150 起（150/151 已分配；后续自 152 取号）。
   reserved 121 to 149;
+}
+
+// ── T12 T3（#193）：EventsResume 应答 ──
+
+// `events_resume` 应答：按序回放 `since_seq` 之后的历史事件（`replayed`，已盖章、
+// 消费方按 seq 单调校验），随后该连接的实时事件流**无缝衔接**（下一帧实时事件 seq
+// = 回放末条 + 1；缺口的场景见 `gap_from`——fail-closed 语义）。
+message EventsResumed {
+  // 回放的历史事件（seq 升序；⌀ = 无缺（since_seq ≥ 服务端末序号）或无历史）。
+  repeated Envelope replayed = 1;
+  // 服务端当前末序号（客户端实时衔接的期望起点 = last_seq + 1）。
+  uint64 last_seq = 2;
+  // fail-closed：请求起点早于历史窗口起点 ⇒ `replayed` 为空、`gap_from` = 窗口首条 seq
+  // （客户端可据此判断不可回放区间；0 = 无缺口）。
+  uint64 gap_from = 3;
+  reserved 4 to 15; // 扩展位
 }
 
 // #171 T3：热切换应答（生效确认；失败走 `Error`——原配置不变）。

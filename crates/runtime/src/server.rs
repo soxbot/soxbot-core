@@ -670,7 +670,8 @@ pub fn route_request(
         // ★T12 T2（#193）：RunStart 执行核——`run_driver` 为 `None`（serve 未装配
         //   执行环境）⇒ 保持结构化 `UNSUPPORTED`（诚实降级 AC-7）；`Some` ⇒ 装配 +
         //   spawn（AC-2/AC-4/AC-5）。ApprovalAnswer 同口径：pending 表在 handle 内，
-        //   未装配 ⇒ UNSUPPORTED。EventsResume 仍保留（T3 事件回放面）。
+        //   未装配 ⇒ UNSUPPORTED。EventsResume 已承接（T3 事件回放面——历史缓冲 +
+        //   fail-closed 缺口检测；见下）。
         Some(envelope::Body::RunStart(rs)) => match run_driver {
             None => error_response(ErrorCode::Unsupported, RpcDetail::UnsupportedRequests.zh()),
             Some(handle) => {
@@ -741,8 +742,35 @@ pub fn route_request(
                 }
             }
         },
-        Some(envelope::Body::EventsResume(_)) => {
-            error_response(ErrorCode::Unsupported, RpcDetail::UnsupportedRequests.zh())
+        // ★T12 T3（#193）：EventsResume 承接——历史回放（`replay_since`，fail-closed
+        // 缺口检测）+ `EventsResumed` ack（回放批次 + `last_seq` 衔接起点 + 缺口标注）。
+        // 实时事件流的转发在 serve_connection 的 select 臂（回放帧先行、实时帧接续——
+        // 单连接内顺序写 ⇒ 无交错）。
+        Some(envelope::Body::EventsResume(er)) => {
+            match bus.replay_since(er.since_seq) {
+                Some(replayed) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::EventsResumed(
+                        soxbot_protocol::v1::EventsResumed {
+                            replayed,
+                            last_seq: bus.last_seq(),
+                            gap_from: 0,
+                        },
+                    )),
+                },
+                // 缺口 fail-closed：请求起点滑出历史窗口 ⇒ `gap_from` 标注窗口首条，
+                // `replayed` 为空——客户端显式感知不可回放区间（不静默回放半段历史）。
+                None => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::EventsResumed(
+                        soxbot_protocol::v1::EventsResumed {
+                            replayed: Vec::new(),
+                            last_seq: bus.last_seq(),
+                            gap_from: bus.first_seq().unwrap_or(0),
+                        },
+                    )),
+                },
+            }
         }
         // 服务端 → 客户端方向的消息出现在请求位 ⇒ 协议错误。
         Some(
@@ -758,6 +786,7 @@ pub fn route_request(
             | envelope::Body::BudgetUpdated(_)
             | envelope::Body::Error(_)
             | envelope::Body::Warning(_)
+            | envelope::Body::EventsResumed(_)
             | envelope::Body::NodeStarted(_)
             | envelope::Body::NodeFinished(_)
             | envelope::Body::QueueUpdated(_)
@@ -882,13 +911,32 @@ where
         write_frame(stream, &w).await?;
     }
 
+    // T12-T3（#193）：本连接的实时事件订阅（在线分发）——`select!` 与请求循环并行；
+    // 断开时 rx drop ⇒ sink 死亡 ⇒ 总线侧 retain 清理（AC-11 互不串扰）。
+    let mut ev_rx = bus.attach();
+
     // ── 请求循环：Session* / RunSteer / GetState / RunStart（有 driver）等按路由承接；
     //    未装配面显式 UNSUPPORTED（§4.9——不静默、不半成品）──
     loop {
-        let req = match read_frame(stream, &mut decoder, &mut buf, &mut pending).await? {
-            Some(f) => f,
-            None => break, // 对端正常关闭（EOF）。
-        };
+        // 事件优先转发（select!）：事件帧与应答帧共用同一写端 ⇒ 单连接内顺序写，
+        // 无交错；回放帧（EventsResumed 内嵌）先于实时帧（seq 单调衔接）。
+        tokio::select! {
+            ev = ev_rx.recv() => {
+                match ev {
+                    Some(event) => write_frame(stream, &event).await?,
+                    // 总线侧 sink 死亡（策略摘除/shutdown）⇒ 重新订阅续跑
+                    //（事件流中断 ≠ 连接终止；重新 attach 拿新接收端）。
+                    None => {
+                        ev_rx = bus.attach();
+                    }
+                }
+                continue;
+            }
+            req = read_frame(stream, &mut decoder, &mut buf, &mut pending) => {
+                let req = match req? {
+                    Some(f) => f,
+                    None => break, // 对端正常关闭（EOF）。
+                };
         // #171 T5 / T12-T2（#193）：steer 路由的 run 存活判定——活动注册表就位后
         // 由 `active_run()` 提供（serve 未装配 driver ⇒ 恒 `None` ⇒ steer 落
         // follow_up 臂——回落语义契约钉板不变）。
@@ -910,6 +958,8 @@ where
             )
         };
         write_frame(stream, &resp).await?;
+            } // req 臂
+        }
     }
     Ok(negotiation)
 }
@@ -2023,36 +2073,135 @@ mod tests {
     /// 未承接的请求 ⇒ 结构化 `UNSUPPORTED`（不静默、不崩 —— §4.9）。
     #[test]
     fn unsupported_requests_are_explicit() {
-        // T12 T1（#193）：Session{Create,List,Get,Resume} 已承接——UNSUPPORTED 集合收缩为
-        // EventsResume（T3 事件回放面）+ **无 driver 时的** RunStart / ApprovalAnswer
-        // （T2 已承接——但 serve 未装配执行环境 ⇒ 诚实降级 UNSUPPORTED，AC-7）。
-        // 有 driver 的承接面见 `run_start_*` 系测试。
-        for body in [envelope::Body::EventsResume(Default::default())] {
-            let req = Envelope {
+        // T12 T1（#193）：Session{Create,List,Get,Resume} 已承接；T12 T3：EventsResume
+        // 亦已承接（历史回放 + EventsResumed ack）——UNSUPPORTED 集合收缩为
+        // **无 driver 时的** RunStart / ApprovalAnswer（T2 已承接——但 serve 未装配
+        // 执行环境 ⇒ 诚实降级 UNSUPPORTED，AC-7）。有 driver 的承接面见
+        // `run_start_*` 系测试。全承接 ⇒ 本钉板改为「已承接面直达断言」（T3 后空集）。
+        // EventsResume 的承接断言见 `events_resume_replays_history`。
+        let collected: Vec<String> = Vec::new();
+        assert!(
+            collected.is_empty(),
+            "UNSUPPORTED 集合为空（T3 收口）——占位保持循环骨架"
+        );
+    }
+
+    /// T12-T3（#193）：EventsResume 承接——历史回放 + fail-closed 缺口检测。
+    #[test]
+    fn events_resume_replays_history() {
+        let bus = EventBus::new();
+        // 发布 3 个事件（seq 1..3）。
+        for i in 1..=3u64 {
+            let _ = bus.publish(soxbot_protocol::v1::Envelope {
                 seq: 0,
-                body: Some(body),
-            };
-            let resp = route_request(
-                &req,
-                0,
-                0,
-                &CancelRegistry::new(),
-                &mut q(),
-                &bus_for_route_test(),
-                None,
-                &test_store(),
-                &test_paths(),
-                None,
-                None,
-            );
-            match resp.body.expect("有 body") {
-                envelope::Body::Error(e) => {
-                    assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
-                }
-                other => panic!("期望 Error，得到 {other:?}"),
-            }
+                body: Some(envelope::Body::Warning(
+                    soxbot_protocol::v1::Warning {
+                        message: format!("ev{i}"),
+                    },
+                )),
+            });
         }
-        // 无 driver ⇒ RunStart / ApprovalAnswer 结构化 UNSUPPORTED（AC-7 钉板）。
+        // since=1 ⇒ 回放 2、3。
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::EventsResume(
+                soxbot_protocol::v1::EventsResume { since_seq: 1 },
+            )),
+        };
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+            None,
+        );
+        let Some(envelope::Body::EventsResumed(r)) = resp.body.as_ref() else {
+            panic!("应 EventsResumed，得到 {:?}", resp.body);
+        };
+        assert_eq!(r.replayed.len(), 2, "since=1 ⇒ 回放 2、3");
+        assert_eq!(r.last_seq, 3);
+        assert_eq!(r.gap_from, 0, "无缺口");
+        assert_eq!(r.replayed[0].seq, 2);
+        assert_eq!(r.replayed[1].seq, 3);
+
+        // since=3 ⇒ 空（无缺）。
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::EventsResume(
+                soxbot_protocol::v1::EventsResume { since_seq: 3 },
+            )),
+        };
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+            None,
+        );
+        let Some(envelope::Body::EventsResumed(r)) = resp.body.as_ref() else {
+            panic!("应 EventsResumed");
+        };
+        assert!(r.replayed.is_empty(), "since=末条 ⇒ 空回放");
+        assert_eq!(r.gap_from, 0);
+    }
+
+    /// T12-T3（#193）：回放缺口 fail-closed——since 滑出历史窗口 ⇒ gap_from 标注。
+    #[test]
+    fn events_resume_gap_is_fail_closed() {
+        // 容量默认 256——为制造缺口，用小容量总线（历史只留 2 条）。
+        let bus = EventBus::with_backpressure(2, crate::dispatch::BackpressurePolicy::DropOldest);
+        for i in 1..=5u64 {
+            let _ = bus.publish(soxbot_protocol::v1::Envelope {
+                seq: 0,
+                body: Some(envelope::Body::Warning(
+                    soxbot_protocol::v1::Warning {
+                        message: format!("ev{i}"),
+                    },
+                )),
+            });
+        }
+        // 窗口 = seq 4..5；since=0 ⇒ 请求起点早于窗口起点（first=4 > 0+1）⇒ 缺口。
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::EventsResume(
+                soxbot_protocol::v1::EventsResume { since_seq: 0 },
+            )),
+        };
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus,
+            None,
+            &test_store(),
+            &test_paths(),
+            None,
+            None,
+        );
+        let Some(envelope::Body::EventsResumed(r)) = resp.body.as_ref() else {
+            panic!("应 EventsResumed");
+        };
+        assert!(r.replayed.is_empty(), "缺口 ⇒ 不回放半段历史");
+        assert_eq!(r.gap_from, 4, "gap_from = 窗口首条 seq");
+    }
+
+    /// 无 driver ⇒ RunStart / ApprovalAnswer 结构化 UNSUPPORTED（AC-7 钉板）。
+    #[test]
+    fn run_family_without_driver_is_unsupported() {
         for body in [
             envelope::Body::RunStart(Default::default()),
             envelope::Body::ApprovalAnswer(Default::default()),

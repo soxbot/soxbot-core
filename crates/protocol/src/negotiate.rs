@@ -568,6 +568,8 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::AskReply(_)
             // T12 T1（#193）：SessionList 应答（服务端 → 客户端方向）。
             | Body::SessionMetaPage(_)
+            // T12 T3（#193）：EventsResume 应答（服务端 → 客户端方向）。
+            | Body::EventsResumed(_)
             | Body::AgentSpawned(_)
             | Body::AgentMessage(_)
             | Body::AgentCompleted(_),

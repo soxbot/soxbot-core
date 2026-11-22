@@ -86,6 +86,8 @@ impl ClientSink {
 #[derive(Debug)]
 pub struct EventBus {
     seq: Mutex<EventSeq>,
+    /// T12-T3（#193）：事件历史环形缓冲（`EventsResume` 回放真源；容量 = `capacity`）。
+    history: Mutex<VecDeque<Envelope>>,
     clients: Mutex<Vec<Arc<ClientSink>>>,
     policy: BackpressurePolicy,
     capacity: usize,
@@ -111,6 +113,7 @@ impl EventBus {
     pub fn with_backpressure(capacity: usize, policy: BackpressurePolicy) -> Self {
         Self {
             seq: Mutex::new(EventSeq::new()),
+            history: Mutex::new(VecDeque::with_capacity(capacity.max(1))),
             clients: Mutex::new(Vec::new()),
             policy,
             capacity: capacity.max(1),
@@ -173,6 +176,14 @@ impl EventBus {
         let mut seq = self.seq.lock().expect("事件总线锁");
         let n = seq.stamp(&mut event);
         drop(seq);
+        // T12-T3：历史缓冲（回放真源；满 ⇒ 丢最旧，与 drop-oldest 同向）。
+        {
+            let mut hist = self.history.lock().expect("事件历史锁");
+            if hist.len() >= self.capacity {
+                hist.pop_front();
+            }
+            hist.push_back(event.clone());
+        }
         let mut clients = self.clients.lock().expect("事件总线锁");
         // 逐客户端投递；死亡（断开/策略摘除）的在本轮清除（AC-11 互不串扰）。
         clients.retain(|sink| {
@@ -206,6 +217,39 @@ impl EventBus {
     pub fn last_seq(&self) -> u64 {
         let seq = self.seq.lock().expect("事件总线锁");
         seq.next_expected().saturating_sub(1)
+    }
+
+    /// 历史窗口首条序号（空历史 ⇒ `None`；`EventsResumed.gap_from` 用）。
+    #[must_use]
+    pub fn first_seq(&self) -> Option<u64> {
+        let hist = self.history.lock().expect("事件历史锁");
+        hist.front().map(|e| e.seq)
+    }
+
+    /// **T12-T3（#193）**：`EventsResume` 回放——`since_seq` **之后**（不含）的历史事件，
+    /// 按序返回；`since_seq >= last_seq` ⇒ 空表（无缺）。
+    ///
+    /// **fail-closed**：`since_seq` 早已滑出历史窗口（首条历史 seq > `since_seq + 1`）
+    /// ⇒ `None`——缺口不可静默跨越（回放半段历史冒充完整语义更危险），
+    /// 调用方按 UNSUPPORTED/ERROR 显式拒绝（语义钉板：与协议注释「缺口可机械检出」同源）。
+    #[must_use]
+    pub fn replay_since(&self, since_seq: u64) -> Option<Vec<Envelope>> {
+        let hist = self.history.lock().expect("事件历史锁");
+        // 空历史：发布过 ⇒ since_seq 之后无事件 = 空表（合法）；从未发布 ⇒
+        // since_seq 0 亦合法（空表）。
+        if hist.is_empty() {
+            return Some(Vec::new());
+        }
+        let first = hist.front().expect("非空").seq;
+        if first > since_seq.saturating_add(1) {
+            return None; // 缺口：请求起点早于窗口起点 ⇒ fail-closed。
+        }
+        Some(
+            hist.iter()
+                .filter(|e| e.seq > since_seq)
+                .cloned()
+                .collect(),
+        )
     }
 }
 
