@@ -234,6 +234,122 @@ pub struct DenialRecord {
     pub reason: String,
 }
 
+/// #192 T2（AC-3）：codemode 嵌套审批的**真挂起 + 超时回落**闸门。
+///
+/// ## 为什么存在（背景）
+///
+/// 生产 ask 档的 [`PromptHook`] 是**阻塞桥**（TUI：hook 阻塞在 mpsc `recv()` 直到
+/// UI y/a/n 应答，见 `crates/cli/src/main.rs` 审批桥）——顶层调用天然「真挂起」。
+/// 但脚本内的嵌套调用阻塞在 QuickJS native 侧：**中断处理器只在 JS 指令簇间被询**，
+/// hook 永不返回 ⇒ 脚本（乃至整个 run）无限挂死，`timeoutMs` 兜不到。
+///
+/// ## 语义（三臂，对应 Issue #192 AC-3）
+///
+/// - **allow**：预算内 UI 应答 Allow（Once/Always）⇒ 放行（与顶层同语义）；
+/// - **deny**：预算内应答 Deny ⇒ 拒绝（脚本可 catch，语义同顶层）；
+/// - **timeout 回落 deny**：预算（[`crate::tools::codemode::DeadlineCell`]，UNIX ms
+///   绝对时刻；0 = 无预算 = 顶层路径）内无应答 ⇒ **fail-closed 回落拒绝**，reason
+///   **distinct**（「审批未在脚本预算内应答」——不冒充「用户拒绝」，台账可辨）。
+///
+/// ## 顶层等价性（zero-drift）
+///
+/// deadline 槽为 0 时等价「无限预算」：应答线程 `recv()` 阻塞等 UI——与生产 hook
+/// 直连形态语义一致（真挂起）。**接线不变**：runtime 仍用原 hook 构造
+/// [`ApprovalStack`]，仅当 `tools.codeTool` 配置存在时把 gate 包上本闸门（见
+/// `crates/runtime/src/run.rs` codemode 装配段）——`codeTool` 未配置 ⇒ 本闸门
+/// 根本不进链，顶层审批面零扰动。
+///
+/// ## 线程模型
+///
+/// 每次 bash/net 审批 spawn 一个等待线程（`recv_timeout(deadline)`）；应答从 UI
+/// 通道到达即收线。等待线程是短生命周期兜底面（超时即退出）——脚本超时后
+/// QuickJS 中断返回，后续嵌套调用共用同一 deadline 槽（每次 `execute` 重置）。
+/// 同步 world（core 无 tokio，Issue #4 §4.2 白名单）——不用 oneshot/async。
+pub struct PendingGate {
+    /// 内层闸门（`Arc` 共享——审批闭包要在等待线程上调，`&self.inner` 借用
+    /// 进 `'static` 闭包即 E0521，故 owned `Arc` 捕获）。
+    inner: std::sync::Arc<dyn ApprovalGate>,
+    /// 共享预算槽（`code` 拦截臂每次 execute 写入；0 = 无预算）。
+    deadline_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl PendingGate {
+    /// 包装既有闸门 + 绑定共享预算槽（槽由 `CodeSeam` 持有，同一 `Arc`）。
+    #[must_use]
+    pub fn wrap(
+        inner: std::sync::Arc<dyn ApprovalGate>,
+        deadline_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) -> Self {
+        Self { inner, deadline_ms }
+    }
+
+    /// 预算内等待一个 `Decision`（独占等待线程；0 = 无预算 ⇒ 直调 inner，零开销）。
+    fn decide_within_budget(&self, ask: impl FnOnce() -> Decision + Send + 'static) -> Decision {
+        use std::sync::atomic::Ordering as O;
+        let deadline = self.deadline_ms.load(O::SeqCst);
+        if deadline == 0 {
+            // 顶层路径（无脚本预算）：直调——与生产 hook 直连语义逐字节一致。
+            return ask();
+        }
+        // 脚本嵌套路径：等待线程 + recv_timeout 兜底（AC-3 超时回落 deny）。
+        // ★ UI 应答通道由 inner（InteractiveGate hook）持有——等待线程调 ask()，
+        //   主线程到点回落；应答线程 `join` **不等待**（detached）：超时后它仍在等
+        //   UI 应答是可接受残留（下一问经同一通道天然互斥——mpsc 单应答序）。
+        let (tx, rx) = std::sync::mpsc::channel::<Decision>();
+        let handle = std::thread::spawn(move || {
+            let d = ask();
+            let _ = tx.send(d);
+        });
+        let budget = deadline.saturating_sub(crate::tools::codemode::now_unix_ms());
+        let decision = match rx.recv_timeout(std::time::Duration::from_millis(budget)) {
+            Ok(d) => d,
+            Err(_) => Decision::Deny {
+                reason: crate::i18n::Key::ApprCodeBudgetExpired.render(crate::i18n::Lang::Zh, &[]),
+            },
+        };
+        // 决议已定（含超时回落）；等待线程若仍在等 UI，丢弃其迟到结果（join 不等）。
+        drop(handle);
+        decision
+    }
+
+    /// 预算快照（测试面/接线核对用）。
+    #[cfg(test)]
+    fn deadline(&self) -> u64 {
+        self.deadline_ms.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl ApprovalGate for PendingGate {
+    fn approve_bash(&self, command: &str) -> Decision {
+        // owned 捕获：Arc clone + String（'static 闭包——借用即 E0521）。
+        let inner = std::sync::Arc::clone(&self.inner);
+        let command = command.to_string();
+        self.decide_within_budget(move || inner.approve_bash(&command))
+    }
+
+    fn approve_bash_assessed(
+        &self,
+        command: &str,
+        assessment: &crate::tools::bash_assess::BashAssessment,
+    ) -> Decision {
+        let inner = std::sync::Arc::clone(&self.inner);
+        // BashAssessment: Copy + String owned ⇒ 闭包可整体 owns 跨线程。
+        let assessment = *assessment;
+        let command = command.to_string();
+        self.decide_within_budget(move || inner.approve_bash_assessed(&command, &assessment))
+    }
+
+    fn approve_net(&self, host: &str, url: &str) -> Decision {
+        let inner = std::sync::Arc::clone(&self.inner);
+        let (host, url) = (host.to_string(), url.to_string());
+        self.decide_within_budget(move || inner.approve_net(&host, &url))
+    }
+
+    fn denials(&self) -> Vec<DenialRecord> {
+        self.inner.denials()
+    }
+}
+
 /// 装饰器：包装任意闸门，记录每次拒绝并**原样透传**（不吞不缓）。
 pub struct LedgerGate {
     inner: Box<dyn ApprovalGate>,
@@ -451,6 +567,27 @@ impl ApprovalStack {
             .into_iter()
             .map(|d| Key::ApprContractLine.render(Lang::Zh, &[&d.command, &d.reason]))
             .collect()
+    }
+}
+
+/// #192 T2：`Arc<ApprovalStack>` 直接作为闸门（codemode seam 闭包需 owned 共享
+/// **同一**栈实例——'static 约束；委托到 `&ApprovalStack::gate()`，台账/契约面同源）。
+impl ApprovalGate for std::sync::Arc<ApprovalStack> {
+    fn approve_bash(&self, command: &str) -> Decision {
+        self.gate().approve_bash(command)
+    }
+    fn approve_bash_assessed(
+        &self,
+        command: &str,
+        assessment: &crate::tools::bash_assess::BashAssessment,
+    ) -> Decision {
+        self.gate().approve_bash_assessed(command, assessment)
+    }
+    fn approve_net(&self, host: &str, url: &str) -> Decision {
+        self.gate().approve_net(host, url)
+    }
+    fn denials(&self) -> Vec<DenialRecord> {
+        self.gate().denials()
     }
 }
 
@@ -1068,6 +1205,124 @@ mod tests {
                 m.label(),
                 "{m:?} 的 ja 面与 zh 面相同"
             );
+        }
+    }
+
+    /// TC-CT2（#192 AC-3 三臂）：PendingGate 在**脚本预算**下的审批行为。
+    ///
+    /// allow / deny 臂：预算内应答（经通道）——语义同顶层；
+    /// timeout 臂：hook 永不返回 ⇒ 预算到点回落 deny，reason **distinct**
+    /// （「预算内未应答」——不冒充「用户拒绝」，与 `ApprUserDeniedBash` 可辨）。
+    /// deadline=0 臂：直调（顶层路径零扰动）。
+    mod pending_gate_tests {
+        use super::*;
+        use std::sync::mpsc;
+        use std::sync::Arc;
+
+        /// 测试闸门：应答经通道（模拟 UI 桥——hook 阻塞等应答）。
+        /// `never` = true ⇒ hook 永不返回（超时臂）。
+        fn bridged_gate(
+            answers_rx: mpsc::Receiver<PromptAnswer>,
+            never: bool,
+        ) -> Arc<dyn ApprovalGate> {
+            // Receiver: !Sync ⇒ Mutex 包（生产 ans_rx_bridge 同款手法）。
+            let rx = std::sync::Mutex::new(answers_rx);
+            Arc::new(InteractiveGate::new(move |_cmd: &str| {
+                if never {
+                    // 模拟 UI 永不应答：阻塞足够久（远超测试预算；detached 线程残留
+                    // 由测试进程退出回收）。
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    PromptAnswer::Deny
+                } else {
+                    rx.lock()
+                        .expect("rx 锁")
+                        .recv()
+                        .unwrap_or(PromptAnswer::Deny)
+                }
+            }))
+        }
+
+        fn pending(
+            inner: Arc<dyn ApprovalGate>,
+            timeout_ms: u64,
+        ) -> PendingGate {
+            let slot = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+                crate::tools::codemode::pack_deadline(timeout_ms),
+            ));
+            PendingGate::wrap(inner, slot)
+        }
+
+        /// 臂 1（allow）：预算内应答 AllowOnce ⇒ 放行。
+        #[test]
+        fn tc_ct2_allow_within_budget() {
+            let (tx, rx) = mpsc::channel();
+            let gate = pending(bridged_gate(rx, false), 5_000);
+            let _ = tx.send(PromptAnswer::AllowOnce);
+            assert_eq!(gate.approve_bash("echo ok"), Decision::Allow);
+        }
+
+        /// 臂 2（deny）：预算内应答 Deny ⇒ 拒绝，reason 同顶层（用户拒绝语义）。
+        #[test]
+        fn tc_ct2_deny_within_budget() {
+            let (tx, rx) = mpsc::channel();
+            let gate = pending(bridged_gate(rx, false), 5_000);
+            let _ = tx.send(PromptAnswer::Deny);
+            let Decision::Deny { reason } = gate.approve_bash("echo no") else {
+                panic!("必须拒绝");
+            };
+            assert!(reason.contains("拒绝"), "顶层同源 reason：{reason}");
+            // 与超时回落 reason 可辨（distinct）。
+            assert!(
+                !reason.contains("预算内") && !reason.contains("script budget"),
+                "deny 臂不得冒充超时文案：{reason}"
+            );
+        }
+
+        /// 臂 3（timeout 回落）：hook 永不返回 ⇒ 预算到点 fail-closed 回落 deny，
+        /// reason 为 distinct「预算内未应答」文案。
+        #[test]
+        fn tc_ct2_timeout_falls_back_to_deny() {
+            let (_tx, rx) = mpsc::channel::<PromptAnswer>();
+            let gate = pending(bridged_gate(rx, true), 150);
+            let Decision::Deny { reason } = gate.approve_bash("echo hang") else {
+                panic!("超时必须回落拒绝");
+            };
+            assert!(
+                reason.contains("预算内审批未应答"),
+                "distinct 超时文案：{reason}"
+            );
+            assert!(!reason.contains("用户在审批提示中拒绝"), "不得冒充用户拒绝");
+        }
+
+        /// 臂 4（顶层等价）：deadline=0 ⇒ 直调（不 spawn 等待线程——预算快照不变）。
+        /// 语义与生产 hook 直连逐字节一致（zero-drift）。
+        #[test]
+        fn tc_ct2_zero_deadline_top_level_passthrough() {
+            let (tx, rx) = mpsc::channel();
+            let inner = bridged_gate(rx, false);
+            let slot = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let gate = PendingGate::wrap(inner, slot);
+            let _ = tx.send(PromptAnswer::AlwaysAllow);
+            assert_eq!(gate.approve_bash("echo a"), Decision::Allow);
+            // always-allow 置位由内层 InteractiveGate 持有（同一实例语义）。
+        }
+
+        /// net 与 assessed 路径同样经预算（smoke：net allow / assessed deny）。
+        #[test]
+        fn tc_ct2_net_and_assessed_paths() {
+            let (tx, rx) = mpsc::channel();
+            let gate = pending(bridged_gate(rx, false), 5_000);
+            let _ = tx.send(PromptAnswer::AllowOnce);
+            assert_eq!(gate.approve_net("e", "https://e/x"), Decision::Allow);
+            let _ = tx.send(PromptAnswer::Deny);
+            let a = crate::tools::bash_assess::BashAssessment {
+                write_class: true,
+                out_of_scope: false,
+            };
+            assert!(matches!(
+                gate.approve_bash_assessed("rm -rf x", &a),
+                Decision::Deny { .. }
+            ));
         }
     }
 }

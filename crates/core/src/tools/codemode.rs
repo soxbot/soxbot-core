@@ -209,12 +209,47 @@ pub struct CodeSeam {
     pub config: CodeToolConfig,
     /// 嵌套工具分发器（owned；体内用自有依赖构造 `ToolContext` 并调 registry 面）。
     pub executor: Executor,
+    /// AC-3 超时臂共享预算（PendingGate 消费）：`execute()` 每次按脚本 `timeoutMs`
+    /// 写入（UNIX ms 绝对时刻，0 = 无预算——顶层交互语义不变）。见 [`DeadlineCell`]。
+    pub deadline_ms: DeadlineCell,
+}
+
+/// 共享 deadline 槽（`Arc<AtomicU64>`；0 = 无预算）。
+pub type DeadlineCell = std::sync::Arc<std::sync::atomic::AtomicU64>;
+
+/// deadline 打包（UNIX ms 绝对时刻 = now + timeout；0 = 无预算哨兵）。
+#[must_use]
+pub fn pack_deadline(timeout_ms: u64) -> u64 {
+    now_unix_ms().saturating_add(timeout_ms)
+}
+
+/// 当前 UNIX 毫秒（[`pack_deadline`] / `PendingGate` 预算扣减共用；时钟倒退时 0）。
+#[must_use]
+pub fn now_unix_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+impl CodeSeam {
+    /// 带 owned deadline 槽的构造（单一构造点——`DeadlineCell::default()` 即 0）。
+    #[must_use]
+    pub fn new(config: CodeToolConfig, executor: Executor) -> Self {
+        Self {
+            config,
+            executor,
+            deadline_ms: DeadlineCell::default(),
+        }
+    }
 }
 
 impl std::fmt::Debug for CodeSeam {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CodeSeam")
             .field("config", &self.config)
+            .field("deadline_ms", &self.deadline_ms.load(Ordering::SeqCst))
             .finish_non_exhaustive()
     }
 }
@@ -225,6 +260,12 @@ pub fn execute(
     seam: &CodeSeam,
 ) -> Result<ToolOutput, ToolError> {
     let resolved = parse_args(args, &seam.config)?;
+    // AC-3 超时臂：脚本预算（timeoutMs）同时是**嵌套审批挂起**的兜底预算——
+    // QuickJS 中断处理器只在 JS 指令簇间被询，嵌套调用阻塞在 native 侧（UI 应答）
+    // 期间不被询 ⇒ 无此预算 hook 永不返回时脚本无限挂死。deadline 由
+    // [`crate::tools::approval::PendingGate`] 消费（0 = 顶层无预算语义不变）。
+    seam.deadline_ms
+        .store(pack_deadline(resolved.timeout_ms), Ordering::SeqCst);
     let outcome = run_script(&resolved, &seam.executor)?;
     let raw = match outcome.value {
         Some(v) => v,
@@ -408,10 +449,7 @@ mod tests {
 
     /// 测试 seam：cfg + fake executor（不经 registry——单测面）。
     fn fake_seam(fail_on: &[&str]) -> CodeSeam {
-        CodeSeam {
-            config: CodeToolConfig::default(),
-            executor: fake_executor(fail_on),
-        }
+        CodeSeam::new(CodeToolConfig::default(), fake_executor(fail_on))
     }
 
     /// 测试执行器：按名字查回固定输出/错误（不经 registry——单测面；owned Arc）。
@@ -559,13 +597,13 @@ mod tests {
     /// TC-CT4：死循环 ⇒ 中断处理器 fail-closed（CodeTimeout）。
     #[test]
     fn tc_ct4_infinite_loop_times_out() {
-        let seam = CodeSeam {
-            config: CodeToolConfig {
+        let seam = CodeSeam::new(
+            CodeToolConfig {
                 max_output: 100,
                 timeout_ms: 200,
             },
-            executor: fake_executor(&[]),
-        };
+            fake_executor(&[]),
+        );
         let e = execute(
             &serde_json::json!({"script": "while(true){}"}),
             &seam,

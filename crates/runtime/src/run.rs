@@ -3885,10 +3885,22 @@ pub fn run_once_with_prompt(
     // native 闭包判据）；体内借用构造 ToolContext ⇒ 嵌套调用走与顶层**同一**
     // 闸门/registry/策略/围栏实例（红线：审批不因沙箱豁免，AC-2/3）。
     if let Some(code_node) = &config.tools.code_tool {
+        // #192 T2（AC-3）：嵌套审批走 PendingGate（真挂起 + 脚本预算超时回落 deny）。
+        // deadline 槽由 CodeSeam 持有、`code::execute` 每次按 timeoutMs 写入；
+        // seam 的嵌套 ToolContext 用**包装后**的 PendingGate——顶层
+        // （AgentLoop::new 的 stack.gate()）不变 ⇒ 顶层交互语义零扰动；
+        // PendingGate 内层持 `Arc<ApprovalStack>` 委托 ⇒ 台账/契约面同源同实例。
+        let deadline_cell = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let pending_gate = std::sync::Arc::new(
+            soxbot_core::tools::approval::PendingGate::wrap(
+                std::sync::Arc::new(std::sync::Arc::clone(&stack)),
+                std::sync::Arc::clone(&deadline_cell),
+            ),
+        );
         // registry move 进 Arc 共享：AgentLoop 继续用 &Registry（从 Arc deref），
         // seam 闭包持 Arc（'static）——**同一实例**，非复制。
         let registry_for_code = std::sync::Arc::clone(&registry);
-        let stack_for_code = std::sync::Arc::clone(&stack);
+        let pending_for_code = std::sync::Arc::clone(&pending_gate);
         let sandbox_for_code = sandbox.clone();
         let bash_for_code = bash_config;
         let net_for_code = config.net.clone();
@@ -3897,7 +3909,7 @@ pub fn run_once_with_prompt(
             move |name: &str, nested_args: &serde_json::Value| {
                 let ctx = soxbot_core::tools::registry::ToolContext::new(
                     &sandbox_for_code,
-                    stack_for_code.gate(),
+                    &*pending_for_code,
                     &bash_for_code,
                     &net_for_code,
                 )
@@ -3905,10 +3917,13 @@ pub fn run_once_with_prompt(
                 registry_for_code.execute(name, nested_args, &ctx)
             },
         );
-        loop_.code_tool = Some(soxbot_core::tools::codemode::CodeSeam {
-            config: code_node.to_core(),
+        loop_.code_tool = Some(soxbot_core::tools::codemode::CodeSeam::new(
+            code_node.to_core(),
             executor,
-        });
+        ));
+        // seam 与 PendingGate 共享**同一** deadline 槽（execute 每次写入）。
+        loop_.code_tool.as_mut().expect("just set").deadline_ms =
+            deadline_cell;
     }
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);

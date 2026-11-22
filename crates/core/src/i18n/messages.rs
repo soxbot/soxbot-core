@@ -2497,6 +2497,13 @@ catalog! { Key:
         en: "codemode script timed out (>{}ms) and was interrupted (fail-closed)",
         ja: "codemode スクリプトがタイムアウト（>{}ms）し、中断されました（fail-closed）"
     },
+    /// #192 T2（AC-3 超时回落）：脚本预算内审批未应答（distinct reason——
+    /// **不冒充「用户拒绝」**，台账可辨）。
+    ApprCodeBudgetExpired = {
+        zh: "脚本预算内审批未应答（超时回落拒绝，fail-closed）：请提高 options.timeoutMs 或改用顶层调用征求批准",
+        en: "approval not answered within the script budget (timed out, denied fail-closed): raise options.timeoutMs or ask at the top level instead",
+        ja: "スクリプト予算内で承認の応答がなくタイムアウト（fail-closed）：options.timeoutMs を上げるかトップレベルで承認を求めてください"
+    },
     /// `ToolError` 消息（`TeMsg41`）。
     TeMsg41 = {
         zh: "git 参数过多（{} > {}）",

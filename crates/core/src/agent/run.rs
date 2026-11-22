@@ -3846,10 +3846,10 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
-        loop_.code_tool = Some(crate::tools::codemode::CodeSeam {
-            config: crate::tools::codemode::CodeToolConfig::default(),
+        loop_.code_tool = Some(crate::tools::codemode::CodeSeam::new(
+            crate::tools::codemode::CodeToolConfig::default(),
             executor,
-        });
+        ));
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
         let sink = collector.clone();
@@ -3955,10 +3955,10 @@ mod tests {
             &*gate,
             &cfg,
         );
-        loop_.code_tool = Some(crate::tools::codemode::CodeSeam {
-            config: crate::tools::codemode::CodeToolConfig::default(),
+        loop_.code_tool = Some(crate::tools::codemode::CodeSeam::new(
+            crate::tools::codemode::CodeToolConfig::default(),
             executor,
-        });
+        ));
         let cancel = AtomicBool::new(false);
         let mut on_event = |_: &RunEvent| {};
         let report = loop_.run("跑", &cancel, &mut on_event);
@@ -3975,6 +3975,88 @@ mod tests {
         assert!(
             !d.path().join("out.txt").exists(),
             "被拒命令不得执行"
+        );
+    }
+
+    /// TC-CT5（AC-3 超时臂）：脚本内调 bash 触发 ask 挂起（InteractiveGate 桥式
+    /// hook 永不应答）⇒ 脚本预算（timeoutMs）到点 PendingGate 回落 deny，
+    /// 脚本可捕获（返回 caught），reason 为 distinct「预算内未应答」。
+    /// 这验证的是完整链路：`code::execute` 写 deadline 槽 → PendingGate 消费 →
+    /// 超时回落 → JS catch 继续。
+    #[test]
+    fn tc_ct5_nested_ask_timeout_falls_back_deny() {
+        let (d, sandbox) = fixture();
+        let model = sel();
+        let script = serde_json::json!({
+            "script": "let seen='none'; try { tools.bash({command: 'echo hi > out.txt'}); seen='allowed'; } catch(e) { seen='caught:' + String(e); } return seen",
+            "options": {"timeoutMs": 300}
+        })
+        .to_string();
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}{}",
+                sse_content("跑脚本。"),
+                sse_tool_call(0, Some("call-1"), Some("code"), &script),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("完成。"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let registry_arc = std::sync::Arc::new(registry);
+        let reg_for_code = std::sync::Arc::clone(&registry_arc);
+        let sandbox_for_code =
+            crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
+        // ask 档桥式 hook：**永不应答**（阻塞等 UI——模拟 UI 侧无响应）。
+        let gate = std::sync::Arc::new(crate::tools::approval::LedgerGate::wrap(Box::new(
+            crate::tools::approval::InteractiveGate::new(|_cmd: &str| {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                crate::tools::approval::PromptAnswer::Deny
+            }),
+        )));
+        // 嵌套 ctx 用 PendingGate 包装（共享 seam 的 deadline 槽——生产同构接线）。
+        let deadline_cell = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let pending = std::sync::Arc::new(crate::tools::approval::PendingGate::wrap(
+            std::sync::Arc::clone(&gate) as std::sync::Arc<dyn crate::tools::approval::ApprovalGate>,
+            std::sync::Arc::clone(&deadline_cell),
+        ));
+        let bash_cfg = BashConfig::default();
+        let net_cfg = &crate::tools::net_tools::NET_OFF;
+        let executor: crate::tools::codemode::Executor = std::sync::Arc::new(
+            move |name: &str, args: &serde_json::Value| {
+                let ctx = crate::tools::registry::ToolContext::new(
+                    &sandbox_for_code,
+                    &*pending,
+                    &bash_cfg,
+                    net_cfg,
+                );
+                reg_for_code.execute(name, args, &ctx)
+            },
+        );
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry_arc,
+            &sandbox,
+            &*gate,
+            &cfg,
+        );
+        let mut seam = crate::tools::codemode::CodeSeam::new(
+            crate::tools::codemode::CodeToolConfig::default(),
+            executor,
+        );
+        seam.deadline_ms = deadline_cell;
+        loop_.code_tool = Some(seam);
+        let cancel = AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let report = loop_.run("跑", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        let text = report.final_text;
+        assert!(text.contains("完成"), "脚本捕获超时回落 deny 后正常收口");
+        assert!(
+            !d.path().join("out.txt").exists(),
+            "超时回落 ⇒ 命令不得执行"
         );
     }
 
