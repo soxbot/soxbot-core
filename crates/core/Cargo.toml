@@ -25,6 +25,8 @@ regex = "=1.13.1"
 # #118（Epic #114）：角色 sidecar `roles/<name>.toml` 解析（业主 2026 批准 TOML sidecar 格式）
 toml = { version = "=1.1.6", default-features = false, features = ["parse", "serde", "std"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# #192 codemode（ADR-045）：QuickJS 沙箱（纯 Rust 绑定 rquickjs；同步 Runtime，无 tokio）。
+rquickjs = { version = "=0.14.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

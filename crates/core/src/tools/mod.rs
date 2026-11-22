@@ -24,6 +24,8 @@ pub const NAME: &str = "tools";
 pub mod approval;
 pub mod bash_assess;
 pub mod bash_tool;
+/// codemode（Issue #192 / ADR-045）：QuickJS 沙箱代码执行工具（最小形态）。
+pub mod codemode;
 pub mod decode;
 pub mod error;
 pub mod fs_tools;

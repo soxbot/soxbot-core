@@ -2485,6 +2485,18 @@ catalog! { Key:
         en: "plan-mode bash allowlist rejected {} ({}) — read-only commands only; write-class and hidden write flags are denied; full bash returns after /plan off",
         ja: "plan モードの bash 許可リストが {} を拒否（{}）——読み取り専用コマンドのみ可。書き込み系と隠れた書き込みフラグは拒否。/plan off で完全な bash に戻ります"
     },
+    /// `ToolError` 消息（`TeMsg77`，Issue #192 codemode：脚本执行失败）。
+    TeMsg77 = {
+        zh: "codemode 脚本执行失败：{}",
+        en: "codemode script failed: {}",
+        ja: "codemode スクリプトの実行に失敗：{}"
+    },
+    /// `ToolError` 消息（`TeMsg78`，Issue #192 codemode：脚本超时 fail-closed）。
+    TeMsg78 = {
+        zh: "codemode 脚本超时（>{}ms）已被中断（fail-closed）",
+        en: "codemode script timed out (>{}ms) and was interrupted (fail-closed)",
+        ja: "codemode スクリプトがタイムアウト（>{}ms）し、中断されました（fail-closed）"
+    },
     /// `ToolError` 消息（`TeMsg41`）。
     TeMsg41 = {
         zh: "git 参数过多（{} > {}）",

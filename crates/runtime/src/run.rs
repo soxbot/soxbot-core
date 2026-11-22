@@ -3730,6 +3730,9 @@ pub fn run_once_with_prompt(
         }
     };
     let (registry, mcp_warnings) = assemble_registry(mcp, &exposure);
+    // #192 codemode：registry 无条件 Arc 化（codeTool 配置时 seam 需 owned 共享**同一
+    // 实例**；未配置时 Arc 开销可忽略——内部全是 lock 容器）。
+    let registry = std::sync::Arc::new(registry);
     for w in &mcp_warnings {
         eprintln!(
             "{}",
@@ -3747,6 +3750,8 @@ pub fn run_once_with_prompt(
             soxbot_core::tools::approval::PromptAnswer::Deny
         }),
     };
+    // #192 codemode：闸门栈 Arc 化（同 registry——seam owned 共享同一闸门实例）。
+    let stack = std::sync::Arc::new(stack);
     let bash_config = BashConfig::default();
     // ADR-031 D7：BgTaskRegistry（runtime 构造；output_dir = soxbot_home/bg-tasks/，sandbox_root = workspace）。
     // #174 P0-3：超时口径与 bash **同源**（`BashConfig.timeout`）——ADR-031 m3 的承诺，旧实现没接。
@@ -3873,6 +3878,37 @@ pub fn run_once_with_prompt(
                 .collect::<Vec<_>>()
         };
         loop_.steer_source = Some(&steer_fn);
+    }
+    // #192 codemode：`tools.codeTool` 配置 → CodeSeam（owned 嵌套执行环境）。
+    // 未配置 ⇒ None = 工具不存在 = prompt 逐字节不变（AC-1）。
+    // Seam 闭包捕获 **owned** registry/闸门栈/沙箱/配置（'static 约束——QuickJS
+    // native 闭包判据）；体内借用构造 ToolContext ⇒ 嵌套调用走与顶层**同一**
+    // 闸门/registry/策略/围栏实例（红线：审批不因沙箱豁免，AC-2/3）。
+    if let Some(code_node) = &config.tools.code_tool {
+        // registry move 进 Arc 共享：AgentLoop 继续用 &Registry（从 Arc deref），
+        // seam 闭包持 Arc（'static）——**同一实例**，非复制。
+        let registry_for_code = std::sync::Arc::clone(&registry);
+        let stack_for_code = std::sync::Arc::clone(&stack);
+        let sandbox_for_code = sandbox.clone();
+        let bash_for_code = bash_config;
+        let net_for_code = config.net.clone();
+        let role_for_code = role_policy.cloned();
+        let executor: soxbot_core::tools::codemode::Executor = std::sync::Arc::new(
+            move |name: &str, nested_args: &serde_json::Value| {
+                let ctx = soxbot_core::tools::registry::ToolContext::new(
+                    &sandbox_for_code,
+                    stack_for_code.gate(),
+                    &bash_for_code,
+                    &net_for_code,
+                )
+                .with_role_policy(role_for_code.as_ref());
+                registry_for_code.execute(name, nested_args, &ctx)
+            },
+        );
+        loop_.code_tool = Some(soxbot_core::tools::codemode::CodeSeam {
+            config: code_node.to_core(),
+            executor,
+        });
     }
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);

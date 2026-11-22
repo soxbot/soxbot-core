@@ -99,6 +99,12 @@ pub struct AgentLoop<'a> {
     /// 生产路径经 [`Self::with_mode`] 注入；#186 接线时与 prompt 面同一个
     /// mode 单一真源。
     pub mode: crate::session::model::SessionMode,
+    /// #192 codemode：`code` 工具配置 + 嵌套执行 seam（**owned 'static Arc**——
+    /// QuickJS native 闭包要求 'static（qjs-probe 判据），borrowed ctx 无法捕获；
+    /// runtime 装配点把 registry/闸门/沙箱/配置 move 进 Arc 构造 **owned 执行环境**，
+    /// 闸门与 registry 与顶层**同一实例**（红线：审批不因沙箱豁免）。
+    /// `None` = 未配置 = 工具不存在 = 现状逐字节不变（AC-1）。
+    pub code_tool: Option<crate::tools::codemode::CodeSeam>,
 }
 
 /// 重试退避计划（#152 §6.5）：指数 + 抖动 `1s, 2s, 4s`，**最多 3 次**，
@@ -387,6 +393,7 @@ impl<'a> AgentLoop<'a> {
             steer_source: None,
             lang: crate::i18n::Lang::Zh,
             mode: crate::session::model::SessionMode::Normal,
+            code_tool: None,
         }
     }
 
@@ -641,6 +648,12 @@ impl<'a> AgentLoop<'a> {
                     if self.delegate_executor.is_some() {
                         defs.push(crate::agent::delegate::tool_def());
                     }
+                    // #192 codemode：`code` 注入（`tools.codeTool` 已配置才 push ⇒
+                    // 零配置逐字节不变，AC-1）。角色裁减/`-xt code`/plan 请求面裁减
+                    // 经 active_tool_defs 同一过滤生效。
+                    if self.code_tool.is_some() {
+                        defs.push(crate::tools::codemode::code_tool_def());
+                    }
                     crate::tools::registry::active_tool_defs(
                         defs,
                         &self.net_config,
@@ -674,6 +687,9 @@ impl<'a> AgentLoop<'a> {
             let council_active = in_active_set(crate::agent::council::COUNCIL_TOOL_NAME);
             let delegate_active = in_active_set(crate::agent::delegate::DELEGATE_TOOL_NAME);
             let tool_search_active = in_active_set("tool_search");
+            // #192 codemode：`code` 拦截臂可用集闸（advisor 同源判定；未过过滤
+            // （`-xt`/角色裁减/plan 非只读）⇒ 不命中拦截臂，落 registry fail-loud）。
+            let code_active = in_active_set(crate::tools::codemode::CODE_TOOL_NAME);
             // #152 §6.5 T3：重试子环——send 失败与流中途错误共同汇入；可重试分类
             // （`is_retryable`）+ 「本轮零有效载荷」前提 + 退避 1s/2s/4s（≤3 次，
             // 合计 ≤7s）；每次重试必发 `Retrying`（禁止静默，AC-6）。
@@ -1202,9 +1218,19 @@ impl<'a> AgentLoop<'a> {
                 let started_at = std::time::Instant::now();
                 // #174：tool_search 拦截（虚拟工具——检索 deferred 索引 + promote 注入；
                 // 需 mutate Registry ⇒ 不走 `execute(&self)`，在分发位直调）。
+                // #192 codemode：`code` 拦截臂（advisor 同构 D1①——不进 registry::execute；
+                // 嵌套分发闭包持**同一 ctx 引用面** ⇒ 嵌套工具走完全相同的闸门/策略/围栏/
+                // 沙箱/记账，审批不因沙箱豁免（AC-2/3））。脚本执行是 CPU 同步面——
+                // 取消标志在中断处理器不可达（QuickJS 单线程执行核）；长脚本由
+                // timeoutMs fail-closed 兜底。
                 let result = if call.name == "tool_search" && tool_search_active {
                     let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                     Ok(ToolOutput::text(self.registry.tool_search(query)))
+                } else if call.name == crate::tools::codemode::CODE_TOOL_NAME
+                    && code_active
+                    && let Some(seam) = &self.code_tool
+                {
+                    crate::tools::codemode::execute(&args, seam)
                 } else {
                     self.registry.execute(&call.name, &args, &ctx)
                 };
@@ -3771,6 +3797,184 @@ mod tests {
         assert!(
             !seen[0].tools.iter().any(|d| d.name == "advisor"),
             "未配置 ⇒ 工具段不含 advisor（AC-11）"
+        );
+    }
+
+    /// TC-CT5：codemode 端到端——`tools.codeTool` 配置 ⇒ `code` 进工具段；
+    /// 模型脚本经拦截臂执行，嵌套 `tools.fs_write/fs_read` 走 registry 真实面
+    /// （同一沙箱/闸门），脚本 return 进 tool_result。
+    #[test]
+    fn tc_ct5_codemode_end_to_end_via_agentloop() {
+        let (d, sandbox) = fixture();
+        let model = sel();
+        let script = serde_json::json!({
+            "script": "tools.fs_write({path: 'note.txt', content: 'from-script'}); const r = tools.fs_read({path: 'note.txt'}); return 'LEN:' + r.length"
+        })
+        .to_string();
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}{}",
+                sse_content("写脚本。"),
+                sse_tool_call(0, Some("call-1"), Some("code"), &script),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("完成。"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        // seam：owned registry/sandbox/闸门（AllowAllGate 测试面；与顶层同一实例语义）。
+        let registry_arc = std::sync::Arc::new(registry);
+        let reg_for_code = std::sync::Arc::clone(&registry_arc);
+        let sandbox_for_code =
+            crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
+        let executor: crate::tools::codemode::Executor = std::sync::Arc::new(
+            move |name: &str, args: &serde_json::Value| {
+                let bash_cfg = crate::tools::bash_tool::BashConfig::default();
+                let ctx = crate::tools::registry::ToolContext::with_default_gate(
+                    &sandbox_for_code,
+                    &bash_cfg,
+                );
+                reg_for_code.execute(name, args, &ctx)
+            },
+        );
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry_arc,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.code_tool = Some(crate::tools::codemode::CodeSeam {
+            config: crate::tools::codemode::CodeToolConfig::default(),
+            executor,
+        });
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("执行", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        // 事件面：code 执行成功。
+        let evs = collector.events();
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                RunEvent::ToolFinished { name, ok: true, .. } if name == "code"
+            )),
+            "缺 ToolFinished(code, ok=true)"
+        );
+        // 嵌套执行真实落盘（同一沙箱实例）。
+        let note = std::fs::read_to_string(d.path().join("note.txt")).expect("读回");
+        assert_eq!(note, "from-script", "嵌套 fs_write 必须真实生效");
+    }
+
+    /// TC-CT5（AC-1）：零配置（code_tool=None）⇒ 工具段无 `code`——逐字节不变。
+    #[test]
+    fn tc_ct5_zero_config_no_code_tool() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("好"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let _ = loop_.run("问", &cancel, &mut on_event);
+        let seen = transport.seen.lock().expect("seen");
+        assert!(
+            !seen[0].tools.iter().any(|d| d.name == "code"),
+            "零配置 ⇒ 工具段不含 code（AC-1）"
+        );
+    }
+
+    /// TC-CT5（AC-2 审批面）：脚本内调 bash 触发**同一闸门**——deny 臂：
+    /// InteractiveGate 脚本化闭包回 Deny ⇒ 嵌套 bash 被拒（错误可捕获），
+    /// 且拒绝进入台账（LedgerGate 与顶层同源）。
+    #[test]
+    fn tc_ct5_nested_bash_denied_by_same_gate() {
+        let (d, sandbox) = fixture();
+        let model = sel();
+        let script = serde_json::json!({
+            "script": "let seen='none'; try { tools.bash({command: 'echo hi > out.txt'}); seen='allowed'; } catch(e) { seen='caught'; } return seen"
+        })
+        .to_string();
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}{}",
+                sse_content("跑脚本。"),
+                sse_tool_call(0, Some("call-1"), Some("code"), &script),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("完成。"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let registry_arc = std::sync::Arc::new(registry);
+        let reg_for_code = std::sync::Arc::clone(&registry_arc);
+        let sandbox_for_code =
+            crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
+        // 台账闸门（owned）+ 脚本化闭包恒拒——seam 与顶层共享**同一实例**。
+        // ★ 无外层 Mutex：LedgerGate 内部 denials 自带 Mutex；外层再包会让
+        //   「顶层借用期间持锁 + executor 再 lock」死锁（首版踩坑，已修）。
+        let gate = std::sync::Arc::new(crate::tools::approval::LedgerGate::wrap(Box::new(
+            crate::tools::approval::InteractiveGate::new(|_cmd: &str| {
+                crate::tools::approval::PromptAnswer::Deny
+            }),
+        )));
+        let gate_for_code = std::sync::Arc::clone(&gate);
+        let bash_cfg = BashConfig::default();
+        let net_cfg = &crate::tools::net_tools::NET_OFF;
+        let executor: crate::tools::codemode::Executor = std::sync::Arc::new(
+            move |name: &str, args: &serde_json::Value| {
+                let ctx = crate::tools::registry::ToolContext::new(
+                    &sandbox_for_code,
+                    &*gate_for_code,
+                    &bash_cfg,
+                    net_cfg,
+                );
+                reg_for_code.execute(name, args, &ctx)
+            },
+        );
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry_arc,
+            &sandbox,
+            &*gate,
+            &cfg,
+        );
+        loop_.code_tool = Some(crate::tools::codemode::CodeSeam {
+            config: crate::tools::codemode::CodeToolConfig::default(),
+            executor,
+        });
+        let cancel = AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let report = loop_.run("跑", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        // 顶层 gate 与嵌套 gate 同实例 ⇒ 台账只此一条（非两条）。
+        let denials = gate.denials();
+        assert_eq!(denials.len(), 1, "嵌套 bash 经同一闸门被拒一次，got: {denials:?}");
+        // 脚本捕获后继续（返回 caught）。
+        assert!(
+            report.final_text.contains("完成"),
+            "脚本捕获 deny 后正常收口"
+        );
+        // 命令未执行（deny 生效）。
+        assert!(
+            !d.path().join("out.txt").exists(),
+            "被拒命令不得执行"
         );
     }
 

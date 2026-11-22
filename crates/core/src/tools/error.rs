@@ -51,6 +51,10 @@ pub enum ToolErrorCode {
     ToolNotAllowed,
     /// 图像被 DEC 层拒绝（#131：类型不支持 / 超上限 / 损坏 / 降采样失败）。
     ImageRejected,
+    /// codemode（Issue #192 / ADR-045）：脚本执行失败（语法错 / 运行时异常）。
+    CodeScriptFailed,
+    /// codemode（Issue #192 / ADR-045）：脚本超时被中断处理器 fail-closed 拒绝。
+    CodeTimeout,
 }
 
 /// `ToolError` 的消息载荷（**枚举而非格式化串**）。
@@ -270,6 +274,12 @@ pub enum ToolErrorKind {
     ///
     /// 见 [`ForeignMessage`] 的边界说明。
     Foreign { text: String },
+    /// codemode（Issue #192 / ADR-045）：脚本执行失败（语法错 / 运行时异常；
+    /// 载荷 = JS 异常文本**原样透传**，同 `Foreign` 边界）。
+    CodeScriptFailed { source: String },
+    /// codemode（Issue #192 / ADR-045）：脚本超时被中断处理器 fail-closed 拒绝
+    /// （ms = 超时阈值，调用方格式化）。
+    CodeTimeout { ms: String },
 }
 
 impl ToolErrorKind {
@@ -354,6 +364,9 @@ impl ToolErrorKind {
             Self::PathUnresolved { .. } => Key::TeMsg72,
             Self::PathOutsideWorkspaceShort => Key::TeMsg73,
             Self::Denied => Key::TeMsg74,
+            // codemode（Issue #192）：脚本失败 / 超时（fail-closed）。
+            Self::CodeScriptFailed { .. } => Key::TeMsg77,
+            Self::CodeTimeout { .. } => Key::TeMsg78,
             Self::BashCancelled => Key::TeMsgBashCancelled,
             Self::BashTimedOut { .. } => Key::TeMsgBashTimedOut,
             Self::BashAbort { .. } => Key::TeMsgBashAbortSummary,
@@ -421,6 +434,9 @@ impl ToolErrorKind {
             Self::RoleNotAllowed { name } => vec![name.as_str()],
             Self::ModeBlocked { name } => vec![name.as_str()],
             Self::ModeBashDenied { name, denial } => vec![name.as_str(), denial.as_str()],
+            // codemode（Issue #192）：失败载荷 = 外来错误体（JS 异常文本，不译）；超时载荷 = 毫秒数。
+            Self::CodeScriptFailed { source } => vec![source.as_str()],
+            Self::CodeTimeout { ms } => vec![ms.as_str()],
             Self::UnknownTool { name, available } => vec![name.as_str(), available.as_str()],
             Self::McpNotBridged { name } => vec![name.as_str()],
             Self::McpToolNotRegistered { name } => vec![name.as_str()],

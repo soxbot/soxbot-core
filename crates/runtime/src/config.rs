@@ -251,6 +251,41 @@ pub struct ToolsExposureConfig {
     /// 组装后工具段字符数上限（`0` = 不设限——缺省；`>0` 超限 fail-closed）。
     #[serde(default)]
     pub prompt_chars_limit: u64,
+    /// #192 codemode：`codeTool` 配置（None = 未配置 = `code` 工具不存在 = 现状）。
+    #[serde(default)]
+    pub code_tool: Option<CodeToolNode>,
+}
+
+/// #192 codemode：`tools.codeTool` 节点（存在即注入 `code` 工具）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeToolNode {
+    /// 输出上限（字符数；0/缺省 = 20000）。
+    #[serde(default)]
+    pub max_output: u64,
+    /// 脚本超时（毫秒；0/缺省 = 30000）。
+    #[serde(default)]
+    pub timeout_ms: u64,
+}
+
+impl CodeToolNode {
+    /// → core [`soxbot_core::tools::codemode::CodeToolConfig`]（0 回落缺省）。
+    #[must_use]
+    pub fn to_core(&self) -> soxbot_core::tools::codemode::CodeToolConfig {
+        let d = soxbot_core::tools::codemode::CodeToolConfig::default();
+        soxbot_core::tools::codemode::CodeToolConfig {
+            max_output: if self.max_output == 0 {
+                d.max_output
+            } else {
+                usize::try_from(self.max_output).unwrap_or(d.max_output)
+            },
+            timeout_ms: if self.timeout_ms == 0 {
+                d.timeout_ms
+            } else {
+                self.timeout_ms
+            },
+        }
+    }
 }
 
 /// 图像处理配置（#131 T3.3：`images.autoResize`）。
