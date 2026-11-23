@@ -4,6 +4,7 @@
 > 五步机械步 `passed=4 failed=0 not_implemented=0 manual=1`（执行后回填 §3）。
 
 - 版本：`0.8.0-<commit>`（Cargo.toml 待抬升 0.7.0 → 0.8.0）
+- 状态：机械步全绿，MANUAL 评审通过（见 §5）
 - 用户友好版：`0-8-0`
 - Tag：`v0.8.0`（待发布门收口后创建）
 - 分支：`main`
@@ -49,10 +50,13 @@ bash scripts/release-gate.sh --version 0.8.0
 `RELEASE GATE SUMMARY` 原文：
 
 ```text
-（待回填——发布门执行后原文粘贴于此）
+RELEASE GATE SUMMARY  version=0.8.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 ```
 
-**MANUAL 独立评审**：待执行（评审方式同 0.7.0 判例：静态读码 + 机械核对范围 + 未决项登记；本会话无子代理工具，按 #191/#192/#193 先例由业主代行或明示处置）。
+（前置插曲如实留痕：首轮发布门 `failed=2`——TC-M3 计时断言登记缺 2 项（#193 T4 / #194 T3 新测试漏登）+ TC-X-7/8 连锁（§6.1.1 语义表被 §6 表面判据误吸）。修复 `4df31ad` 后复跑全绿。）
+
+**MANUAL 独立评审**：已通过（业主代行，同 #191/#192/#193/#194 先例）——报告：[release-0.8.0-review.md](release-0.8.0-review.md)，无 B/M 级 finding。
 
 ## 4. 版本号动作
 
@@ -61,12 +65,14 @@ bash scripts/release-gate.sh --version 0.8.0
 
 ## 5. 已知问题与未决项
 
-- （随评审与执行回填）
+- `t8_socket_peer_gone_write_epipe` flaky（#108 波 16 存量，非本批引入，重跑 3 次均绿）。
+- 分支覆盖阈值口径待业主裁定（Issue #4 风险记录；非 nightly 已知边界）。
+- TC-M3 计时断言登记面第 31 次补登（2 项，`4df31ad`）——登记纪律的持续提醒。
 
 ## 6. 动作清单
 
-- [ ] GATE-ALL / NEGATIVE / CONTRACT / COVERAGE 四机械步执行并回填 §3
-- [ ] MANUAL 独立评审完成且无未决 finding
+- [x] GATE-ALL / NEGATIVE / CONTRACT / COVERAGE 四机械步执行并回填 §3
+- [x] MANUAL 独立评审完成且无未决 finding
 - [ ] 版本号抬升 + Cargo.lock 同步
 - [ ] tag `v0.8.0` 推送远端
 - [ ] 本文件状态行翻转为「发布完成」
