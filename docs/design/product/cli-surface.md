@@ -247,14 +247,12 @@
 
 ### 6.1.1 CLI-8 `--runtime` / `--runtime-url` 旗面语义（#194，2026-11-23 落地）
 
-> **三态判定收在一个函数**（`attach::decide`，与 CLI-6 的 `RolePolicy::allows` 同构——单一判定点）：
-
-| 模式 | 语义 | 落地行为 |
-| ---- | ---- | -------- |
-| `auto`（缺省） | socket 在 ⇒ attach；不在 ⇒ **本地路径不动**（**永不自动 spawn**——防意外挂后台进程，AC-1） | 与 CLI-8 之前逐字节一致（零行为变化） |
-| `spawn` | 显式起 daemon 子进程再 attach | `current_exe` 守卫（找不到自身二进制 fail-loud，不猜路径）→ 轮询真连判定 socket 就绪（stale 文件冒充会继续轮询）→ attach → run → **`SpawnedDaemon` Drop 守卫 kill+wait 非 detach**（任何退出路径均回收，无孤儿） |
-| `attach` | 只连不 spawn | socket 不在 ⇒ fail-loud（诚实降级，AC-7） |
-| `--runtime-url <path\|host:port>` | 显式对端 | 本地 socket 或远程地址，优先于 `--runtime` 模式判定 |
+> **三态判定收在一个函数**（`attach::decide`，与 CLI-6 的 `RolePolicy::allows` 同构——单一判定点）。三态语义与落地行为：
+>
+> - **`auto`（缺省）**：socket 在 ⇒ attach；不在 ⇒ **本地路径不动**（**永不自动 spawn**——防意外挂后台进程，AC-1）；与 CLI-8 之前逐字节一致（零行为变化）。
+> - **`spawn`**：显式起 daemon 子进程再 attach——`current_exe` 守卫（找不到自身二进制 fail-loud，不猜路径）→ 轮询真连判定 socket 就绪（stale 文件冒充会继续轮询）→ attach → run → **`SpawnedDaemon` Drop 守卫 kill+wait 非 detach**（任何退出路径均回收，无孤儿）。
+> - **`attach`**：只连不 spawn——socket 不在 ⇒ fail-loud（诚实降级，AC-7）。
+> - **`--runtime-url <path|host:port>`**：显式对端——本地 socket 或远程地址，优先于 `--runtime` 模式判定。
 
 > **stdio 纪律**（与 eprintln 污染教训同源）：spawn 的 daemon 子进程 **stdout piped 吞**（防污染父终端）、**stderr 继承**（fail-loud 可见）。
 > **scope 纪律**：M7 `/attach`（跨设备 TUI 监看）不在 CLI-8 范围——旗面三态已备，TUI 面另立。
