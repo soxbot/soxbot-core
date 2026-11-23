@@ -960,8 +960,11 @@ fn attach_watch_e2e_streams_and_reports_eof() {
     let mut saw_state = false;
     while std::time::Instant::now() < deadline {
         match watch.drain() {
-            Ok(lines) => {
-                if lines.iter().any(|l| l.contains("[attach] ▶ run")) {
+            Ok(events) => {
+                if events.iter().any(|ev| matches!(
+                    ev,
+                    soxbot_cli::attach::WatchEvent::Line(l) if l.contains("[attach] ▶ run")
+                )) {
                     saw_state = true;
                     break;
                 }
@@ -990,4 +993,183 @@ fn attach_watch_e2e_streams_and_reports_eof() {
         }
     }
     drop(client);
+}
+
+/// SSE mock：单轮 tool_call（bash 越界写）→ 每连接回同 canned 流（重试面口径）。
+fn spawn_mock_provider() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("mock bind");
+    let port = listener.local_addr().expect("addr").port();
+    let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"echo probe > /tmp/soxbot-approval-e2e-probe.txt\\\"}\"}}]},\"finish_reason\":\"\"}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n";
+    std::thread::spawn(move || {
+        listener.set_nonblocking(true).expect("非阻塞");
+        for _ in 0..6000 {
+            match listener.accept() {
+                Ok((mut sock, _)) => {
+                    sock.set_nonblocking(false).ok();
+                    // keep-alive：同一连接可能承载多轮请求（provider 连接池复用）——
+                    // 每轮读到请求头结束（\r\n\r\n）回同 canned SSE，对端关闭才收线。
+                    loop {
+                        let mut req = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        // 读循环只在"拿到完整请求头"后跳出内层去应答；
+                        // 对端关闭（Ok(0)）或读错误只 break 内层（收线当前连接），
+                        // accept 线程必须存活继续接下一轮请求——此前 return
+                        // 会杀掉整个 accept 线程，导致后续轮次 Connection refused。
+                        let header_complete = loop {
+                            match std::io::Read::read(&mut sock, &mut chunk) {
+                                Ok(0) => break false,
+                                Err(_) => break false,
+                                Ok(n) => {
+                                    req.extend_from_slice(&chunk[..n]);
+                                    if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                        break true;
+                                    }
+                                }
+                            }
+                        };
+                        if !header_complete {
+                            break;
+                        }
+                        if std::io::Write::write_all(&mut sock, sse.as_bytes()).is_err() {
+                            break;
+                        }
+                        let _ = std::io::Write::flush(&mut sock);
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!("[mock] accept error: {e}（exit loop）");
+                    break;
+                }
+            }
+        }
+    });
+    port
+}
+
+// ───────────────────────── #195 M7 T3：审批应答回流端到端钉板 ─────────────────────────
+//
+// AC-4：daemon（ask 策略 + mock provider 回 bash 越界写 tool_call）触发
+// ApprovalRequested 下行 → watch.drain 分流 WatchEvent::Approval →
+// AttachWatch::answer 上行 Deny → run 发起方收到非成功终态（fail-closed）。
+
+#[test]
+fn attach_watch_approval_answer_roundtrip() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let home = tmp.path();
+    let _ = bin()
+        .args(["--init"])
+        .env("SOXBOT_HOME", home)
+        .output()
+        .expect("init 失败");
+
+    let port = spawn_mock_provider();
+    let models = format!(
+        r#"{{ "providers": {{ "mock": {{ "api": "openai-completions", "baseUrl": "http://127.0.0.1:{port}", "models": {{ "m": {{ "contextWindow": 32768, "maxTokens": 1024, "supportsTools": true }} }} }} }} }}"#
+    );
+    std::fs::write(home.join("models.json"), models).expect("写 models.json");
+    let cfg = home.join("config.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg).expect("read config")).expect("parse");
+    doc["approval"] = serde_json::json!({ "mode": "ask", "answerTimeoutMs": 30000 });
+    // provider 指向 mock（init 模板的 defaultProvider=jingyuan 在测试环境无对应
+    // models.json 条目 ⇒ provider 解析失败 ⇒ run 立刻 failed ⇒ 审批问询永不产生）。
+    doc["defaultProvider"] = serde_json::json!("mock");
+    doc["defaultModel"] = serde_json::json!("m");
+    std::fs::write(&cfg, serde_json::to_string(&doc).expect("serialize")).expect("write config");
+
+    let mut child = bin()
+        .args(["runtime", "start"])
+        .env("SOXBOT_HOME", home)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn runtime start 失败");
+    let socket = home.join("runtime.sock");
+    for _ in 0..100 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(socket.exists(), "daemon 未在 10s 内 bind socket");
+
+    let mut watch = soxbot_cli::attach::AttachWatch::enter(&socket)
+        .expect("AttachWatch::enter 应成功");
+    let mut client = soxbot_cli::attach::AttachClient::connect(&socket)
+        .expect("第二连接应成功");
+    let sid = client
+        .session_create("approval-e2e")
+        .expect("session.create 应承接");
+
+    // run 发起：mock provider 回 bash tool_call ⇒ ask 策略 ⇒ 审批问询真挂起。
+    let run_handle = std::thread::spawn(move || client.run(&sid, "执行文件写入探针"));
+
+    // AC-4 前半：30s 内收到结构化 Approval 事件（drain 分流）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut approval_id = None;
+    while std::time::Instant::now() < deadline {
+        match watch.drain() {
+            Ok(events) => {
+                for ev in &events {
+                    if let soxbot_cli::attach::WatchEvent::Approval { approval_id: id, .. } = ev {
+                        approval_id = Some(id.clone());
+                    }
+                }
+                if approval_id.is_some() {
+                    break;
+                }
+            }
+            Err(e) => panic!("审批问询等待中不应断线：{e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let aid = approval_id.expect("30s 内应收到 ApprovalRequested（AC-4 下行）");
+
+    // AC-4 后半：deny 回流 → daemon 执行核消费 verdict（工具被拒）→ run 继续
+    // （mock canned 流固定回 bash tool_call ⇒ 第二次问询 = verdict 生效的直接证据），
+    // 或 run 自然收尾。**不悬挂**是 AC-4 的核心断言。
+    watch
+        .answer(&aid, soxbot_protocol::v1::ApprovalDecision::Deny)
+        .expect("answer 上行应成功");
+    // 第二次问询或 run 终态——二者任一出现即 verdict 生效（拒绝语义不吞、不悬挂）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut verdict_effective = false;
+    while std::time::Instant::now() < deadline {
+        match watch.drain() {
+            Ok(events) => {
+                // 第二次问询 ⇒ 执行核已消费第一次的 Deny verdict 并继续 run。
+                verdict_effective = verdict_effective
+                    || events
+                        .iter()
+                        .any(|ev| matches!(ev, soxbot_cli::attach::WatchEvent::Approval { .. }));
+                if verdict_effective {
+                    break;
+                }
+            }
+            // 断线 = run 已收尾（daemon 停止广播）——同样是非悬挂证据。
+            Err(_) => {
+                verdict_effective = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        verdict_effective,
+        "deny verdict 应被执行核消费（第二次问询或 run 收尾，不悬挂）"
+    );
+    // 先收 daemon 再 join：canned 流恒回 bash tool_call + run 发起方 stdin EOF
+    // 自动 deny ⇒ run 是"请求→拒绝→再请求"的活环（本测试刻意形态），
+    // 不先断 provider 则 join 永不返回。daemon 死 ⇒ run 以连接错误诚实收尾。
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = run_handle.join();
+    let _ = std::fs::remove_file(&socket);
 }

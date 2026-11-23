@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use soxbot_core::agent::RunEvent;
 use soxbot_core::tools::approval::PromptHook;
+use soxbot_protocol::v1::ApprovalDecision;
 use soxbot_runtime::config::Config;
 use soxbot_runtime::paths::RuntimePaths;
 use soxbot_runtime::run::RunOnceOutcome;
@@ -4461,6 +4462,9 @@ pub fn run_tui(
     // **#195 M7 T2**：监看态（None = 本地视图；Some = 监听 daemon 事件流）。
     // `/attach` 写入、`/detach` 与断线收口共用同一清理路径（AC-3/AC-5）。
     let mut attach_watch: Option<crate::attach::AttachWatch> = None;
+    // **#195 M7 T3（AC-4）**：监看审批问询挂起态（approval_id, tool, summary）——
+    // drain 分流出 Approval 事件时登记，键盘 y/a/n 经 AttachWatch::answer 回流。
+    let mut attach_approval: Option<(String, String, String)> = None;
     let mut spawn_running: Option<(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
@@ -5054,10 +5058,36 @@ pub fn run_tui(
         if attach_watch.is_some() {
             let watch = attach_watch.as_mut().expect("checked above");
             match watch.drain() {
-                Ok(lines) if !lines.is_empty() => {
+                Ok(events) if !events.is_empty() => {
                     sb.push_block_separator();
-                    for line in &lines {
-                        sb.push(line);
+                    for ev in &events {
+                        match ev {
+                            crate::attach::WatchEvent::Line(line) => {
+                                sb.push(line);
+                            }
+                            crate::attach::WatchEvent::Approval {
+                                approval_id,
+                                tool,
+                                summary,
+                            } => {
+                                // **#195 M7 T3（AC-4）**：审批问询 → TUI 应答 UI
+                                // （幂等：已有挂起问询时新问询排队到下一轮 drain）。
+                                if attach_approval.is_none() {
+                                    attach_approval = Some((
+                                        approval_id.clone(),
+                                        tool.clone(),
+                                        summary.clone(),
+                                    ));
+                                }
+                                sb.push(&format!(
+                                    "{}\n",
+                                    soxbot_core::i18n::Key::TuiAttachApproval.render(
+                                        crate::tui_style::lang(),
+                                        &[tool, summary],
+                                    )
+                                ));
+                            }
+                        }
                     }
                     if fullscreen {
                         committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
@@ -5067,6 +5097,7 @@ pub fn run_tui(
                 Ok(_) => {}
                 Err(reason) => {
                     attach_watch = None;
+                    attach_approval = None; // 挂起问询随断线作废（daemon 侧 deny_all 清扫兜底）
                     sb.push_block_separator();
                     sb.push(&format!(
                         "✘ {}\n",
@@ -8379,6 +8410,31 @@ pub fn run_tui(
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalDenied);
                         }
                         _ => approval_wait = Some(atx), // 非 y/a/n 不消费
+                    }
+                } else if let (Some(watch), Some((aid, _, _))) =
+                    (attach_watch.as_mut(), attach_approval.take())
+                {
+                    // **#195 M7 T3（AC-4）**：监看审批应答回流——y/a/n → daemon。
+                    // （本地无挂起审批时才轮到监看问询；`a` 在监看态仅本次放行——
+                    // AlwaysAllow 语义属 daemon 会话面，客户端侧缓存留 T4 评估。）
+                    let decision = match c {
+                        'y' | 'Y' | 'a' | 'A' => ApprovalDecision::Allow,
+                        'n' | 'N' => ApprovalDecision::Deny,
+                        _ => {
+                            // 非 y/a/n 不消费：放回挂起态
+                            attach_approval = Some((aid, String::new(), String::new()));
+                            continue;
+                        }
+                    };
+                    match watch.answer(&aid, decision) {
+                        Ok(()) => {
+                            let _ = m.handle(if decision == ApprovalDecision::Allow {
+                                soxbot_shell_tui::event::TuiEvent::ApprovalAllowed
+                            } else {
+                                soxbot_shell_tui::event::TuiEvent::ApprovalDenied
+                            });
+                        }
+                        Err(e) => sb.push(&format!("✘ {e}\n")),
                     }
                 } else {
                     if c == 'c' {

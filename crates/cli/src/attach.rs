@@ -114,6 +114,16 @@ impl AttachClient {
         Ok(session_id_of(&reply))
     }
 
+    /// **#195 M7 T3**：审批应答上行（AC-4）——从 [`AttachWatch::answer`] 使用。
+    pub(crate) fn next_seq(&mut self) -> u64 {
+        self.out_seq += 1;
+        self.out_seq
+    }
+
+    pub(crate) fn send_frame_pub(&mut self, env: &v1::Envelope) -> Result<(), String> {
+        self.send_frame(env)
+    }
+
     /// **#195 M7 T1**：SessionList 真实往返——连接验证（不只握手成功，服务端路由面也要应答）。
     pub fn session_list(&mut self) -> Result<Vec<String>, String> {
         let reply = self.request(Body::SessionList(SessionList {
@@ -354,7 +364,7 @@ pub fn project_watch_line(env: &v1::Envelope) -> Option<String> {
             }
         }
         Body::ApprovalRequested(a) => {
-            Some(format!("{P}? [{}] {} —— 审批应答回流属 T3（#195）\n", a.tool, a.summary))
+            Some(format!("{P}? [{}] {}\n", a.tool, a.summary))
         }
         Body::RunStateChanged(s) => Some(format!(
             "{P}▶ run {}: {:?}{}\n",
@@ -368,6 +378,18 @@ pub fn project_watch_line(env: &v1::Envelope) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// 监看态下行事件（TUI 消费面）：转录行 / 审批问询（AC-4 TUI 应答回流）。
+pub enum WatchEvent {
+    /// 投影转录行（`[attach]` 前缀）。
+    Line(String),
+    /// 审批问询——TUI 弹应答 UI，经 [`AttachWatch::answer`] 回流裁决。
+    Approval {
+        approval_id: String,
+        tool: String,
+        summary: String,
+    },
 }
 
 /// 监看态持有（TUI 主循环状态字段；草案 §4「状态持有」）。
@@ -390,22 +412,49 @@ impl AttachWatch {
         Ok(Self { client })
     }
 
-    /// 非阻塞排空：读线程解出的下行帧中可投影为转录行的部分。
+    /// 非阻塞排空：读线程解出的下行帧 → 结构化事件（转录行 / 审批问询）。
     ///
     /// EOF（daemon 断开）⇒ `Err(reason)`（调用方收口：提示 + 回本地视图，AC-5）。
-    pub fn drain(&mut self) -> Result<Vec<String>, String> {
-        let mut lines = Vec::new();
+    pub fn drain(&mut self) -> Result<Vec<WatchEvent>, String> {
+        let mut events = Vec::new();
         loop {
             match self.client.try_recv_event() {
                 Ok(Some(env)) => {
-                    if let Some(line) = project_watch_line(&env) {
-                        lines.push(line);
+                    if let Some(body) = env.body.as_ref() {
+                        match body {
+                            Body::ApprovalRequested(a) => events.push(WatchEvent::Approval {
+                                approval_id: a.approval_id.clone(),
+                                tool: a.tool.clone(),
+                                summary: a.summary.clone(),
+                            }),
+                            _ => {
+                                if let Some(line) = project_watch_line(&env) {
+                                    events.push(WatchEvent::Line(line));
+                                }
+                            }
+                        }
                     }
                 }
-                Ok(None) => return Ok(lines),
+                Ok(None) => return Ok(events),
                 Err(reason) => return Err(reason),
             }
         }
+    }
+
+    /// 审批应答上行（AC-4）：decision 映射复用 CLI 直连判例
+    /// （Allow→Allow / AllowSession→AllowSession / Deny→Deny）。
+    ///
+    /// # Errors
+    /// 发送失败 ⇒ `Err`（读线程随后 EOF ⇒ 调用方断线收口路径）。
+    pub fn answer(&mut self, approval_id: &str, decision: ApprovalDecision) -> Result<(), String> {
+        let env = v1::Envelope {
+            seq: self.client.next_seq(),
+            body: Some(Body::ApprovalAnswer(ApprovalAnswer {
+                approval_id: approval_id.to_string(),
+                decision: decision as i32,
+            })),
+        };
+        self.client.send_frame_pub(&env)
     }
 
     /// 收口（`/detach` 与断线共用）：返回监看缓冲内的投影遗留（诊断用），

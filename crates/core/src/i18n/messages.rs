@@ -5205,6 +5205,7 @@ catalog! { Key:
     TuiAttachBusy = { zh: "✘ 已在监看态——先 /detach 再重连", en: "✘ already watching — /detach before re-attaching", ja: "✘ 既に監視中 — 再接続前に /detach" },
     TuiDetachOk = { zh: "✓ 已脱离监看，回本地视图（本地会话状态未变）", en: "✓ detached — back to local view (local session untouched)", ja: "✓ 監視を離脱 — ローカルビューに復帰（ローカルセッションは不変）" },
     TuiAttachLost = { zh: "✘ daemon 连接断开（{}）——已回本地视图，可 /attach 重连", en: "✘ daemon connection lost ({}) — back to local view, /attach to reconnect", ja: "✘ daemon 接続断（{}）— ローカルビューに復帰、/attach で再接続可" },
+    TuiAttachApproval = { zh: "? [{}] {} —— y 放行 / a 本次放行 / n 拒绝", en: "? [{}] {} — y allow / a allow once / n deny", ja: "? [{}] {} — y 許可 / a 今回許可 / n 拒否" },
     TuiDetachNoSession = { zh: "✘ 无监看会话可脱离——先用 /attach 连接 daemon", en: "✘ no watch session to detach — /attach to the daemon first", ja: "✘ 切り離す監視セッションがない — 先に /attach で daemon に接続" },
     /// TuiAttachLine。
     TuiAttachLine = { zh: "ⓘ 附件：{}\n", en: "ⓘ attachment: {}\n", ja: "ⓘ 添付: {}\n" },
