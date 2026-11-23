@@ -571,3 +571,4 @@
 - 2026-11-23 | #194 T4 | cli-surface.md §6.1.1 旗面三态语义 + §6.1/裁定注释过时留痕更正；Epic #194 收口关闭 | commit 0810921 | gates: docs-only（classify 未触代码面）
 | `4df31ad` | 2026-11-23 | fix(docs) | 发布门负例修复：TC-M3 计时断言登记补登 2 项（`run_driver.rs approval_hook_times_out_fail_closed` #193 T4 / `spawn_daemon.rs daemon_early_exit_reports_loud` #194 T3 批次漏登）+ cli-surface §6.1.1 三态语义表改引用块列表（原三列表被 §6 AC-6c 表面判据误吸，导致 TC-X-7/8 连锁红） | `docs, negative` |
 | `4d32c12` | 2026-11-23 | release | 0.8.0 发布门收口：版本抬升 0.7.0 → 0.8.0（Cargo.toml + Cargo.lock 6 行同步）、Release Note §3/§5/§6 回填、新增 release-0.8.0-review.md（MANUAL 评审通过）、tag v0.8.0 | `release` |
+| `ff5fd69` | 2026-11-23 | feat(tui) | M7 /attach T1（#195）：SlashAction 增 Attach/Detach + COMMANDS 41→43 + parse/as_str + 测试联动；AttachClient::session_list（SessionList 真往返）；/attach 臂 = connect + session_list 连接验证 fail-loud、/detach 臂 = 无监看会话诚实报错（T2 泵面待接）；strs.rs 两命令三语；钉板 attach_client_session_list_roundtrip | `unit, coverage, i18n` |
