@@ -25,6 +25,9 @@ soxbot-protocol = { path = "../protocol" }
 soxbot-core = { path = "../core" }
 soxbot-runtime = { path = "../runtime" }
 soxbot-shell-tui = { path = "../shell-tui" }
+# #194 CLI-8 T2：attach 客户端 `Envelope::decode`（帧解码经 soxbot_protocol；
+# prost 仅用于 Message trait 方法调用——版本与 workspace 对齐）。
+prost = "=0.14.4"
 # #112-P5a：自定义主题文件（~/.soxbot/themes/<name>.json）解析（生产路径）。
 serde_json = "=1.0.151"
 # ADR-033 M3：intercom 宿主的 shutdown watch（serve 后台线程经 `IntercomRuntime`

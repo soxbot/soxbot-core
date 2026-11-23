@@ -612,6 +612,18 @@ catalog! { Key:
         en: "fullscreen = default, alternate screen (self-drawn scrolling / ctrl+shift+f in-screen search; dumps the transcript back to the main screen on exit); regular = inline main screen (output goes to the terminal's native scrollback, with native search/copy/scroll-back)",
         ja: "fullscreen=既定、代替画面（自前スクロール / ctrl+shift+f の画面内検索；終了時に transcript を主画面へダンプ）；regular=インライン主画面（出力は端末ネイティブのスクロールバックへ、端末ネイティブの検索/コピー/巻き戻し）"
     },
+    /// `--runtime`：说明（#194 CLI-8）。
+    HelpFlagRuntimeDesc = {
+        zh: "daemon 连接：auto=socket 可达即 attach、不可达走本地（缺省）；spawn=先起 daemon 再 attach；attach=显式要求 attach（不可达 fail-loud 不回落）",
+        en: "daemon connection: auto = attach when the socket is reachable, local otherwise (default); spawn = start a daemon first then attach; attach = require attach (fail-loud when unreachable, no silent fallback)",
+        ja: "デーモン接続：auto=ソケットが到達可能なら attach、不可達ならローカル（既定）；spawn=先にデーモンを起動してから attach；attach=attach を明示要求（到達不可なら fail-loud、黙ってフォールバックしない）"
+    },
+    /// `--runtime-url`：说明（#194 CLI-8）。
+    HelpFlagRuntimeUrlDesc = {
+        zh: "attach 目标（unix socket 路径；缺省用缺省 socket）",
+        en: "attach target (unix socket path; defaults to the default socket)",
+        ja: "attach 先（unix socket パス；既定は既定ソケット）"
+    },
     /// `--force`：说明。
     HelpFlagForceDesc = { zh: "--init：已存在的文件也覆盖", en: "--init: overwrite even existing files", ja: "--init：既存ファイルも上書きする" },
     /// `--from-pi`：说明。
@@ -1414,11 +1426,11 @@ catalog! { Key:
         en: "warning: took over a stale lock (the previous run did not exit cleanly)",
         ja: "警告：stale ロックを引き継ぎました（前回の実行が正常終了していません）"
     },
-    /// `runtime start`：锁已取得。
+    /// `runtime start`：锁已取得（#194 T1：daemon 常驻 serve，SIGTERM/ctrl_c 停机）。
     RuntimeLockAcquired = {
-        zh: "runtime：锁已取得（{}）。服务循环属 T10——本进程即将退出并释放锁。",
-        en: "runtime: lock acquired ({}). The service loop is T10: this process is about to exit and release the lock.",
-        ja: "runtime：ロックを取得しました（{}）。サービスループは T10——本プロセスはまもなく終了しロックを解放します。"
+        zh: "runtime：锁已取得（{}）。服务循环已启动（常驻，SIGTERM/ctrl+c 停机）。",
+        en: "runtime: lock acquired ({}). Service loop started (resident; stop with SIGTERM/ctrl+c).",
+        ja: "runtime：ロックを取得しました（{}）。サービスループを開始しました（常駐、SIGTERM/ctrl+c で停止）。"
     },
     /// `runtime start`：已在运行（attach）。
     RuntimeAttachExisting = {

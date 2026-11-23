@@ -50,11 +50,12 @@ fn main() {
             prompt,
             tools,
             ui,
+            runtime,
             first,
             warnings,
         } => cmd_run_print(
             &goal, policy, role, skills, mcp, mode, models, session, first, prompt, tools, ui,
-            warnings,
+            runtime, warnings,
         ),
         Command::Runtime(sub) => cmd_runtime(sub),
         Command::Auth(sub) => cmd_auth(sub),
@@ -469,6 +470,63 @@ fn verbose_dump(
     }
 }
 
+/// #194 CLI-8 T2：attach 会话循环（握手 → SessionCreate/Resume → RunStart → 事件泵 → 终态退出）。
+fn cmd_run_attach(
+    paths: &RuntimePaths,
+    goal: &str,
+    runtime: &soxbot_cli::args::RuntimeFlags,
+    session: &soxbot_cli::args::SessionFlags,
+) {
+    let _ = runtime; // AttachUrl 面在 T3 细化；缺省 socket 路径当前已覆盖
+    let mut client = match soxbot_cli::attach::AttachClient::connect(&paths.socket()) {
+        Ok(c) => c,
+        Err(e) => {
+            // AC-1：attach 显式失败 ⇒ fail-loud，不静默回落本地模式。
+            eprintln!("soxbot attach: {e}");
+            std::process::exit(1);
+        }
+    };
+    // 会话旗对齐（AC-2）：Auto/New ⇒ 新建；Resume(显式 id) ⇒ 服务端查存在即恢复；
+    // Continue/Picker/Fork/无 id 形态 ⇒ 首版 fail-loud（daemon 面未接选择器/fork 语义，诚实降级）。
+    let session_id = match session.plan() {
+        Ok(p) => match &p.choice {
+            soxbot_cli::args::SessionChoice::Auto | soxbot_cli::args::SessionChoice::New => {
+                client.session_create(p.name.as_deref().unwrap_or("cli attach"))
+            }
+            soxbot_cli::args::SessionChoice::Resume(r) => {
+                client
+                    .session_get(&r.id)
+                    .and_then(|found| found.ok_or_else(|| format!("session not found: {}", r.id)))
+            }
+            other => {
+                eprintln!(
+                    "soxbot attach: 会话形态 {:?} 首版未接（attach 面：新建/指定 id 恢复；fork/continue 走本地路径）",
+                    other
+                );
+                std::process::exit(2);
+            }
+        },
+        Err(e) => {
+            eprintln!("soxbot: {}", e.message(soxbot_core::i18n::Lang::Zh));
+            std::process::exit(2);
+        }
+    };
+    let session_id = match session_id {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("soxbot attach: {e}");
+            std::process::exit(1);
+        }
+    };
+    match client.run(&session_id, goal) {
+        Ok(_) => {}
+        Err(e) => {
+            eprintln!("soxbot attach: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn cmd_run_print(
     goal: &str,
     policy: soxbot_runtime::ApprovalPolicy,
@@ -482,6 +540,7 @@ fn cmd_run_print(
     prompt: soxbot_cli::args::PromptFlags,
     tools: soxbot_cli::args::ToolFlags,
     ui: soxbot_cli::args::UiFlags,
+    runtime: soxbot_cli::args::RuntimeFlags,
     warnings: Vec<soxbot_cli::args::ParseWarning>,
 ) {
     // #124 CLI-5：系统提示面覆盖（text|path 的 IO 在 CLI 侧；失败 fail-loud）。
@@ -497,6 +556,24 @@ fn cmd_run_print(
             std::process::exit(1);
         }
     };
+    // #194 CLI-8 T2：`--runtime` 分派（AC-1 旗面语义）。attach ⇒ 全链路走 daemon；
+    // local（auto 且 socket 不可达）⇒ 原有本地路径零变化（AC-4）。
+    match soxbot_cli::attach::decide(
+        paths.socket().exists(),
+        runtime.mode,
+        runtime.url.as_deref(),
+    ) {
+        soxbot_cli::attach::AttachDecision::Local => {}
+        soxbot_cli::attach::AttachDecision::AttachDefault => {
+            cmd_run_attach(&paths, goal, &runtime, &session);
+            return;
+        }
+        soxbot_cli::attach::AttachDecision::AttachUrl(_) => {
+            // T3：显式 url（含 host:port）——首版只支持 unix socket 路径，缺省 socket 已由 AttachDefault 覆盖。
+            cmd_run_attach(&paths, goal, &runtime, &session);
+            return;
+        }
+    }
     // #169 T3：解析期告警**在 config 完整校验之前**打印——配置缺失/损坏时它们
     // 不得被静默吞掉（旧实现在解析期打印，正是这个语义）。语言用轻量窥视取
     // （`peek_lang`：读不到 ⇒ 走 locale 判定链），因为它必须在 `Config::load` 之前。

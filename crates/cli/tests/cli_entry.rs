@@ -369,19 +369,69 @@ fn runtime_status_not_ready_fails() {
     );
 }
 
-/// `runtime start`：干净目录 ⇒ 取得锁（BecameDaemon）⇒ exit 0 + T10 指引。
-#[test]
-fn runtime_start_becomes_daemon_and_exits_honestly() {
-    let tmp = tempfile::tempdir().expect("tmpdir");
-    let output = bin()
-        .args(["runtime", "start"])
-        .env("SOXBOT_HOME", tmp.path())
+/// `runtime start` 的**常驻 daemon** 形态取样（#194 T1）：spawn 子进程 ⇒ 轮询 socket
+/// 就绪（serve 循环真起）⇒ SIGKILL ⇒ 读 stdout+stderr（进程已死 ⇒ EOF 立即）。
+///
+/// 为什么不能 `.output()`：T1 起 `runtime start` 在取锁后进入 serve 循环常驻，
+/// `.output()` 等进程退出必然挂死（t169 两测试曾因此永久阻塞，实测 >60s）。
+/// 先跑 `--init`（真实用户路径；daemon serve_forever 要求 config.json 存在——
+/// 缺失 fail-loud 是 R3 正确语义）。
+/// `lc_all`：`Some("en_US.UTF-8")` 强制 en 面（t169 en 守卫）；`None` 走缺省 locale
+///（zh 冻结测试语义，与原 `run` 闭包无 LC_ALL 一致）。
+fn run_daemon_start_locked(home: &std::path::Path, lc_all: Option<&str>) -> String {
+    let _ = bin()
+        .args(["--init"])
+        .env("SOXBOT_HOME", home)
         .output()
-        .expect("运行 runtime start 失败");
-    assert!(output.status.success(), "start 取锁应退出 0：{output:?}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("锁已取得"), "{stdout}");
-    assert!(stdout.contains("T10"), "应声明服务循环属 T10：{stdout}");
+        .expect("init 失败");
+    let lc_val;
+    let mut binding = bin();
+    binding
+        .args(["runtime", "start"])
+        .env("SOXBOT_HOME", home)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(lc) = lc_all {
+        lc_val = lc.to_string();
+        binding.env("LC_ALL", &lc_val);
+    }
+    let mut child = binding.spawn().expect("spawn runtime start 失败");
+    let socket = home.join("runtime.sock");
+    let mut ready = false;
+    for _ in 0..100 {
+        if socket.exists() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    // SIGKILL 无清理路径 ⇒ 残留 socket 文件会让后续 `-p`（Auto：socket 存在 ⇒ attach）
+    // 走 attach 臂连接拒绝——测试环境清理掉（生产 stale 清理属 lifecycle::start 面）。
+    let _ = std::fs::remove_file(&socket);
+    let mut out = String::new();
+    if let Some(mut so) = child.stdout.take() {
+        let _ = std::io::Read::read_to_string(&mut so, &mut out);
+    }
+    if let Some(mut se) = child.stderr.take() {
+        let _ = std::io::Read::read_to_string(&mut se, &mut out);
+    }
+    assert!(ready, "daemon serve 循环应在 10s 内 bind socket；输出：{out}");
+    out
+}
+
+/// `runtime start`：`--init` 后 ⇒ 取得锁（BecameDaemon）⇒ 打印锁面后**常驻 serve**
+///（#194 CLI-8 T1：daemon 真进 serve 循环——RunStart 执行核装配）。
+/// spawn（不 `.output()` 等退出——daemon 是常驻进程）+ 轮询 socket 就绪验证 serve
+/// 循环真起，SIGKILL 收尾后读 stdout 断言锁面行（进程已死 ⇒ EOF 立即）。
+#[test]
+fn runtime_start_becomes_daemon_and_serves() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    // 文案断言面（zh 缺省 locale；语义断言复用 helper 的 spawn/轮询/kill 流程）。
+    let out = run_daemon_start_locked(tmp.path(), None);
+    assert!(out.contains("锁已取得"), "start 应打印锁面行：{out}");
+    assert!(out.contains("runtime.sock"), "锁面行应含 socket 路径：{out}");
 }
 
 /// 默认 TUI 在无 tty 环境 ⇒ 终端初始化失败 exit 1（真机交互走查 → T13）。
@@ -451,9 +501,16 @@ fn t169_entry_faces_have_no_cjk_in_english() {
     };
     // 首轮 init（建立 config/models）。
     let _ = run(&["--init"]);
+    // `runtime start` 是**常驻 daemon**（#194 T1）⇒ 不能经 `run`（`.output()` 等退出
+    // 必然挂死）：spawn + 轮询 socket + SIGKILL 后读面（同 `runtime_start_becomes_daemon_and_serves`）。
+    let start_out = run_daemon_start_locked(home, Some("en_US.UTF-8"));
+    assert!(
+        cjk(&start_out).is_empty(),
+        "runtime start 的 en 面残留 CJK「{}」：{start_out}",
+        cjk(&start_out)
+    );
     for args in [
         vec!["runtime", "status"],
-        vec!["runtime", "start"],
         vec!["runtime", "stop"],
         vec!["runtime", "restart"],
         vec!["--init"], // 二次幂等：走 skipped 动词 + all-skipped 行
@@ -532,7 +589,7 @@ fn t169_entry_faces_zh_wording_is_frozen() {
         "status 措辞不得变"
     );
     assert!(
-        run(&["runtime", "start"]).contains("runtime：锁已取得（"),
+        run_daemon_start_locked(&home, None).contains("runtime：锁已取得（"),
         "start 措辞不得变"
     );
     assert!(

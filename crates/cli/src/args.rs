@@ -117,6 +117,8 @@ pub enum Command {
         tools: ToolFlags,
         /// 界面与进程态旗（#124 CLI-7）。
         ui: UiFlags,
+        /// daemon 连接面旗（#194 CLI-8）。
+        runtime: RuntimeFlags,
         /// 首轮消息附件与转义文本（#132 T4.1）。
         first: FirstArgs,
         /// 解析期告警（#169 T3：**只收集、不渲染**——语种在 `Config::load` 之后才定）。
@@ -325,6 +327,29 @@ pub enum RunMode {
     Json,
     /// daemon 同源 envelope 帧（`[u32 BE length][protobuf]`·`soxbot_protocol::frame`）。
     Rpc,
+}
+
+/// 运行面旗面（#194 CLI-8：`--runtime auto|spawn|attach` + `--runtime-url`）。
+///
+/// 只在 `-p` 面暴露；缺省 `Auto` ⇒ socket 可达即 attach，不可达走既有本地路径（零配置不变）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuntimeFlags {
+    /// `--runtime <auto|spawn|attach>`：缺省 `Auto`。
+    pub mode: RuntimeAttachMode,
+    /// `--runtime-url <socket|host:port>`：attach 目标；缺省 ⇒ 缺省 socket。
+    pub url: Option<String>,
+}
+
+/// daemon 连接模式（#194 CLI-8）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RuntimeAttachMode {
+    /// 缺省：socket 可达 ⇒ attach；不可达 ⇒ 本地路径。
+    #[default]
+    Auto,
+    /// 显式要求 spawn 子进程 daemon，再转 attach。
+    Spawn,
+    /// 显式要求 attach；不可达 ⇒ fail-loud，不静默回落。
+    Attach,
 }
 
 /// MCP 旗面（#108-T3 S4：`--mcp <name=path>` 可重复=多 server；`--no-mcp`=整体禁用；
@@ -1465,6 +1490,8 @@ where
             let mut tools = ToolFlags::default();
             // #124 CLI-7：界面与进程态旗。
             let mut ui = UiFlags::default();
+            // #194 CLI-8：daemon 连接面旗。
+            let mut runtime = RuntimeFlags::default();
             // #169 T3：解析期告警（只收集、不渲染——语种在 config 读出后才定）。
             let mut warnings: Vec<ParseWarning> = Vec::new();
             for t in &leading {
@@ -1553,6 +1580,51 @@ where
                     "--no-themes" => ui.no_themes = true,
                     "--verbose" => ui.verbose = true,
                     "--offline" => ui.offline = true,
+                    "--runtime" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec!["--runtime".to_string()],
+                            ));
+                        };
+                        runtime.mode = match v.as_str() {
+                            "auto" => RuntimeAttachMode::Auto,
+                            "spawn" => RuntimeAttachMode::Spawn,
+                            "attach" => RuntimeAttachMode::Attach,
+                            other => {
+                                return Err(ArgsError::Invalid(
+                                    Key::ErrFlagNeedsValue,
+                                    vec![format!("--runtime {other}（auto|spawn|attach）")],
+                                ));
+                            }
+                        };
+                    }
+                    s if s.starts_with("--runtime=") => {
+                        let v = &s["--runtime=".len()..];
+                        runtime.mode = match v {
+                            "auto" => RuntimeAttachMode::Auto,
+                            "spawn" => RuntimeAttachMode::Spawn,
+                            "attach" => RuntimeAttachMode::Attach,
+                            other => {
+                                return Err(ArgsError::Invalid(
+                                    Key::ErrFlagNeedsValue,
+                                    vec![format!("--runtime {other}（auto|spawn|attach）")],
+                                ));
+                            }
+                        };
+                    }
+                    "--runtime-url" => {
+                        let Some(v) = it.next() else {
+                            return Err(ArgsError::Invalid(
+                                Key::ErrFlagNeedsValue,
+                                vec!["--runtime-url".to_string()],
+                            ));
+                        };
+                        runtime.url = Some(v.clone());
+                    }
+                    s if s.starts_with("--runtime-url=") => {
+                        runtime.url = Some(s["--runtime-url=".len()..].to_string());
+                    }
                     "-a" => auto_approve = true,
                     "--no-approve" => no_approve = true,
                     "--no-skills" => skills.no_skills = true,
@@ -1752,6 +1824,7 @@ where
                 prompt,
                 tools,
                 ui,
+                runtime,
                 first: first_args,
                 warnings,
             })
@@ -1904,6 +1977,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime: RuntimeFlags::default(),
                 warnings: Vec::new(),
             })
         );
@@ -1922,6 +1996,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime: RuntimeFlags::default(),
                 warnings: Vec::new(),
             })
         );
@@ -2511,6 +2586,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime: RuntimeFlags::default(),
                 warnings: Vec::new(),
             })
         );
@@ -2685,6 +2761,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime: RuntimeFlags::default(),
                 warnings: Vec::new(),
             })
         );
@@ -2740,6 +2817,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime: RuntimeFlags::default(),
                 warnings: Vec::new(),
             })
         );
@@ -2758,6 +2836,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime: RuntimeFlags::default(),
                 warnings: Vec::new(),
             })
         );
@@ -2776,6 +2855,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime: RuntimeFlags::default(),
                 warnings: Vec::new(),
             })
         );
@@ -2794,6 +2874,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime: RuntimeFlags::default(),
                 warnings: Vec::new(),
             })
         );
@@ -2812,6 +2893,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime: RuntimeFlags::default(),
                 warnings: Vec::new(),
             })
         );
@@ -3918,5 +4000,48 @@ mod tests {
         ] {
             assert_ne!(e.message(Lang::Zh), e.message(Lang::En), "{e:?}");
         }
+    }
+
+    /// TC-DRC-AC1-2：`--runtime` / `--runtime-url` 解析矩阵（#194 CLI-8）。
+    #[test]
+    fn runtime_flags_parse_matrix() {
+        // 缺省 = Auto / 无 url。
+        let c = parse_args(["-p", "目标"]).expect("解析");
+        let Command::RunPrint { runtime, .. } = c else {
+            panic!("应为 RunPrint");
+        };
+        assert_eq!(runtime.mode, RuntimeAttachMode::Auto);
+        assert_eq!(runtime.url, None);
+        // 三值 + 等号形 + url 两形。
+        for (raw, want) in [
+            ("auto", RuntimeAttachMode::Auto),
+            ("spawn", RuntimeAttachMode::Spawn),
+            ("attach", RuntimeAttachMode::Attach),
+        ] {
+            let c = parse_args(["-p", "目标", "--runtime", raw]).expect("解析");
+            let Command::RunPrint { runtime, .. } = c else {
+                panic!("应为 RunPrint");
+            };
+            assert_eq!(runtime.mode, want, "{raw}");
+        }
+        let c = parse_args(["-p", "目标", "--runtime=spawn"]).expect("解析");
+        let Command::RunPrint { runtime, .. } = c else {
+            panic!("应为 RunPrint");
+        };
+        assert_eq!(runtime.mode, RuntimeAttachMode::Spawn);
+        let c = parse_args(["-p", "目标", "--runtime-url", "/tmp/s.sock"]).expect("解析");
+        let Command::RunPrint { runtime, .. } = c else {
+            panic!("应为 RunPrint");
+        };
+        assert_eq!(runtime.url.as_deref(), Some("/tmp/s.sock"));
+        let c = parse_args(["-p", "目标", "--runtime-url=/x.sock"]).expect("解析");
+        let Command::RunPrint { runtime, .. } = c else {
+            panic!("应为 RunPrint");
+        };
+        assert_eq!(runtime.url.as_deref(), Some("/x.sock"));
+        // 负例：未知值 / 缺值。
+        assert!(parse_args(["-p", "目标", "--runtime", "bogus"]).is_err());
+        assert!(parse_args(["-p", "目标", "--runtime"]).is_err());
+        assert!(parse_args(["-p", "目标", "--runtime-url"]).is_err());
     }
 }

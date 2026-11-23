@@ -386,6 +386,16 @@ pub const GROUPS: &[HelpGroup] = &[
                 value: Text::lit("<regular|fullscreen>"),
                 desc: Text::key(Key::HelpFlagTuiModeDesc),
             },
+            FlagHelp {
+                forms: &["--runtime"],
+                value: Text::lit("<auto|spawn|attach>"),
+                desc: Text::key(Key::HelpFlagRuntimeDesc),
+            },
+            FlagHelp {
+                forms: &["--runtime-url"],
+                value: Text::lit("<socket>"),
+                desc: Text::key(Key::HelpFlagRuntimeUrlDesc),
+            },
         ],
     },
     HelpGroup {
