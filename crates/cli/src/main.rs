@@ -1168,7 +1168,7 @@ fn cmd_runtime(sub: RuntimeSub) {
             lifecycle::probe_socket,
             std::thread::sleep,
         ) {
-            Ok(StartOutcome::BecameDaemon { stale, socket, .. }) => {
+            Ok(StartOutcome::BecameDaemon { stale, lock, socket }) => {
                 if stale {
                     eprintln!("{}", Key::RuntimeStaleLockTaken.get(lang));
                 }
@@ -1176,6 +1176,16 @@ fn cmd_runtime(sub: RuntimeSub) {
                     "{}",
                     Key::RuntimeLockAcquired.render(lang, &[&socket.display().to_string()])
                 );
+                // CLI-8 T1（#194）：daemon 进入 serve 循环（RunStart 执行核装配；
+                // 锁保活 = daemon 存活；SIGTERM / ctrl_c 停机）。此前「取锁即返回」
+                // 是 T12 侦察确认的欠账——daemon 起了却不能跑 Run。
+                match soxbot_runtime::daemon::serve_forever(lock) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        eprintln!("soxbot runtime start: {e}");
+                        std::process::exit(1);
+                    }
+                }
             }
             Ok(StartOutcome::Attach { socket }) => {
                 println!(

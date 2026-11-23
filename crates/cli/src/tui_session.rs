@@ -11276,6 +11276,7 @@ mod tests {
                 None,
                 rx,
                 store_root,
+                None,
             ));
         });
         (h, tx)

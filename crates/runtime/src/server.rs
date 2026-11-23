@@ -940,7 +940,7 @@ where
         // #171 T5 / T12-T2（#193）：steer 路由的 run 存活判定——活动注册表就位后
         // 由 `active_run()` 提供（serve 未装配 driver ⇒ 恒 `None` ⇒ steer 落
         // follow_up 臂——回落语义契约钉板不变）。
-        let active_run: Option<String> = run_driver.map(|h| h.active_run_id()).flatten();
+        let active_run: Option<String> = run_driver.and_then(|h| h.active_run_id());
         let resp = {
             let mut q = steer.lock().expect("steer 队列锁");
             route_request(
@@ -1171,6 +1171,9 @@ pub async fn serve_until_shared(
         intercom,
         shutdown,
         paths,
+        // CLI-8 T1（#194）：wait-peer / TUI intercom 面不跑 Run ⇒ 恒无执行核
+        //（诚实降级语义不变；daemon 生产装配见 [`crate::daemon::serve_forever`]）。
+        None,
     )
     .await
 }
@@ -1192,6 +1195,9 @@ pub async fn serve_until_shared_at(
     intercom: Option<Arc<IntercomExecutor>>,
     shutdown: tokio::sync::watch::Receiver<bool>,
     store_root: Arc<crate::paths::RuntimePaths>,
+    // CLI-8 T1（#194）：RunStart 执行核句柄（`None` = 本 serve 不跑 Run——wait-peer /
+    // TUI intercom 面语义不变；daemon 生产路径由 [`crate::daemon`] 装配 `Some`）。
+    run_driver: Option<Arc<crate::run_driver::RunDriverHandle>>,
 ) -> Result<(), RuntimeError> {
     let paths = store_root;
     let store = std::sync::Arc::new(
@@ -1219,10 +1225,11 @@ pub async fn serve_until_shared_at(
                 let intercom = intercom.clone();
                 let store = store.clone();
                 let paths = Arc::clone(&paths);
+                let run_driver = run_driver.clone();
                 let _shutdown = shutdown.clone();
                 tokio::spawn(async move {
                     let mut stream = stream;
-                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths, intercom.as_deref(), None)
+                    let _ = serve_connection(&mut stream, &identity.endpoint(), &gate, &cancel, &bus, &steer, &store, &paths, intercom.as_deref(), run_driver.as_deref())
                         .await;
                 });
             }
@@ -3767,6 +3774,90 @@ mod tests {
             }
         }
     }
+    /// CLI-8 T1（#194）：serve_until_shared_at 穿引 `run_driver=Some` ⇒ accept 路径
+    /// 的 RunStart **真承接**（T2 只在 route 直测面验证过；此钉板堵「生产装配漏传」
+    /// 回归——此前 accept 循环恒传 None，daemon 起了却不能跑 Run）。
+    #[tokio::test]
+    async fn daemon_serve_with_driver_accepts_run_start() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("runtime.sock");
+        let root = Arc::new(test_paths());
+        let gate = Arc::new(RunGate::new(&ConcurrencyConfig {
+            max_concurrent_runs: 1,
+            per_session_max: 1,
+            queue_policy: crate::config::QueuePolicy::Fifo,
+        }));
+        let cancel = Arc::new(CancelRegistry::new());
+        let bus = Arc::new(EventBus::new());
+        let handle = Arc::new(test_driver_handle());
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let srv = tokio::spawn(serve_until_shared_at(
+            sock.clone(),
+            Arc::new(ServerIdentity::m1a("rt-daemon-e2e")),
+            gate,
+            cancel,
+            bus,
+            Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new())),
+            None,
+            rx,
+            root.clone(),
+            Some(handle),
+        ));
+        // socket 就绪（有界重连环）。
+        let mut c = None;
+        for _ in 0..100 {
+            if let Ok(st) = UnixStream::connect(&sock).await {
+                c = Some(st);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut c = c.expect("1s 内 socket 必须就绪");
+        write_frame(&mut c, &handshake_frame("1.0")).await.expect("握手");
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0u8; 8192];
+        let _ack = loop {
+            if let Some(f) = read_one(&mut c, &mut decoder, &mut buf).await {
+                break f;
+            }
+        };
+        // 预置会话（直写测试 store——daemon 装配的 store 打开同一 root）。
+        let store = soxbot_core::session::SessionStore::open(root.sessions_dir(), None)
+            .expect("store");
+        let meta = store.create_session("t1-e2e").expect("建会话");
+        // RunStart（带 driver）⇒ 受理 ack 回显（fail-loud 三臂全过）。
+        write_frame(
+            &mut c,
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::RunStart(soxbot_protocol::v1::RunStart {
+                    goal: "回显钉板".into(),
+                    session_id: meta.id.clone(),
+                    orchestration: None,
+                })),
+            },
+        )
+        .await
+        .expect("写 RunStart");
+        let resp = loop {
+            if let Some(f) = read_one(&mut c, &mut decoder, &mut buf).await {
+                break f;
+            }
+        };
+        assert!(
+            matches!(resp.body, Some(envelope::Body::RunStart(_))),
+            "带 driver 的 accept 路径应受理 RunStart（回显 ack），得到 {:?}",
+            resp.body
+        );
+        drop(c);
+        tx.send(true).expect("停机");
+        tokio::time::timeout(Duration::from_secs(2), srv)
+            .await
+            .expect("停机及时")
+            .expect("任务不 panic")
+            .expect("serve Ok");
+    }
+
 }
 
 #[cfg(test)]

@@ -1639,6 +1639,7 @@ mod m3s3_wait_tests {
                 None,
                 rx,
                 store_root,
+                None,
             ));
         });
         (h, tx)
