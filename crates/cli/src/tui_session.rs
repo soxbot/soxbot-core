@@ -7899,6 +7899,32 @@ pub fn run_tui(
                                     Err(e) => format!("✘ {e}\n"),
                                 });
                             }
+                            // **#195 M7 T1**：/attach [url]——连接验证最小闭环（T2 泵面待接）：
+                            // connect（含握手）+ SessionList 真实往返 ⇒ 连接成立即回显；
+                            // 失败 fail-loud（不静默降级）。args 暂不解析（url 形态属 T2 面）。
+                            SA::Attach => {
+                                match crate::attach::AttachClient::connect(&paths.socket())
+                                    .and_then(|mut c| c.session_list())
+                                {
+                                    Ok(ids) => sb.push(&format!(
+                                        "✓ {}\n",
+                                        soxbot_core::i18n::Key::TuiAttachOk.render(
+                                            crate::tui_style::lang(),
+                                            &[&ids.len().to_string()],
+                                        )
+                                    )),
+                                    Err(e) => sb.push(&format!("✘ {e}\n")),
+                                }
+                            }
+                            // **#195 M7 T1**：/detach——T1 阶段无监看会话 ⇒ 诚实 fail-loud
+                            //（非占位静默；T2 泵接入后改为真 detach 语义）。
+                            SA::Detach => {
+                                sb.push(&format!(
+                                    "✘ {}\n",
+                                    soxbot_core::i18n::Key::TuiDetachNoSession
+                                        .get(crate::tui_style::lang())
+                                ));
+                            }
                             // **#163**：/skill copy <id>——内置复制到用户层（不起轮）。
                             // **业主实测（2026-10-29，轻轨）**：未知命令（含空命令名）
                             // ⇒ fail-loud 回显命令清单（不再落到「无此技能：空 id」）。

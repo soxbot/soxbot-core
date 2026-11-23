@@ -497,6 +497,16 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Session mode toggle (no arg = plan; off = normal; effective next turn)",
             ja: "セッションモード切替（無引数=plan；off=normal；次ターンから有効）",
         },
+        "/attach" => Str {
+            zh: "连接 daemon 监看 Run 事件流（无参=本机缺省 socket）",
+            en: "Attach to daemon watch of run events (no arg = default local socket)",
+            ja: "daemon に接続し Run イベントを監視（無引数=既定 socket）",
+        },
+        "/detach" => Str {
+            zh: "脱离监看（本地会话不受影响）",
+            en: "Detach from watch (local session unaffected)",
+            ja: "監視から切り離す（ローカルセッションは影響なし）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",

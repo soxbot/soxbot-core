@@ -818,6 +818,56 @@ fn attach_client_end_to_end_session_and_run() {
     let _ = std::fs::remove_file(&socket);
 }
 
+/// **#195 M7 T1**：`session_list` 真实往返——连接验证不只握手成功，
+/// 服务端 SessionList 路由面也要应答；且新建会话必出现在列表中。
+#[test]
+fn attach_client_session_list_roundtrip() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let home = tmp.path();
+    let _ = bin()
+        .args(["--init"])
+        .env("SOXBOT_HOME", home)
+        .output()
+        .expect("init 失败");
+    let mut child = bin()
+        .args(["runtime", "start"])
+        .env("SOXBOT_HOME", home)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn runtime start 失败");
+    let socket = home.join("runtime.sock");
+    for _ in 0..100 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(socket.exists(), "daemon 未在 10s 内 bind socket");
+
+    let mut client = soxbot_cli::attach::AttachClient::connect(&socket)
+        .expect("attach connect 应成功");
+    let before = client.session_list().expect("session.list 应承接");
+    assert!(
+        !before.iter().any(|s| s == "e2e-list 会话"),
+        "空 store 初始列表不应含目标：{before:?}"
+    );
+
+    let id = client
+        .session_create("e2e-list 会话")
+        .expect("session.create 应承接");
+    let after = client.session_list().expect("session.list 应承接");
+    assert!(
+        after.iter().any(|s| s == &id),
+        "新建会话必在列表中：before={before:?} after={after:?}"
+    );
+
+    drop(client);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&socket);
+}
+
 // ───────────────────────── #194 T3：spawn 模式端到端钉板 ─────────────────────────
 //
 // `--runtime spawn` 全链路：CLI 进程经 spawn_daemon::spawn_and_wait 起子进程 daemon

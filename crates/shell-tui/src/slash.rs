@@ -95,6 +95,11 @@ pub enum SlashAction {
     /// **ADR-043 #186**：会话模式切换——无参 ⇒ 进入 plan；`off` ⇒ 回 Normal。
     /// 持久化（journal `Mode` 行）与围栏在上层；parse 保持纯逻辑。
     Plan,
+    /// **#195 M7（R2-3）**：`/attach [url]`——连接 daemon 监看 Run 事件流
+    ///（`[attach]` 前缀行渲染进流区；无参 = 本机缺省 socket）。
+    Attach,
+    /// **#195 M7（R2-3）**：`/detach`——脱离监看（本地会话不受影响）。
+    Detach,
 }
 
 impl SlashAction {
@@ -141,6 +146,8 @@ impl SlashAction {
             SlashAction::Council => "/council",
             SlashAction::Ask => "/ask",
             SlashAction::Handover => "/handover",
+            SlashAction::Attach => "/attach",
+            SlashAction::Detach => "/detach",
             SlashAction::Advisor => "/advisor",
             // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
             // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
@@ -311,7 +318,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-pub const COMMANDS: [&str; 41] = [
+pub const COMMANDS: [&str; 43] = [
     "/new",
     "/resume",
     "/model",
@@ -353,6 +360,8 @@ pub const COMMANDS: [&str; 41] = [
     "/ask",
     "/handover",
     "/plan",
+    "/attach",
+    "/detach",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -446,6 +455,8 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/ask" => SlashAction::Ask,
         "/handover" => SlashAction::Handover,
         "/plan" => SlashAction::Plan,
+        "/attach" => SlashAction::Attach,
+        "/detach" => SlashAction::Detach,
         other => return Ok(skill_or_unknown(other, args)),
     };
     Ok(ParsedInput::Command(action, args))
@@ -606,14 +617,15 @@ mod tests {
             }
         }
 
-        // ① 非撞名技能：`/de` ⇒ `/demo`（裸名，parse step 4）。
+        // ① 非撞名技能：`/de` ⇒ 内置 `/detach`（#195 新命令，内置优先）+ `/demo`（裸名）。
         let v = complete_with("/de", COMPLETION_MAX, &NoArgCompletions, &Stub);
-        assert_eq!(v.len(), 1, "{v:?}");
-        assert_eq!(v[0].insert, "/demo");
-        assert_eq!(v[0].label, "/demo", "label 恒等于 insert（定死的 N3F-1）");
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert_eq!(v[0].insert, "/detach", "内置优先：{v:?}");
+        assert_eq!(v[1].insert, "/demo");
+        assert_eq!(v[1].label, "/demo", "label 恒等于 insert（定死的 N3F-1）");
         // **可达性（TC-AC5-2）**：Tab 写入的 `insert` **回灌 `parse`** 必须得技能。
         assert_eq!(
-            parse(&v[0].insert),
+            parse(&v[1].insert),
             Ok(ParsedInput::Command(
                 SlashAction::Skill {
                     name: "demo".into()
@@ -717,6 +729,8 @@ mod tests {
             (SlashAction::Ask, "/ask"),
             (SlashAction::Handover, "/handover"),
             (SlashAction::Plan, "/plan"),
+            (SlashAction::Attach, "/attach"),
+            (SlashAction::Detach, "/detach"),
         ];
         for (action, lit) in want {
             assert_eq!(
@@ -725,7 +739,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 41);
+        assert_eq!(COMMANDS.len(), 43);
         // `as_str` 非命令表臂（Advisor / Skill / SkillCopy / Unknown——回显路径）。
         assert_eq!(SlashAction::Advisor.as_str(), "/advisor");
         assert_eq!(

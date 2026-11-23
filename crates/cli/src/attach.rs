@@ -15,7 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver};
 
 use soxbot_protocol::frame::{self, FrameDecoder};
-use soxbot_protocol::v1::{self, ApprovalAnswer, ApprovalDecision, Handshake, RunStart, SessionCreate, SessionGet};
+use soxbot_protocol::v1::{self, ApprovalAnswer, ApprovalDecision, Handshake, RunStart, SessionCreate, SessionGet, SessionList};
 use soxbot_protocol::v1::envelope::Body;
 
 /// 事件通道载荷：读线程解出的下行帧。
@@ -112,6 +112,21 @@ impl AttachClient {
             session_id: session_id.to_string(),
         }))?;
         Ok(session_id_of(&reply))
+    }
+
+    /// **#195 M7 T1**：SessionList 真实往返——连接验证（不只握手成功，服务端路由面也要应答）。
+    pub fn session_list(&mut self) -> Result<Vec<String>, String> {
+        let reply = self.request(Body::SessionList(SessionList {
+            include_archived: false,
+        }))?;
+        match reply.body {
+            Some(Body::SessionMetaPage(page)) => Ok(page
+                .items
+                .iter()
+                .map(|m| m.session_id.clone())
+                .collect()),
+            other => Err(format!("session.list reply unexpected body: {other:?}")),
+        }
     }
 
     /// 跑一轮 Run：发 RunStart，随后泵事件流直至终态。

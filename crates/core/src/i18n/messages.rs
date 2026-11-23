@@ -5201,6 +5201,8 @@ catalog! { Key:
     TuiCmdHelp = { zh: "可用命令：{}", en: "Available commands: {}", ja: "利用可能コマンド: {}" },
     /// 未知命令（含空命令名 `/`、`/skill:`）——fail-loud 回显命令清单（业主实测 2026-10-29）。
     TuiUnknownCmd = { zh: "✘ 无此命令——可用命令：{}", en: "✘ no such command — available: {}", ja: "✘ そのようなコマンドはない — 利用可能: {}" },
+    TuiAttachOk = { zh: "已连接 daemon（{} 个会话）——事件流监看属 T2（#195）", en: "daemon connected ({} sessions) — event streaming lands in T2 (#195)", ja: "daemon に接続（セッション {} 件）— イベントストリームは T2（#195）" },
+    TuiDetachNoSession = { zh: "✘ 无监看会话可脱离——先用 /attach 连接 daemon", en: "✘ no watch session to detach — /attach to the daemon first", ja: "✘ 切り離す監視セッションがない — 先に /attach で daemon に接続" },
     /// TuiAttachLine。
     TuiAttachLine = { zh: "ⓘ 附件：{}\n", en: "ⓘ attachment: {}\n", ja: "ⓘ 添付: {}\n" },
     /// TuiParseFail。
