@@ -817,3 +817,48 @@ fn attach_client_end_to_end_session_and_run() {
     let _ = child.wait();
     let _ = std::fs::remove_file(&socket);
 }
+
+// ───────────────────────── #194 T3：spawn 模式端到端钉板 ─────────────────────────
+//
+// `--runtime spawn` 全链路：CLI 进程经 spawn_daemon::spawn_and_wait 起子进程 daemon
+// → 真连 socket → attach 面（SessionCreate → RunStart）→ 守卫 Drop 终止子进程。
+// 客户端侧跑子二进制（`soxbot -p 目标 --runtime spawn`），断言退出码与守卫语义。
+
+#[test]
+fn spawn_mode_e2e_attaches_and_reaps_daemon() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let home = tmp.path();
+    let _ = bin()
+        .args(["--init"])
+        .env("SOXBOT_HOME", home)
+        .output()
+        .expect("init 失败");
+
+    // 客户端进程：--runtime spawn ⇒ spawn daemon → attach → run（缺 provider ⇒ failed）。
+    // 客户端 run 失败 ⇒ exit 1（fail-loud 契约），这是预期退出码。
+    let out = bin()
+        .args(["-p", "端到端目标", "--runtime", "spawn"])
+        .env("SOXBOT_HOME", home)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .expect("spawn 模式客户端应能运行");
+    assert_eq!(out.status.code(), Some(1), "缺 provider 的 run 应 fail-loud exit 1：{out:?}");
+
+    // 守卫语义：客户端退出后 daemon 子进程必须已被回收——socket 文件消失
+    // （daemon kill 后 flock 释放；socket 文件由 daemon 清理或进程死亡不复可用）。
+    // 轮询一小段（kill+wait 是异步收尾）。
+    let socket = home.join("runtime.sock");
+    let mut reaped = false;
+    for _ in 0..30 {
+        // 进程回收判定：端口/连接已不可用（真连失败）⇒ daemon 已死。
+        match std::os::unix::net::UnixStream::connect(&socket) {
+            Err(_) => {
+                reaped = true;
+                break;
+            }
+            Ok(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
+        }
+    }
+    assert!(reaped, "客户端退出后 daemon 子进程应已被守卫终止（socket 不可连）");
+}

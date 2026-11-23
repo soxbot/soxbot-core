@@ -478,14 +478,20 @@ fn cmd_run_attach(
     session: &soxbot_cli::args::SessionFlags,
 ) {
     let _ = runtime; // AttachUrl 面在 T3 细化；缺省 socket 路径当前已覆盖
-    let mut client = match soxbot_cli::attach::AttachClient::connect(&paths.socket()) {
-        Ok(c) => c,
-        Err(e) => {
-            // AC-1：attach 显式失败 ⇒ fail-loud，不静默回落本地模式。
-            eprintln!("soxbot attach: {e}");
-            std::process::exit(1);
-        }
-    };
+    if let Err(e) = cmd_run_attach_inner(paths, goal, session) {
+        // AC-1：attach 显式失败 ⇒ fail-loud，不静默回落本地模式。
+        eprintln!("soxbot attach: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// attach 会话主体（供 attach 直连与 spawn 转接两个入口共用）。
+fn cmd_run_attach_inner(
+    paths: &RuntimePaths,
+    goal: &str,
+    session: &soxbot_cli::args::SessionFlags,
+) -> Result<(), String> {
+    let mut client = soxbot_cli::attach::AttachClient::connect(&paths.socket())?;
     // 会话旗对齐（AC-2）：Auto/New ⇒ 新建；Resume(显式 id) ⇒ 服务端查存在即恢复；
     // Continue/Picker/Fork/无 id 形态 ⇒ 首版 fail-loud（daemon 面未接选择器/fork 语义，诚实降级）。
     let session_id = match session.plan() {
@@ -499,32 +505,18 @@ fn cmd_run_attach(
                     .and_then(|found| found.ok_or_else(|| format!("session not found: {}", r.id)))
             }
             other => {
-                eprintln!(
-                    "soxbot attach: 会话形态 {:?} 首版未接（attach 面：新建/指定 id 恢复；fork/continue 走本地路径）",
+                return Err(format!(
+                    "会话形态 {:?} 首版未接（attach 面：新建/指定 id 恢复；fork/continue 走本地路径）",
                     other
-                );
-                std::process::exit(2);
+                ));
             }
         },
         Err(e) => {
-            eprintln!("soxbot: {}", e.message(soxbot_core::i18n::Lang::Zh));
-            std::process::exit(2);
+            return Err(e.message(soxbot_core::i18n::Lang::Zh));
         }
     };
-    let session_id = match session_id {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("soxbot attach: {e}");
-            std::process::exit(1);
-        }
-    };
-    match client.run(&session_id, goal) {
-        Ok(_) => {}
-        Err(e) => {
-            eprintln!("soxbot attach: {e}");
-            std::process::exit(1);
-        }
-    }
+    let session_id = session_id?;
+    client.run(&session_id, goal).map(|_| ())
 }
 
 fn cmd_run_print(
@@ -571,6 +563,32 @@ fn cmd_run_print(
         soxbot_cli::attach::AttachDecision::AttachUrl(_) => {
             // T3：显式 url（含 host:port）——首版只支持 unix socket 路径，缺省 socket 已由 AttachDefault 覆盖。
             cmd_run_attach(&paths, goal, &runtime, &session);
+            return;
+        }
+        soxbot_cli::attach::AttachDecision::SpawnDaemon => {
+            // #194 T3：显式 spawn 子进程 daemon ⇒ 等 socket 就绪后转 attach；
+            // run 结束（或失败）后守卫句柄 Drop 终止子进程（生命周期跟随客户端）。
+            // `auto` 永不走到这里（避免意外挂后台进程——草案 AC-1）。
+            let spawned = match soxbot_cli::spawn_daemon::spawn_and_wait(
+                &paths.socket(),
+                &paths.root(),
+                std::time::Duration::from_secs(30),
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("soxbot runtime spawn: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let result = cmd_run_attach_inner(&paths, goal, &session);
+            drop(spawned); // Drop ⇒ kill + wait（非 detach）
+            match result {
+                Ok(()) => {}
+                Err(e) => {
+                    eprintln!("soxbot attach: {e}");
+                    std::process::exit(1);
+                }
+            }
             return;
         }
     }

@@ -10,6 +10,7 @@
 pub mod args;
 // #194 CLI-8 T2：attach 客户端（`-p` 面经 daemon 跑 Run）。
 pub mod attach;
+pub mod spawn_daemon;
 pub mod bootstrap;
 pub mod help;
 pub mod init;

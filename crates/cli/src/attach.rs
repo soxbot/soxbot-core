@@ -269,6 +269,8 @@ pub enum AttachDecision {
     AttachDefault,
     /// 连接显式 url（socket 路径或 host:port——首版只支持 unix socket 路径）。
     AttachUrl(String),
+    /// 先 spawn 子进程 daemon，等 socket 就绪后转 attach（#194 T3）。
+    SpawnDaemon,
     /// 走既有本地路径（`auto` 且 socket 不可达）。
     Local,
 }
@@ -280,6 +282,7 @@ pub fn decide(socket_exists: bool, mode: crate::args::RuntimeAttachMode, url: Op
     match (mode, url) {
         (crate::args::RuntimeAttachMode::Auto, _) if socket_exists => AttachDecision::AttachDefault,
         (crate::args::RuntimeAttachMode::Auto, _) => AttachDecision::Local,
+        (crate::args::RuntimeAttachMode::Spawn, _) => AttachDecision::SpawnDaemon,
         (_, Some(u)) => AttachDecision::AttachUrl(u.to_string()),
         (_, None) => AttachDecision::AttachDefault,
     }
@@ -311,6 +314,15 @@ mod tests {
         assert!(matches!(
             decide(true, RuntimeAttachMode::Attach, Some("/tmp/s.sock")),
             AttachDecision::AttachUrl(_)
+        ));
+        // spawn：无论 socket 是否存在都显式起子进程（TC-DRC-AC1-2）。
+        assert!(matches!(
+            decide(false, RuntimeAttachMode::Spawn, None),
+            AttachDecision::SpawnDaemon
+        ));
+        assert!(matches!(
+            decide(true, RuntimeAttachMode::Spawn, None),
+            AttachDecision::SpawnDaemon
         ));
     }
 

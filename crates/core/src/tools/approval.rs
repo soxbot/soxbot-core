@@ -75,7 +75,7 @@ impl ApprovalGate for AllowAllGate {
     fn approve_bash_assessed(
         &self,
         _command: &str,
-        assessment: &crate::tools::bash_assess::BashAssessment,
+        _assessment: &crate::tools::bash_assess::BashAssessment,
     ) -> Decision {
         // 越界放行的「提示」由 [`LedgerGate`] 经结构化 notes 留痕（交付契约第 3 项
         // 消费链）；此处不再向 stderr 打印——TUI（alternate screen + raw mode）下
