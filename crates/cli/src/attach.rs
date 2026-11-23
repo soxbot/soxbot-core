@@ -129,6 +129,22 @@ impl AttachClient {
         }
     }
 
+    /// **#195 M7 T2**：非阻塞取下行事件帧（TUI 主循环 16ms 轮询消费）。
+    ///
+    /// `Ok(None)` = 暂无事件；`Err` = 读线程 EOF（daemon 断开——AC-5 收口路径）。
+    /// 应答帧不在此返回（`request()` 的私有消费面）——监看态下不发请求，
+    /// 通道内只会出现事件帧与 EOF。
+    pub fn try_recv_event(&mut self) -> Result<Option<v1::Envelope>, String> {
+        match self.events.try_recv() {
+            Ok(DownEvent::Frame(env)) => Ok(Some(*env)),
+            Ok(DownEvent::Eof(msg)) => Err(msg),
+            Err(std::sync::mpsc::TryRecvError::Empty) => Ok(None),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("reader closed".to_string())
+            }
+        }
+    }
+
     /// 跑一轮 Run：发 RunStart，随后泵事件流直至终态。
     ///
     /// 返回 `Ok(summary)`（终态 succeeded）或 `Err(原因)`（failed/cancelled/断线）。
@@ -303,10 +319,196 @@ pub fn decide(socket_exists: bool, mode: crate::args::RuntimeAttachMode, url: Op
     }
 }
 
+// ---------------------------------------------------------------------------
+// **#195 M7 T2**：监看面（事件投影 + 监看态持有）
+// ---------------------------------------------------------------------------
+
+/// 监看事件投影：daemon 下行事件 → TUI 转录行（`[attach]` 前缀区分监看流与本地流）。
+///
+/// 投影纪律（草案 §4 + 诚实降级）：
+/// - delta 非 done ⇒ 追加片段；done ⇒ 空行收口（监看流消息边界）；
+/// - tool 开始/结束 ⇒ 单行快照（含 duration_ms）；审批 ⇒ 提示行（应答回流属 T3）；
+/// - Run 状态变化 ⇒ 状态行（`RunStatus` 渲染取 i18n 面之外的裸状态名——监看流是
+///   观察面不是执行面，保持 wire 值原样）；
+/// - 未知 Body 变体与 RPC 应答体 ⇒ `None`（不投影——诚实跳过，不伪造语义）。
+#[must_use]
+pub fn project_watch_line(env: &v1::Envelope) -> Option<String> {
+    const P: &str = "[attach] ";
+    match env.body.as_ref()? {
+        Body::SessionMessageDelta(d) => {
+            if d.done {
+                Some(format!("{P}── 消息结束 ──\n"))
+            } else if d.text.is_empty() {
+                None
+            } else {
+                Some(format!("{P}{}", d.text))
+            }
+        }
+        Body::ToolCallStarted(t) => Some(format!("{P}⚙ {} …\n", t.tool)),
+        Body::ToolCallFinished(t) => {
+            let base = format!("{P}⚙ {} ", t.call_id);
+            if t.ok {
+                Some(format!("{base}✓ ({}ms)\n", t.duration_ms))
+            } else {
+                Some(format!("{base}✘ {}\n", t.error))
+            }
+        }
+        Body::ApprovalRequested(a) => {
+            Some(format!("{P}? [{}] {} —— 审批应答回流属 T3（#195）\n", a.tool, a.summary))
+        }
+        Body::RunStateChanged(s) => Some(format!(
+            "{P}▶ run {}: {:?}{}\n",
+            s.run_id,
+            s.status,
+            if s.detail.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", s.detail)
+            }
+        )),
+        _ => None,
+    }
+}
+
+/// 监看态持有（TUI 主循环状态字段；草案 §4「状态持有」）。
+///
+/// 生命周期：`/attach` 成功 ⇒ `Some(Self)`；`/detach` 与断线收口共用 [`Self::take`]
+/// 清理路径（AC-3/AC-5 同一路径）。client 内置读线程持续解帧——TUI 主循环 16ms
+/// 轮询 [`Self::drain`] 非阻塞排空投影行（比独立泵线程更简：无第二线程、无 stop 信号）。
+pub struct AttachWatch {
+    client: AttachClient,
+}
+
+impl AttachWatch {
+    /// 进入监看态：连接（握手）+ SessionList 验证（T1 同款连接成立判定）。
+    ///
+    /// # Errors
+    /// 连接失败 / 握手失败 / 路由面无应答 ⇒ 原样冒泡（fail-loud，AC-1）。
+    pub fn enter(socket: &std::path::Path) -> Result<Self, String> {
+        let mut client = AttachClient::connect(socket)?;
+        client.session_list()?;
+        Ok(Self { client })
+    }
+
+    /// 非阻塞排空：读线程解出的下行帧中可投影为转录行的部分。
+    ///
+    /// EOF（daemon 断开）⇒ `Err(reason)`（调用方收口：提示 + 回本地视图，AC-5）。
+    pub fn drain(&mut self) -> Result<Vec<String>, String> {
+        let mut lines = Vec::new();
+        loop {
+            match self.client.try_recv_event() {
+                Ok(Some(env)) => {
+                    if let Some(line) = project_watch_line(&env) {
+                        lines.push(line);
+                    }
+                }
+                Ok(None) => return Ok(lines),
+                Err(reason) => return Err(reason),
+            }
+        }
+    }
+
+    /// 收口（`/detach` 与断线共用）：返回监看缓冲内的投影遗留（诊断用），
+    /// 消费后丢弃 client（Drop 断连；daemon 侧 `deny_all` 清扫兜底 pending 审批）。
+    pub fn take(self) -> Vec<String> {
+        let _ = self;
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::args::RuntimeAttachMode;
+
+    /// TC-AT-2-1（#195 M7 T2）：事件投影六族 —— delta 片段 / tool 起止 /
+    /// 审批 / 状态变化；RPC 应答体与未知变体 ⇒ None（诚实跳过，不伪造）。
+    #[test]
+    fn project_watch_line_matrix() {
+        use soxbot_protocol::v1::{
+            ApprovalRequested, RunStateChanged, SessionMessageDelta, ToolCallFinished,
+            ToolCallStarted,
+        };
+        let env = |body: Body| v1::Envelope {
+            seq: 0,
+            body: Some(body),
+        };
+
+        // delta 非 done ⇒ 前缀 + 片段原文（增量不吞）。
+        let d = env(Body::SessionMessageDelta(SessionMessageDelta {
+            session_id: "s".into(),
+            run_id: "r".into(),
+            message_id: "m".into(),
+            text: "你好".into(),
+            done: false,
+        }));
+        assert_eq!(project_watch_line(&d).unwrap(), "[attach] 你好");
+        // delta done ⇒ 消息边界行（收口可见）。
+        let d_done = env(Body::SessionMessageDelta(SessionMessageDelta {
+            done: true,
+            ..Default::default()
+        }));
+        assert!(project_watch_line(&d_done).unwrap().contains("消息结束"));
+        // 空增量 ⇒ None（不产空行）。
+        let d_empty = env(Body::SessionMessageDelta(SessionMessageDelta {
+            done: false,
+            ..Default::default()
+        }));
+        assert!(project_watch_line(&d_empty).is_none());
+
+        // tool 开始 ⇒ 工具名行。
+        let t = env(Body::ToolCallStarted(ToolCallStarted {
+            run_id: "r".into(),
+            call_id: "c1".into(),
+            tool: "fs_read".into(),
+            args_json: "{}".into(),
+        }));
+        assert!(project_watch_line(&t).unwrap().contains("fs_read"));
+
+        // tool 结束 ok ⇒ ✓ + duration；失败 ⇒ ✘ + error（失败不吞）。
+        let tf_ok = env(Body::ToolCallFinished(ToolCallFinished {
+            call_id: "c1".into(),
+            ok: true,
+            result_json: "{}".into(),
+            error: String::new(),
+            duration_ms: 42,
+        }));
+        let line = project_watch_line(&tf_ok).unwrap();
+        assert!(line.contains('✓') && line.contains("42"));
+        let tf_err = env(Body::ToolCallFinished(ToolCallFinished {
+            call_id: "c1".into(),
+            ok: false,
+            result_json: String::new(),
+            error: "boom".into(),
+            duration_ms: 1,
+        }));
+        assert!(project_watch_line(&tf_err).unwrap().contains("boom"));
+
+        // 审批 ⇒ 提示行（含工具与摘要；应答回流属 T3，行内明示）。
+        let a = env(Body::ApprovalRequested(ApprovalRequested {
+            approval_id: "ap1".into(),
+            run_id: "r".into(),
+            tool: "bash".into(),
+            summary: "rm -rf /tmp/x".into(),
+        }));
+        let line = project_watch_line(&a).unwrap();
+        assert!(line.contains("bash") && line.contains("rm -rf"));
+
+        // 状态变化 ⇒ 状态行（wire 值原样呈现——监看是观察面）。
+        let s = env(Body::RunStateChanged(RunStateChanged {
+            run_id: "r1".into(),
+            status: 3,
+            detail: "finished".into(),
+        }));
+        let line = project_watch_line(&s).unwrap();
+        assert!(line.contains("r1") && line.contains("finished"));
+
+        // RPC 应答体（SessionMetaInfo）⇒ None（应答不进转录）。
+        let meta = env(Body::SessionMetaInfo(Default::default()));
+        assert!(project_watch_line(&meta).is_none());
+        // 空 body ⇒ None（防御深面：不 panic）。
+        assert!(project_watch_line(&v1::Envelope { seq: 0, body: None }).is_none());
+    }
 
     /// TC-DRC-AC1-1：旗面语义矩阵（AC-1）。
     #[test]

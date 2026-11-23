@@ -5201,7 +5201,10 @@ catalog! { Key:
     TuiCmdHelp = { zh: "可用命令：{}", en: "Available commands: {}", ja: "利用可能コマンド: {}" },
     /// 未知命令（含空命令名 `/`、`/skill:`）——fail-loud 回显命令清单（业主实测 2026-10-29）。
     TuiUnknownCmd = { zh: "✘ 无此命令——可用命令：{}", en: "✘ no such command — available: {}", ja: "✘ そのようなコマンドはない — 利用可能: {}" },
-    TuiAttachOk = { zh: "已连接 daemon（{} 个会话）——事件流监看属 T2（#195）", en: "daemon connected ({} sessions) — event streaming lands in T2 (#195)", ja: "daemon に接続（セッション {} 件）— イベントストリームは T2（#195）" },
+    TuiAttachOk = { zh: "已连接 daemon（监看中）——事件流渲染入转录（/detach 脱离）", en: "daemon connected (watching) — event stream rendered into transcript (/detach to leave)", ja: "daemon に接続（監視中）— イベントストリームをトランスクリプトに描画（/detach で離脱）" },
+    TuiAttachBusy = { zh: "✘ 已在监看态——先 /detach 再重连", en: "✘ already watching — /detach before re-attaching", ja: "✘ 既に監視中 — 再接続前に /detach" },
+    TuiDetachOk = { zh: "✓ 已脱离监看，回本地视图（本地会话状态未变）", en: "✓ detached — back to local view (local session untouched)", ja: "✓ 監視を離脱 — ローカルビューに復帰（ローカルセッションは不変）" },
+    TuiAttachLost = { zh: "✘ daemon 连接断开（{}）——已回本地视图，可 /attach 重连", en: "✘ daemon connection lost ({}) — back to local view, /attach to reconnect", ja: "✘ daemon 接続断（{}）— ローカルビューに復帰、/attach で再接続可" },
     TuiDetachNoSession = { zh: "✘ 无监看会话可脱离——先用 /attach 连接 daemon", en: "✘ no watch session to detach — /attach to the daemon first", ja: "✘ 切り離す監視セッションがない — 先に /attach で daemon に接続" },
     /// TuiAttachLine。
     TuiAttachLine = { zh: "ⓘ 附件：{}\n", en: "ⓘ attachment: {}\n", ja: "ⓘ 添付: {}\n" },

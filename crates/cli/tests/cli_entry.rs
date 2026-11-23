@@ -912,3 +912,82 @@ fn spawn_mode_e2e_attaches_and_reaps_daemon() {
     }
     assert!(reaped, "客户端退出后 daemon 子进程应已被守卫终止（socket 不可连）");
 }
+
+// ───────────────────────── #195 M7 T2：AttachWatch 端到端钉板 ─────────────────────────
+//
+// AC-2：enter → daemon 侧 run → 事件流经 drain 投影为 [attach] 前缀行；
+// AC-5：daemon 死亡 ⇒ drain 返回 Err（收口路径，不悬挂）。
+// 缺 provider ⇒ run 终态 failed——但 RunStateChanged 事件流必然经 bus 下行，
+// 足以验证投影链路（事件族无关 provider 响应体）。
+
+#[test]
+fn attach_watch_e2e_streams_and_reports_eof() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let home = tmp.path();
+    let _ = bin()
+        .args(["--init"])
+        .env("SOXBOT_HOME", home)
+        .output()
+        .expect("init 失败");
+    let mut child = bin()
+        .args(["runtime", "start"])
+        .env("SOXBOT_HOME", home)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn runtime start 失败");
+    let socket = home.join("runtime.sock");
+    for _ in 0..100 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(socket.exists(), "daemon 未在 10s 内 bind socket");
+
+    // AC-2：enter（连接 + 路由面验证）成功。
+    let mut watch = soxbot_cli::attach::AttachWatch::enter(&socket)
+        .expect("AttachWatch::enter 应成功");
+    let mut client = soxbot_cli::attach::AttachClient::connect(&socket)
+        .expect("第二连接（发起 run 的客户端）应成功");
+    let sid = client
+        .session_create("watch-e2e")
+        .expect("session.create 应承接");
+    let _ = client.run(&sid, "触发事件流的目标");
+
+    // 事件流轮询（≤10s）：run 状态变化必然经 bus 下行（T12-T2 语义）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut saw_state = false;
+    while std::time::Instant::now() < deadline {
+        match watch.drain() {
+            Ok(lines) => {
+                if lines.iter().any(|l| l.contains("[attach] ▶ run")) {
+                    saw_state = true;
+                    break;
+                }
+            }
+            Err(e) => panic!("监看 drain 不应提前断开：{e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(saw_state, "10s 内应收到 RunStateChanged 投影行（AC-2）");
+
+    // AC-5：daemon 死亡 ⇒ drain Err（收口路径可见，不悬挂）。
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&socket);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match watch.drain() {
+            Err(_) => break, // EOF 收口 ✓
+            Ok(_) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "daemon 死后 5s 内 drain 应报 Err（AC-5 收口）"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+    drop(client);
+}

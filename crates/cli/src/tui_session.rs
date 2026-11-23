@@ -4458,6 +4458,9 @@ pub fn run_tui(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
     )> = None;
+    // **#195 M7 T2**：监看态（None = 本地视图；Some = 监听 daemon 事件流）。
+    // `/attach` 写入、`/detach` 与断线收口共用同一清理路径（AC-3/AC-5）。
+    let mut attach_watch: Option<crate::attach::AttachWatch> = None;
     let mut spawn_running: Option<(
         Arc<std::sync::atomic::AtomicBool>,
         std::thread::JoinHandle<()>,
@@ -5044,6 +5047,40 @@ pub fn run_tui(
             }
             frame_dirty = true;
             ask_running = None;
+        }
+        // **#195 M7 T2（AC-2/AC-5）**：监看态事件排空——16ms 轮询非阻塞 drain，
+        // 投影行入转录；EOF（daemon 断开）⇒ 收口：提示 + 回本地视图（不悬挂）。
+        // 有行才标脏（无事件帧不触发重绘——16ms 轮询零渲染开销）。
+        if attach_watch.is_some() {
+            let watch = attach_watch.as_mut().expect("checked above");
+            match watch.drain() {
+                Ok(lines) if !lines.is_empty() => {
+                    sb.push_block_separator();
+                    for line in &lines {
+                        sb.push(line);
+                    }
+                    if fullscreen {
+                        committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+                    }
+                    frame_dirty = true;
+                }
+                Ok(_) => {}
+                Err(reason) => {
+                    attach_watch = None;
+                    sb.push_block_separator();
+                    sb.push(&format!(
+                        "✘ {}\n",
+                        soxbot_core::i18n::Key::TuiAttachLost.render(
+                            crate::tui_style::lang(),
+                            &[&reason],
+                        )
+                    ));
+                    if fullscreen {
+                        committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+                    }
+                    frame_dirty = true;
+                }
+            }
         }
         // 1.5) 异步压缩结果轮询（#166-async-compact）：非阻塞拉 compact_rx，
         // 有结果 ⇒ 回显 + 清 compact_running + 标脏渲染。线程句柄到此已退出，
@@ -7899,32 +7936,39 @@ pub fn run_tui(
                                     Err(e) => format!("✘ {e}\n"),
                                 });
                             }
-                            // **#195 M7 T1**：/attach [url]——连接验证最小闭环（T2 泵面待接）：
-                            // connect（含握手）+ SessionList 真实往返 ⇒ 连接成立即回显；
-                            // 失败 fail-loud（不静默降级）。args 暂不解析（url 形态属 T2 面）。
+                            // **#195 M7 T2**：/attach [url]——进入监看态（AC-2/AC-7）。
+                            // 幂等：已在监看态 ⇒ 提示不重连（AC-7）；连接验证（T1 判定）
+                            // 成功 ⇒ 登记监看态 + 回显；失败 fail-loud 不登记（AC-1）。
+                            // url 参数首版不解析（CLI 面已裁定 unix socket 缺省路径）。
                             SA::Attach => {
-                                match crate::attach::AttachClient::connect(&paths.socket())
-                                    .and_then(|mut c| c.session_list())
-                                {
-                                    Ok(ids) => sb.push(&format!(
-                                        "✓ {}\n",
-                                        soxbot_core::i18n::Key::TuiAttachOk.render(
-                                            crate::tui_style::lang(),
-                                            &[&ids.len().to_string()],
-                                        )
-                                    )),
-                                    Err(e) => sb.push(&format!("✘ {e}\n")),
+                                if attach_watch.is_some() {
+                                    sb.push(&soxbot_core::i18n::Key::TuiAttachBusy
+                                        .get(crate::tui_style::lang()));
+                                } else {
+                                    match crate::attach::AttachWatch::enter(&paths.socket()) {
+                                        Ok(watch) => {
+                                            attach_watch = Some(watch);
+                                            sb.push(&format!(
+                                                "✓ {}\n",
+                                                soxbot_core::i18n::Key::TuiAttachOk
+                                                    .get(crate::tui_style::lang())
+                                            ));
+                                        }
+                                        Err(e) => sb.push(&format!("✘ {e}\n")),
+                                    }
                                 }
                             }
-                            // **#195 M7 T1**：/detach——T1 阶段无监看会话 ⇒ 诚实 fail-loud
-                            //（非占位静默；T2 泵接入后改为真 detach 语义）。
-                            SA::Detach => {
-                                sb.push(&format!(
+                            // **#195 M7 T2**：/detach——收口监看态回本地视图（AC-3）：
+                            // 断连（Drop）+ 本地会话状态零触碰（监看流只进转录行）。
+                            SA::Detach => match attach_watch.take() {
+                                Some(_) => sb.push(&soxbot_core::i18n::Key::TuiDetachOk
+                                    .get(crate::tui_style::lang())),
+                                None => sb.push(&format!(
                                     "✘ {}\n",
                                     soxbot_core::i18n::Key::TuiDetachNoSession
                                         .get(crate::tui_style::lang())
-                                ));
-                            }
+                                )),
+                            },
                             // **#163**：/skill copy <id>——内置复制到用户层（不起轮）。
                             // **业主实测（2026-10-29，轻轨）**：未知命令（含空命令名）
                             // ⇒ fail-loud 回显命令清单（不再落到「无此技能：空 id」）。
