@@ -127,7 +127,7 @@
 | **权限与审批** | `--approval-policy <ask\|auto\|deny-readonly>`（★新增） | M1b |
 | **权限与审批** | `-a, --approve` | M1a |
 | **权限与审批** | `--no-approve` | M1a |
-| **运行时** | `--runtime <auto\|spawn\|attach>`（★新增）、`--runtime-url <path\|host:port>`（★新增） | M2+（后置：依赖 T12——daemon Run 通道；见 §6.1） |
+| **运行时** | `--runtime <auto\|spawn\|attach>`、`--runtime-url <path\|host:port>` | **✅ [#194](https://github.com/soxbot/soxbot-core/issues/194) CLI-8 已入库**（语义见 §6.1.1；M7 `/attach` 跨设备 TUI 面另立） |
 | **输入（多模态）** | `@path`（裸位置参数：文本/图片附件）、管道 stdin（**非 TTY** 时自动读取并前置） | M1a（**✅ [#132](https://github.com/soxbot/soxbot-core/issues/132) 已入库**） |
 | **输出与集成** | `-p, --print` | M1a |
 | **输出与集成** | `--mode <json\|rpc>` | M1c |
@@ -229,13 +229,11 @@
 >   有位置参数）：① `soxbot -p -- <目标>`（`--` 可省，目标槽本就吃字面）；② **`soxbot -p <目标> -- <文本…>`
 >   —— `--` 之后 token **一律字面**（不再当旗 ⇒ 可传以 `-` 开头的提示词；也**不**再按 `@` 解释成附件，
 >   因为 `--` 之后无转义必要）；③ TUI 面**无位置参数** ⇒ `soxbot --` **显式 fail-loud**（不静默吞掉）。
-> - **`--runtime` / `--runtime-url` 后置（业主裁定 (b)，2026-10-05）**：二者语义是「**这次 Run 走哪条通道**」
->   （本进程 / 常驻 daemon），而 `runtime/src/server.rs` 对 `Session*` / `Run*` 请求**明确回结构化
->   `UNSUPPORTED`**（T3/T12 承接）⇒ **daemon 目前无法执行一次 Run，没有可 attach 的对端**。
->   业主要求**不留「一半可用」的假旗面** ⇒ 整件**后置到 T12**（daemon Run 通道），
->   与 M7 `/attach`（跨设备）一起规划。本仓**不**实现 `--runtime` / `--runtime-url` 的任何旗面。
+> - **`--runtime` / `--runtime-url` 后置（业主裁定 (b)，2026-10-05）→ 已解禁（#193/#194，2026-11-23）**：二者语义是「**这次 Run 走哪条通道**」
+>   （本进程 / 常驻 daemon）。当时的后置理由是 daemon 尚无 Run 通道且**不留「一半可用」的假旗面**——
+>   该前提已随 #193（T12 执行核）+ #194（CLI-8 旗面）消除，裁定自然失效；语义见 §6.1.1。
 
-### 6.1 daemon Run 通道（#193 T12，2026-11-23 落地——CLI 旗面仍待 CLI-8）
+### 6.1 daemon Run 通道（#193 T12，2026-11-23 落地；CLI 旗面见 §6.1.1）
 
 > **server 侧执行核已通**（R2-1 收官）：`SessionList/Create/Get/Resume` 四请求承接
 > （ADR-046 `SessionMetaPage`=150）+ `RunStart` 执行核（`run_driver.rs`：串行闸防重投、
@@ -244,8 +242,22 @@
 > 断线 `deny_all` 清扫）+ 事件回流（EventBus 历史缓冲 + serve 循环 `select!` 转发 +
 > `EventsResume` 回放，缺口 fail-closed 不回半段历史，ADR-047 `EventsResumed`=151）。
 > 无 driver 装配时 RunStart/ApprovalAnswer 保持结构化 UNSUPPORTED（诚实降级钉板）。
-> **CLI `--runtime`/`--runtime-url` 旗面仍不存在**（同上裁定：等 CLI-8 attach 客户端，
-> 与 M7 `/attach` 一并规划）；`soxbot runtime start` 仍未接 serve 循环（装配属 CLI-8）。
+> **CLI `--runtime`/`--runtime-url` 旗面已随 CLI-8 入库（#194）**——三态语义与守卫纪律见 §6.1.1；
+> `soxbot runtime start` 已接 serve 循环常驻（CLI-8 T1，ADR-048）。
+
+### 6.1.1 CLI-8 `--runtime` / `--runtime-url` 旗面语义（#194，2026-11-23 落地）
+
+> **三态判定收在一个函数**（`attach::decide`，与 CLI-6 的 `RolePolicy::allows` 同构——单一判定点）：
+
+| 模式 | 语义 | 落地行为 |
+| ---- | ---- | -------- |
+| `auto`（缺省） | socket 在 ⇒ attach；不在 ⇒ **本地路径不动**（**永不自动 spawn**——防意外挂后台进程，AC-1） | 与 CLI-8 之前逐字节一致（零行为变化） |
+| `spawn` | 显式起 daemon 子进程再 attach | `current_exe` 守卫（找不到自身二进制 fail-loud，不猜路径）→ 轮询真连判定 socket 就绪（stale 文件冒充会继续轮询）→ attach → run → **`SpawnedDaemon` Drop 守卫 kill+wait 非 detach**（任何退出路径均回收，无孤儿） |
+| `attach` | 只连不 spawn | socket 不在 ⇒ fail-loud（诚实降级，AC-7） |
+| `--runtime-url <path\|host:port>` | 显式对端 | 本地 socket 或远程地址，优先于 `--runtime` 模式判定 |
+
+> **stdio 纪律**（与 eprintln 污染教训同源）：spawn 的 daemon 子进程 **stdout piped 吞**（防污染父终端）、**stderr 继承**（fail-loud 可见）。
+> **scope 纪律**：M7 `/attach`（跨设备 TUI 监看）不在 CLI-8 范围——旗面三态已备，TUI 面另立。
 
 ### 6.2 CLI-6 工具面语义（[#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-6）
 
