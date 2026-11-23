@@ -757,3 +757,63 @@ fn auth_subcommand_fail_loud() {
         "{out2:?}"
     );
 }
+
+// ───────────────────────── #194 T2：attach 客户端端到端钉板 ─────────────────────────
+//
+// 全链路：daemon 子进程（`--init` → `runtime start` 常驻）→ `AttachClient::connect`
+// 真连 socket → handshake → SessionCreate → SessionGet → RunStart（缺省 provider
+// 无模型 ⇒ 终态 failed，断言 fail-loud 语义）。run 臂不断言成功——那需要 mock
+// provider 注入 daemon 子进程，属 T3/spawn 面；本钉板守卫的是「协议链路真通 +
+// 失败诚实回流」。
+
+#[test]
+fn attach_client_end_to_end_session_and_run() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let home = tmp.path();
+    let _ = bin()
+        .args(["--init"])
+        .env("SOXBOT_HOME", home)
+        .output()
+        .expect("init 失败");
+    let mut child = bin()
+        .args(["runtime", "start"])
+        .env("SOXBOT_HOME", home)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn runtime start 失败");
+    let socket = home.join("runtime.sock");
+    for _ in 0..100 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(socket.exists(), "daemon 未在 10s 内 bind socket");
+
+    // 客户端全链路（真 socket + 真协议帧）。
+    let mut client = soxbot_cli::attach::AttachClient::connect(&socket)
+        .expect("attach connect 应成功（socket 就绪后）");
+    let session_id = client
+        .session_create("e2e 钉板会话")
+        .expect("session.create 应承接（#193 T1）");
+    assert!(!session_id.is_empty(), "session_id 非空");
+
+    let got = client
+        .session_get(&session_id)
+        .expect("session.get 应承接");
+    assert_eq!(got.as_deref(), Some(session_id.as_str()), "回显同一会话");
+
+    // RunStart：缺省 config 无可用 provider ⇒ 终态 failed（诚实回流，非 UNSUPPORTED）。
+    let run_result = client.run(&session_id, "端到端钉板目标");
+    assert!(
+        run_result.is_err(),
+        "缺 provider 的 run 应以 failed 终态回流而非悬置：{run_result:?}"
+    );
+
+    // Drop 断连（AttachClient 无显式 shutdown——连接生命周期即客户端生命周期）。
+    drop(client);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&socket);
+}
