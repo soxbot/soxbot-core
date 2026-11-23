@@ -68,15 +68,18 @@ impl ApprovalGate for AllowAllGate {
         Decision::Allow
     }
 
-    /// AC-8：auto + 越界写 ⇒ 提示后放行（留痕见 [`LedgerGate`] notes）。
+    /// AC-8：auto + 越界写 ⇒ 放行（留痕见 [`LedgerGate`] notes——结构化通道，
+    /// 经交付契约第 3 项消费；**不再 `eprintln!`**：TUI 处于 alternate screen +
+    /// raw mode 时 stderr 直写光标位置（输入框区）且无重绘清除，历史缺陷见
+    /// fastlane #194 批次）。
     fn approve_bash_assessed(
         &self,
         _command: &str,
         assessment: &crate::tools::bash_assess::BashAssessment,
     ) -> Decision {
-        if assessment.out_of_scope {
-            eprintln!("{}", zh(Key::ApprAutoOutOfScopeHint));
-        }
+        // 越界放行的「提示」由 [`LedgerGate`] 经结构化 notes 留痕（交付契约第 3 项
+        // 消费链）；此处不再向 stderr 打印——TUI（alternate screen + raw mode）下
+        // 该行会残留在输入框区域，且留痕通道已覆盖其信息量。
         Decision::Allow
     }
 
