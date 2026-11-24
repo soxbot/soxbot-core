@@ -10,31 +10,31 @@
 **C→H**，连接首帧，`seq=0`。字段：`protocol_version`（`^\d+\.\d+$`）、`capabilities`（字符串数组）、`client_id`（仅日志用）。未握手先发其他请求 ⇒ `DECODE_ERROR` 关连接。三行判定表见 [protocol-v1.md §7](../messages/protocol-v1.md#7-版本与兼容策略)。
 
 ### SessionCreate {#sessioncreate}
-**C→H**，`seq=0`。`session_id` 空串 ⇒ 服务端生成；`title` 可空。应答 [`SessionMetaInfo`](#sessionmetainfo)。**当前 ⇒ `Error(UNSUPPORTED)`**（会话命令面属 epic agent-core RPC 命令面——#172 修正过报；集成方暂以 TUI/CLI 建会话 + `GetMessages` 读取）。
+**C→H**，`seq=0`。`session_id` 空串 ⇒ 服务端生成 UUID；显式 id 幂等建名（journal `create_new`——id 冲突 ⇒ 创建失败 `Error`，fail-loud）。`title` 可空。应答 [`SessionMetaInfo`](#sessionmetainfo)。**daemon 可用**（#193 T12-T1 承接——与 fork/tree 同库同语义，真源 `SessionStore`）。
 
 ### SessionList {#sessionlist}
-**C→H**，`seq=0`。`include_archived` 控制归档会话是否列入。应答为 `Error` 之外的服务端列表体（实现面见 `route_request`；**当前版本列表分页无游标**，会话量小语义下全量返回）。**当前 ⇒ `Error(UNSUPPORTED)`**（同 SessionCreate）。
+**C→H**，`seq=0`。`include_archived` 控制归档会话是否列入（false ⇒ 仅 `Active`）。应答 [`SessionMetaPage`](#sessionmetapage)。**当前版本列表分页无游标**（会话量小语义下全量返回）。**daemon 可用**（#193 T12-T1 承接）。
 
 ### SessionGet {#sessionget}
-**C→H**，`seq=0`。按 `session_id` 读元数据。不存在 ⇒ `Error(NOT_FOUND)`。应答 [`SessionMetaInfo`](#sessionmetainfo)。**当前 ⇒ `Error(UNSUPPORTED)`**（同 SessionCreate；状态概要已可经 [`GetState`](#getstate) 获取）。
+**C→H**，`seq=0`。按 `session_id` 读元数据。不存在 ⇒ `Error(NOT_FOUND)`。应答 [`SessionMetaInfo`](#sessionmetainfo)。**daemon 可用**（#193 T12-T1 承接；状态概要另可经 [`GetState`](#getstate) 获取）。
 
 ### SessionResume {#sessionresume}
-**C→H**，`seq=0`。**当前 ⇒ `Error(UNSUPPORTED)`**：进程内会话恢复属 TUI 面，RPC 集成方以 `GetMessages` 分页重建上下文替代（T12 一并复裁）。
+**C→H**，`seq=0`。**RPC 面为 get 语义别名**（core 判例：恢复**绝不自动续跑**，只如实返回会话状态）。不存在 ⇒ `Error(NOT_FOUND)`。应答 [`SessionMetaInfo`](#sessionmetainfo)。**daemon 可用**（#193 T12-T1 承接）。
 
 ### RunStart {#runstart}
-**C→H**，`seq=0`。自然语言即 Run：`goal` + `session_id`（空 ⇒ 新建临时会话语义随 T12 定）；`orchestration` 预留 ① 不解析。**当前 ⇒ `Error(UNSUPPORTED)`**（run 驱动执行体未接线——T12 欠账，[README §3](README.md#3-两面语义请求-响应-vs-事件流)）。落地后成功路径 = 创建 run ⇒ 事件流面开始推送（`RunStateChanged(PENDING/RUNNING)` 起）。
+**C→H**，`seq=0`。自然语言即 Run：`goal` + `session_id`（**均必填**：goal 空 ⇒ `DECODE_ERROR`；session_id 空 ⇒ `DECODE_ERROR`——首版诚实要求显式 id；未知会话 ⇒ `NOT_FOUND`，spawn 前拦截不产生伪 RUNNING 帧）。`orchestration` 预留 ① 不解析。成功 ⇒ 同步 ack（`RunStart` 回显，`seq=0`），同时执行核向**事件流面**开始推送（`RunStateChanged(PENDING/RUNNING)` 起）。**daemon 可用**（#193 T12-T2 承接）；serve 未装配执行环境的极简 build ⇒ 结构化 `UNSUPPORTED`（诚实降级，不静默）。
 
 ### RunCancel {#runcancel}
-**C→H**，`seq=0`。级联取消指定 run；无此活动 run ⇒ `Error(NOT_FOUND)`（当前实现语义）。**当前 ⇒ `Error(UNSUPPORTED)`**（同上）。
+**C→H**，`seq=0`。级联取消指定 run。命中活动任务 ⇒ 同步 ack（`RunCancel` 回显，`seq=0`）+ 执行任务收取消信号后释放 RunPermit；无此活动 run ⇒ `Error(UNSUPPORTED)`（当前实现语义——`NoActiveCancel`；**连接不断**）。**daemon 可用**（#101 T5 路由 + #193 执行核）。
 
 ### ApprovalAnswer {#approvalanswer}
-**C→H**，`seq=0`。对 [`ApprovalRequested`](#approvalrequested) 的应答：`decision ∈ {ALLOW, DENY, ALLOW_SESSION}`（首值 `UNSPECIFIED=0`——**忘填 ≠ 批准**）。审批超时语义见 [ADR-029](../../design/decisions/) 与 [errors.md](errors.md#审批时序)。**当前 ⇒ `Error(UNSUPPORTED)`**（run 驱动未接线 ⇒ 无审批源）。
+**C→H**，`seq=0`。对 [`ApprovalRequested`](#approvalrequested) 的应答：`decision ∈ {ALLOW, DENY, ALLOW_SESSION}`（首值 `UNSPECIFIED=0`——**忘填 ≠ 批准**，非法值按 DENY 兜底）。审批超时语义见 [ADR-029](../../design/decisions/) 与 [errors.md](errors.md#审批时序)。成功 ⇒ 同步 ack（`ApprovalAnswer` 回显，`seq=0`；机器判定以 pending 解除为准）；`approval_id` 不在 pending 表 ⇒ `Error(NOT_FOUND)`。**daemon 可用**（#193 T12-T2 承接——审批源 = run 执行核；serve 未装配 ⇒ `UNSUPPORTED`）。
 
 ### DebugTasks {#debugtasks}
-**C→H**，`seq=0`。活动任务计数（`run_id` 空 ⇒ 全会话范围）。Epic AC-2/AC-11 的机械判定依据。**当前 ⇒ `Error(UNSUPPORTED)`**（任务注册表随 run 驱动）。
+**C→H**，`seq=0`。活动任务计数（`run_id` 空 ⇒ 全会话范围）。Epic AC-2/AC-11 的机械判定依据。**当前为诊断 echo 臂**（回显请求 `run_id`——路由直测/冒烟判定面；计数语义随 Epic 后续落地，#172 钉板复裁）。
 
 ### EventsResume {#eventsresume}
-**C→H**，`seq=0`。断线续传：从 `since_seq` **之后**续传事件流。**当前 ⇒ `Error(UNSUPPORTED)`**（事件流落盘/回放 → M7）。结构化拒绝，**连接不断**。
+**C→H**，`seq=0`。断线续传：从 `since_seq` **之后**续传事件流。应答 [`EventsResumed`](#eventsresumed)（回放批次 + `last_seq` 衔接起点）；请求起点滑出历史窗口 ⇒ fail-closed：`replayed` 为空、`gap_from` 标注窗口首条（不静默回放半段历史）。结构化拒绝，**连接不断**。**daemon 可用**（#193 T12-T3 承接——历史缓冲回放 + 实时流单连接顺序接续）。
 
 ### RunSteer {#runsteer}
 **C→H**，`seq=0`。**高优先级臂**插话：`run_id` 空 ⇒ 当前活动 run；无活动 run ⇒ **转 follow_up 排队（不报错——契约钉死）**；`text` 落 journal 带 steer 来源标注（ADR-030）。回执 [`QueueUpdated`](#queueupdated)（事件流面）。**daemon 可用**（排水消费侧随 T12）。
@@ -132,7 +132,13 @@
 **H→C(resp)**。[`GetMessages`](#getmessages) 应答：`messages` 按 journal seq 升序；`next_cursor` = 本页末条 seq（空页 ⇒ 与 `after_seq` 相同）；`has_more=false` ⇒ 拉取完成。`JournalMessage.role ∈ {user, assistant, tool, system}`。**daemon 可用**。
 
 ### SessionMetaInfo {#sessionmetainfo}
-**H→C(resp)**。[`SessionCreate`](#sessioncreate)/[`SessionFork`](#sessionfork)/[`SessionImport`](#sessionimport) 应答体（新会话/目标会话元数据）。**daemon 可用**。
+**H→C(resp)**。[`SessionCreate`](#sessioncreate)/[`SessionFork`](#sessionfork)/[`SessionImport`](#sessionimport)/[`SessionGet`](#sessionget)/[`SessionResume`](#sessionresume) 应答体（新会话/目标会话元数据）。**daemon 可用**。
+
+### SessionMetaPage {#sessionmetapage}
+**H→C(resp)**。[`SessionList`](#sessionlist) 应答体：`items` = [`SessionMetaInfo`](#sessionmetainfo) 数组；`include_archived=false` ⇒ 仅 `Active` 会话；**分页无游标**（全量返回）。**daemon 可用**（#193 T12-T1 承接）。
+
+### EventsResumed {#eventsresumed}
+**H→C(resp)**。[`EventsResume`](#eventsresume) 应答体：`replayed` = 回放事件批次（`since_seq` 之后升序；从实时流接续前先行下发）；`last_seq` = 服务端当前事件流水位（客户端后续续传起点）；`gap_from` ≠ 0 ⇒ 请求起点已滑出历史窗口的 fail-closed 标注（`replayed` 为空，`gap_from` = 窗口首条 seq——不静默回放半段历史）。**daemon 可用**（#193 T12-T3 承接）。
 
 ### TreeGraph {#treegraph}
 **H→C(resp)**。[`SessionTree`](#sessiontree) 应答：`nodes` = node 终态行（`✓/✗ <node_id>`，与 TUI 渲染同构）；`last_run_event`（无 ⇒ 空串）。**daemon 可用**。

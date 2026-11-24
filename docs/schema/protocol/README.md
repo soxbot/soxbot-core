@@ -57,7 +57,7 @@ RPC 连接上有**两类**服务端应答，客户端必须区分消费：
 
 - 请求-响应面的应答**无事件流序号**（`seq=0`）；客户端按「发出请求 ⇒ 等下一条 `seq=0` 帧」配对（一请求一应答，无多路复用）。
 - 事件流面与请求-响应面**共享同一条连接**；客户端解码后按 `seq` 分流：`seq==0` ⇒ 配对请求应答，`seq>0` ⇒ 事件流消费。
-- **当前版本边界（如实登记，T12 欠账）**：`RunStart` / `RunCancel` / `ApprovalAnswer` / `SessionCreate` / `SessionList` / `SessionGet` / `SessionResume` / `DebugTasks` 当前返回结构化 `Error(UNSUPPORTED)`（run 驱动与会话命令面未接线——#172 冒烟实证并修正文档过报）；`EventsResume` 同（事件流落盘/回放 → M7）。**steer / follow_up / queue_clear 的队列语义已可用**（回执 `QueueUpdated`）；**状态读取族可用**（`GetState` / `GetMessages` / `SessionFork` / `SessionTree` / `SessionImport` / `ModelSwitch` / `ThinkingSwitch`）——run 驱动落地前，集成方可先以「队列深度回执 + get_state 轮询」验证集成面。此边界随 T12 消除，届时本表更新，消息结构不变。
+- **当前版本边界（如实登记，#172→#193 已消除主体欠账）**：run 驱动（`RunStart` / `RunCancel` / `ApprovalAnswer`）、会话命令族（`SessionCreate` / `SessionList` / `SessionGet` / `SessionResume`）、`EventsResume`（断线续传回放）均已承接（#193 T12-T1/T2/T3）；`EventsResume` 的历史窗口有界，滑出窗口 ⇒ fail-closed 缺口标注（见 [messages.md](messages.md#eventsresume)）。`DebugTasks` 当前为诊断 echo 臂（计数语义随 Epic 后续落地）。**steer / follow_up / queue_clear 的队列语义已可用**（回执 `QueueUpdated`）；**状态读取族可用**（`GetState` / `GetMessages` / `SessionFork` / `SessionTree` / `SessionImport` / `ModelSwitch` / `ThinkingSwitch`）。仅 `SessionResume` 的「自动续跑」语义按 core 判例永不提供（恢复只读状态，续跑须显式 `RunStart`）。
 
 ## 4. 会话与 journal 的关系
 
@@ -83,14 +83,10 @@ import { SoxBotClient } from "./src/client";
 const c = await SoxBotClient.connect("/path/to/runtime.sock");
 const events: string[] = [];
 c.onEvent((env) => events.push(env.kind));       // 事件流消费（seq 单调自校验）
-let unsupported = false;
-try {
-  await c.request("sessionCreate", { title: "hello" }); // 当前 ⇒ Error(UNSUPPORTED)（§7 状态矩阵）
-} catch (e) {
-  unsupported = e instanceof SoxBotRpcError && e.codeName === "UNSUPPORTED";
-}
-const snap = await c.getState("some-session-id"); // 可用（fail-closed：不存在 ⇒ NOT_FOUND）
-await c.steer("", "插话");                        // ⇒ QueueUpdated 回执
+const meta = await c.request("sessionCreate", { title: "hello" }); // ⇒ SessionMetaInfo（#193 承接）
+await c.request("runStart", { goal: "…", session_id: meta.id });   // ⇒ RunStart 回显 + 事件流起推
+const snap = await c.getState(meta.id);          // fail-closed：不存在 ⇒ NOT_FOUND
+await c.steer(meta.id, "插话");                  // ⇒ QueueUpdated 回执
 c.close();
 ```
 
@@ -101,11 +97,12 @@ c.close();
 | 消息族 | daemon 状态 | 备注 |
 |---|---|---|
 | 握手（Handshake/Ack/Rejected） | ✅ 全量 | 三分支 + 降级必发 Warning |
-| 会话管理（Create/List/Get/Resume） | ❌ UNSUPPORTED | **Create/List/Get ⇒ 结构化 UNSUPPORTED**（#172 冒烟实证——T1 曾过报已修正）；Resume 同（TUI 进程内语义，T12 一并复裁） |
+| 会话管理（Create/List/Get/Resume） | ✅ 全量 | #193 T12-T1 承接（store 直调，与 fork/tree 同库同语义）；Resume = get 语义别名（**绝不自动续跑**） |
 | 状态读取（GetState/GetMessages） | ✅ 全量 | NOT_FOUND fail-closed |
 | 队列族（Steer/FollowUp/QueueClear） | ✅ 全量 | 队列语义可用；消费侧（run 驱动排水）随 T12 |
 | 树操作（Fork/Tree/Import） | ✅ 全量 | 与 TUI 同库同语义 |
 | 热切换（ModelSwitch/ThinkingSwitch） | ✅ 全量 | 持久化即生效；失败原配置不变 |
-| run 驱动（RunStart/RunCancel/ApprovalAnswer） | ❌ UNSUPPORTED | **T12 欠账**；结构化错误不挂连接 |
-| 事件流（Delta/ToolCall/Approval/RunState/Budget/Node/Artifact） | ❌ 无生产者 | 由 run 驱动产生（`-p --mode rpc` 投影面已有独立实现） |
-| 预留（Agent* 50~52、EventsResume 19） | 只定义不产生 / UNSUPPORTED | M4 / M7 |
+| run 驱动（RunStart/RunCancel/ApprovalAnswer） | ✅ 全量 | #193 T12-T2 承接（daemon 装配执行核；无 driver 的极简 build ⇒ `UNSUPPORTED` 诚实降级）；RunCancel 无活动 run ⇒ `UNSUPPORTED`（`NoActiveCancel`） |
+| 事件流（Delta/ToolCall/Approval/RunState/Budget/Node/Artifact） | ✅ 全量 | run 执行核产生（`-p --mode rpc` 投影面独立实现仍在）；断线续传经 `EventsResume`（#193 T12-T3） |
+| 预留（Agent* 50~52） | 只定义不产生 | M4 |
+| DebugTasks | ⚠️ echo 臂 | 回显请求 `run_id`（诊断判定面）；计数语义随 Epic 后续落地 |
