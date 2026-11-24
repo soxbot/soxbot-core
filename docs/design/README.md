@@ -8,7 +8,7 @@
 | ------ | ------ |
 | `overview.md` | 系统总览：目标、边界、上下文图（C4-L1）、外部依赖 |
 | `architecture.md` | 架构分层与组件图、部署拓扑、技术选型与理由 |
-| `modules/<module>.md` | 模块设计：职责、接口、数据流、状态机、错误处理 |
+| `modules/<module>.md` | 模块设计：职责、接口、数据流、状态机、错误处理（已有：[modules/tui-layout.md](modules/tui-layout.md)） |
 | `interfaces/` | 对外接口契约（API/SDK/消息协议） |
 | `diagrams/issue-{ID}/` | 复杂图表的自包含 HTML（Issue 中链接引用） |
 | [`decisions/`](decisions/README.md) | **架构决策记录（ADR）**：背景、选项、决策、后果、替代方案、待验证事项 |
