@@ -439,6 +439,8 @@ impl ChatStream {
             saw_sse_frame: false,
             got_valid: false,
             consecutive_neutral: 0,
+            neutral_overflow_since: None,
+            neutral_overflow_window: NEUTRAL_OVERFLOW_WINDOW,
             head_excerpt: String::new(),
         }
     }
@@ -458,6 +460,8 @@ impl ChatStream {
             saw_sse_frame: false,
             got_valid: false,
             consecutive_neutral: 0,
+            neutral_overflow_since: None,
+            neutral_overflow_window: NEUTRAL_OVERFLOW_WINDOW,
             head_excerpt: String::new(),
         }
     }
@@ -487,8 +491,13 @@ pub struct ChatStream {
     saw_sse_frame: bool,
     /// 是否已收到至少一个有效载荷（§6.3 Valid；T_idle 重置 + EmptyResponse 判定）。
     got_valid: bool,
-    /// 连续中性载荷计数（§6.4 R3：连续 5 中性且零有效 ⇒ fail-loud）。
+    /// 连续中性载荷计数（§6.4 R3：达到 `NEUTRAL_RUN_LIMIT` 后进入宽限观察，不立即中止）。
     consecutive_neutral: u32,
+    /// 中性计数**首次**达到 `NEUTRAL_RUN_LIMIT` 且零有效的时刻（R3 宽限观察起点；
+    /// `None` = 未超限；有效载荷经 `mark_valid` 清零计数并复位此项）。
+    neutral_overflow_since: Option<std::time::Instant>,
+    /// R3 宽限窗（§6.4）：超限中性段持续超过该时长仍零有效 ⇒ fail-loud。
+    neutral_overflow_window: Duration,
     /// 响应体头部摘要（≤300B；非 SSE 行逐行累积，供 R1/R2 的 InvalidPayload）。
     head_excerpt: String,
 }
@@ -537,8 +546,17 @@ impl Default for TimeoutBudget {
     }
 }
 
-/// §6.4 R3：连续中性载荷且零有效进度的 fail-loud 阈值。
+/// §6.4 R3：连续中性载荷且零有效进度的 fail-loud 阈值（达到后**进入宽限观察**，
+/// 不再立即中止——见 `NEUTRAL_OVERFLOW_WINDOW`）。
 const NEUTRAL_RUN_LIMIT: u32 = 5;
+
+/// §6.4 R3 宽限窗：中性计数超限后，该状态持续超过此时长**仍零有效**才判
+/// `InvalidPayload`（fail-loud）。此前「第 5 帧立即中止」会把「流头中性帧小爆发 +
+/// 随后正常交付」的健康流误杀（2026-11-24 jingyuan 网关思考键名迁移事故的放大器：
+/// 思考帧键名不被识别 ⇒ 流头 10 连中性 ⇒ 健康流被 R3 杀死）。10s 依据：健康流的
+/// 中性连片实测 ≤2 帧、亚秒级恢复（探针 816 帧 / 最大连续中性 1）；窗口给慢渠道
+/// 留足余量，同时把病态全中性流的有害停留约束在 `T_total` 之前。
+const NEUTRAL_OVERFLOW_WINDOW: Duration = Duration::from_secs(10);
 
 impl ChatStream {
     /// 挂上流活性看门狗（#152 §6.7 注册契约；T2 接线点）。
@@ -554,6 +572,13 @@ impl ChatStream {
         self
     }
 
+    /// 测试支持：覆盖 R3 宽限窗（生产恒用 `NEUTRAL_OVERFLOW_WINDOW` 常量）。
+    #[cfg(test)]
+    pub(crate) fn with_neutral_window(mut self, window: Duration) -> Self {
+        self.neutral_overflow_window = window;
+        self
+    }
+
     /// 看门狗判定（自计时；`None` 预算 ⇒ 永不触发）。
     ///
     /// 优先级（§6.2/§6.4）：`T_total` ≥ `T_first_byte`/`T_idle`（总预算先于阶段预算，
@@ -566,6 +591,16 @@ impl ChatStream {
                 phase: super::error::TimeoutPhase::Total,
                 elapsed,
             });
+        }
+        // §6.4 R3（宽限窗）：中性超限持续 ≥ 窗口仍零有效 ⇒ fail-loud。流只要还在
+        // 交付有效载荷就永不触发（`mark_valid` 清零复位）；窗口内留给慢启动流自愈
+        // ——不再「第 5 个中性帧到达即杀」（2026-11-24 事故根因放大器，见常量注）。
+        // 注意：此臂**不依赖任何预算开启**（总预算关闭亦可裁决 R3 滞留）。
+        if !self.got_valid
+            && let Some(t0) = self.neutral_overflow_since
+            && t0.elapsed() >= self.neutral_overflow_window
+        {
+            return Some(self.invalid_payload());
         }
         if !self.got_first_byte {
             if !b.first_byte.is_zero() && elapsed >= b.first_byte {
@@ -602,16 +637,22 @@ impl ChatStream {
         self.got_first_byte = true;
         self.last_valid_at = Some(std::time::Instant::now());
         self.consecutive_neutral = 0;
+        self.neutral_overflow_since = None;
     }
 
     /// 记录一个中性载荷（不重置 T_idle；推进 R3 计数）。
-    fn mark_neutral(&mut self) -> Option<ProviderError> {
+    ///
+    /// §6.4 R3 新语义：达到 `NEUTRAL_RUN_LIMIT` **不再立即中止**——立即中止会把
+    /// 「流头中性帧小爆发 + 随后正常交付」的健康流误杀（2026-11-24 网关思考键名
+    /// 迁移事故的放大器）。此处只记宽限观察起点；中止时机由看门狗（宽限窗耗尽）
+    /// 或 EOF（零有效 + 超限）裁决。有效载荷（`got_valid`）后计数清零，永远不再
+    /// 进入 R3（与旧语义一致：R3 只防「从头到尾零有效」的死流）。
+    fn mark_neutral(&mut self) {
         self.got_first_byte = true;
         self.consecutive_neutral += 1;
-        if self.consecutive_neutral >= NEUTRAL_RUN_LIMIT && !self.got_valid {
-            return Some(self.invalid_payload());
+        if self.consecutive_neutral == NEUTRAL_RUN_LIMIT && !self.got_valid {
+            self.neutral_overflow_since = Some(std::time::Instant::now());
         }
-        None
     }
 
     /// §6.4：InvalidPayload（头部摘要 ≤300B，脱敏由调用面负责）。
@@ -661,7 +702,12 @@ impl Iterator for ChatStream {
                             // 判定（§6.4 R1，非 SSE 结构）——不得谎报成功。
                             return Some(Err(self.invalid_payload()));
                         }
-                        // EOF 零有效（§6.4：空体/仅心跳）。
+                        // EOF 零有效（§6.4：空体/仅心跳）；若中性已超限（见过
+                        // 合法 SSE 帧但零有效进度）则落 `InvalidPayload`——比
+                        // EmptyResponse 更精确的病流定性。
+                        if self.consecutive_neutral >= NEUTRAL_RUN_LIMIT {
+                            return Some(Err(self.invalid_payload()));
+                        }
                         return Some(Err(ProviderError::EmptyResponse {
                             url: self.url.clone(),
                         }));
@@ -758,10 +804,7 @@ impl Iterator for ChatStream {
                                     self.mark_valid();
                                 }
                                 crate::provider::stream_contract::StreamVerdict::Neutral => {
-                                    if let Some(err) = self.mark_neutral() {
-                                        self.finished = true;
-                                        return Some(Err(err));
-                                    }
+                                    self.mark_neutral();
                                 }
                                 crate::provider::stream_contract::StreamVerdict::Invalid(_) => {
                                     self.finished = true;
@@ -809,10 +852,7 @@ impl Iterator for ChatStream {
                                 self.mark_valid();
                             }
                             crate::provider::stream_contract::StreamVerdict::Neutral => {
-                                if let Some(err) = self.mark_neutral() {
-                                    self.finished = true;
-                                    return Some(Err(err));
-                                }
+                                self.mark_neutral();
                             }
                             crate::provider::stream_contract::StreamVerdict::Invalid(_) => {
                                 self.finished = true;
@@ -1571,6 +1611,8 @@ fn send_and_stream<T: Serialize>(
         saw_sse_frame: false,
         got_valid: false,
         consecutive_neutral: 0,
+        neutral_overflow_since: None,
+        neutral_overflow_window: NEUTRAL_OVERFLOW_WINDOW,
         head_excerpt: String::new(),
     })
 }
@@ -3501,10 +3543,12 @@ data: {\"choices\":[{\"delta\":{\"content\":\"丙\"}}]}\n\n";
         assert!(matches!(err, ProviderError::Sse { .. }), "{err:?}");
     }
 
-    /// §6.4 R3：连续中性载荷且零有效进度 ≥5 ⇒ fail-loud InvalidPayload。
+    /// §6.4 R3 新语义：5 连中性**不立即中止**——宽限窗内有效载荷到达 ⇒ 正常交付。
+    /// （原「5 连中性即 fail-loud」会把网关键名迁移期 `reasoning` 思考帧全部误判
+    /// 中性后直接杀死本可恢复的流——2026-11-24 根因修复的配套加固。）
     #[test]
-    fn tc_t2_r3_neutral_run_fails_loud() {
-        // role-only 空 delta = 中性（§6.3）；5 连后第 5 次命中 R3。
+    fn tc_t2_r3_neutral_run_delivers_when_valid_arrives() {
+        // role-only 空 delta = 中性（§6.3）；5 连后第 6 帧起有效——新语义不杀。
         let body = concat!(
             "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
@@ -3519,17 +3563,96 @@ data: {\"choices\":[{\"delta\":{\"content\":\"丙\"}}]}\n\n";
                 idle: Duration::ZERO,
                 total: Duration::from_secs(60),
             });
+        // 宽限窗不参与：无墙钟等待，流内有效载荷到达即恢复。
+        let mut text = String::new();
+        let mut done = false;
+        for ev in &mut stream {
+            match ev.expect("新语义下不得因子中性即中止") {
+                StreamEvent::TextDelta(t) => text.push_str(&t),
+                StreamEvent::Done { .. } => {
+                    done = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(done, "流应正常收尾");
+        assert_eq!(text, "晚", "有效载荷必须交付");
+    }
+
+    /// §6.4 R3 新语义 EOF 落点：5 连中性后直接 EOF（零有效）⇒ 仍 fail-loud
+    /// `InvalidPayload`（比 EmptyResponse 更精确地定性「见过合法帧但零进度」）。
+    #[test]
+    fn tc_t2_r3_neutral_run_eof_still_fails_loud() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+        );
+        let mut stream =
+            ChatStream::from_sse_text(Api::OpenAiCompletions, body).with_budget(TimeoutBudget {
+                first_byte: Duration::ZERO,
+                idle: Duration::ZERO,
+                total: Duration::from_secs(60),
+            });
         let err = loop {
             match stream.next() {
                 Some(Ok(_)) => continue,
                 Some(Err(e)) => break e,
-                None => panic!("R3 应触发"),
+                None => panic!("EOF 零有效且超限应 fail-loud"),
             }
         };
         assert!(
             matches!(err, ProviderError::InvalidPayload { .. }),
             "{err:?}"
         );
+    }
+
+    /// §6.4 R3 新语义宽限窗：5 连中性后流**停滞**（不再来帧）超过宽限窗 ⇒
+    /// 看门狗裁决 `InvalidPayload`——既不再第 5 帧误杀，也不无限悬挂。
+    #[test]
+    fn tc_t2_r3_neutral_overflow_window_trips_watchdog() {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        // 5 连中性后静默不关。
+        let frames = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+        );
+        let srv = Mock::start_then_hang(head, frames);
+        // `T_idle=1s` 是**测试脚手架必需项**：看门狗只在 `read_line` 返回后被裁决，
+        // 而停滞时阻塞读要等 socket `SO_RCVTIMEO`（= min(T_idle,T_total)）到点才返回。
+        // 若 T_idle/T_total 都为 0 或过大，阻塞读会挂到 60s 且先命中 T_total，
+        // 测试拿不到 R3 的 `InvalidPayload`（首版测试正是因此 60s 超时失败）。
+        // 1s 让读在 1s 内返回，宽限窗（100ms）已耗尽 ⇒ 裁决顺序上 R3 先于 T_idle。
+        let transport = OpenAiCompletions::with_budget(TimeoutBudget {
+            first_byte: Duration::ZERO,
+            idle: Duration::from_secs(1),
+            total: Duration::from_secs(60),
+        });
+        let s = sel(Api::OpenAiCompletions, srv.port, None);
+        let mut stream = transport
+            .stream(&s, &req(), false)
+            .expect("连接应建立")
+            // 宽限窗缩短到 100ms：测试只需等这一小段。
+            .with_neutral_window(Duration::from_millis(100));
+        let err = loop {
+            match stream.next() {
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => break e,
+                None => panic!("宽限窗到点应 fail-loud"),
+            }
+        };
+        assert!(
+            matches!(err, ProviderError::InvalidPayload { .. }),
+            "{err:?}"
+        );
+        drop(stream);
+        let _ = srv.requests();
     }
 
     /// §6.4 R3 反例：中性被有效载荷打断 ⇒ 计数重置，不触发 R3（role-only 回归同源）。
