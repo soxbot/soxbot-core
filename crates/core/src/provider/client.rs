@@ -1605,7 +1605,10 @@ fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError>
             {
                 out.push(StreamEvent::TextDelta(t.to_string()));
             }
-            if let Some(t) = d.get("reasoning_content").and_then(|t| t.as_str())
+            if let Some(t) = d
+                .get("reasoning_content")
+                .or_else(|| d.get("reasoning")) // 网关键名迁移：新后端发 `reasoning`（2026-11-24 stakeout 实证）
+                .and_then(|t| t.as_str())
                 && !t.is_empty()
             {
                 out.push(StreamEvent::ReasoningDelta(t.to_string()));
@@ -2534,9 +2537,45 @@ data: [DONE]\n\n";
         assert_eq!(n_after_err, 0, "错误后流必须终止");
     }
 
+    /// 网关键名迁移钉板：新后端以 `reasoning` 传思考增量（2026-11-24 stakeout 实证），
+    /// 解析器须与 `reasoning_content` 等价识别；两键并存时不重复产出。
+    /// 根因关联：旧键名不识别 ⇒ 思考帧全判中性 ⇒ 流头 5 连中性触发 R3「流载荷无效」。
     #[test]
-    fn openai_stream_end_to_end_with_mock() {
-        let mock = Mock::start(OPENAI_SSE);
+    fn openai_reasoning_new_key_name_pinned() {
+        // 仅新键名：逐帧解析出 ReasoningDelta
+        let frames = "data: {\"choices\":[{\"delta\":{\"reasoning\":\"The\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"reasoning\":\" answer\"}}]}\n\n";
+        let mut evs = Vec::new();
+        for line in frames.lines() {
+            let Some(p) = line.strip_prefix("data: ") else { continue };
+            if p == "[DONE]" {
+                continue;
+            }
+            evs.extend(super::parse_openai_events(p).expect("合法 JSON 帧"));
+        }
+        let reasoning: String = evs
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ReasoningDelta(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasoning, "The answer", "新键名 `reasoning` 必须产出思考增量");
+
+        // 双键并存：只产出一次（优先 reasoning_content），不重复
+        let both = super::parse_openai_events(
+            "{\"choices\":[{\"delta\":{\"reasoning\":\"a\",\"reasoning_content\":\"b\"}}]}",
+        )
+        .expect("合法 JSON 帧");
+        let n: usize = both
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::ReasoningDelta(_)))
+            .count();
+        assert_eq!(n, 1, "双键并存不得重复产出");
+    }
+
+    #[test]
+    fn openai_stream_end_to_end_with_mock() {        let mock = Mock::start(OPENAI_SSE);
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
         let stream = transport.stream(&s, &req(), true).expect("应建立流");
