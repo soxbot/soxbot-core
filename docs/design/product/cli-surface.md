@@ -39,7 +39,7 @@
 | 域 | 功能项 | CLI/TUI | GUI/Studio | 期次 |
 | ---- | -------- | --------- | ------------ | ------ |
 | **A 会话与上下文** | 新建/恢复/分支/克隆/会话树/压缩/导出导入/命名 | ✅ 全部 | ⚠️ 会话侧栏（可视化） | CLI M1 / GUI M2 |
-| | 跨设备 attach | ⚠️ `/attach` 命令 | ✅ 完整多端视图 | M7 |
+| | 跨设备 attach | ✅ `/attach`/`/detach` 监看（[#195](https://github.com/soxbot/soxbot-core/issues/195)，2026-11-24 入库：事件流投影 + 审批回流） | ✅ 完整多端视图 | M7 已落 CLI 面 / GUI M4+ |
 | **B 任务与编排** | "一次委托"（会话内一句话触发 Run） | ✅ 对话即执行 | ✅ 同一状态的可视化 | M1 |
 | | 队列可见 | ⚠️ **一行指示 + `/cancel`** | ✅ 完整队列与进度面板 | M1 / GUI M3+ |
 | | 任务图 / 节点可视化 | ❌ | ✅ | M3+ |
@@ -255,7 +255,17 @@
 > - **`--runtime-url <path|host:port>`**：显式对端——本地 socket 或远程地址，优先于 `--runtime` 模式判定。
 
 > **stdio 纪律**（与 eprintln 污染教训同源）：spawn 的 daemon 子进程 **stdout piped 吞**（防污染父终端）、**stderr 继承**（fail-loud 可见）。
-> **scope 纪律**：M7 `/attach`（跨设备 TUI 监看）不在 CLI-8 范围——旗面三态已备，TUI 面另立。
+> **scope 纪律**：M7 `/attach`（跨设备 TUI 监看）不在 CLI-8 范围——旗面三态已备，TUI 面另立。**后续（2026-11-24）**：M7 TUI 面已随 #195 落地（见 §6.1.2）。
+
+### 6.1.2 M7 `/attach` TUI 监看语义（#195，2026-11-24 落地）
+
+> **监看态**（TUI 内）：`/attach` 连接 daemon（缺省 socket，`--runtime-url` 同源路径约定）→ `connect_only` 握手 + SessionList 路由验证（fail-loud，AC-1）→ 进入监看态；已连接 ⇒ 幂等拒绝（AC-7）。`/detach` 收口回本地视图（本地会话零触碰，AC-3）；无监看会话 ⇒ 诚实报错。
+>
+> **事件投影**（AC-2）：daemon 事件流经 `project_watch_line` 投影为 `[attach]` 前缀行入转录——delta（片段追加/行收口）、tool 起止（✓ 耗时 / ✘ 错误不吞）、审批（明示问询）、状态（wire 值原样）；未知变体与 `None` 应答体诚实跳过说明，不静默。
+>
+> **审批回流**（AC-4）：`ApprovalRequested` 下行 → TUI `y`/`a`/`n` 应答（本地会话审批优先；监看审批经 `AttachWatch::answer` 上行 `ApprovalAnswer`）→ 执行核消费 verdict。EOF/断线 ⇒ 挂起审批清空 + `TuiAttachLost` 提示 + 自动回本地视图，不悬挂（AC-5）；重连 `/attach` 可用。
+>
+> **纪律**：监看流与本地会话流以 `[attach]` 前缀视觉区分；无第二泵线程（复用 client 内置读线程，主循环 16ms 轮询非阻塞排空）。
 
 ### 6.2 CLI-6 工具面语义（[#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-6）
 
@@ -363,7 +373,7 @@
 | **诊断** | `/status`（Runtime/会话概览）、`/logs`、`/reload` | ★新增 2 项 + pi 继承 | M1a |
 | **诊断** | `/view-prompt` | ★新增（Epic #3 §2.3 的 M1a 子集） | M1a |
 | **诊断** | `/hotkeys` `/changelog` | pi 继承 | M1c |
-| **跨设备** | `/attach <runtime>`、`/detach` | ★新增 | M7 |
+| **跨设备** | `/attach`（连接 daemon 进入监看态，事件流投影 + 审批 y/a/n 回流）、`/detach`（收口回本地） | ★新增（#195，2026-11-24 入库；语义见 §6.1.2） | M7 |
 
 > **会话作用域（[#149](https://github.com/soxbot/soxbot-core/issues/149) P1，2026-10-08 入库）**：上表
 > `/resume`（无参）、裸 `-r` 选择器、`-c/--continue` **缺省只看本工作区**（作用域键 = `canonicalize(cwd)`，
