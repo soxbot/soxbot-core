@@ -1503,11 +1503,15 @@ fn x_at_scrollbar_column(key: &Key, w: usize) -> bool {
     soxbot_shell_tui::scroll::is_on_scrollbar_column(x, w)
 }
 
-/// **#142 DOC-4**：复制选区（pi `copyTextToClipboard`）——发 **OSC 52**
-/// （`ESC]52;c;{base64}BEL`）。三条口径：
+/// **#142 DOC-4**：复制选区（pi `copyTextToClipboard`，ADR-024 **D-43** 收口）——
+/// 走 [`soxbot_shell_tui::clipboard`] **分层回退链**（原生命令优先、OSC 52 兜底）：
 ///
-/// - 编码后超过 [`soxbot_shell_tui::screen::MAX_OSC52_ENCODED_LENGTH`] ⇒ **拒绝**（不截断、不猜）；
-/// - 终端未接受（regular / 不支持）⇒ 如实说**失败**（不谎报「已复制」）；
+/// - 桌面会话（macOS/Linux/WSL）：`pbcopy`/`wl-copy`/`xclip`/… 成功 ⇒ **如实**「已复制」
+///   （原生命令退出码可验证，不再像 OSC 52 那样「写了就报成功」的谎报）；
+/// - 远程 SSH/mosh、headless Linux、WSL+Windows Terminal：OSC 52（序列经
+///   `backend.write_clipboard` 经渲染线程写出）；远程且本地已成功 ⇒ 补发（不阻断本地结果）；
+/// - OSC 52 兜底路径编码超限 ⇒ **拒绝**（不截断、不猜）；本地已成功则不受影响；
+/// - 全部路径失败 ⇒ 如实说**失败**（不谎报「已复制」）；
 /// - 成功 ⇒ 闪一条提示（pi 闪 `Copied!`；**业主裁定 2026-11-04**：提示走 **current events 行**
 ///   ——输入框下方彩色瞬时事件，5 s 过期、不进会话流。旧路径入 `sb` 会把提示写进
 ///   transcript，且入流瞬间改变文档几何——正是选区高亮塌缩缺陷的触发器之一）。
@@ -1531,28 +1535,42 @@ fn copy_selection(
             }
             events.push_back((std::time::Instant::now(), sgr.to_string(), msg));
         };
-    match soxbot_shell_tui::screen::osc52(text) {
-        Some(seq) => match backend.write_clipboard(&seq) {
-            Ok(true) => {
-                push_ev(
+    match soxbot_shell_tui::clipboard::copy_action(text) {
+        soxbot_shell_tui::clipboard::ClipboardResult::Copied { osc52_seq } => {
+            if let Some(seq) = osc52_seq {
+                // 远程会话：本地已成功，补发 OSC 52 到客户端剪贴板（失败不阻断本地结果）。
+                let _ = backend.write_clipboard(&seq);
+            }
+            push_ev(
+                EV_OK,
+                soxbot_core::i18n::Key::TuiOscCopied
+                    .render(crate::tui_style::lang(), &[&chars.to_string()])
+                    .trim_end()
+                    .to_string(),
+                events,
+            );
+        }
+        soxbot_shell_tui::clipboard::ClipboardResult::Osc52 { seq } => {
+            match backend.write_clipboard(&seq) {
+                Ok(true) => push_ev(
                     EV_OK,
                     soxbot_core::i18n::Key::TuiOscCopied
                         .render(crate::tui_style::lang(), &[&chars.to_string()])
                         .trim_end()
                         .to_string(),
                     events,
-                );
+                ),
+                _ => push_ev(
+                    EV_ERR,
+                    soxbot_core::i18n::Key::TuiOscFailed
+                        .get(crate::tui_style::lang())
+                        .trim_end()
+                        .to_string(),
+                    events,
+                ),
             }
-            _ => push_ev(
-                EV_ERR,
-                soxbot_core::i18n::Key::TuiOscFailed
-                    .get(crate::tui_style::lang())
-                    .trim_end()
-                    .to_string(),
-                events,
-            ),
-        },
-        None => push_ev(
+        }
+        soxbot_shell_tui::clipboard::ClipboardResult::Oversized => push_ev(
             EV_ERR,
             soxbot_core::i18n::Key::TuiOscTooBig
                 .render(
@@ -1562,6 +1580,14 @@ fn copy_selection(
                         &(soxbot_shell_tui::screen::MAX_OSC52_ENCODED_LENGTH).to_string(),
                     ],
                 )
+                .trim_end()
+                .to_string(),
+            events,
+        ),
+        soxbot_shell_tui::clipboard::ClipboardResult::Failed(_) => push_ev(
+            EV_ERR,
+            soxbot_core::i18n::Key::TuiOscFailed
+                .get(crate::tui_style::lang())
                 .trim_end()
                 .to_string(),
             events,
@@ -10512,6 +10538,32 @@ mod tests {
 
     /// deps：每测试独立 tempdir（#111-D5：F6 清偿——不再共享 /tmp/n94-test-home，
     /// 并行测试互踩根除）。TempDir 随元组返回，test 结束 drop 即清理。
+    /// **D-43 剪贴板（测试态隔离）**：注入「远程 + headless Linux」确定性环境 ⇒
+    /// `copy_action` 恒走 OSC 52（与 #142 DOC-4 既有断言口径一致），且 runner 禁 spawn
+    /// ——单测绝不碰真实剪贴板 / 绝不 spawn `pbcopy`/`wl-copy`（R3 反假绿：意外走
+    /// 原生分支 = 响亮 panic，而非静默污染宿主剪贴板）。
+    fn inject_clipboard_test_env() {
+        struct NoSpawn;
+        impl soxbot_shell_tui::clipboard::ClipboardRunner for NoSpawn {
+            fn run(
+                &self,
+                command: &str,
+                _args: &[&str],
+                _input: Option<&str>,
+                _timeout: std::time::Duration,
+            ) -> Option<Vec<u8>> {
+                panic!("测试态禁止 spawn 剪贴板命令：{command}");
+            }
+        }
+        soxbot_shell_tui::clipboard::inject_for_test(
+            soxbot_shell_tui::clipboard::ClipboardEnv {
+                remote: true,
+                ..Default::default()
+            },
+            std::rc::Rc::new(NoSpawn),
+        );
+    }
+
     pub(super) fn deps() -> (
         Arc<Config>,
         Arc<RuntimePaths>,
@@ -10519,6 +10571,7 @@ mod tests {
         TuiInfo,
         tempfile::TempDir,
     ) {
+        inject_clipboard_test_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         let cfg_json = format!(
             r#"{{

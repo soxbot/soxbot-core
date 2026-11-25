@@ -14,6 +14,8 @@ pub mod approval;
 // #149 P4a：`@path` 附件语法与 `@` 前缀补全（纯逻辑；与 `-p` 面同口径）
 pub mod at_path;
 pub mod backend;
+// ADR-024 D-43：剪贴板回退链（pi `clipboard.js` 1:1 移植——原生优先、OSC 52 兜底）。
+pub mod clipboard;
 pub mod event;
 pub mod highlight;
 pub mod input;

@@ -190,7 +190,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-40**（DOC-3） | pi 的**主题文件热加载 / 逐 token 覆盖**未做（本仓 `/theme` 只切内建/`themes/*.json` 整套）；另：**纯正文不带 SGR**（用终端缺省前景色）⇒ 换主题对纯正文无可见差异 | 后置（后者为设计取舍，非缺陷） |
 | **D-41**（DOC-4） | **双击/三击选词/选行**（pi `selectionGranularity: character/word/line`）未做 | 后置 |
 | **D-42**（DOC-4） | 拖动到视口边缘的**自动滚动**（pi 50 ms 定时 `autoScrollSelection`）未做 | 后置 |
-| **D-43**（DOC-4） | 复制**回退链**未做：pi 在 OSC 52 不可用/远程会话时回退 `pbcopy`/`xclip`/`wl-copy`/WSL 剪贴板；本仓**只发 OSC 52**（超长拒绝 + 提示） | 后置（业主可裁） |
+| **D-43**（DOC-4） | 复制**回退链**：pi 在 OSC 52 不可用/远程会话时回退 `pbcopy`/`xclip`/`wl-copy`/WSL 剪贴板；本仓已收口——`shell-tui::clipboard` 分层回退链（原生优先、OSC 52 兜底：远程 SSH/mosh、headless、WSL+Windows Terminal），pi `clipboard.js` 1:1 移植；同时修正「`write_clipboard` 恒真 ⇒ OSC 52 失败谎报成功」缺陷 | 已实现（2026-11-04 收口） |
 | **D-44**（DOC-4） | `copyOnSelect` / `fullscreenScrollbar` 等**配置面**未做（缺省 = pi 缺省：复制开、滚动条 auto） | DOC-5 |
 | **D-45**（DOC-4） | 选区跨行末列按**可见列**对齐（pi 用 grapheme cell 范围 ⇒ 组合字符可能差一格） | 后置 |
 | **D-46**（DOC-4） | 滚动条 hover 态只按鼠标位置判定（pi 还有 overlay 命中 / `pressedUrl` 等交互） | 后置 |
