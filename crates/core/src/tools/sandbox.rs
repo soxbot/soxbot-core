@@ -15,14 +15,30 @@ use std::path::{Path, PathBuf};
 use super::error::{ToolError, ToolErrorCode, ToolErrorKind};
 
 /// workspace 路径沙箱（root 以 canonicalize 后形态保存）。
+///
+/// `relaxed`（#196 M3）：`--dangerously-bypass` 显式启用后，`ensure_inside` 放行
+/// 任意路径（fs/search/git 三组；bash 本就不校验——裁定 C）。**默认 `false`**，
+/// 所有既有调用点零变化。
 #[derive(Debug, Clone)]
 pub struct PathSandbox {
     root: PathBuf,
+    relaxed: bool,
 }
 
 impl PathSandbox {
-    /// root 必须真实存在且为目录，否则 `InvalidParams`。
+    /// root 必须真实存在且为目录，否则 `InvalidParams`。默认**严格态**。
     pub fn new(root: &Path) -> Result<Self, ToolError> {
+        Self::build(root, false)
+    }
+
+    /// #196 M3：`--dangerously-bypass` 面——放宽到全文件系统（业主裁定 Q3A）。
+    ///
+    /// root 校验语义保留（root 仍须真实存在），但 `ensure_inside` 不再约束范围。
+    pub fn new_relaxed(root: &Path) -> Result<Self, ToolError> {
+        Self::build(root, true)
+    }
+
+    fn build(root: &Path, relaxed: bool) -> Result<Self, ToolError> {
         let canon = std::fs::canonicalize(root).map_err(|e| {
             ToolError::new(
                 ToolErrorCode::InvalidParams,
@@ -40,7 +56,16 @@ impl PathSandbox {
                 },
             ));
         }
-        Ok(Self { root: canon })
+        Ok(Self {
+            root: canon,
+            relaxed,
+        })
+    }
+
+    /// #196 M3：是否处于放宽态（`--dangerously-bypass`）。
+    #[must_use]
+    pub fn is_relaxed(&self) -> bool {
+        self.relaxed
     }
 
     /// workspace 根（canonicalize 后）。
@@ -49,8 +74,14 @@ impl PathSandbox {
     }
 
     /// 越界判定入口：返回**规范化后的绝对路径**（供工具直接使用）。
+    ///
+    /// #196 M3：relaxed 态放行任意路径（仍走 canonicalize 解析 symlink，
+    /// 返回值形态与严格态一致——只是不再做 `starts_with(root)` 拒绝）。
     pub fn ensure_inside(&self, path: &Path) -> Result<PathBuf, ToolError> {
         let abs = self.lexically_absolute(path)?;
+        if self.relaxed {
+            return self.resolve_through_existing_ancestors(&abs);
+        }
         let resolved = self.resolve_through_existing_ancestors(&abs)?;
         if !resolved.starts_with(&self.root) {
             return Err(ToolError::new(
@@ -142,6 +173,61 @@ mod tests {
         let d = tempfile::tempdir().expect("tmpdir");
         let s = PathSandbox::new(d.path()).expect("沙箱");
         (d, s)
+    }
+
+    /// #196 M3 fixture：relaxed 态沙箱（`--dangerously-bypass` 面）。
+    fn fixture_relaxed() -> (tempfile::TempDir, PathSandbox) {
+        let d = tempfile::tempdir().expect("tmpdir");
+        let s = PathSandbox::new_relaxed(d.path()).expect(" relaxed ");
+        (d, s)
+    }
+
+    /// #196 M3（Q3A）：relaxed 态放行 workspace 外绝对路径（缺省态同路恒拒——对照）。
+    #[test]
+    fn relaxed_allows_outside_absolute() {
+        let (_d, s) = fixture_relaxed();
+        assert!(s.is_relaxed(), "构造即放宽态");
+        let p = s
+            .ensure_inside(Path::new("/etc/hostname"))
+            .expect("relaxed 必放行");
+        // macOS /etc → /private/etc（canonicalize 链生效）；断言只看「已解析且放行」。
+        assert!(p.ends_with("etc/hostname"), "已解析：{p:?}");
+    }
+
+    /// #196 M3：relaxed 态拒绝语义消失——`..` 词法逃逸与 symlink 逃逸均放行。
+    #[test]
+    fn relaxed_allows_parent_escape_and_symlink() {
+        let (d, s) = fixture_relaxed();
+        // `..` 词法逃逸（目标不必真实存在也放行——放宽面不做范围判定）
+        let _ = s
+            .ensure_inside(Path::new("sub/../../etc/passwd"))
+            .expect("relaxed 放行词法逃逸");
+        // symlink 指向 workspace 外 ⇒ 放行（解析链保持：不存在祖先生效）。
+        let outside = tempfile::tempdir().expect("外部 tmpdir");
+        std::fs::write(outside.path().join("secret.txt"), "x").expect("外部文件");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), d.path().join("link")).expect("symlink");
+        let p = s
+            .ensure_inside(Path::new("link/secret.txt"))
+            .expect("relaxed 放行 symlink 逃逸");
+        // macOS tmpdir 也在 /private/var 下（canonicalize 链）——只断言「已解析指向外部实体」。
+        assert!(p.ends_with("secret.txt"), "解析后仍指向外部实体：{p:?}");
+        let _ = d;
+    }
+
+    /// #196 M3：relaxed 态**不改变** root 语义——不存在的 root 仍 `InvalidParams`。
+    #[test]
+    fn relaxed_still_validates_root_exists() {
+        let err = PathSandbox::new_relaxed(Path::new("/nonexistent-sandbox-root-#196"))
+            .expect_err("root 校验保留");
+        assert_eq!(err.code, ToolErrorCode::InvalidParams);
+    }
+
+    /// #196 M3：缺省态（`new`）的 `is_relaxed()==false`——防默认放宽回归。
+    #[test]
+    fn default_sandbox_is_not_relaxed() {
+        let (_d, s) = fixture();
+        assert!(!s.is_relaxed(), "缺省必须是严格态");
     }
 
     /// workspace 内相对路径通过，且返回绝对化结果。

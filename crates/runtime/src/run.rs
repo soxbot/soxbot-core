@@ -380,6 +380,11 @@ pub struct RunOverrides {
     /// `None` = 现状（spawn 面 `tui:/spawn`、resume 面 `tui:/send`）；链棒入口
     /// 传 `Some("tui:/chain")` —— 留痕如实区分发起面，不静默混标。
     pub origin_label: Option<String>,
+    /// **#196 M3**：`--dangerously-bypass` 沙盒放宽（业主裁定 Q3A）。
+    /// `true` ⇒ `PathSandbox::new_relaxed`——fs/search/git 三组放行任意路径
+    /// （bash 本就不校验——裁定 C）。**显式旗标启用，缺省 `false` 零变化**；
+    /// 不进 `Config`、不落盘（同 api_key 纪律：调用级覆盖）。
+    pub dangerously_bypass: bool,
     /// **ADR-043 #186**：本次运行的会话模式（`plan` ⇒ 层 6 前置模式段 + 请求面
     /// 写组裁减 + 执行面 `ModeBlocked` 围栏）。`Default` = `Normal`（现状零变化）。
     /// resume 链（`run_once_in_session`）由调用方从 journal `last_mode` 恢复。
@@ -2466,6 +2471,7 @@ pub fn run_once(
             delegate_batch_executor,
             None, // no-session 路径：无排水口（会话面才接——无会话即无子代理语境）
             overrides.session_mode.clone(), // ADR-043 #186：会话模式真值
+            overrides.dangerously_bypass, // #196 M3：沙盒放宽旗（no-session 面同源）
         );
         return Ok(RunOnceOutcome {
             session_id: String::new(),
@@ -2565,6 +2571,7 @@ pub fn run_once(
         // 生命周期 = 本函数内——`run_once_with_prompt` 返回前排干完）。
         steer_inj.as_ref(),
         overrides.session_mode.clone(), // ADR-043 #186：会话模式真值
+        overrides.dangerously_bypass, // #196 M3：沙盒放宽旗（主面同源）
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -2855,6 +2862,7 @@ pub fn run_once_in_session(
         None,               // 批量 seam 同上（续跑面待后续接线）
         steer_inj.as_ref(), // **ADR-033 D2**：子代理 resume 的插话排水口（None = 现状）
         overrides.session_mode.clone(), // ADR-043 #186：resume 链模式真值（调用方从 journal last_mode 恢复）
+        overrides.dangerously_bypass, // #196 M3：沙盒放宽旗（resume 面同源）
     );
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -3654,6 +3662,7 @@ pub fn run_once_with_selected(
         None, // 批量 seam 同上
         None, // steer 排水口（兼容入口不接——派生链经 RunOverrides.steer_inbox 承载）
         soxbot_core::session::model::SessionMode::Normal, // ADR-043 #186：兼容入口无 overrides ⇒ Normal
+        false, // #196 M3：兼容入口无 overrides ⇒ 不放宽（现状零变化）
     )
 }
 
@@ -3711,10 +3720,19 @@ pub fn run_once_with_prompt(
     steer: Option<&crate::steer::SteerInjector>,
     // **ADR-043 #186**：会话模式真值（plan ⇒ 层 6 模式段 + 请求面裁减 + 执行面围栏）。
     session_mode: soxbot_core::session::model::SessionMode,
+    // **#196 M3**：`--dangerously-bypass`（Q3A）——true ⇒ 沙盒放宽态。
+    dangerously_bypass: bool,
 ) -> RunOnceOutcome {
-    let sandbox = match PathSandbox::new(workspace) {
-        Ok(s) => s,
-        Err(e) => return failure_contract(&e.to_string()),
+    let sandbox = if dangerously_bypass {
+        match PathSandbox::new_relaxed(workspace) {
+            Ok(s) => s,
+            Err(e) => return failure_contract(&e.to_string()),
+        }
+    } else {
+        match PathSandbox::new(workspace) {
+            Ok(s) => s,
+            Err(e) => return failure_contract(&e.to_string()),
+        }
     };
     // MCP 桥接装配（#108-T3）：池在 ⇒ build_with_mcp（冲突警告 stderr 回显不吞——S4）。
     // #173：生效语言 = config.lang > LC_ALL > LC_MESSAGES > LANG > 平台探测 > en。
@@ -3737,6 +3755,13 @@ pub fn run_once_with_prompt(
         eprintln!(
             "{}",
             soxbot_core::i18n::Key::McpWarnLine.render(lang, &[&w.render(lang)])
+        );
+    }
+    // #196 M3（Q3A）：沙盒放宽启动横幅（stderr；防误触——放宽面必须在启动时明示）。
+    if dangerously_bypass {
+        eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::DangerousBypassWarn.render(lang, &[])
         );
     }
     // 钩子语义（#94）：有 on_ask ⇒ Interactive 模式（TUI y/a/n 桥接；决策 ③：

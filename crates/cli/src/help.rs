@@ -381,6 +381,12 @@ pub const GROUPS: &[HelpGroup] = &[
                 value: Text::lit(""),
                 desc: Text::key(Key::HelpFlagOfflineDesc),
             },
+            // #196 M3（Q3A）：沙盒放宽旗——显式登记（AC-9 守卫）。
+            FlagHelp {
+                forms: &["--dangerously-bypass"],
+                value: Text::lit(""),
+                desc: Text::key(Key::HelpFlagDangerouslyBypassDesc),
+            },
             FlagHelp {
                 forms: &["--tui-mode"],
                 value: Text::lit("<regular|fullscreen>"),

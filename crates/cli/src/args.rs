@@ -984,6 +984,10 @@ pub struct UiFlags {
     /// 解析期**白名单校验**（其它值 fail-loud）；缺省 `None` ⇒ `fullscreen`（ADR-024 D-60）。
     /// 存原样**字符串**：本结构属 CLI 解析层，不引入渲染层类型（映射在 bin 侧一行）。
     pub tui_mode: Option<String>,
+    /// **#196 M3（Q3A+flag）**：`--dangerously-bypass`——沙盒放宽（fs/search/git
+    /// 三组放行任意路径；bash 本就不校验——裁定 C）。**仅显式旗标启用**：
+    /// 缺省 `false` 零变化；启动时打印横幅警告（防误触）。不进 Config、不落盘。
+    pub dangerously_bypass: bool,
 }
 
 impl UiFlags {
@@ -1199,6 +1203,8 @@ fn parse_tui_flags(
             "--no-themes" => ui.no_themes = true,
             "--verbose" => ui.verbose = true,
             "--offline" => ui.offline = true,
+            // #196 M3：TUI 面 `--dangerously-bypass`（与 -p 面同源；缺省 false 零变化）。
+            "--dangerously-bypass" => ui.dangerously_bypass = true,
             "-c" | "--continue" | "--new" | "--no-session" => {
                 session_flag_set(&t, None, &mut session)?;
             }
@@ -1372,6 +1378,7 @@ where
             | "--verbose"
             | "--offline"
             | "--tui-mode"
+            | "--dangerously-bypass"
     ) || MODEL_FLAG_NAMES.contains(&first.as_str())
         || first.starts_with("--role=")
         || first.starts_with("--skill=")
@@ -1580,6 +1587,8 @@ where
                     "--no-themes" => ui.no_themes = true,
                     "--verbose" => ui.verbose = true,
                     "--offline" => ui.offline = true,
+                    // #196 M3：`-p` 面 `--dangerously-bypass`（同 TUI 面，Q3A）。
+                    "--dangerously-bypass" => ui.dangerously_bypass = true,
                     "--runtime" => {
                         let Some(v) = it.next() else {
                             return Err(ArgsError::Invalid(
@@ -2154,6 +2163,45 @@ mod tests {
         assert!(ui.offline && ui.verbose && ui.theme.is_none());
         // 缺值 ⇒ 拒
         assert!(parse_args(["--theme"]).is_err());
+    }
+
+    /// **#196 M3（Q3A）**：`--dangerously-bypass` 两面同源；缺省 `false`（零变化）。
+    #[test]
+    fn cli196_dangerously_bypass_parses_on_both_faces() {
+        // 缺省：两面都 false——沙盒放宽必须**显式**启用。
+        let Command::Tui { ui, .. } = parse_args(Vec::<String>::new()).expect("解析") else {
+            panic!("应 TUI")
+        };
+        assert!(!ui.dangerously_bypass);
+        let Command::RunPrint { ui, .. } = parse_args(["-p", "目标"]).expect("解析") else {
+            panic!("应 RunPrint")
+        };
+        assert!(!ui.dangerously_bypass);
+        // `-p` 面显式给出 ⇒ true（可与既有旗组合）。
+        let Command::RunPrint { ui, .. } =
+            parse_args(["-p", "目标", "--dangerously-bypass", "--offline"]).expect("解析")
+        else {
+            panic!("应 RunPrint")
+        };
+        assert!(ui.dangerously_bypass && ui.offline);
+        // TUI 首旗面同样接受。
+        let Command::Tui { ui, .. } = parse_args(["--dangerously-bypass"]).expect("解析") else {
+            panic!("应 TUI")
+        };
+        assert!(ui.dangerously_bypass);
+    }
+
+    /// **#196 M3**：旗名进了首旗白名单（否则 TUI 面会误判 `UnknownFlag`）。
+    #[test]
+    fn cli196_dangerously_bypass_is_known_first_flag() {
+        // 与别的 TUI 旗组合 ⇒ 仍走 TUI 解析臂（不进 UnknownFlag 分支）。
+        let Command::Tui { ui, role, .. } =
+            parse_args(["--dangerously-bypass", "--role", "x"]).expect("解析")
+        else {
+            panic!("应 TUI")
+        };
+        assert!(ui.dangerously_bypass);
+        assert_eq!(role.as_deref(), Some("x"));
         assert!(parse_args(["-p", "目标", "--theme"]).is_err());
     }
 

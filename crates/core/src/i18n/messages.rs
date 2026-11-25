@@ -606,6 +606,12 @@ catalog! { Key:
         en: "Force net.enabled=false for this process (turns off net-group tools; never silently pretends the network is usable)",
         ja: "本プロセスで net.enabled=false を強制（net グループのツールを無効化；ネットが使えるかのように黙って装わない）"
     },
+    /// `--dangerously-bypass`：说明（#196 M3）。
+    HelpFlagDangerouslyBypassDesc = {
+        zh: "放宽路径沙盒到全文件系统（fs/search/git 三组可读写 workspace 之外；仅显式旗标启用，启动时打印横幅警告）",
+        en: "Relax the path sandbox to the whole filesystem (fs/search/git tools may read/write outside the workspace; only enabled by an explicit flag, with a startup banner warning)",
+        ja: "パスサンドボックスをファイルシステム全体に緩和（fs/search/git ツールが workspace 外も読み書き可能；明示的フラグでのみ有効、起動時にバナー警告）"
+    },
     /// `--tui-mode`：说明。
     HelpFlagTuiModeDesc = {
         zh: "fullscreen=缺省，备用屏（自绘滚动 / ctrl+shift+f 屏内搜索；退出时 dump transcript 回主屏）；regular=inline 主屏（输出进终端原生 scrollback，终端原生搜索/复制/回滚）",
@@ -2040,6 +2046,13 @@ catalog! { Key:
         zh: "注记：MCP：{}\n",
         en: "note: MCP: {}\n",
         ja: "注記：MCP：{}\n"
+    },
+    /// #196 M3（Q3A）：`--dangerously-bypass` 启动横幅（stderr；防误触——
+    /// fs/search/git 三组沙盒放宽到全文件系统，风险须在启动时明示）。
+    DangerousBypassWarn = {
+        zh: "警告：--dangerously-bypass 已启用——路径沙盒已放宽到全文件系统（fs/search/git 三组工具可读写 workspace 之外），请确认你在受信任的环境下操作。",
+        en: "warning: --dangerously-bypass is enabled - the path sandbox is relaxed to the whole filesystem (fs/search/git tools can read and write outside the workspace). Make sure you trust this environment.",
+        ja: "警告：--dangerously-bypass が有効——パスサンドボックスはファイルシステム全体に緩和されました（fs/search/git ツールが workspace 外も読み書き可能）。信頼できる環境でのみ使用してください。"
     },
 
     // ───────────────────────── 上下文压缩提示（T4；同链两处） ─────────────────────────

@@ -71,6 +71,7 @@ soxbot 0.5.0 —— 常驻 Runtime + 多 Shell 的 AI agent
     --no-themes                            忽略 config.theme 且不读 themes/ 目录；自定义名报错（显式 --theme 仍生效）
     --verbose                              启动期把解析后的关键状态打到 stderr（人读；不改行为）
     --offline                              本进程强制 net.enabled=false（关掉 net 组工具，不静默假装联网可用）
+    --dangerously-bypass                   放宽路径沙盒到全文件系统（fs/search/git 三组可读写 workspace 之外；仅显式旗标启用，启动时打印横幅警告）
     --tui-mode <regular|fullscreen>        fullscreen=缺省，备用屏（自绘滚动 / ctrl+shift+f 屏内搜索；退出时 dump transcript 回主屏）；regular=inline 主屏（输出进终端原生 scrollback，终端原生搜索/复制/回滚）
     --runtime <auto|spawn|attach>          daemon 连接：auto=socket 可达即 attach、不可达走本地（缺省）；spawn=先起 daemon 再 attach；attach=显式要求 attach（不可达 fail-loud 不回落）
     --runtime-url <socket>                 attach 目标（unix socket 路径；缺省用缺省 socket）

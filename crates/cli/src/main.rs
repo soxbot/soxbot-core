@@ -689,6 +689,8 @@ fn cmd_run_print(
         origin_label: None, // CLI 主面 origin 如实为 spawn/send 语义；chain 标签由 /chain 入口自带
         // ADR-043 #186：新建会话缺省 Normal（会话内 `/plan` 切换在 TUI 面）。
         session_mode: soxbot_core::session::model::SessionMode::Normal,
+        // #196 M3（Q3A）：`--dangerously-bypass` 沙盒放宽（仅显式旗标；缺省 false 零变化）。
+        dangerously_bypass: ui.dangerously_bypass,
     };
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
@@ -1353,6 +1355,8 @@ fn run_tui_round(
     tool_sel: &soxbot_core::tools::registry::CliToolSelection,
     // #124 CLI-7：`--offline`（同样每轮重放：TUI 每轮重读 config.json）。
     offline: bool,
+    // #196 M3（Q3A）：`--dangerously-bypass`（同 offline 每轮重放纪律）。
+    dangerously_bypass: bool,
     // **ADR-033 M3（D3 传送）**：intercom 共享 steer 队列（本会话 serve 线程入队 ⇒
     // 远端 `/tell` 的 RunSteer 在主 Run 轮边界排水）。`None` = intercom 未启用。
     steer: Option<std::sync::Arc<std::sync::Mutex<soxbot_runtime::steer::SteerQueue>>>,
@@ -1418,6 +1422,9 @@ fn run_tui_round(
         // **ADR-043 #186**：TUI 每轮重放会话模式——`mode_cell`（`/plan` 切换面）
         // 是单一真源，与 role/thinking 每轮重放同款纪律。
         session_mode: mode_r.lock().expect("模式 cell").clone(),
+        // #196 M3（Q3A）：`--dangerously-bypass` 每轮重放（与 models/session_mode 同款
+        // 纪律——TUI 每轮重读 config ⇒ 旗面覆盖须随每轮下达，否则第二轮起静默失效）。
+        dangerously_bypass,
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
@@ -1797,6 +1804,7 @@ fn cmd_tui(
         config = std::sync::Arc::new(soxbot_cli::verbose::offline_config(&config, true));
     }
     let offline_r = ui.offline;
+    let bypass_r = ui.dangerously_bypass;
     // **ADR-033 M3（业主需求 2026-11-06）**：intercom 宿主——serve 后台线程 + 每 TUI 会话一 socket
     //（Q2）。失败 fail-loud 提示但不阻塞 TUI（发现面缺失 = 单机降级，如实回显）。
     // 置于 runner 构造**之前**：共享 steer 队列须经 runner 闭包穿进 `run_tui_round`
@@ -1852,6 +1860,7 @@ fn cmd_tui(
                             &prompt_ov_r,
                             &tool_sel_r,
                             offline_r,
+                            bypass_r,
                             steer,
                         )
                     },
