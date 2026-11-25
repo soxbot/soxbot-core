@@ -4181,6 +4181,11 @@ pub fn run_tui(
     // 上屏窗口行内容快照（`lines[s0..e0]` 的副本）——MouseUp 取选中文本用，
     // 避免事件段现算 `rows.lines()`（可能含未上屏行 ⇒ 与选区坐标不同源）。
     let mut doc_screen_lines_last: Vec<String> = Vec::new();
+    // **业主实测（2026-11-04）**：上一帧 `paint_document` 顶部补的空行数（`doc_rows -
+    // 窗口切片长度`）。`paint_document` 布局是「文档贴活动区之上，不足一屏上方补空行」
+    // ⇒ 内容行 i 的真实屏 y = pad + i；鼠标映射必须扣掉 pad，否则点击内容行整体下偏、
+    // 越界后被夹到末行（选区/复制定位偏移的根因）。
+    let mut doc_pad_last: usize = 0;
     // #142 DOC-6：**全屏三键**（pi `fullscreenScrollbar` / `fullscreenWheelScrollLines` /
     // `fullscreenCopyOnSelect`）——缺省一律取 **pi 缺省**（auto / auto / **true**）。
     let scrollbar_mode = config
@@ -5628,7 +5633,10 @@ pub fn run_tui(
             // 无需显式 armed 状态机；继续输入则再按仍是清空）。
             // 搜索态在上方分支先行处理（`CtrlC` 仍退出——搜索态无编辑器内容可清）。
             Key::CtrlC if selection.has_selection() => {
-                let text = selection.text(&doc_screen_lines_last);
+                // **缺陷 ②（2026-11-04）**：选区锚是**文档绝对行号**而
+                // `doc_screen_lines_last` 是**窗口切片**——滚动后 `s0 > 0`，
+                // 绝对行号直接索引切片必错行 / 越界。平移 `- doc_window_start` 后再切。
+                let text = selection.text_shifted(doc_window_start, &doc_screen_lines_last);
                 copy_selection(&mut *backend, &mut events, text.as_deref());
                 selection.clear(); // 复制后清选区（pi 同）⇒ 再按 CtrlC 走清空/退出，不粘连
                 frame_dirty = true;
@@ -5701,9 +5709,16 @@ pub fn run_tui(
                 // 渲染段的快照 `doc_total_lines_last`。
                 let total = doc_total_lines_last;
                 // 屏坐标 → 文档坐标：文档窗口占屏顶 `doc_rows_last` 行，窗口首行 = `doc_window_start`；
-                // 落到活动区（帧）里 ⇒ 夹到文档末行（pi 夹到滚动视口可见范围）。
+                // **顶部 pad 扣除（业主实测 2026-11-04 缺陷 ①）**：`paint_document` 在文档
+                // 不足一屏时**上方补空行** ⇒ 内容行 i 的真实屏 y = `doc_pad_last + i`；
+                // 鼠标 y 必须先扣 pad 才是窗口内偏移，否则点击内容行整体下偏、越界后
+                // 被 `min` 夹到末行（「定位偏、不是我点的字」的根因）。落到活动区（帧）里
+                // ⇒ 夹到文档末行（pi 夹到滚动视口可见范围）。
                 let spot = |x: usize, y: usize| {
-                    let row = doc_window_start + y.min(doc_rows_last.saturating_sub(1));
+                    let y_in_win = y
+                        .saturating_sub(doc_pad_last)
+                        .min(doc_screen_lines_last.len().saturating_sub(1));
+                    let row = doc_window_start + y_in_win;
                     soxbot_shell_tui::selection::Spot::new(row.min(total.saturating_sub(1)), x)
                 };
                 // 最右列 = 滚动条列（pi `geometry.column` 取最右列）；溢出 + 指针在该列 ⇒ 可见。
@@ -5760,7 +5775,12 @@ pub fn run_tui(
                                         // 快照（与 spot 映射同源）——现算 `rows.lines()`
                                         // 可能含尚未上屏的行（提示行刚入流），选区行号
                                         // 对不上即取错内容或越界返回 None。
-                                        let text = selection.text(&doc_screen_lines_last);
+                                        // **缺陷 ②（2026-11-04）**：选区锚是**文档绝对行号**
+                                        // 而 `doc_screen_lines_last` 是**窗口切片**——滚动后
+                                        // `s0 > 0`，绝对行号直接索引切片必错行 / 越界。
+                                        // 平移 `- doc_window_start` 后再切。
+                                        let text = selection
+                                            .text_shifted(doc_window_start, &doc_screen_lines_last);
                                         copy_selection(&mut *backend, &mut events, text.as_deref());
                                         frame_dirty = true; // 新事件 ⇒ 下一帧上屏
                                     }
@@ -9077,11 +9097,15 @@ pub fn run_tui(
             doc_rows_last = doc_rows;
             viewport.clamp(lines.len(), doc_rows);
             let (s0, e0) = viewport.window(lines.len(), doc_rows);
+
             // #142 DOC-4：屏坐标 → 文档坐标要用「窗口首行」。
             doc_window_start = s0;
             // **业主实测（2026-11-04）**：鼠标选区映射的 `total` 同源快照（上屏行数）。
             doc_total_lines_last = lines.len();
             doc_screen_lines_last = lines[s0..e0].to_vec();
+            // **业主实测（2026-11-04）**：与窗口切片同帧记录顶部补空行数（`paint_document`
+            // 内部按 `avail - shown.len()` 补）——鼠标屏 y → 窗口偏移要扣 pad。
+            doc_pad_last = doc_rows.saturating_sub(e0 - s0);
             let mut window: Vec<String> = lines[s0..e0].to_vec();
             // #142 DOC-4：选区**反显**（pi `applySelection`；区间内每个 SGR 后重申 `7m`）。
             if let Some((start, end)) = selection.highlight_ranges() {
@@ -10086,6 +10110,10 @@ mod tests {
         fullscreen: bool,
         /// **#142 DOC-1**：每帧收到的**文档窗口行**（折叠态变化的直接证据）。
         docs: std::sync::Mutex<Vec<Vec<String>>>,
+        /// **业主实测（2026-11-04）**：每帧 `paint_document` 顶部补的空行数（镜像
+        /// 生产几何 `avail - shown.len()`）——回归测试据此从屏坐标反推期望行，
+        /// 防「Mock 几何与真机不符 ⇒ 空洞通过」。
+        doc_pad: std::sync::Mutex<Vec<usize>>,
         /// **#142 DOC-1**：退出转写（`leave_dump` 收到的东西）。
         dump: std::sync::Mutex<Option<Vec<String>>>,
         /// **#142 DOC-3**：当前终端尺寸（注入 `Key::Resize` 时切到 `resize_q` 下一项）。
@@ -10172,6 +10200,7 @@ mod tests {
                 // #166-block 块驱动统一：MockBackend 缺省也走全屏（与生产缺省一致）
                 fullscreen: true,
                 docs: std::sync::Mutex::new(Vec::new()),
+                doc_pad: std::sync::Mutex::new(Vec::new()),
                 size_cur: std::sync::Mutex::new((80, 24)),
                 resize_q: std::sync::Mutex::new(std::collections::VecDeque::new()),
                 clipboard: std::sync::Mutex::new(Vec::new()),
@@ -10197,6 +10226,7 @@ mod tests {
                 // #166-block 块驱动统一：MockBackend 缺省也走全屏（与生产缺省一致）
                 fullscreen: true,
                 docs: std::sync::Mutex::new(Vec::new()),
+                doc_pad: std::sync::Mutex::new(Vec::new()),
                 size_cur: std::sync::Mutex::new((80, 24)),
                 resize_q: std::sync::Mutex::new(std::collections::VecDeque::new()),
                 clipboard: std::sync::Mutex::new(Vec::new()),
@@ -10341,6 +10371,11 @@ mod tests {
             self.clipboard.lock().unwrap().clone()
         }
 
+        /// **业主实测（2026-11-04）**：每帧顶部补空行数序列（镜像生产几何）。
+        pub(super) fn doc_pads(&self) -> Vec<usize> {
+            self.doc_pad.lock().unwrap().clone()
+        }
+
         /// **#142 DOC-1**：退出转写内容。
         pub(super) fn dumped(&self) -> Option<Vec<String>> {
             self.dump.lock().unwrap().clone()
@@ -10420,6 +10455,19 @@ mod tests {
             // 文档窗口行单独记账（折叠态断言用），活动区帧仍进 frames（既有断言口径不变）。
             let _ = ctx;
             self.docs.lock().unwrap().push(lines.to_vec());
+            // **业主实测（2026-11-04）**：镜像**生产几何**（`Terminal::paint_document`：
+            // `avail = h - 帧行数`，只取尾部 `avail` 行、不足则上方补空行）记录 pad。
+            // 旧 Mock 直接记账窗口行、**不补空行** ⇒ 几何与真机不符 ⇒ `doc4_short_doc`
+            // 空洞通过（探针实证：按真机几何点击内容行会整体下偏）。回归测试据此
+            // 从屏坐标反推期望行，杜绝「Mock 与真机不一致」再次放过缺陷。
+            let (_, h) = self.size();
+            let frame_rows = frame.split("\r\n").count();
+            let avail = h.saturating_sub(frame_rows);
+            let shown = lines.len().min(avail);
+            self.doc_pad
+                .lock()
+                .unwrap()
+                .push(avail.saturating_sub(shown));
             self.frames.lock().unwrap().push(frame.to_string());
             self.mark_rendered();
             Ok(())
@@ -17989,23 +18037,62 @@ mod tests {
     /// 的**屏 y** ≠ 文档窗口内的偏移；鼠标映射若按「窗口第 0 行 = 屏 y 0」起算，
     /// 点击内容行会整体下偏、越界后被夹到最后一行。复制提示入流只是让文档多一行，
     /// 缺陷一直在（短文档下每次拖选都塌到末行）。
+    ///
+    /// **空洞通过教训（同日实证）**：旧测试 Mock 不模拟顶部补空行，且门控关键词
+    /// 取「行01」——流式渲染中窗口切片常只有前 2 行时就放行了鼠标，press 端点用
+    /// 陈旧快照「碰巧」锚在内容行 ⇒ 测试绿但真机几何全错。修复后本测试：
+    /// ① 门控改「结论」⇒ **整份文档（含交付契约末行）落屏**才交付鼠标（几何已稳）；
+    /// ② Mock 镜像生产几何记录 pad，屏坐标按**真实 pad** 反推窗口索引；
+    /// ③ 复制内容从 **Mock 记录的最终快照**独立推导（不硬编码含块标记的文本），
+    ///    映射若漏扣 pad，实际窗口索引 = 屏 y 会越界夹到末行 ⇒ 与期望不符即失败。
     #[test]
     fn doc4_short_doc_selection_maps_screen_y_with_pad() {
-        // 5 行文档 << 一屏（80×24，帧约 7 行 ⇒ 文档区约 17 行，上方补 12 行空）。
+        // 5 行文档 << 一屏（80×24）⇒ 文档区远大于内容，上方补大段空行。
         let body: String = (1..=5).map(|i| format!("行{i:02} abc\n")).collect();
         let events = vec![RunEvent::TextDelta(body)];
-        // 屏 y：文档首行在 y = pad（≈12），拖到第 3 行 = y ≈ 14。
+        // 第一遍：探针回环取**稳定态**几何（与主回环同前缀：text_keys + Enter 启动
+        // run、文档照常落屏；门控=「结论」= 交付契约末行 ⇒ MouseDown 交付时流已
+        // 结束、几何定格，Mock 已记录该帧 pad 与窗口快照）。
+        let probe_keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::MouseDown(0, 0), Key::CtrlC])
+            .collect();
+        let probe = run_doc1(probe_keys, events.clone(), Some("结论"));
+        let pads = probe.doc_pads();
+        let pad = *pads.last().expect("至少渲染过一帧");
+        assert!(
+            pad >= 5,
+            "5 行文档远小于一屏，稳定态 pad 应 ≥5（实测 {pad}）"
+        );
+        assert!(
+            pads.iter().rev().take(3).all(|p| *p == pad),
+            "稳定态 pad 应连续一致（几何已定格）：{pads:?}"
+        );
+        // 屏 y：文档窗口首行在 y = pad；内容「行01」在**最终快照**的窗口索引 dyn
+        // 定位（不硬编码提示行/块标记占了几行），拖到第 3 行 = 索引 +2。
+        let snap = probe
+            .docs
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("应有最终快照");
+        let i_first = snap
+            .iter()
+            .position(|l| l.contains("行01"))
+            .expect("最终快照应含内容第 1 行");
+        let (y_press, y_drag) = (pad + i_first, pad + i_first + 2);
         let keys: Vec<Key> = text_keys("目标")
             .into_iter()
             .chain([
                 Key::Enter,
-                Key::MouseDown(1, 12),
-                Key::MouseDrag(6, 14),
-                Key::MouseUp(6, 14),
+                Key::MouseDown(0, y_press),
+                Key::MouseDrag(6, y_drag),
+                Key::MouseUp(6, y_drag),
                 Key::CtrlC, // M1/F2：手动复制（第 2 条）+ 清选区；idle 下一枚退出
             ])
             .collect();
-        let backend = run_doc1(keys, events, Some("行01"));
+        let backend = run_doc1(keys, events, Some("结论"));
         let clips = backend.clipboard();
         assert_eq!(
             clips.len(),
@@ -18015,20 +18102,51 @@ mod tests {
         let seq = &clips[0];
         let payload = &seq["\u{1b}]52;c;".len()..seq.len() - 1];
         let text = String::from_utf8(b64_decode(payload)).expect("UTF-8");
-        assert!(
-            text.contains("行01"),
-            "选中文本应含第 1 行（而非塌缩到末行）：{text:?}"
+        // 从 Mock 记录的最终窗口快照按「(屏 y − pad) = 窗口索引」独立推导期望文本。
+        let snap = backend
+            .docs
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("应有最终快照");
+        let i_up = i_first + 2; // 拖到第 3 行 = 内容首行索引 + 2
+        let mut parts: Vec<String> = Vec::new();
+        for (k, i) in (i_first..=i_up).enumerate() {
+            let from = 0usize;
+            let to = if k == 2 { 7 } else { usize::MAX }; // release x=6 ⇒ 前 7 可见列
+            parts.push(soxbot_shell_tui::selection::slice_visible_cols(
+                &snap[i], from, to,
+            ));
+        }
+        let expected = parts.join("\n");
+        assert_eq!(
+            text, expected,
+            "屏坐标应扣 pad 后映射到窗口第 {i_first}–{i_up} 行（漏扣或塌缩到末行即失败）"
         );
-        let docs = backend.docs.lock().unwrap().clone();
-        // M1/F2：脚本尾 CtrlC 清选区 ⇒ 在**任一帧**里找高亮（选区中段真实存在过）。
-        let found = docs.iter().any(|frame| {
-            let n = frame.len();
-            frame
+        // 反向守卫：期望文本必须落在**内容行**（不是补的空行 / 提示行）。
+        assert!(
+            expected.contains("行01"),
+            "期望文本应含内容第 1 行：{expected:?}"
+        );
+        // 高亮守卫：`docs` 记录的是**窗口切片**（pad 在 paint 时叠加，不进切片），
+        // 故口径 = 高亮行索引**精确等于** spot 映射出的窗口索引区间
+        // （`i_first..=i_up`）——反显若按旧缺陷落在 pad 之后的空行区 / 塌缩到末行，
+        // 首末索引必不等于映射区间。
+        let docs_all = backend.docs.lock().unwrap().clone();
+        let found = docs_all.iter().any(|frame| {
+            let idx: Vec<usize> = frame
                 .iter()
                 .enumerate()
-                .any(|(i, l)| l.contains("\u{1b}[7m") && i > 0 && i < n)
+                .filter(|(_, l)| l.contains("\u{1b}[7m"))
+                .map(|(i, _)| i)
+                .collect();
+            idx.first() == Some(&i_first) && idx.last() == Some(&i_up)
         });
-        assert!(found, "高亮应落在文档内容行（窗口内非首非末）");
+        assert!(
+            found,
+            "反显索引应精确等于映射区间 {i_first}..={i_up}（高亮定位偏移未修复）"
+        );
     }
 
     /// **业主需求（2026-11-04）**：复制提示改走 **current events 行**——
