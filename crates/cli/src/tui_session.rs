@@ -2932,7 +2932,7 @@ const SETTINGS_TABLE: &[SettingEntry] = &[
     SettingEntry {
         key: "approval.mode",
         doc: soxbot_core::i18n::Key::SetDocApprovalMode,
-        choices: Some(&["auto", "ask", "deny-bash"]),
+        choices: Some(&["auto", "ask", "deny-bash", "auto-mode", "strict"]),
         boolean: false,
     },
     SettingEntry {
@@ -2998,6 +2998,8 @@ fn approval_mode_wire(m: soxbot_runtime::config::ApprovalMode) -> &'static str {
         soxbot_runtime::config::ApprovalMode::Auto => "auto",
         soxbot_runtime::config::ApprovalMode::Ask => "ask",
         soxbot_runtime::config::ApprovalMode::DenyBash => "deny-bash",
+        soxbot_runtime::config::ApprovalMode::AutoMode => "auto-mode",
+        soxbot_runtime::config::ApprovalMode::Strict => "strict",
     }
 }
 
@@ -5990,6 +5992,33 @@ pub fn run_tui(
                                     }
                                 }
                             }
+                            SA::Policy => {
+                                // #196 M2：/policy 查看与热切换（config.approval.mode
+                                // 持久化 + reload 热生效；档位字面值与 --approval-policy 同源）。
+                                if args.trim().is_empty() {
+                                    sb.push(&soxbot_core::i18n::Key::TuiPolicyView.render(
+                                        crate::tui_style::lang(),
+                                        &[&config.approval.mode.to_policy().to_mode().label()],
+                                    ));
+                                } else {
+                                    let v = args.trim();
+                                    match soxbot_runtime::run::ApprovalPolicy::parse(v) {
+                                        Some(_) => {
+                                            let msg = config_set_key(&paths, "approval.mode", v, &mut config);
+                                            sb.push(&soxbot_core::i18n::Key::TuiPolicySet.render(
+                                                crate::tui_style::lang(),
+                                                &[v, &msg.to_string()],
+                                            ));
+                                        }
+                                        None => {
+                                            sb.push(&soxbot_core::i18n::Key::TuiPolicyReject.render(
+                                                crate::tui_style::lang(),
+                                                &[v],
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
                             SA::Settings => {
                                 let rest = args.trim();
                                 let lang =
@@ -7724,6 +7753,32 @@ pub fn run_tui(
                                                 crate::tui_style::lang(),
                                                 &[&(e).to_string()],
                                             ))
+                                        }
+                                    }
+                                }
+                            }
+                            SA::Policy => {
+                                // #196 M2：/policy（第二分派面，与主面同语义）。
+                                if args.trim().is_empty() {
+                                    sb.push(&soxbot_core::i18n::Key::TuiPolicyView.render(
+                                        crate::tui_style::lang(),
+                                        &[&config.approval.mode.to_policy().to_mode().label()],
+                                    ));
+                                } else {
+                                    let v = args.trim();
+                                    match soxbot_runtime::run::ApprovalPolicy::parse(v) {
+                                        Some(_) => {
+                                            let msg = config_set_key(&paths, "approval.mode", v, &mut config);
+                                            sb.push(&soxbot_core::i18n::Key::TuiPolicySet.render(
+                                                crate::tui_style::lang(),
+                                                &[v, &msg.to_string()],
+                                            ));
+                                        }
+                                        None => {
+                                            sb.push(&soxbot_core::i18n::Key::TuiPolicyReject.render(
+                                                crate::tui_style::lang(),
+                                                &[v],
+                                            ));
                                         }
                                     }
                                 }
@@ -20253,8 +20308,8 @@ mod session_cli_tests {
 
         assert_eq!(exit2, TuiExit::Quit);
         assert!(
-            backend2.frames_contain("▸ /model"),
-            "↓↓ 必须把高亮移到第 3 条候选（/model）"
+            backend2.frames_contain("▸ /resume"),
+            "↓↓ 必须把高亮移到第 3 条候选（/resume）"
         );
         let sel = crate::tui_theme::selected_sgr();
         assert!(!sel.is_empty(), "高亮项必须有选中 SGR（非空）");

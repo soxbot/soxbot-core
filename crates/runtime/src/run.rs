@@ -74,6 +74,11 @@ pub enum ApprovalPolicy {
     Deny,
     /// 只读放行、写类拒绝（T3 判定表；落地前 fail-closed 全拒）。
     DenyReadonly,
+    /// #196 M2 auto 档：读放行；文件写入（fs_write/edit/patch）需同意。
+    /// CLI 字面值 `auto-mode`（避免与既有 `auto`=bypass 冲突，见 `parse`）。
+    AutoFs,
+    /// #196 M2 strict 档：bash/net/fs 读写全需同意。
+    Strict,
 }
 
 impl ApprovalPolicy {
@@ -85,6 +90,8 @@ impl ApprovalPolicy {
             Self::Ask => soxbot_core::tools::approval::ApprovalMode::Interactive,
             Self::Deny => soxbot_core::tools::approval::ApprovalMode::DenyBash,
             Self::DenyReadonly => soxbot_core::tools::approval::ApprovalMode::DenyReadonly,
+            Self::AutoFs => soxbot_core::tools::approval::ApprovalMode::Auto,
+            Self::Strict => soxbot_core::tools::approval::ApprovalMode::Strict,
         }
     }
 
@@ -96,6 +103,8 @@ impl ApprovalPolicy {
             soxbot_core::tools::approval::ApprovalMode::Interactive => Self::Ask,
             soxbot_core::tools::approval::ApprovalMode::DenyBash => Self::Deny,
             soxbot_core::tools::approval::ApprovalMode::DenyReadonly => Self::DenyReadonly,
+            soxbot_core::tools::approval::ApprovalMode::Auto => Self::AutoFs,
+            soxbot_core::tools::approval::ApprovalMode::Strict => Self::Strict,
         }
     }
 
@@ -107,6 +116,11 @@ impl ApprovalPolicy {
             "ask" => Some(Self::Ask),
             "deny" => Some(Self::Deny),
             "deny-readonly" => Some(Self::DenyReadonly),
+            // #196 M2（业主裁定 Q1A）：新档位用**新字面值**，既有 `auto`（=bypass）
+            // 语义零变化（老脚本行为不变）。`bypass` 为 `auto` 的显式别名。
+            "bypass" => Some(Self::Auto),
+            "auto-mode" => Some(Self::AutoFs),
+            "strict" => Some(Self::Strict),
             _ => None,
         }
     }

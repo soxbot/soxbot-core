@@ -2193,7 +2193,7 @@ mod frame_tests {
             candidates: &cands4,
         };
         let f4 = build_frame(&c4);
-        assert!(f4.contains("▸ /resume"), "第 1 项带选中标记：{f4:?}");
+        assert!(f4.contains("▸ /policy"), "第 1 项带选中标记：{f4:?}");
         assert!(f4.contains("\u{1b}[7m"), "选中项反显：{f4:?}");
         let mut c5 = ctx("", 80, 24);
         c5.line = "/";

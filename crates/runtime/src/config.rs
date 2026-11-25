@@ -527,6 +527,10 @@ pub enum ApprovalMode {
     Ask,
     /// 一律拒绝 bash（agent 须换方案或明确上报，**不静默绕过**）。
     DenyBash,
+    /// #196 M2 auto 档：读放行、文件写入需同意（`/policy auto-mode`）。
+    AutoMode,
+    /// #196 M2 strict 档：bash/net/fs 读写全需同意（`/policy strict`）。
+    Strict,
 }
 
 impl ApprovalMode {
@@ -537,6 +541,8 @@ impl ApprovalMode {
             Self::Auto => crate::run::ApprovalPolicy::Auto,
             Self::Ask => crate::run::ApprovalPolicy::Ask,
             Self::DenyBash => crate::run::ApprovalPolicy::Deny,
+            Self::AutoMode => crate::run::ApprovalPolicy::AutoFs,
+            Self::Strict => crate::run::ApprovalPolicy::Strict,
         }
     }
 }
@@ -929,7 +935,7 @@ impl Config {
                 "advisorModel": {"type": "string", "description": sdoc(Key::SchemaDocAdvisorModel)},
                 "classifierModel": {"type": "string", "description": sdoc(Key::SchemaDocClassifierModel)},
                 "lang": {"enum": ["zh", "en", "ja"], "description": sdoc(Key::SchemaDocLang)},
-                "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash"], "description": sdoc(Key::SchemaDocApprovalMode)}}},
+                "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash", "auto-mode", "strict"], "description": sdoc(Key::SchemaDocApprovalMode)}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
                     "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocMaxConcurrent)},
                     "per_session_max": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocPerSession)},

@@ -44,6 +44,9 @@ pub enum SlashAction {
     Logout,
     // ── #112-P5b（业主裁决 pi 配色档 2）──
     Theme,
+    // ── #196 M2（审批档位；config 热生效）──
+    /// 审批档位（`auto-mode`/`strict`/`bypass`；无参 ⇒ 显示当前档）。
+    Policy,
     // ── #151（顾问工具；双模型协作第一轴）──
     /// 顾问模型（无参 ⇒ picker；`<provider/model>` ⇒ 设定+存盘；`off` ⇒ 关）。
     Advisor,
@@ -109,6 +112,7 @@ impl SlashAction {
             SlashAction::New => "/new",
             SlashAction::Resume => "/resume",
             SlashAction::Model => "/model",
+            SlashAction::Policy => "/policy",
             SlashAction::Thinking => "/thinking",
             SlashAction::Settings => "/settings",
             SlashAction::Compact => "/compact",
@@ -318,8 +322,9 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-pub const COMMANDS: [&str; 43] = [
+pub const COMMANDS: [&str; 44] = [
     "/new",
+    "/policy",
     "/resume",
     "/model",
     "/advisor",
@@ -417,6 +422,7 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/new" => SlashAction::New,
         "/resume" => SlashAction::Resume,
         "/model" => SlashAction::Model,
+        "/policy" => SlashAction::Policy,
         "/advisor" => SlashAction::Advisor,
         "/thinking" => SlashAction::Thinking,
         "/settings" => SlashAction::Settings,
@@ -731,6 +737,7 @@ mod tests {
             (SlashAction::Plan, "/plan"),
             (SlashAction::Attach, "/attach"),
             (SlashAction::Detach, "/detach"),
+            (SlashAction::Policy, "/policy"),
         ];
         for (action, lit) in want {
             assert_eq!(
@@ -739,7 +746,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 43);
+        assert_eq!(COMMANDS.len(), 44);
         // `as_str` 非命令表臂（Advisor / Skill / SkillCopy / Unknown——回显路径）。
         assert_eq!(SlashAction::Advisor.as_str(), "/advisor");
         assert_eq!(

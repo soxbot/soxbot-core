@@ -434,27 +434,51 @@ fn exec_fetch(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String,
     )
 }
 
+/// #196 M2：fs 读/写闸门咨询统一入口（strict / auto 档挂点）。
+///
+/// `write=true` ⇒ `approve_fs_write`；否则 `approve_fs_read`。
+/// 默认闸门（Allow）⇒ 零扰动。路径为工具参数原样值（相对路径按 workspace 解析闸门侧自决）。
+fn fs_gate_check(ctx: &ToolContext<'_>, raw_path: &str, write: bool) -> Result<(), ToolError> {
+    let path = std::path::Path::new(raw_path);
+    let decision = if write {
+        ctx.gate.approve_fs_write(path)
+    } else {
+        ctx.gate.approve_fs_read(path)
+    };
+    match decision {
+        crate::tools::approval::Decision::Allow => Ok(()),
+        crate::tools::approval::Decision::Deny { reason } => Err(if write {
+            ToolError::fs_write_denied(raw_path, &reason)
+        } else {
+            ToolError::fs_read_denied(raw_path, &reason)
+        }),
+    }
+}
+
 fn exec_fs_edit(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    fs_tools::edit_with(
-        ctx.sandbox,
-        parse_params::<EditParams>(
-            "fs_edit",
-            r#"{"path": "…", "old_text": "…", "new_text": "…"}"#,
-            args,
-        )?,
-        ctx.lang,
-    )
+    let params: EditParams = parse_params::<EditParams>(
+        "fs_edit",
+        r#"{"path": "…", "old_text": "…", "new_text": "…"}"#,
+        args,
+    )?;
+    fs_gate_check(ctx, &params.path, true)?;
+    fs_tools::edit_with(ctx.sandbox, params, ctx.lang)
 }
 
 fn exec_fs_list(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    fs_tools::list_with(
-        ctx.sandbox,
-        parse_params::<fs_tools::ListParams>("fs_list", format!("{{{S_PATH}}}").as_str(), args)?,
-        ctx.lang,
-    )
+    let params: fs_tools::ListParams =
+        parse_params::<fs_tools::ListParams>("fs_list", format!("{{{S_PATH}}}").as_str(), args)?;
+    fs_gate_check(ctx, &params.path, false)?;
+    fs_tools::list_with(ctx.sandbox, params, ctx.lang)
 }
 
 fn exec_fs_read(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
+    let params: fs_tools::ReadParams = parse_params::<fs_tools::ReadParams>(
+        "fs_read",
+        r#"{"path": "…", "offset": 0, "limit": 200}"#,
+        args,
+    )?;
+    fs_gate_check(ctx, &params.path, false)?;
     fs_tools::read_with(
         ctx.sandbox,
         parse_params::<fs_tools::ReadParams>(
@@ -474,84 +498,79 @@ fn exec_fs_read_rich(
     args: &serde_json::Value,
     ctx: &ToolContext<'_>,
 ) -> Result<ToolOutput, ToolError> {
+    let params: fs_tools::ReadParams = parse_params::<fs_tools::ReadParams>(
+        "fs_read",
+        r#"{"path": "…", "offset": 0, "limit": 200}"#,
+        args,
+    )?;
+    fs_gate_check(ctx, &params.path, false)?;
     fs_tools::read_rich_with(
         ctx.sandbox,
-        parse_params::<fs_tools::ReadParams>(
-            "fs_read",
-            r#"{"path": "…", "offset": 0, "limit": 200}"#,
-            args,
-        )?,
+        params,
         ctx.image_auto_resize,
         ctx.lang,
     )
 }
 
 fn exec_fs_write(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    fs_tools::write_with(
-        ctx.sandbox,
-        parse_params::<fs_tools::WriteParams>(
-            "fs_write",
-            r#"{"path": "…", "content": "…"}"#,
-            args,
-        )?,
-        ctx.lang,
-    )
+    let params: fs_tools::WriteParams = parse_params::<fs_tools::WriteParams>(
+        "fs_write",
+        r#"{"path": "…", "content": "…"}"#,
+        args,
+    )?;
+    fs_gate_check(ctx, &params.path, true)?;
+    fs_tools::write_with(ctx.sandbox, params, ctx.lang)
 }
 
 fn exec_search_find(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    search_tools::find(
-        ctx.sandbox,
-        parse_params::<FindParams>("search_find", r#"{"path": "…", "pattern": "*.rs"}"#, args)?,
-        ctx.lang,
-    )
+    let params: FindParams =
+        parse_params::<FindParams>("search_find", r#"{"path": "…", "pattern": "*.rs"}"#, args)?;
+    fs_gate_check(ctx, &params.path, false)?;
+    search_tools::find(ctx.sandbox, params, ctx.lang)
 }
 
 fn exec_search_glob(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    search_tools::glob(
-        ctx.sandbox,
-        parse_params::<GlobParams>(
-            "search_glob",
-            r#"{"path": "…", "pattern": "src/**/*.rs"}"#,
-            args,
-        )?,
-        ctx.lang,
-    )
+    let params: GlobParams = parse_params::<GlobParams>(
+        "search_glob",
+        r#"{"path": "…", "pattern": "src/**/*.rs"}"#,
+        args,
+    )?;
+    fs_gate_check(ctx, &params.path, false)?;
+    search_tools::glob(ctx.sandbox, params, ctx.lang)
 }
 
 fn exec_fs_patch(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    fs_tools::patch_with(
-        ctx.sandbox,
-        parse_params::<fs_tools::PatchParams>(
-            "fs_patch",
-            r#"{"edits": [{"path": "…", "old_text": "…", "new_text": "…"}]}"#,
-            args,
-        )?,
-        ctx.lang,
-    )
+    let params: fs_tools::PatchParams = parse_params::<fs_tools::PatchParams>(
+        "fs_patch",
+        r#"{"edits": [{"path": "…", "old_text": "…", "new_text": "…"}]}"#,
+        args,
+    )?;
+    for e in &params.edits {
+        fs_gate_check(ctx, &e.path, true)?;
+    }
+    fs_tools::patch_with(ctx.sandbox, params, ctx.lang)
 }
 
 fn exec_git(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    git_tool::execute_with(
-        ctx.sandbox,
-        parse_params::<git_tool::GitParams>(
-            "git",
-            r#"{"subcommand": "status", "args": [], "path": "."}"#,
-            args,
-        )?,
-        ctx.lang,
-    )
+    let params: git_tool::GitParams = parse_params::<git_tool::GitParams>(
+        "git",
+        r#"{"subcommand": "status", "args": [], "path": "."}"#,
+        args,
+    )?;
+    if let Some(p) = params.path.as_deref() {
+        fs_gate_check(ctx, p, false)?;
+    }
+    git_tool::execute_with(ctx.sandbox, params, ctx.lang)
 }
 
 fn exec_search_grep(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
-    search_tools::grep(
-        ctx.sandbox,
-        parse_params::<GrepParams>(
-            "search_grep",
-            r#"{"path": "…", "pattern": "…", "case_insensitive": false}"#,
-            args,
-        )?,
-        ctx.lang,
-    )
+    let params: GrepParams = parse_params::<GrepParams>(
+        "search_grep",
+        r#"{"path": "…", "pattern": "…", "case_insensitive": false}"#,
+        args,
+    )?;
+    fs_gate_check(ctx, &params.path, false)?;
+    search_tools::grep(ctx.sandbox, params, ctx.lang)
 }
 
 fn exec_web(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
