@@ -55,7 +55,7 @@
 
 | 能力 | pi | codex | soxbot | 判定 |
 | --- | --- | --- | --- | --- |
-| 键位可重绑定 | `~/.pi/agent/keybindings.json`（命名 action，如 `tui.altScreen.pageUp`）+ `/hotkeys` | 未验证 | **已实现**（**#177 T2**，2026-11-09：`$SOXBOT_HOME/keybindings.json` **覆盖先行 + 默认表兜底**，键串 `ctrl+shift+f` 形态 → camelCase action **20 项**，fail-closed 逐条定位到键串/动作名；两位一体见 `keymap.rs`/`keybindings.rs` + `docs/schema/config/keybindings-json.md`）；**残余**：`/hotkeys` 目前是静态 `TuiHotkeys` 文案，**不反映覆盖表**（原「如实显示」未兑现）；action 命名收敛 camelCase（非 pi 点分形式）= 有意偏离 | **对齐（残余见 §6 backlog #1）** |
+| 键位可重绑定 | `~/.pi/agent/keybindings.json`（命名 action，如 `tui.altScreen.pageUp`）+ `/hotkeys`；1.5.2 全表 **90 项 action**（`docs/keybindings.md`），支持一键多绑（数组）与 `super` 修饰符 | 未验证 | **已实现（第一片）**（**#177 T2**，2026-11-09：`$SOXBOT_HOME/keybindings.json` **覆盖先行 + 默认表兜底**，键串 `ctrl+shift+f` 形态 → camelCase action **20 项**（转录/编辑器/滚动族），fail-closed 逐条定位到键串/动作名；两位一体见 `keymap.rs`/`keybindings.rs` + `docs/schema/config/keybindings-json.md`）；**残余**：① `/hotkeys` 是静态 `TuiHotkeys` 文案，不反映覆盖表；② action 面 20/90（聚焦主链路，其余族随功能扩展）；③ 无一键多绑/`super`；④ action 命名 camelCase（非 pi 点分）= 有意偏离 | **部分对齐（第一片；残余见 §6 backlog #1）** |
 | 光标移动（左右/行首/行尾/上下历史） | `left/right`、`ctrl+b/f`、`ctrl+a/e`、`up/down` | 未验证 | 同（`ctrl+b/f` = 光标左右，pi `tui.editor.cursorLeft/Right` 的 emacs 别名） | 对齐 |
 | 按词移动 | `alt+←/→`、`ctrl+←/→`、`alt+b/f` | 未验证 | **同**（`word_left_offset`/`word_right_offset`；词边界 = 字符类，见 D-57） | 对齐 |
 | 删除：前向 / 按词 / 到行首行尾 | `delete`+`ctrl+d` / `ctrl+w`+`alt+backspace` / `alt+d`+`alt+delete` / `ctrl+u` / `ctrl+k` | 未验证 | **同**（`ctrl+u`/`ctrl+k` 是**逻辑行**口径，与 pi 一致；kill 连续按会**累积**进剪贴环） | 对齐 |
@@ -151,7 +151,7 @@ pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol 
 
 ## 6. backlog（按优先级；每项进 Issue 后单独走轨道）
 
-1. ~~**键位可重绑定**~~（**#177 T2 已落地（2026-11-09）**：`$SOXBOT_HOME/keybindings.json` 覆盖先行 + 默认表兜底、20 项 action、fail-closed——见 §3 键位行；ADR-024 **D-64**）。**残余**：`/hotkeys` 显示面仍是静态文案（`TuiHotkeys`），未按覆盖表如实显示（pi 的 `/hotkeys` 语义）；待小批收口。
+1. ~~**键位可重绑定**~~（**#177 T2 已落地（2026-11-09）**：`$SOXBOT_HOME/keybindings.json` 覆盖先行 + 默认表兜底、20 项 action、fail-closed——见 §3 键位行；ADR-024 **D-64**）。**残余**：① `/hotkeys` 显示面仍是静态文案（`TuiHotkeys`），未按覆盖表如实显示（pi 的 `/hotkeys` 语义 = 列出**当前生效**快捷键）；② 覆盖面差距——pi 1.5.2 键位表 **90 项 action**（含 `app.*` 应用族 / `tui.select.*` 选择器族 / 会话族 / 树导航族，pi `docs/keybindings.md` 全表），本仓 20 项聚焦转录/编辑器/滚动族，新增 action 随功能扩展逐批登记；③ pi 支持一键多绑（数组，如 `["ctrl+shift+t","alt+shift+t"]`）与 `super` 修饰符，本仓单值。待小批收口。
 2. ~~**转录内搜索**~~（2026-10-20 已落地；含 D-56 的框内光标/键位提示/可点 hover 按钮）；~~查询字段编辑能力~~（**2026-10-22 M2 已落地**：查询字段换 `LineEditor` 同源，见 §3 搜索框行）。
 3. ~~编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo~~（**2026-10-20 已落地**，见 §3）；~~`ctrl+c` 两步语义、`ctrl+d` 空编辑器退出~~（**2026-10-22 M1 已落地**）。
 4. 主题 token 补齐：~~滚动条色走主题~~（已落地）、~~自定义主题 `vars` 别名层~~（**2026-10-22 M3 已落地**：与内建表同走 `resolve_var`，链式 + 环检测，fail-loud；短名路径值域仍严格 6 位 hex，未定义引用统一报 `BadColorValue`）。
