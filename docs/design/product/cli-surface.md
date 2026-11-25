@@ -420,7 +420,7 @@ prompt 面（基座/能力/角色/技能/压缩模板/工具描述）**统一英
 TUI **界面文案**的 i18n 不在本条范围（第二刀，另立 Issue）。
 
 **流活性看门狗配置（#152 回写）**：`config.json` 的 `timeoutTotalSecs`（可 `config set timeoutTotalSecs <n>`）——
-缺省 `300`（秒，单轮总预算 `T_total`；`T_first_byte` 30s / `T_idle` 60s 固定缺省，无独立键）；`n>0` 覆写 `T_total`；`0` **关闭看门狗**（回退无看门狗行为）。超时/banner/断流下自动重试 ≤3 次并逐次提示 `⟳ 第 N 次重试：原因`；口径详见 [core-usage.md §2.2.1](core-usage.md) 与 [ADR-029](decisions/adr-029-interrupt-blocking-read.md)。
+缺省 `300`（秒，单轮总预算 `T_total`；`T_first_byte` 30s / `T_idle` 60s 固定缺省，无独立键）；`n>0` 覆写 `T_total`；`0` **关闭看门狗**（回退无看门狗行为）。超时/banner/断流下自动重试至上限 `retryMaxAttempts`（缺省 10，`0` = 关闭；ADR-041 Amended）并逐次提示 `⟳ 第 N 次重试：原因`；错误细分（400 诊断/401·403·余额暂停/429-限流退避）详见 [core-usage.md §2.2.1](core-usage.md) 与 [ADR-041](decisions/adr-041-orchestrator-transient-retry.md)。
 
 ## 9. 映射到 roadmap
 

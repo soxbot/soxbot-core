@@ -15,7 +15,6 @@
 //! 输入 token 估算复用 [`crate::provider::estimate_tokens`]；无工具（递归防护
 //! 同 advisor AC-7：分类器不可能调用工具）。
 
-use crate::agent::run::RETRY_BACKOFF;
 use crate::i18n::{Key, Lang};
 use crate::provider::client::StreamUsage;
 use crate::provider::config::SelectedModel;
@@ -70,8 +69,8 @@ You are a classifier. You will be given a question and a fixed set of options. \
 Reply with EXACTLY one option label and nothing else — no explanation, no punctuation, \
 no quotes. If none of the options applies, reply with UNCLEAR.";
 
-/// 单次结构化判定（同步、无工具、无重试上探——重试仅对可重试错误 ≤3 次，
-/// 与 advisor #155 看门狗同源策略）。
+/// 单次结构化判定（同步、无工具、无重试上探——重试仅对瞬时错误，ADR-041
+/// Amended：与主环同一决策面 [`RetryPolicy::decide`]，缺省 10 次 + 序列 X）。
 ///
 /// `cancel` 中断 ⇒ `Unavailable`（error = cancel 语义文案）。
 pub fn classify(
@@ -81,6 +80,28 @@ pub fn classify(
     options: &[&str],
     cancel: &AtomicBool,
     lang: Lang,
+) -> ClassifyOutcome {
+    classify_with_policy(
+        transport,
+        classifier,
+        question,
+        options,
+        cancel,
+        lang,
+        crate::provider::retry::RetryPolicy::default(),
+    )
+}
+
+/// 同 [`classify`]，注入 [`RetryPolicy`]（测试接缝：短退避序列/零退避——与
+/// `AgentLoop.retry_backoff` 同款接缝；生产入口 [`classify`] 走缺省）。
+pub fn classify_with_policy(
+    transport: &dyn ChatTransport,
+    classifier: &SelectedModel,
+    question: &str,
+    options: &[&str],
+    cancel: &AtomicBool,
+    lang: Lang,
+    policy: crate::provider::retry::RetryPolicy,
 ) -> ClassifyOutcome {
     // 构造约束面：选项原样进 user 载荷（模型面 prompt 英文，载荷数据原样）。
     let user_payload = format!("{question}\n\nOptions:\n");
@@ -103,20 +124,24 @@ pub fn classify(
     let (text, usage, final_err) = loop {
         let stream = match transport.stream(classifier, &request, false) {
             Ok(s) => s,
-            Err(e) if attempt < RETRY_BACKOFF.len() && e.is_retryable() => {
-                attempt += 1;
-                if cancel.load(Ordering::SeqCst) {
-                    return unavailable(
-                        Key::AgClassifierCancelled.render(lang, &[&e.to_string()]),
-                        0,
-                        0,
-                    );
-                }
-                std::thread::sleep(RETRY_BACKOFF[attempt - 1]);
-                continue;
-            }
             Err(e) => {
-                return unavailable(e.to_string(), 0, 0);
+                match policy.decide(&e, attempt as u32, false) {
+                    crate::provider::retry::RetryEffect::Retry { delay } => {
+                        attempt += 1;
+                        if cancel.load(Ordering::SeqCst) {
+                            return unavailable(
+                                Key::AgClassifierCancelled.render(lang, &[&e.to_string()]),
+                                0,
+                                0,
+                            );
+                        }
+                        std::thread::sleep(delay);
+                        continue;
+                    }
+                    // ADR-041 Amended：Pause（余额/凭据）与 Fail 同收 Unavailable
+                    //（分类器无用户暂停面——错误原因照录，消费方自定降级语义）。
+                    _ => return unavailable(e.to_string(), 0, 0),
+                }
             }
         };
         let mut text = String::new();
@@ -150,12 +175,14 @@ pub fn classify(
         let got_payload = !text.is_empty() || usage.is_some();
         if let Some(e) = &stream_error
             && !got_payload
-            && attempt < RETRY_BACKOFF.len()
-            && e.is_retryable()
         {
-            attempt += 1;
-            std::thread::sleep(RETRY_BACKOFF[attempt - 1]);
-            continue;
+            if let crate::provider::retry::RetryEffect::Retry { delay } =
+                policy.decide(e, attempt as u32, false)
+            {
+                attempt += 1;
+                std::thread::sleep(delay);
+                continue;
+            }
         }
         break (text, usage, stream_error);
     };
@@ -355,12 +382,28 @@ data: [DONE]\n\n",
     #[test]
     fn t176_classify_unavailable_and_retry() {
         // 不可重试语义的 Network 也会重试（Network 恒 retryable）——前 3 次失败
-        // 耗尽退避计划 ⇒ 第 4 次成功（零睡眠接缝不注入，走真实短退避会拖慢测试；
-        // 注入 fail_first=0 仅验证 Unavailable 直通）。
+        // 耗尽退避计划 ⇒ 第 4 次成功（零退避接缝注入——ADR-041 Amended 后生产
+        // 计划是 10 档 60s 封顶，真实退避会拖死测试；短序列 3 档 ⇒ 上限钳回 3）。
         let t = FixedTransport::new("allow");
         t.fail_first.store(4, Ordering::SeqCst);
-        // 4 次 > RETRY_BACKOFF.len()=3 ⇒ 重试耗尽后仍失败 ⇒ Unavailable。
-        let out = classify(&t, &sel(), "?", &OPTIONS, &AtomicBool::new(false), Lang::Zh);
+        // 4 次 > 短序列长度 3 ⇒ 重试耗尽后仍失败 ⇒ Unavailable。
+        const Z3: [std::time::Duration; 3] = [
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        ];
+        let out = classify_with_policy(
+            &t,
+            &sel(),
+            "?",
+            &OPTIONS,
+            &AtomicBool::new(false),
+            Lang::Zh,
+            crate::provider::retry::RetryPolicy {
+                max_attempts: crate::provider::retry::DEFAULT_MAX_ATTEMPTS,
+                backoff: &Z3,
+            },
+        );
         assert_eq!(out.status, ClassifyStatus::Unavailable);
         assert!(out.error.contains("注入失败"), "{}", out.error);
         // 成功路径：0 次失败 ⇒ Classified（retry 计数与正常路径不互扰）。

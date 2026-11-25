@@ -3378,6 +3378,36 @@ catalog! { Key:
         en: "intercom serve thread terminated abnormally",
         ja: "intercom serve スレッドが異常終了しました"
     },
+    /// spawn daemon：socket 就绪超时（`{}` = Debug 引号时长，`{}` = 吞掉的 stdout，原样不译）。
+    CliSpawnNotReady = {
+        zh: "daemon socket 未在 {} 内就绪；daemon 输出：{}",
+        en: "daemon socket not ready within {}; daemon output: {}",
+        ja: "daemon socket が {} 以内に準備完了しません；daemon 出力: {}"
+    },
+    /// spawn daemon：子进程提前退出（`{}` = Debug 引号 exit status，`{}` = 吞掉的 stdout）。
+    CliSpawnEarlyExit = {
+        zh: "daemon 提前退出（{}）；daemon 输出：{}",
+        en: "daemon exited early ({}); daemon output: {}",
+        ja: "daemon が早期終了しました（{}）；daemon 出力: {}"
+    },
+    /// /skills 别名补全描述（`{}` = 目标技能名）。
+    CliSkillAliasDesc = {
+        zh: "技能 {}（别名）",
+        en: "skill {} (alias)",
+        ja: "スキル {}（エイリアス）"
+    },
+    /// attach：会话形态首版未接（`{}` = Debug 引号形态名）。
+    CliAttachShapeUnsupported = {
+        zh: "会话形态 {} 首版未接（attach 面：新建/指定 id 恢复；fork/continue 走本地路径）",
+        en: "session shape {} not supported yet (attach: create/restore by id; fork/continue use local path)",
+        ja: "セッション形式 {} は初版未対応（attach：新規/ID 復元；fork/continue はローカルパス）"
+    },
+    /// attach 事件投影：消息流结束标记。
+    CliAttachMsgEnd = {
+        zh: "── 消息结束 ──\n",
+        en: "── message end ──\n",
+        ja: "── メッセージ終了 ──\n"
+    },
     /// /peers //tell 不可用提示（`{}` = 启动失败原因；main 启动臂）。
     CliIntercomDisabled = {
         zh: "soxbot: intercom 未启用（{}）——/peers //tell 不可用",
@@ -4672,6 +4702,16 @@ catalog! { Key:
     AgBudgetExceeded = { zh: "本轮超预算：已用 {}（T_total）——仍需产出请调大 timeoutTotalSecs", en: "turn over budget: used {} (T_total) — raise timeoutTotalSecs if more output is needed", ja: "ターンが予算超過：使用 {}（T_total）— 出力継続には timeoutTotalSecs を増加" },
     /// agent。
     AgNoRetryPartial = { zh: "已收部分载荷，不重试（正文可能已上屏/已落盘）", en: "partial payload received, not retrying (content may already be on screen / persisted)", ja: "部分ペイロード受信済のため再試行しない（本文は表示/永続化済みの可能性）" },
+    /// ADR-041 Amended：Pause 终态注记（余额类——action；e）。
+    AgPauseBalance = { zh: "{}；末次错误：{}", en: "{}; last error: {}", ja: "{}；最終エラー: {}" },
+    /// ADR-041 Amended：余额类暂停行动指引。
+    AgPauseBalanceAction = { zh: "API 余额/配额不足，已暂停（重试无意义）——请充值或更换渠道后继续", en: "API balance/quota exhausted, paused (retrying won't help) — top up or switch provider, then continue", ja: "APIの残高/クォータが尽きたため一時停止（再試行は無意味）— 入金またはプロバイダ変更後に継続を" },
+    /// ADR-041 Amended：凭据类暂停行动指引。
+    AgPauseCredentialAction = { zh: "凭据被远端拒绝（401/403），已暂停——请检查 apiKey 配置（/doctor 或重配 key）后继续", en: "credentials rejected by remote (401/403), paused — check apiKey config (/doctor or re-set the key), then continue", ja: "資格情報がリモートに拒否されました（401/403）、一時停止 — apiKey 設定を確認（/doctor または鍵再設定）後に継続を" },
+    /// ADR-041 Amended：400 诊断（请求过大——建议压缩）。
+    AgDiagOversize = { zh: "请求体过大（上下文/附件超限）——建议 /compact 压缩会话或缩小附件后重试", en: "request too large (context/attachment over limit) — /compact the session or shrink attachments, then retry", ja: "リクエストが大きすぎます（コンテキスト/添付が上限超過）— /compact で圧縮するか添付を縮小して再試行を" },
+    /// ADR-041 Amended：400 诊断（其余——检查方向）。
+    AgDiagBadRequest = { zh: "请求参数被远端拒绝——请检查请求体与模型参数（详见上方远端错误摘要）", en: "request rejected by remote — check the request body and model params (see the remote error excerpt above)", ja: "リクエストがリモートに拒否されました — リクエスト本文とモデル引数を確認（上記のエラー抜粋を参照）" },
     /// agent。
     AgReasoningOnly = { zh: "仅推理、无正文（模型在推理阶段即达 max_tokens 上限收尾）——请调大模型 maxTokens 或降低思考档位", en: "reasoning only, no content (model hit max_tokens during reasoning) — raise model maxTokens or lower thinking", ja: "推論のみで本文なし（モデルが推論中に max_tokens 上限に到達）— maxTokens を増加するか思考レベルを下げて" },
     // B3（#180）：仅推理截断 ⇒ 自动降档重试（ADR-041 划界：换参 ≠ 原样重发）。

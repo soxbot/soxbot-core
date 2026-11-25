@@ -1582,6 +1582,13 @@ fn send_and_stream<T: Serialize>(
     };
     if !resp.status().is_success() {
         let status = resp.status();
+        // ADR-041 Amended：`Retry-After` 头捕获（delta-seconds 形态；HTTP-date 不解析）。
+        // 读头必须在消费 body 之前（into_body 会移动 resp）。
+        let retry_after: Option<u64> = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
         // 体摘要：截前 300 字节（错误体可能含回显，M1a 照录但限长）。
         let mut excerpt = String::new();
         let _ = resp
@@ -1593,6 +1600,7 @@ fn send_and_stream<T: Serialize>(
             status: status.as_u16(),
             url: url.to_string(),
             body_excerpt: excerpt,
+            retry_after,
         });
     }
     Ok(ChatStream {
@@ -2858,6 +2866,51 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             } => {
                 assert_eq!(status, 503);
                 assert_eq!(body_excerpt.len(), 300, "摘要限长 300");
+            }
+            other => panic!("期望 Api，得到 {other:?}"),
+        }
+        drop(s);
+        let _ = mock.requests();
+    }
+
+    /// ADR-041 Amended：429 的 `Retry-After`（delta-seconds）被捕获到 `retry_after`。
+    #[test]
+    fn retry_after_header_captured_on_429() {
+        let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Type: text/plain\r\n\r\nrate limited";
+        let mock = Mock::start(Box::leak(resp.to_string().into_boxed_str()));
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, None);
+        let err = transport
+            .stream(&s, &req(), true)
+            .expect_err("429 必须报错");
+        match err {
+            ProviderError::Api {
+                status,
+                retry_after,
+                ..
+            } => {
+                assert_eq!(status, 429);
+                assert_eq!(retry_after, Some(7), "Retry-After 头应被捕获");
+            }
+            other => panic!("期望 Api，得到 {other:?}"),
+        }
+        drop(s);
+        let _ = mock.requests();
+    }
+
+    /// ADR-041 Amended：无 `Retry-After` 头 ⇒ `None`（不臆造节拍）。
+    #[test]
+    fn retry_after_absent_is_none() {
+        let resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\n\r\nboom";
+        let mock = Mock::start(Box::leak(resp.to_string().into_boxed_str()));
+        let transport = OpenAiCompletions::new();
+        let s = sel(Api::OpenAiCompletions, mock.port, None);
+        let err = transport
+            .stream(&s, &req(), true)
+            .expect_err("503 必须报错");
+        match err {
+            ProviderError::Api { retry_after, .. } => {
+                assert_eq!(retry_after, None, "无头 ⇒ None");
             }
             other => panic!("期望 Api，得到 {other:?}"),
         }

@@ -148,6 +148,6 @@ TCP / rustls 整条既有链，`http://` 与 `https://` **同形**，改动面�
 | --- | --- | --- |
 | S1 包装层 | `crates/core/src/provider/fixed_idle.rs`（`FixedIdleConnector`） | 体读阶段每次读 `NextTimeout.after` 覆写为 `min(T_idle, T_total)`（连接期定值，T2 裁定 #1） |
 | 流层看门狗 | `crates/core/src/provider/client.rs::ChatStream::with_budget`（`TimeoutBudget` 30s/60s/300s） | 超时类别**自计时**判定（`Timeout{FirstByte/Idle/Total}` / `InvalidPayload` / `EmptyResponse`）；中性载荷不重置 `T_idle`；预算全零 = 不挂 |
-| 重试 | `crates/core/src/agent/run.rs`（§6.5） | 可重试分类 + 退避 1s/2s/4s（≤3 次，**按逻辑请求计**——非重试轮重置，T5 裁定 #1）+ `RunEvent::Retrying` 禁静默 |
+| 重试 | `crates/core/src/provider/retry.rs`（ADR-041 Amended 单点判定）+ `agent/run.rs`（§6.5） | 决策器 `RetryPolicy::decide` + 退避序列 X 10 档（≤10 次，**按逻辑请求计**——非重试轮重置，T5 裁定 #1）+ `RunEvent::Retrying` 禁静默 |
 | 配置覆盖 | `config.json` 的 `timeoutTotalSecs`（`crates/runtime/src/config.rs` + `runtime/run.rs::timeout_budget`） | `n>0` 覆写 `T_total`；`0` 三项全零 = 关闭看门狗（回退无看门狗行为） |
 | 四面 e2e | `scripts/e2e.sh --mock-hang`（TC-AC12-1） | mock 异常网关（banner）× 四面（`-p`/json/rpc/TUI-PTY）终态齐备 + 对端侧连接计数独立观察（本 ADR §8 教训的应用） |

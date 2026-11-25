@@ -72,9 +72,13 @@ pub struct AgentLoop<'a> {
     /// **ADR-033 M2（fanout 路线甲）**：批量执行 seam（`tasks` 数组命中 ⇒ 走这里）。
     /// `None` + 模型仍发 `tasks` ⇒ fail-closed 错误文本（seam 未升级的调用方零假设）。
     pub delegate_batch_executor: Option<crate::agent::delegate::DelegateBatchExecutor<'a>>,
-    /// 重试退避计划（#152 §6.5；缺省 [`RETRY_BACKOFF`]）。测试接缝：注入零退避
+    /// 重试退避计划（ADR-041 Amended；缺省 [`RETRY_BACKOFF`]）。测试接缝：注入零退避
     /// 可让可重试错误路径零睡眠（不改变退避语义——计划仍由 §6.5 单一真源定义）。
+    /// 生效上限 = `min(retry_max_attempts, backoff.len())`（注入 3 元素序列 ⇒ 钳回 3）。
     retry_backoff: &'static [std::time::Duration],
+    /// 重试次数上限（ADR-041 Amended：配置键 `retryMaxAttempts`，缺省 10；`0` = 关闭
+    /// 自动重试）。runtime 经 [`Self::with_retry_max_attempts`] 注入。
+    retry_max_attempts: u32,
     /// ADR-031：后台任务注册表（None = 未配置 = 现状；M2 bash_bg 工具面注入）。
     /// 每轮开始 `try_recv_finished` → 注入 task.finished（Role::User，非重试轮）；
     /// Run 结束清理阶段派发 orphaned + kill。
@@ -107,13 +111,30 @@ pub struct AgentLoop<'a> {
     pub code_tool: Option<crate::tools::codemode::CodeSeam>,
 }
 
-/// 重试退避计划（#152 §6.5）：指数 + 抖动 `1s, 2s, 4s`，**最多 3 次**，
-/// **睡眠合计上限 7s（1+2+4）**——一行可改的单一真源。
-pub const RETRY_BACKOFF: [std::time::Duration; 3] = [
-    std::time::Duration::from_secs(1),
-    std::time::Duration::from_secs(2),
-    std::time::Duration::from_secs(4),
-];
+/// 重试退避计划（ADR-041 Amended：**单一真源**迁至 [`crate::provider::retry::RETRY_BACKOFF`]）。
+///
+/// 序列 X：`1,2,4,8,16,32,60,60,60,60`（指数增长、60s 封顶，10 次 ≈ 5.2 分钟）。
+/// 本处 **re-export** 保持 `soxbot_core::agent::RETRY_BACKOFF` 路径不变（runtime 三处
+/// 装配点与既有测试按此路径引用）。
+pub use crate::provider::retry::RETRY_BACKOFF;
+
+/// ADR-041 Amended：Pause 终态的风险注记行（余额/凭据——用户可行动）。
+///
+/// zh 面（与 `risk_notes` 既有行同判例：风险注记目前恒 zh，i18n 收口属 #169 T4-E 批次）。
+#[must_use]
+fn pause_note(
+    kind: crate::provider::retry::PauseKind,
+    e: &crate::provider::error::ProviderError,
+) -> String {
+    let key = match kind {
+        crate::provider::retry::PauseKind::InsufficientBalance => Key::AgPauseBalanceAction,
+        crate::provider::retry::PauseKind::Credential => Key::AgPauseCredentialAction,
+    };
+    Key::AgPauseBalance.render(
+        crate::i18n::Lang::Zh,
+        &[key.get(crate::i18n::Lang::Zh), &e.to_string()],
+    )
+}
 
 /// #152 F3（backlog #4）：可中断退避——分片轮询取消（步长 50ms）；提前醒 ⇒
 /// 由调用方既有取消检查点以真因收口（退避中取消延迟从最长 4s 降至 ≤50ms）。
@@ -170,28 +191,35 @@ fn advisor_consult_round(
         max_output_tokens: advisor.caps.max_tokens,
         thinking: ThinkingLevel::Off,
     };
-    // #155：advisor 通道活性看门狗（#152 同源缺陷修复）。
-    // 三层防护：① send 失败 + is_retryable ⇒ 退避重试（≤3 次）；
-    //          ② 流中途错误 + 零有效载荷 + is_retryable ⇒ 重试；
-    //          ③ 重试耗尽 / 不可重试 ⇒ Unavailable（带原因）。
+    // #155：advisor 通道活性看门狗（#152 同源缺陷修复）；ADR-041 Amended：路径判定
+    // 统一走 [`RetryPolicy::decide`]（与主环同一判定面，不复制策略）。
+    // 三层防护：① send 失败 + 决策 Retry ⇒ 退避重试；
+    //          ② 流中途错误 + 零有效载荷 + 决策 Retry ⇒ 重试；
+    //          ③ 重试耗尽 / Pause / Fail ⇒ Unavailable（带原因）。
     // T_total 不适用（advisor 单轮，T_idle + T_first_byte 兜底）。
+    let policy = crate::provider::retry::RetryPolicy {
+        max_attempts: crate::provider::retry::DEFAULT_MAX_ATTEMPTS,
+        backoff,
+    };
     let mut attempt = 0u32;
     let (text, usage, final_err) = loop {
         // ① send 阶段重试子环
         let stream = match transport.stream(advisor, &request, false) {
             Ok(s) => s,
-            Err(e) if attempt < backoff.len() as u32 && e.is_retryable() => {
-                attempt += 1;
-                sleep_backoff_interruptible(cancel, backoff[(attempt - 1) as usize]);
-                if cancel.load(Ordering::SeqCst) {
-                    return (String::new(), 0, 0, None, Some(e.to_string()));
-                }
-                continue;
-            }
             Err(e) => {
-                // AC-3/AC-6 Unavailable：错误码透传（走 final_err 通道——调用方
-                // 据此判 Unavailable，不得烘进 text 让 detect_outcome 误判 Reviewed）。
-                return (String::new(), 0, 0, Some(e), None);
+                match policy.decide(&e, attempt, false) {
+                    crate::provider::retry::RetryEffect::Retry { delay } => {
+                        attempt += 1;
+                        sleep_backoff_interruptible(cancel, delay);
+                        if cancel.load(Ordering::SeqCst) {
+                            return (String::new(), 0, 0, None, Some(e.to_string()));
+                        }
+                        continue;
+                    }
+                    // AC-3/AC-6 Unavailable：错误码透传（走 final_err 通道——调用方
+                    // 据此判 Unavailable，不得烘进 text 让 detect_outcome 误判 Reviewed）。
+                    _ => return (String::new(), 0, 0, Some(e), None),
+                }
             }
         };
         let mut text = String::new();
@@ -222,21 +250,23 @@ fn advisor_consult_round(
         if cancel.load(Ordering::SeqCst) {
             return (String::new(), 0, 0, None, Some(String::new()));
         }
-        // ② 交付有效性判定：零有效载荷 + 流错误 + 可重试 ⇒ 重试
+        // ② 交付有效性判定：零有效载荷 + 流错误 + 决策 Retry ⇒ 重试（ADR-041 Amended）。
         let got_payload = !text.is_empty() || usage.is_some();
         if let Some(e) = &stream_error
             && !got_payload
-            && attempt < backoff.len() as u32
-            && e.is_retryable()
         {
-            attempt += 1;
-            sleep_backoff_interruptible(cancel, backoff[(attempt - 1) as usize]);
-            if cancel.load(Ordering::SeqCst) {
-                return (String::new(), 0, 0, None, Some(e.to_string()));
+            if let crate::provider::retry::RetryEffect::Retry { delay } =
+                policy.decide(e, attempt, false)
+            {
+                attempt += 1;
+                sleep_backoff_interruptible(cancel, delay);
+                if cancel.load(Ordering::SeqCst) {
+                    return (String::new(), 0, 0, None, Some(e.to_string()));
+                }
+                continue;
             }
-            continue;
         }
-        // 已收载荷 or 不可重试 ⇒ 以已收文本判定（诚实）
+        // 已收载荷 or Pause/Fail ⇒ 以已收文本判定（诚实）
         break (text, usage, stream_error);
     };
     let (tokens_in, tokens_out) = usage
@@ -388,6 +418,7 @@ impl<'a> AgentLoop<'a> {
             delegate_executor: None,
             delegate_batch_executor: None,
             retry_backoff: &RETRY_BACKOFF,
+            retry_max_attempts: crate::provider::retry::DEFAULT_MAX_ATTEMPTS,
             bg_registry: None,
             skills: None,
             steer_source: None,
@@ -408,6 +439,22 @@ impl<'a> AgentLoop<'a> {
     pub fn with_lang(mut self, lang: crate::i18n::Lang) -> Self {
         self.lang = lang;
         self
+    }
+
+    /// **ADR-041 Amended**：注入重试次数上限（配置 `retryMaxAttempts`；缺省 10）。
+    /// 生效上限 = `min(本值, retry_backoff.len())`——注入短退避序列的测试自动钳制。
+    #[must_use]
+    pub fn with_retry_max_attempts(mut self, max_attempts: u32) -> Self {
+        self.retry_max_attempts = max_attempts;
+        self
+    }
+
+    /// ADR-041 Amended：组装本环的重试策略（单一真源 [`RetryPolicy`]）。
+    fn retry_policy(&self) -> crate::provider::retry::RetryPolicy {
+        crate::provider::retry::RetryPolicy {
+            max_attempts: self.retry_max_attempts,
+            backoff: self.retry_backoff,
+        }
     }
 
     /// **ADR-043 #186**：注入会话模式（`Plan` ⇒ 请求面裁减 + 执行面围栏）。
@@ -690,32 +737,43 @@ impl<'a> AgentLoop<'a> {
             // #192 codemode：`code` 拦截臂可用集闸（advisor 同源判定；未过过滤
             // （`-xt`/角色裁减/plan 非只读）⇒ 不命中拦截臂，落 registry fail-loud）。
             let code_active = in_active_set(crate::tools::codemode::CODE_TOOL_NAME);
-            // #152 §6.5 T3：重试子环——send 失败与流中途错误共同汇入；可重试分类
-            // （`is_retryable`）+ 「本轮零有效载荷」前提 + 退避 1s/2s/4s（≤3 次，
-            // 合计 ≤7s）；每次重试必发 `Retrying`（禁止静默，AC-6）。
-            // 已收有效载荷（TextDelta/ToolCallDelta/Usage，含已执行工具轮）⇒ 不可重试。
+            // #152 §6.5 T3 + ADR-041 Amended：重试子环——send 失败与流中途错误共同汇入。
+            // **路径判定单点化**：错误分类走 [`RetryPolicy::decide`]（ADR-041 Amended：
+            // 400/413 Fail-诊断、401/403 Pause-Credential、402/429-余额 Pause、
+            // 429-限流 Retry（Retry-After 优先）、5xx/Network/瞬时 Retry、T_total/协议 Fail）。
+            // 「本轮零有效载荷」前提保留（AC-7b + #166 放宽在流中途臂前置短路）；
+            // 退避序列 10 档（60s 封顶）；上限 = min(retryMaxAttempts, 序列长度)；
+            // 每次重试必发 `Retrying`（禁止静默，AC-6）。
             let stream_res = loop {
                 match self.transport.stream(self.model, &request, plan.use_tools) {
                     Ok(s) => break Ok(s),
-                    Err(e) if attempt < RETRY_BACKOFF.len() as u32 && e.is_retryable() => {
-                        attempt += 1;
-                        on_event(&RunEvent::Retrying {
-                            attempt,
-                            reason: e.clone(),
-                        });
-                        // T5 台账：③ 必写最终重试次数与末次原因（§6.5）。
-                        retry_total += 1;
-                        last_retry_reason = Some(e.to_string());
-                        retry_elapsed_ms += sleep_backoff_interruptible(
-                            cancel,
-                            self.retry_backoff[(attempt - 1) as usize],
-                        );
-                        // 退避中的取消检查点（已取消 ⇒ 不可重试，直接 Cancelled）。
-                        if cancel.load(Ordering::SeqCst) {
-                            break Err(e);
+                    Err(e) => {
+                        match self.retry_policy().decide(&e, attempt, false) {
+                            crate::provider::retry::RetryEffect::Retry { delay } => {
+                                attempt += 1;
+                                on_event(&RunEvent::Retrying {
+                                    attempt,
+                                    reason: e.clone(),
+                                });
+                                // T5 台账：③ 必写最终重试次数与末次原因（§6.5）。
+                                retry_total += 1;
+                                last_retry_reason = Some(e.to_string());
+                                retry_elapsed_ms +=
+                                    sleep_backoff_interruptible(cancel, delay);
+                                // 退避中的取消检查点（已取消 ⇒ 不可重试，直接 Cancelled）。
+                                if cancel.load(Ordering::SeqCst) {
+                                    break Err(e);
+                                }
+                            }
+                            crate::provider::retry::RetryEffect::Pause { kind } => {
+                                // ADR-041 Amended：暂停终态（用户可行动）——risk_notes
+                                // 写原因 + 行动指引；终局 Failed（真因不得烘进正文）。
+                                risk_notes.push(pause_note(kind, &e));
+                                break Err(e);
+                            }
+                            crate::provider::retry::RetryEffect::Fail => break Err(e),
                         }
                     }
-                    Err(e) => break Err(e),
                 }
             };
             let mut stream = match stream_res {
@@ -732,6 +790,17 @@ impl<'a> AgentLoop<'a> {
                             crate::i18n::Lang::Zh,
                             &[&format!("{elapsed:?}", elapsed = elapsed)],
                         ));
+                    }
+                    // ADR-041 Amended：400/413 诊断交付（不重发 ⇒ 诊断行进 ③ 风险注记，
+                    // 给可行动建议——「检查请求体」靠诊断实现，不靠重发）。
+                    if let ProviderError::Api { status, body_excerpt, .. } = &e
+                        && (*status == 400 || *status == 413)
+                        && let Some(diag) = crate::provider::retry::diagnose_request_error(
+                            crate::i18n::Lang::Zh,
+                            body_excerpt,
+                        )
+                    {
+                        risk_notes.push(diag);
                     }
                     outcome = if cancel.load(Ordering::SeqCst) {
                         RunOutcome::Cancelled
@@ -811,7 +880,20 @@ impl<'a> AgentLoop<'a> {
                 let got_payload =
                     !round_text.is_empty() || acc.has_pending() || stream_usage.is_some();
                 let text_only = !round_text.is_empty() && !acc.has_pending();
-                if text_only && attempt < RETRY_BACKOFF.len() as u32 && e.is_retryable() {
+                // ADR-041 Amended：路径判定单点化（含 Pause 暂停终态）。
+                let text_only_retry = if text_only {
+                    match self.retry_policy().decide(&e, attempt, false) {
+                        crate::provider::retry::RetryEffect::Retry { delay } => Some(delay),
+                        crate::provider::retry::RetryEffect::Pause { kind } => {
+                            risk_notes.push(pause_note(kind, &e));
+                            None
+                        }
+                        crate::provider::retry::RetryEffect::Fail => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(delay) = text_only_retry {
                     // #166：通知呈现层中断 + 回退本轮已累积的正文（防止重试成功后
                     // final_text 含中断的半截 + 新正文 ⇒ 重复）。
                     on_event(&RunEvent::StreamInterrupted {
@@ -830,10 +912,7 @@ impl<'a> AgentLoop<'a> {
                     });
                     retry_total += 1;
                     last_retry_reason = Some(e.to_string());
-                    retry_elapsed_ms += sleep_backoff_interruptible(
-                        cancel,
-                        self.retry_backoff[(attempt - 1) as usize],
-                    );
+                    retry_elapsed_ms += sleep_backoff_interruptible(cancel, delay);
                     if cancel.load(Ordering::SeqCst) {
                         outcome = RunOutcome::Failed(e.to_string());
                         break;
@@ -841,27 +920,32 @@ impl<'a> AgentLoop<'a> {
                     retry_in_progress = true;
                     continue;
                 }
-                if !got_payload && attempt < RETRY_BACKOFF.len() as u32 && e.is_retryable() {
-                    attempt += 1;
-                    on_event(&RunEvent::Retrying {
-                        attempt,
-                        reason: e.clone(),
-                    });
-                    // T5 台账：中途重试同样必录（③ 必写最终重试次数与末次原因，§6.5）。
-                    retry_total += 1;
-                    last_retry_reason = Some(e.to_string());
-                    retry_elapsed_ms += sleep_backoff_interruptible(
-                        cancel,
-                        self.retry_backoff[(attempt - 1) as usize],
-                    );
-                    // 退避中取消 ⇒ 不重试（诚实 Failed：错误是真因；取消只是打断退避）。
-                    if cancel.load(Ordering::SeqCst) {
-                        outcome = RunOutcome::Failed(e.to_string());
-                        break;
+                if !got_payload {
+                    match self.retry_policy().decide(&e, attempt, false) {
+                        crate::provider::retry::RetryEffect::Retry { delay } => {
+                            attempt += 1;
+                            on_event(&RunEvent::Retrying {
+                                attempt,
+                                reason: e.clone(),
+                            });
+                            // T5 台账：中途重试同样必录（③ 必写最终重试次数与末次原因，§6.5）。
+                            retry_total += 1;
+                            last_retry_reason = Some(e.to_string());
+                            retry_elapsed_ms += sleep_backoff_interruptible(cancel, delay);
+                            // 退避中取消 ⇒ 不重试（诚实 Failed：错误是真因；取消只是打断退避）。
+                            if cancel.load(Ordering::SeqCst) {
+                                outcome = RunOutcome::Failed(e.to_string());
+                                break;
+                            }
+                            // 重发同一 request（rounds 不递增——不算新工具轮）。
+                            retry_in_progress = true;
+                            continue;
+                        }
+                        crate::provider::retry::RetryEffect::Pause { kind } => {
+                            risk_notes.push(pause_note(kind, &e));
+                        }
+                        crate::provider::retry::RetryEffect::Fail => {}
                     }
-                    // 重发同一 request（rounds 不递增——不算新工具轮）。
-                    retry_in_progress = true;
-                    continue;
                 }
                 // #152 T5：已收载荷不可重试（AC-7b）⇒ ③ 写明（禁止静默）。
                 if got_payload {
@@ -877,6 +961,16 @@ impl<'a> AgentLoop<'a> {
                         crate::i18n::Lang::Zh,
                         &[&format!("{elapsed:?}", elapsed = elapsed)],
                     ));
+                }
+                // ADR-041 Amended：400/413 诊断（流中途极少见——渠道把错误塞进流时）。
+                if let ProviderError::Api { status, body_excerpt, .. } = &e
+                    && (*status == 400 || *status == 413)
+                    && let Some(diag) = crate::provider::retry::diagnose_request_error(
+                        crate::i18n::Lang::Zh,
+                        body_excerpt,
+                    )
+                {
+                    risk_notes.push(diag);
                 }
                 outcome = RunOutcome::Failed(e.to_string());
                 break;
@@ -2511,9 +2605,11 @@ mod tests {
             sse_tool_call(0, Some("c"), Some("fs_write"), &args.to_string()),
             sse_done("tool_calls")
         )]); // 第二轮脚本耗尽 ⇒ Network 错误
+        // 第二轮脚本耗尽 ⇒ Network 错误（ADR-041 Amended：瞬时错误会重试，
+        // 注入零退避避免 10 档真实退避拖慢测试）。
         let registry = Registry::build();
         let cfg = BashConfig::default();
-        let loop_ = AgentLoop::new(
+        let mut loop_ = AgentLoop::new(
             "系统",
             &model,
             &transport,
@@ -2522,6 +2618,7 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
+        zero_backoff(&mut loop_);
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
         let sink = collector.clone();
@@ -3201,6 +3298,8 @@ mod tests {
         );
         loop_.advisor = Some(&adv);
         // council_members = None（未接线）⇒ 不注入 ⇒ registry fail-loud。
+        // ADR-041 Amended：fail-loud 后主环仍有重试余量 ⇒ 注入零退避。
+        zero_backoff(&mut loop_);
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
         let sink = collector.clone();
@@ -4712,6 +4811,67 @@ mod tests {
         let transport = ScriptedTransport::new(vec![]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        const Z3: [std::time::Duration; 3] = [
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        ];
+        loop_.retry_backoff = &Z3;
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("问", &cancel, &mut on_event);
+        // 3 次重试耗尽（短序列钳制）⇒ Failed；请求计数 == 4（1 原始 + 3 重试）。
+        assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        assert_eq!(transport.served.load(Ordering::SeqCst), 4, "退避上限 3 次");
+        let retries = collector
+            .events()
+            .iter()
+            .filter(|e| matches!(e, RunEvent::Retrying { .. }))
+            .count();
+        assert_eq!(retries, 3, "恰 3 次重试事件");
+    }
+
+    /// ADR-041 Amended：恒定返回指定错误的 transport（行为测试用）。
+    struct AlwaysFail(ProviderError, AtomicUsize);
+    impl ChatTransport for AlwaysFail {
+        fn stream(
+            &self,
+            _sel: &SelectedModel,
+            _request: &ChatRequest,
+            _use_tools: bool,
+        ) -> Result<ChatStream, ProviderError> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            Err(self.0.clone())
+        }
+    }
+
+    /// ADR-041 Amended：400 ⇒ 不重试（请求计数 == 1）+ 诊断注记进 risk_notes。
+    #[test]
+    fn amd_400_no_retry_with_diagnosis() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = AlwaysFail(
+            ProviderError::Api {
+                status: 400,
+                url: "u".into(),
+                body_excerpt: "context_length_exceeded: prompt too long".into(),
+                retry_after: None,
+            },
+            AtomicUsize::new(0),
+        );
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
         let loop_ = AgentLoop::new(
             "系统",
             &model,
@@ -4722,19 +4882,183 @@ mod tests {
             &cfg,
         );
         let cancel = AtomicBool::new(false);
-        let collector = EventCollector::new();
-        let sink = collector.clone();
-        let mut on_event = move |ev: &RunEvent| sink.push(ev);
-        let report = loop_.run("问", &cancel, &mut on_event);
-        // 3 次重试耗尽 ⇒ Failed；请求计数 == 4（1 原始 + 3 重试，均 send 阶段失败）。
+        let report = loop_.run("问", &cancel, &mut |_ev| {});
+        // 不重试：请求计数 == 1（400 重发必败）。
+        assert_eq!(transport.1.load(Ordering::SeqCst), 1, "400 不得重发");
         assert!(matches!(report.outcome, RunOutcome::Failed(_)));
-        assert_eq!(transport.served.load(Ordering::SeqCst), 4, "退避上限 3 次");
-        let retries = collector
-            .events()
-            .iter()
-            .filter(|e| matches!(e, RunEvent::Retrying { .. }))
-            .count();
-        assert_eq!(retries, 3, "恰 3 次重试事件");
+        // 诊断注记：命中 oversize 关键词 ⇒ /compact 建议。
+        assert!(
+            report.risk_notes.iter().any(|n| n.contains("/compact")),
+            "诊断注记应含 /compact 建议：{:?}",
+            report.risk_notes
+        );
+    }
+
+    /// ADR-041 Amended：429 余额类 ⇒ 暂停注记（不重发）；429 限流 ⇒ 重试。
+    #[test]
+    fn amd_429_subclassification() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let cancel = AtomicBool::new(false);
+        // 余额类：Pause 不进退避环 ⇒ 即使零退避也不得重发。
+        let transport = AlwaysFail(
+            ProviderError::Api {
+                status: 429,
+                url: "u".into(),
+                body_excerpt: r#"{"error":{"code":"insufficient_quota"}}"#.into(),
+                retry_after: None,
+            },
+            AtomicUsize::new(0),
+        );
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        zero_backoff(&mut loop_);
+        let report = loop_.run("问", &cancel, &mut |_ev| {});
+        assert_eq!(transport.1.load(Ordering::SeqCst), 1, "余额类 429 不得重发");
+        assert!(
+            report
+                .risk_notes
+                .iter()
+                .any(|n| n.contains("余额") || n.contains("配额")),
+            "暂停注记应含余额/配额行动指引：{:?}",
+            report.risk_notes
+        );
+        // 限流类：决策 Retry ⇒ 零退避下重试至上限（3 档）⇒ 请求 4 次。
+        let transport2 = AlwaysFail(
+            ProviderError::Api {
+                status: 429,
+                url: "u".into(),
+                body_excerpt: "rate limit exceeded".into(),
+                retry_after: None,
+            },
+            AtomicUsize::new(0),
+        );
+        let mut loop2 = AgentLoop::new(
+            "系统",
+            &model,
+            &transport2,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        zero_backoff(&mut loop2);
+        let report2 = loop2.run("问", &cancel, &mut |_ev| {});
+        assert_eq!(
+            transport2.1.load(Ordering::SeqCst),
+            4,
+            "限流 429 重试 3 次（短序列钳制）⇒ 请求 4 次"
+        );
+        assert!(matches!(report2.outcome, RunOutcome::Failed(_)));
+    }
+
+    /// ADR-041 Amended：401/403 ⇒ Pause(Credential)，不重发。
+    #[test]
+    fn amd_401_credential_pause() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = AlwaysFail(
+            ProviderError::Api {
+                status: 401,
+                url: "u".into(),
+                body_excerpt: "invalid api key".into(),
+                retry_after: None,
+            },
+            AtomicUsize::new(0),
+        );
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let report = loop_.run("问", &cancel, &mut |_ev| {});
+        assert_eq!(transport.1.load(Ordering::SeqCst), 1, "401 不得重发");
+        assert!(
+            report.risk_notes.iter().any(|n| n.contains("apiKey")),
+            "凭据暂停注记应含 apiKey 指引：{:?}",
+            report.risk_notes
+        );
+    }
+
+    /// ADR-041 Amended：`retryMaxAttempts=0` ⇒ 关闭自动重试（Network 也只发 1 次）。
+    #[test]
+    fn amd_max_attempts_zero_disables_retry() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = AlwaysFail(
+            ProviderError::Network {
+                url: "u".into(),
+                detail: crate::provider::error::NetworkDetail::Transport("down".into()),
+            },
+            AtomicUsize::new(0),
+        );
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        )
+        .with_retry_max_attempts(0);
+        let cancel = AtomicBool::new(false);
+        let report = loop_.run("问", &cancel, &mut |_ev| {});
+        assert_eq!(transport.1.load(Ordering::SeqCst), 1, "上限 0 ⇒ 不重试");
+        assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+    }
+
+    /// ADR-041 Amended：`with_retry_max_attempts(2)` + 短序列 ⇒ 生效上限 2。
+    #[test]
+    fn amd_max_attempts_override() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = AlwaysFail(
+            ProviderError::Network {
+                url: "u".into(),
+                detail: crate::provider::error::NetworkDetail::Transport("down".into()),
+            },
+            AtomicUsize::new(0),
+        );
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        )
+        .with_retry_max_attempts(2);
+        zero_backoff(&mut loop_);
+        let cancel = AtomicBool::new(false);
+        let report = loop_.run("问", &cancel, &mut |_ev| {});
+        assert_eq!(
+            transport.1.load(Ordering::SeqCst),
+            3,
+            "上限 2 ⇒ 请求 1+2 次"
+        );
+        assert_eq!(report.retry_count, 2);
     }
 
     /// §6.5 分类纯函数：可重试/不可重试逐变体锚定（含 T_total 不可重试、429/5xx 可、4xx 不可）。
@@ -4768,22 +5092,26 @@ mod tests {
         assert!(r(ProviderError::Api {
             status: 429,
             url: "u".into(),
-            body_excerpt: String::new()
+            body_excerpt: String::new(),
+            retry_after: None,
         }));
         assert!(r(ProviderError::Api {
             status: 503,
             url: "u".into(),
-            body_excerpt: String::new()
+            body_excerpt: String::new(),
+            retry_after: None,
         }));
         assert!(!r(ProviderError::Api {
             status: 400,
             url: "u".into(),
-            body_excerpt: String::new()
+            body_excerpt: String::new(),
+            retry_after: None,
         }));
         assert!(!r(ProviderError::Api {
             status: 401,
             url: "u".into(),
-            body_excerpt: String::new()
+            body_excerpt: String::new(),
+            retry_after: None,
         }));
         assert!(!r(ProviderError::Sse {
             api: crate::provider::error::SseApi::OpenAi,
@@ -4902,12 +5230,17 @@ mod tests {
     /// 退避计划：1s/2s/4s，合计 7s（§6.5 单一真源）。
     #[test]
     fn retry_backoff_plan() {
-        assert_eq!(RETRY_BACKOFF.len(), 3);
+        // ADR-041 Amended：10 档序列 X（指数 + 60s 封顶），总等待 ≈ 5.2 分钟。
+        assert_eq!(RETRY_BACKOFF.len(), 10);
         assert_eq!(
             RETRY_BACKOFF.iter().sum::<std::time::Duration>(),
-            std::time::Duration::from_secs(7),
-            "退避睡眠合计上限 7s"
+            std::time::Duration::from_secs(1 + 2 + 4 + 8 + 16 + 32 + 60 + 60 + 60 + 60),
+            "退避睡眠合计上限（序列 X：≈5.2 分钟）"
         );
+        // 封顶护栏：末四档不超 60s。
+        for d in &RETRY_BACKOFF[6..] {
+            assert!(*d <= std::time::Duration::from_secs(60), "封顶 60s");
+        }
     }
 
     // ═══ #152 T5：契约 ③ 原料经真实循环落地（AC-7b/AC-11a/AC-11b + §6.4 banner）═══

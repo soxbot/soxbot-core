@@ -505,9 +505,10 @@ fn cmd_run_attach_inner(
                     .and_then(|found| found.ok_or_else(|| format!("session not found: {}", r.id)))
             }
             other => {
-                return Err(format!(
-                    "会话形态 {:?} 首版未接（attach 面：新建/指定 id 恢复；fork/continue 走本地路径）",
-                    other
+                // wire 恒 zh（attach inner 无 lang 通道；原文案本就是中文，行为不变）。
+                return Err(soxbot_core::i18n::Key::CliAttachShapeUnsupported.render(
+                    soxbot_core::i18n::Lang::Zh,
+                    &[&format!("{other:?}")],
                 ));
             }
         },

@@ -59,10 +59,15 @@ pub enum ProviderError {
     /// 连接/传输失败。
     Network { url: String, detail: NetworkDetail },
     /// 远端返回非 2xx（含状态码与响应体摘要）。
+    ///
+    /// `retry_after` = 服务端 `Retry-After` 头（**秒**；仅 HTTP-date 之外的 delta-seconds
+    /// 形态，§ADR-041 Amended D2——date 形态不解析，`None` = 无头/不可解析）。
+    /// 消费方：[`crate::provider::retry`]（429 限流路径优先尊重服务端节拍，封顶 120s）。
     Api {
         status: u16,
         url: String,
         body_excerpt: String,
+        retry_after: Option<u64>,
     },
     /// SSE 流解析失败（坏 JSON / 非法事件）。
     Sse { api: SseApi, detail: String },
@@ -341,6 +346,7 @@ impl ProviderError {
                 status,
                 url,
                 body_excerpt,
+                retry_after: _,
             } => Key::ProvErrApi.render(lang, &[&status.to_string(), url, body_excerpt]),
             ProviderError::Sse { api, detail } => {
                 Key::ProvErrSse.render(lang, &[api.as_str(), detail])
@@ -664,6 +670,7 @@ mod tests {
                     status: 500,
                     url: "http://x".into(),
                     body_excerpt: "boom".into(),
+                    retry_after: None,
                 },
                 "远端返回 HTTP 500（http://x）：boom".into(),
             ),
@@ -770,11 +777,13 @@ mod tests {
                 status: 429,
                 url: "u".into(),
                 body_excerpt: String::new(),
+                retry_after: None,
             },
             ProviderError::Api {
                 status: 503,
                 url: "u".into(),
                 body_excerpt: String::new(),
+                retry_after: None,
             },
         ];
         for e in &retryable {
@@ -789,6 +798,7 @@ mod tests {
                 status: 400,
                 url: "u".into(),
                 body_excerpt: String::new(),
+                retry_after: None,
             },
             ProviderError::Config {
                 kind: ConfigErrorKind::NoProviders,

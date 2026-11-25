@@ -2486,8 +2486,10 @@ impl soxbot_shell_tui::slash::CommandCompletions for TuiCommandCompletions<'_> {
                     let insert = format!("/{alias}");
                     soxbot_shell_tui::slash::Candidate {
                         label: insert.clone(),
-                        desc: Some(format!(
-                            "技能 {target}（别名）"
+                        // 界面文案恒 zh（别名描述无 lang 通道，对齐 intercom 判例）。
+                        desc: Some(soxbot_core::i18n::Key::CliSkillAliasDesc.render(
+                            soxbot_core::i18n::Lang::Zh,
+                            &[target],
                         )),
                         insert,
                     }

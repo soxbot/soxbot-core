@@ -74,8 +74,10 @@ pub fn spawn_and_wait(socket: &Path, project: &Path, ready_timeout: Duration) ->
             }
             let mut guard = SpawnedDaemon { child };
             guard.shutdown();
-            return Err(SpawnError(format!(
-                "daemon socket 未在 {ready_timeout:?} 内就绪；daemon 输出：{owned}"
+            // wire 恒 zh（对齐 intercom 错误面判例——SpawnError 无 lang 通道）。
+            return Err(SpawnError(soxbot_core::i18n::Key::CliSpawnNotReady.render(
+                soxbot_core::i18n::Lang::Zh,
+                &[&format!("{ready_timeout:?}"), &owned],
             )));
         }
         // socket 真连成功 ⇒ 就绪（stale 文件冒充会在 connect 失败时继续轮询）。
@@ -88,8 +90,9 @@ pub fn spawn_and_wait(socket: &Path, project: &Path, ready_timeout: Duration) ->
                 let _ = out.read_to_end(&mut stdout_buf);
                 owned = String::from_utf8_lossy(&stdout_buf).into_owned();
             }
-            return Err(SpawnError(format!(
-                "daemon 提前退出（{status}）；daemon 输出：{owned}"
+            return Err(SpawnError(soxbot_core::i18n::Key::CliSpawnEarlyExit.render(
+                soxbot_core::i18n::Lang::Zh,
+                &[&format!("{status}"), &owned],
             )));
         }
         std::thread::sleep(Duration::from_millis(100));

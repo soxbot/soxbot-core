@@ -1,6 +1,6 @@
 # ADR-041: 编排层 transient 错误重试——语义定案与 #152 骨架确认
 
-- 状态: Accepted（2026-11-04，Issue #179 T1）
+- 状态: Accepted（2026-11-04，Issue #179 T1）；**Amended**（2026-11-19，业主裁定 A/B/C/D——API 错误处理统一设计，见文末）
 - 关联: Issue #152（重试骨架落地）、Issue #179、ADR-031（限流退避 / bg 任务预算）、ADR-039（文案目录）、`crates/core/src/agent/run.rs`
 
 ## 背景
@@ -56,3 +56,27 @@ B3 已按上述边界实现（Issue #180）：
   （ADR-018 不静默），journal 落 `run.thinking_degraded`（结构 from/to，不焊语种）。
 - 终态诚实：至 Off 仍仅推理 ⇒ 维持 `AgReasoningOnly` 失败；普通 length 截断
   （有正文）不降档（输出预算问题，降档无效）。
+
+## Amended（2026-11-19，业主裁定 A/B/C/D——API 错误处理统一设计）
+
+业主口径（会话拍板）：错误重试预算 10 次、路径判定统一单点管理、400 诊断不盲重、
+429 细分余额/限流、余额/凭据类暂停告知。工程修正一处：**401/403 不退避重试**
+（凭据被拒重发必败，归 Pause——业主原话列为「退避后重试」，方案讨论 D 已裁定）。
+
+| # | 决策 | 落点 |
+| --- | --- | --- |
+| 1 | **路径判定单点化**：四处调用面（主环 send / 流中途 / advisor+council / classifier）统一消费 [`RetryPolicy::decide`]，不再各自内联 `is_retryable` 判定 | `core/src/provider/retry.rs`（新模块，单一真源） |
+| 2 | **预算 3→10**：`RETRY_BACKOFF` 扩为 10 档序列 X `1,2,4,8,16,32,60,60,60,60`（60s 封顶，总等待 ≈5.2 分钟）；配置键 `retryMaxAttempts`（缺省 10；`0` = 关闭自动重试，与 `timeoutTotalSecs=0` 同款 escape hatch）；生效上限 = `min(配置, 序列长)`——测试注入短序列自动钳制 | `core/src/provider/retry.rs`、`runtime/config.rs`、`run.rs` |
+| 3 | **400/413 = Fail + 诊断交付**：不盲重发（同请求重发必得同错误）；解析 body 给可行动建议（`request_too_large`/`context_length_exceeded` ⇒ `/compact` 建议；其余 ⇒ 检查方向），诊断行进 ③ 风险注记 | `retry.rs::diagnose_request_error` + 主环终局两臂 |
+| 4 | **429 子分类**：body 命中余额词表（`insufficient_quota`/`billing`/`余额不足` 等中英方言）⇒ `Pause(InsufficientBalance)`；限流/未识别方言 ⇒ Retry（**fail-safe：宁可多试不可误停**）；判序余额词先于限流回落（`insufficient_quota` 含 "quota"） | `retry.rs::decide_429` + `BALANCE_BODY_KEYS` |
+| 5 | **401/403 = Pause(Credential)**；402 = Pause(InsufficientBalance)：终局不重发，行动指引进 ③ 风险注记（重配 key / 充值） | `retry.rs::decide` |
+| 6 | **Retry-After 支持**：`Api` 错误变体增 `retry_after` 字段（delta-seconds 形态；封顶 120s——服务端节拍不可信时的护栏）；429 限流路径优先尊重 | `client.rs`（捕获）+ `error.rs` |
+| 7 | **既有裁决不放宽**：AC-7b（半截工具调用不重试）、零交付守卫、`Retrying` 禁静默、可中断退避、重试台账（次数/末因/耗时）全部维持；Pause 终态复用 `risk_notes` 通道呈现（不新增 RunOutcome 变体——60 处匹配面零扰动） | `run.rs` 主环/advisor/classifier |
+
+行为不变量（测试钉板）：400/401/402/429-余额 **请求计数 == 1**（不重发）；
+429-限流/5xx/Network 走退避至上限；`max_attempts=0` 只发 1 次；
+诊断/Pause 注记经 `RunReport.risk_notes` 落契约（`amd_*` 测试族）。
+
+负向后果：`ProviderError::Api` 增字段 ⇒ 全部构造/匹配点同步（8 处）；classifier
+与 advisor 的 Unavailable 语义吸收 Pause（分类器无用户暂停面，原因照录）。
+

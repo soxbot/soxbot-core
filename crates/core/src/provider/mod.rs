@@ -12,6 +12,7 @@ pub mod config;
 pub mod error;
 pub mod fixed_idle;
 pub mod keychain;
+pub mod retry;
 pub mod stream_contract;
 pub mod thinking;
 
@@ -26,6 +27,7 @@ pub use error::{
     ProviderError, SseApi, TimeoutPhase,
 };
 pub use keychain::{KeychainError, SecurityFailure, ValueDomainError};
+pub use retry::{BALANCE_BODY_KEYS, DEFAULT_MAX_ATTEMPTS, PauseKind, RETRY_BACKOFF, RetryEffect, RetryPolicy};
 pub use stream_contract::{DeliveryGoal, InvalidReason, StreamVerdict, classify};
 pub use thinking::{
     MIN_ANSWER_TOKENS, THINKING_BUDGETS, THINKING_LEVELS, ThinkingLevel, ThinkingLevelError,

@@ -3839,6 +3839,10 @@ pub fn run_once_with_prompt(
     loop_.image_auto_resize = sel.caps.image_auto_resize_or(config.images.auto_resize);
     // #126：档位 → AgentLoop（请求体 `reasoning_effort` / `thinking` 的唯一入口）。
     loop_.thinking = thinking;
+    // ADR-041 Amended：`retryMaxAttempts` → AgentLoop（None = 缺省 10；0 = 关闭自动重试）。
+    if let Some(n) = config.retry_max_attempts {
+        loop_ = loop_.with_retry_max_attempts(n);
+    }
     // #151：顾问模型 → AgentLoop.advisor（注入点① + D1① 拦截执行由 agent 侧负责）。
     loop_.advisor = advisor;
     // ADR-033 M4（D4 council，OQ-6/10）：council 成员上限 → AgentLoop。
@@ -4704,7 +4708,8 @@ mod tests {
                 "sessionDir": "~/.soxbot/sessions",
                 "approval": { "mode": "ask" },
                 "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
-                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+                "retryMaxAttempts": 3
             }"#,
         )
         .expect("黄金形状配置")
@@ -5131,6 +5136,53 @@ mod tests {
         let cfg = Config::load(&crate::config_ops::config_path(&paths)).expect("重载 0");
         assert_eq!(cfg.timeout_total_secs, Some(0));
         assert_eq!(timeout_budget(&cfg).total, std::time::Duration::ZERO);
+    }
+
+    /// ADR-041 Amended：`config set retryMaxAttempts` 通路（schema 登记 + 复验通过）。
+    #[test]
+    fn t6_config_set_retry_max_attempts() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(root.path());
+        std::fs::write(
+            root.path().join("config.json"),
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "ask" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+            }"#,
+        )
+        .expect("写 config.json");
+        crate::config_ops::set(&paths, "retryMaxAttempts", "5").expect("set 成功");
+        let cfg = Config::load(&crate::config_ops::config_path(&paths)).expect("重载");
+        assert_eq!(cfg.retry_max_attempts, Some(5));
+        // 0 = 关闭自动重试（落盘 + 复验不拒）。
+        crate::config_ops::set(&paths, "retryMaxAttempts", "0").expect("set 0 成功");
+        let cfg = Config::load(&crate::config_ops::config_path(&paths)).expect("重载 0");
+        assert_eq!(cfg.retry_max_attempts, Some(0));
+        // 未配置 ⇒ None（缺省 10 由 core 侧 DEFAULT_MAX_ATTEMPTS 兜底）。
+        let root2 = tempfile::tempdir().expect("tmpdir2");
+        let paths2 = RuntimePaths::from_root(root2.path());
+        std::fs::write(
+            root2.path().join("config.json"),
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "ask" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+            }"#,
+        )
+        .expect("写 config.json 2");
+        let cfg2 = Config::load(&crate::config_ops::config_path(&paths2)).expect("重载缺省");
+        assert_eq!(cfg2.retry_max_attempts, None);
     }
 
     /// #152 T3：Retrying ⇒ journal `run.retrying` 落盘（回放可见；AC-6）。

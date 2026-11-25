@@ -92,6 +92,15 @@ pub struct Config {
     /// `Some(0)` = 单独关闭首字看门狗（`T_idle`/`T_total` 不受影响）。
     #[serde(default)]
     pub timeout_first_byte_secs: Option<u64>,
+    /// **ADR-041 Amended**：API 错误自动重试次数上限（`config.retryMaxAttempts`）。
+    ///
+    /// `None`（缺省）= **10**（对齐 pi 预算）；`Some(n>0)` = 上限 `n`；
+    /// `Some(0)` = **关闭自动重试**（与 `timeoutTotalSecs=0` 关看门狗同款 escape
+    /// hatch 语义）。生效上限另受退避序列长度钳制（`min(本值, 序列长)`）。
+    /// 分类：瞬时错误（网络/5xx/429-限流/首字·空闲超时/坏载荷/空响应）退避重试；
+    /// 确定性错误（400/413/T_total/协议/配置）不重试；余额与凭据类暂停告知。
+    #[serde(default)]
+    pub retry_max_attempts: Option<u32>,
     /// **ADR-032**：上下文压缩配置（缺省即启用自动压缩）。
     #[serde(default)]
     pub compact: CompactConfig,
@@ -847,6 +856,7 @@ impl Config {
             "lang": {"type":"string"},
             "timeoutTotalSecs": {"type":"integer"},
             "timeoutFirstByteSecs": {"type":"integer"},
+            "retryMaxAttempts": {"type":"integer"},
             "approval": {"type":"object","properties": props(&[("mode","enum")])},
             "concurrency": {"type":"object","properties": props(&[("max_concurrent_runs","integer"),("per_session_max","integer"),("queue_policy","enum")])},
             "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},

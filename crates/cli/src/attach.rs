@@ -347,7 +347,11 @@ pub fn project_watch_line(env: &v1::Envelope) -> Option<String> {
     match env.body.as_ref()? {
         Body::SessionMessageDelta(d) => {
             if d.done {
-                Some(format!("{P}── 消息结束 ──\n"))
+                // wire 恒 zh（投影面无 lang 通道，对齐 intercom 判例）。
+                Some(format!(
+                    "{P}{}",
+                    soxbot_core::i18n::Key::CliAttachMsgEnd.get(soxbot_core::i18n::Lang::Zh)
+                ))
             } else if d.text.is_empty() {
                 None
             } else {
