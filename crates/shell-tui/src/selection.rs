@@ -143,6 +143,33 @@ impl Selection {
     #[must_use]
     pub fn text(&self, lines: &[String]) -> Option<String> {
         let (start, end) = self.bounds()?;
+        Self::text_between(start, end, lines)
+    }
+
+    /// [`Self::text_between`] 的**平移便捷形式**：选区锚是文档**绝对行号**、
+    /// `lines` 是窗口切片 `lines[s0..e0]` 时，先把行号平移 `− shift`（= `s0`）再切。
+    ///
+    /// 平移后落在切片之前的行（`start.line < shift`）⇒ `None`（不取错内容）。
+    #[must_use]
+    pub fn text_shifted(&self, shift: usize, lines: &[String]) -> Option<String> {
+        let (start, end) = self.bounds()?;
+        if start.line < shift {
+            return None;
+        }
+        Self::text_between(
+            Spot::new(start.line - shift, start.col),
+            Spot::new(end.line.saturating_sub(shift), end.col),
+            lines,
+        )
+    }
+
+    /// 取 `[start, end]`（闭区间、已排序）对应的文本——[`Self::text`] 的**无状态**形式。
+    ///
+    /// `lines` = **窗口切片**（上屏可见行）：调用方若持**文档绝对行号**（选区锚在文档
+    /// 坐标、`lines` 是 `lines[s0..e0]` 视口切片），必须先把行号平移 `− s0` 再传入，
+    /// 否则绝对行号直接索引窗口切片会错行 / 越界（业主实测 2026-11-04 缺陷 ②）。
+    #[must_use]
+    pub fn text_between(start: Spot, end: Spot, lines: &[String]) -> Option<String> {
         if start.line >= lines.len() {
             return None;
         }
