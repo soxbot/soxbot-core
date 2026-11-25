@@ -11,13 +11,19 @@
 > - **未验证** = 无本地源码/文档可核，不得当成「已对齐」。
 >
 > **参照物来源（可复核）**：
-> - **pi 1.3.0**：本机 `~/.pi/agent/install/releases/1.3.0/node_modules/@earendil-works/`
+> - **pi 1.5.2**（2026-11-25 复核；原 1.3.0 已被升级覆盖，见 §0 注记）：本机
+>   `~/.pi/agent/install/releases/1.5.2/node_modules/@earendil-works/`
 >   （`pi-coding-agent/docs/*.md`；TUI 引擎真源 **`pi-tui/dist/*.js`（未压缩）** +
 >   `pi-coding-agent/dist/modes/interactive/tui-renderer.js`）。
 > - **codex-cli 0.146.0**：本机 `/Users/liangbo/.bun/bin/codex`（`codex --help`；`~/.codex/config.toml`）。
 >   **TUI 内部实现无本地源码/文档 ⇒ 本文件里 codex 一栏只写可核实项，其余标「未验证」。**
 
 ---
+
+## 0. 参照物版本注记（2026-11-25 核对）
+
+> 本机 pi 已升级：`~/.pi/agent/install/releases/` 现为 **1.5.0 / 1.5.2**（总账正文引用的
+> 1.3.0 目录已不存在）。下表 pi 列以 **1.5.2 本机源码/文档**复核，原 1.3.0 结论未被推翻。
 
 ## 1. 渲染模型与滚动
 
@@ -49,7 +55,7 @@
 
 | 能力 | pi | codex | soxbot | 判定 |
 | --- | --- | --- | --- | --- |
-| 键位可重绑定 | `~/.pi/agent/keybindings.json`（命名 action，如 `tui.altScreen.pageUp`）+ `/hotkeys` | 未验证 | **无配置面**；`/hotkeys` 可查看 | **缺口（高优先）** |
+| 键位可重绑定 | `~/.pi/agent/keybindings.json`（命名 action，如 `tui.altScreen.pageUp`）+ `/hotkeys` | 未验证 | **已实现**（**#177 T2**，2026-11-09：`$SOXBOT_HOME/keybindings.json` **覆盖先行 + 默认表兜底**，键串 `ctrl+shift+f` 形态 → camelCase action **20 项**，fail-closed 逐条定位到键串/动作名；两位一体见 `keymap.rs`/`keybindings.rs` + `docs/schema/config/keybindings-json.md`）；**残余**：`/hotkeys` 目前是静态 `TuiHotkeys` 文案，**不反映覆盖表**（原「如实显示」未兑现）；action 命名收敛 camelCase（非 pi 点分形式）= 有意偏离 | **对齐（残余见 §6 backlog #1）** |
 | 光标移动（左右/行首/行尾/上下历史） | `left/right`、`ctrl+b/f`、`ctrl+a/e`、`up/down` | 未验证 | 同（`ctrl+b/f` = 光标左右，pi `tui.editor.cursorLeft/Right` 的 emacs 别名） | 对齐 |
 | 按词移动 | `alt+←/→`、`ctrl+←/→`、`alt+b/f` | 未验证 | **同**（`word_left_offset`/`word_right_offset`；词边界 = 字符类，见 D-57） | 对齐 |
 | 删除：前向 / 按词 / 到行首行尾 | `delete`+`ctrl+d` / `ctrl+w`+`alt+backspace` / `alt+d`+`alt+delete` / `ctrl+u` / `ctrl+k` | 未验证 | **同**（`ctrl+u`/`ctrl+k` 是**逻辑行**口径，与 pi 一致；kill 连续按会**累积**进剪贴环） | 对齐 |
@@ -145,7 +151,7 @@ pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol 
 
 ## 6. backlog（按优先级；每项进 Issue 后单独走轨道）
 
-1. **键位可重绑定**（`keybindings.json` + 命名 action + `/hotkeys` 如实显示）——对齐 pi 的面。
+1. ~~**键位可重绑定**~~（**#177 T2 已落地（2026-11-09）**：`$SOXBOT_HOME/keybindings.json` 覆盖先行 + 默认表兜底、20 项 action、fail-closed——见 §3 键位行；ADR-024 **D-64**）。**残余**：`/hotkeys` 显示面仍是静态文案（`TuiHotkeys`），未按覆盖表如实显示（pi 的 `/hotkeys` 语义）；待小批收口。
 2. ~~**转录内搜索**~~（2026-10-20 已落地；含 D-56 的框内光标/键位提示/可点 hover 按钮）；~~查询字段编辑能力~~（**2026-10-22 M2 已落地**：查询字段换 `LineEditor` 同源，见 §3 搜索框行）。
 3. ~~编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo~~（**2026-10-20 已落地**，见 §3）；~~`ctrl+c` 两步语义、`ctrl+d` 空编辑器退出~~（**2026-10-22 M1 已落地**）。
 4. 主题 token 补齐：~~滚动条色走主题~~（已落地）、~~自定义主题 `vars` 别名层~~（**2026-10-22 M3 已落地**：与内建表同走 `resolve_var`，链式 + 环检测，fail-loud；短名路径值域仍严格 6 位 hex，未定义引用统一报 `BadColorValue`）。

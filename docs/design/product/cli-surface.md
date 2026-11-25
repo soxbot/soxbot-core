@@ -347,7 +347,10 @@
 >   **性能实测**：500 块 2.49 ms / 万块 53.6 ms（每帧全量重渲染 = **D-38**，DOC-6 先做缓存再翻缺省）。
 > - ⚠️ **仍存差异与缺口（2026-10-20 核对）**：**逐项总账与优先级 backlog 见
 >   [`tui-alignment-pi-codex.md`](tui-alignment-pi-codex.md)（P2 产出；含 pi 真源逐参数对账与 codex 可核实项）**。高优：
->   **键位可重绑定**（pi `keybindings.json` + 命名 action；本仓无配置面）、~~屏内搜索~~（**2026-10-20 已落地**，pi `ctrl+shift+f`；ADR-024 **D-31** 收口，细节残余 ~~D-56~~ **2026-10-22 M2 清零**：查询字段完整 Input 化）、~~`ctrl+c` 两步语义（清空→退出）/`ctrl+d`~~（**2026-10-22 M1 已落地**）。
+>   **键位可重绑定**（pi `keybindings.json` + 命名 action）~~本仓无配置面~~ ⇒ **已落地（#177 T2，2026-11-09）**：
+>   `$SOXBOT_HOME/keybindings.json` 覆盖先行 + 默认表兜底、20 项 action、fail-closed（机制文档
+>   [`docs/schema/config/keybindings-json.md`](../../schema/config/keybindings-json.md)）；**残余**：`/hotkeys` 仍为静态文案，未按覆盖表如实显示（总账 backlog #1）。
+  ~~屏内搜索~~（**2026-10-20 已落地**，pi `ctrl+shift+f`；ADR-024 **D-31** 收口，细节残余 ~~D-56~~ **2026-10-22 M2 清零**：查询字段完整 Input 化）、~~`ctrl+c` 两步语义（清空→退出）/`ctrl+d`~~（**2026-10-22 M1 已落地**）。
 >   **已收口（2026-10-20 渲染对齐片）**：~~`shift+enter` 插换行~~（backlog#1）、**markdown 结构口径**（H1 粗+下划线无前缀 / H2 无前缀 / H3+ 保留 `### ` / 引用斜体 / `hr` 封顶 80）、
 >   **块间距**（`heading`/`code`/`blockquote`/`hr` 后补空行、源自带空行不叠双空行；pi `Markdown.renderToken` 口径）、
 >   **配色方案**（`crates/cli/src/pi_theme.rs` vendor pi `dark.json`/`light.json`：56 token + 8 vars **逐位一致**，机械断言 `scripts/check-pi-theme-drift.sh`，缺/多/值不一致 ⇒ rc=1 fail-closed；变异验证已做）。
