@@ -41,6 +41,10 @@ pub enum ToolErrorCode {
     BashFailed,
     /// net 外发被审批闸门拒绝（#101 C-2 fail-closed）。
     NetDenied,
+    /// #196 M2：fs 读被审批闸门拒绝（strict 档）。
+    FsReadDenied,
+    /// #196 M2：fs 写被审批闸门拒绝（auto / strict 档）。
+    FsWriteDenied,
     /// net 域名策略第二层拒绝（#101 AC-1 deny_domains）。
     DomainDenied,
     /// net 请求失败（超时/网络/状态异常/超限——AC-7 降级语义）。
@@ -218,6 +222,10 @@ pub enum ToolErrorKind {
     DomainDenied { host: String },
     /// `网络外发被审批拒绝：{}`
     NetDenied { reason: String },
+    /// #196 M2：`文件读取被审批拒绝（{}）：{}`
+    FsReadDenied { path: String, reason: String },
+    /// #196 M2：`文件写入被审批拒绝（{}）：{}`
+    FsWriteDenied { path: String, reason: String },
     /// `请求失败（重试 {} 次后降级，AC-7）：{}`
     NetRetryExhausted { retries: String, last_err: String },
     /// `HTTP 状态异常：{}（{}）`
@@ -348,6 +356,8 @@ impl ToolErrorKind {
             Self::UrlEmpty => Key::TeMsg56,
             Self::DomainDenied { .. } => Key::TeMsg57,
             Self::NetDenied { .. } => Key::TeMsg58,
+            Self::FsReadDenied { .. } => Key::TeMsgFsReadDenied,
+            Self::FsWriteDenied { .. } => Key::TeMsgFsWriteDenied,
             Self::NetRetryExhausted { .. } => Key::TeMsg59,
             Self::HttpStatusAbnormal { .. } => Key::TeMsg60,
             Self::BodyReadFailed { .. } => Key::TeMsg61,
@@ -473,6 +483,8 @@ impl ToolErrorKind {
             Self::UrlEmpty => Vec::new(),
             Self::DomainDenied { host } => vec![host.as_str()],
             Self::NetDenied { reason } => vec![reason.as_str()],
+            Self::FsReadDenied { path, reason } => vec![path.as_str(), reason.as_str()],
+            Self::FsWriteDenied { path, reason } => vec![path.as_str(), reason.as_str()],
             Self::NetRetryExhausted { retries, last_err } => {
                 vec![retries.as_str(), last_err.as_str()]
             }
@@ -550,6 +562,28 @@ fn serialize_message_zh<S: serde::Serializer>(m: &ToolErrorKind, s: S) -> Result
 }
 
 impl ToolError {
+    /// #196 M2：fs 读被审批拒绝。
+    pub fn fs_read_denied(path: &str, reason: &str) -> Self {
+        Self::new(
+            ToolErrorCode::FsReadDenied,
+            ToolErrorKind::FsReadDenied {
+                path: path.to_string(),
+                reason: reason.to_string(),
+            },
+        )
+    }
+
+    /// #196 M2：fs 写被审批拒绝。
+    pub fn fs_write_denied(path: &str, reason: &str) -> Self {
+        Self::new(
+            ToolErrorCode::FsWriteDenied,
+            ToolErrorKind::FsWriteDenied {
+                path: path.to_string(),
+                reason: reason.to_string(),
+            },
+        )
+    }
+
     /// 构造（既有签名：`impl Into<ToolErrorKind>` ⇒ 迁移期可传字面量）。
     pub fn new(code: ToolErrorCode, message: impl Into<ToolErrorKind>) -> Self {
         Self {

@@ -2637,6 +2637,18 @@ catalog! { Key:
         en: "network egress denied by approval: {}",
         ja: "ネットワーク送信が承認で拒否されました：{}"
     },
+    /// `ToolError` 消息（#196 M2：fs 读被审批拒绝；`{}`=路径，`{}`=拒绝原因）。
+    TeMsgFsReadDenied = {
+        zh: "文件读取被审批拒绝（{}）：{}",
+        en: "file read denied by approval ({}): {}",
+        ja: "ファイル読み取りが承認で拒否されました（{}）：{}"
+    },
+    /// `ToolError` 消息（#196 M2：fs 写被审批拒绝；`{}`=路径，`{}`=拒绝原因）。
+    TeMsgFsWriteDenied = {
+        zh: "文件写入被审批拒绝（{}）：{}",
+        en: "file write denied by approval ({}): {}",
+        ja: "ファイル書き込みが承認で拒否されました（{}）：{}"
+    },
     /// `ToolError` 消息（`TeMsg59`）。
     TeMsg59 = {
         zh: "请求失败（重试 {} 次后降级，AC-7）：{}",
@@ -2821,6 +2833,18 @@ catalog! { Key:
         en: "the user denied this network egress at the approval prompt (change approach or report explicitly)",
         ja: "ユーザーが承認プロンプトでこのネットワーク外部送信を拒否しました（方法を変えるか明示的に報告してください）"
     },
+    /// #196 M2：用户在审批提示中拒绝了该文件读取（strict 档）。
+    ApprUserDeniedFsRead = {
+        zh: "用户在审批提示中拒绝了该文件读取（换方案或明确上报）",
+        en: "the user denied this file read at the approval prompt (change approach or report explicitly)",
+        ja: "ユーザーが承認プロンプトでこのファイル読み取りを拒否しました（方法を変えるか明示的に報告してください）"
+    },
+    /// #196 M2：用户在审批提示中拒绝了该文件写入。
+    ApprUserDeniedFsWrite = {
+        zh: "用户在审批提示中拒绝了该文件写入（换方案或明确上报）",
+        en: "the user denied this file write at the approval prompt (change approach or report explicitly)",
+        ja: "ユーザーが承認プロンプトでこのファイル書き込みを拒否しました（方法を変えるか明示的に報告してください）"
+    },
     /// 越界写在提示前加标注（`{}` = 原命令）。
     ApprOutOfScopeAnnotated = { zh: "[越界写] {}", en: "[out-of-scope write] {}", ja: "[スコープ外の書き込み] {}" },
     /// 越界写放行留痕（`{}` = 原命令）。
@@ -2848,6 +2872,18 @@ catalog! { Key:
         zh: "只读模式（写类拒绝；判定表 T3）",
         en: "read-only mode (writes denied; decision table T3)",
         ja: "読み取り専用モード（書き込みを拒否。判定表 T3）"
+    },
+    /// #196 M2 审批模式名：auto 档（fs 写需同意）。
+    ApprModeAuto = {
+        zh: "auto 模式（读放行；文件写入需同意）",
+        en: "auto mode (reads allowed; file writes need approval)",
+        ja: "auto モード（読み取り許可、ファイル書き込みは承認必要）"
+    },
+    /// #196 M2 审批模式名：strict 档（读写全需同意）。
+    ApprModeStrict = {
+        zh: "strict 模式（读写均需同意；接受后本会话不再提示）",
+        en: "strict mode (reads and writes need approval; accepted paths are allowed for the session)",
+        ja: "strict モード（読み書きとも承認必要。許可後はセッション中再提示なし）"
     },
     /// 交付契约第 3 项一行（`{}` = 命令，`{}` = 拒绝原因）。
     ApprContractLine = {
@@ -5041,6 +5077,12 @@ catalog! { Key:
     TuiModelListFail = { zh: "✘ 模型列表不可用：{}\n", en: "✘ Model list unavailable: {}\n", ja: "✘ モデル一覧取得不可: {}\n" },
     /// TuiThinkingView。
     TuiThinkingView = { zh: "thinking：{}（修改：/thinking <级别>）\n", en: "thinking: {} (change: /thinking <level>)\n", ja: "thinking: {}（変更: /thinking <レベル>）\n" },
+    /// #196 M2：/policy 查看当前档。
+    TuiPolicyView = { zh: "policy：{}（修改：/policy <auto-mode|strict|bypass>）\n", en: "policy: {} (change: /policy <auto-mode|strict|bypass>)\n", ja: "policy: {}（変更: /policy <auto-mode|strict|bypass>）\n" },
+    /// #196 M2：/policy 设定成功。
+    TuiPolicySet = { zh: "✔ 审批档位已切换：{}\n{}", en: "✔ Approval policy switched: {}\n{}", ja: "✔ 承認ポリシー切替: {}\n{}" },
+    /// #196 M2：/policy 非法值拒绝。
+    TuiPolicyReject = { zh: "未知审批档位：{}（可用：auto-mode strict bypass）\n", en: "unknown approval policy: {} (available: auto-mode strict bypass)\n", ja: "不明な承認ポリシー: {}（利用可能: auto-mode strict bypass）\n" },
     /// TuiThemeView。
     TuiThemeView = { zh: "theme：{}（修改：/theme <名称>；可用：dark light system 或 themes/<名>.json）\n", en: "theme: {} (change: /theme <name>; available: dark light system or themes/<name>.json)\n", ja: "theme: {}（変更: /theme <名称>; 利用可能: dark light system または themes/<名>.json）\n" },
     /// TuiThemeSet。

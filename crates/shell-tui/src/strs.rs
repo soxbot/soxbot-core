@@ -502,6 +502,11 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Attach to daemon watch of run events (no arg = default local socket)",
             ja: "daemon に接続し Run イベントを監視（無引数=既定 socket）",
         },
+        "/policy" => Str {
+            zh: "审批档位（auto-mode 写需同意；strict 读写都问；bypass 全放行）",
+            en: "Approval policy (auto-mode: writes need approval; strict: reads and writes; bypass: allow all)",
+            ja: "承認ポリシー（auto-mode は書き込みに承認、strict は読み書き、bypass は全て許可）",
+        },
         "/detach" => Str {
             zh: "脱离监看（本地会话不受影响）",
             en: "Detach from watch (local session unaffected)",

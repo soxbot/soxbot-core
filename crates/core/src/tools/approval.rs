@@ -44,8 +44,21 @@ pub trait ApprovalGate: Send + Sync {
         self.approve_bash(command)
     }
 
+    /// #196 M2：fs 读审批（fs_read/fs_list/fs_read_rich/search_*/git 前咨询）。
+    /// **默认放行**：既有闸门实现零扰动（bash/net 语义不变）。
+    fn approve_fs_read(&self, path: &std::path::Path) -> Decision {
+        let _ = path;
+        Decision::Allow
+    }
+
+    /// #196 M2：fs 写审批（fs_write/fs_edit/fs_patch 前咨询）。**默认放行**同上。
+    fn approve_fs_write(&self, path: &std::path::Path) -> Decision {
+        let _ = path;
+        Decision::Allow
+    }
+
     /// #101-T1（C-2 fail-closed）：网络外发审批（host 已小写化、URL 完整）。
-    /// **默认拒绝**：未显式覆写的闸门一律不放行（与 [`DenyBashGate`] 同构）。
+    /// **默认拒绝**：未显式覆写的一律不放行（与 [`DenyBashGate`] 同构）。
     fn approve_net(&self, host: &str, url: &str) -> Decision {
         let _ = (host, url);
         Decision::Deny {
@@ -227,6 +240,145 @@ where
             return self.approve_bash(&annotated);
         }
         self.approve_bash(command)
+    }
+}
+
+/// #196 M2 auto 档闸门：fs 读放行；fs 写需同意；bash/net 全放行（对齐 Q1A）。
+///
+/// fs 写提问走同一 `PromptHook`；会话级 always-allow 对 fs 写同样生效
+/// （用户答 `a` 后本会话后续 fs 写不再提示——与 bash 短路同机制）。
+pub struct AutoFsGate<P> {
+    prompt: P,
+    always_allow: std::sync::atomic::AtomicBool,
+}
+
+impl<P> AutoFsGate<P>
+where
+    P: Fn(&str) -> PromptAnswer,
+{
+    pub fn new(prompt: P) -> Self {
+        Self {
+            prompt,
+            always_allow: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// 会话级「总是允许」是否已置位。
+    pub fn always_allow_enabled(&self) -> bool {
+        self.always_allow.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl<P> ApprovalGate for AutoFsGate<P>
+where
+    P: Fn(&str) -> PromptAnswer + Send + Sync,
+{
+    fn approve_bash(&self, _command: &str) -> Decision {
+        Decision::Allow
+    }
+
+    fn approve_net(&self, _host: &str, _url: &str) -> Decision {
+        Decision::Allow
+    }
+
+    fn approve_fs_write(&self, path: &std::path::Path) -> Decision {
+        use std::sync::atomic::Ordering as O;
+        if self.always_allow.load(O::SeqCst) {
+            return Decision::Allow;
+        }
+        match (self.prompt)(&path.to_string_lossy()) {
+            PromptAnswer::AllowOnce => Decision::Allow,
+            PromptAnswer::AlwaysAllow => {
+                self.always_allow.store(true, O::SeqCst);
+                Decision::Allow
+            }
+            PromptAnswer::Deny => Decision::Deny {
+                reason: zh(Key::ApprUserDeniedFsWrite),
+            },
+        }
+    }
+}
+
+/// #196 M2 strict 档闸门：bash/net/fs 读写全需同意；fs 读 always-allow 短路（Q5）。
+pub struct StrictGate<P> {
+    prompt: P,
+    always_allow: std::sync::atomic::AtomicBool,
+}
+
+impl<P> StrictGate<P>
+where
+    P: Fn(&str) -> PromptAnswer,
+{
+    pub fn new(prompt: P) -> Self {
+        Self {
+            prompt,
+            always_allow: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// 会话级「总是允许」是否已置位。
+    pub fn always_allow_enabled(&self) -> bool {
+        self.always_allow.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl<P> ApprovalGate for StrictGate<P>
+where
+    P: Fn(&str) -> PromptAnswer + Send + Sync,
+{
+    fn approve_bash(&self, command: &str) -> Decision {
+        use std::sync::atomic::Ordering as O;
+        if self.always_allow.load(O::SeqCst) {
+            return Decision::Allow;
+        }
+        match (self.prompt)(command) {
+            PromptAnswer::AllowOnce => Decision::Allow,
+            PromptAnswer::AlwaysAllow => {
+                self.always_allow.store(true, O::SeqCst);
+                Decision::Allow
+            }
+            PromptAnswer::Deny => Decision::Deny {
+                reason: zh(Key::ApprUserDeniedBash),
+            },
+        }
+    }
+
+    fn approve_net(&self, _host: &str, url: &str) -> Decision {
+        use std::sync::atomic::Ordering as O;
+        if self.always_allow.load(O::SeqCst) {
+            return Decision::Allow;
+        }
+        match (self.prompt)(url) {
+            PromptAnswer::AllowOnce => Decision::Allow,
+            PromptAnswer::AlwaysAllow => {
+                self.always_allow.store(true, O::SeqCst);
+                Decision::Allow
+            }
+            PromptAnswer::Deny => Decision::Deny {
+                reason: zh(Key::ApprUserDeniedNet),
+            },
+        }
+    }
+
+    fn approve_fs_read(&self, path: &std::path::Path) -> Decision {
+        use std::sync::atomic::Ordering as O;
+        if self.always_allow.load(O::SeqCst) {
+            return Decision::Allow;
+        }
+        match (self.prompt)(&path.to_string_lossy()) {
+            PromptAnswer::AllowOnce => Decision::Allow,
+            PromptAnswer::AlwaysAllow => {
+                self.always_allow.store(true, O::SeqCst);
+                Decision::Allow
+            }
+            PromptAnswer::Deny => Decision::Deny {
+                reason: zh(Key::ApprUserDeniedFsRead),
+            },
+        }
+    }
+
+    fn approve_fs_write(&self, path: &std::path::Path) -> Decision {
+        self.approve_fs_read(path)
     }
 }
 
@@ -440,6 +592,34 @@ impl ApprovalGate for LedgerGate {
             allow => allow,
         }
     }
+
+    /// #196 M2：fs 读拒绝入台账（command 字段记路径）。
+    fn approve_fs_read(&self, path: &std::path::Path) -> Decision {
+        match self.inner.approve_fs_read(path) {
+            Decision::Deny { reason } => {
+                self.denials.lock().expect("台账锁").push(DenialRecord {
+                    command: path.to_string_lossy().into_owned(),
+                    reason: reason.clone(),
+                });
+                Decision::Deny { reason }
+            }
+            allow => allow,
+        }
+    }
+
+    /// #196 M2：fs 写拒绝入台账（command 字段记路径）。
+    fn approve_fs_write(&self, path: &std::path::Path) -> Decision {
+        match self.inner.approve_fs_write(path) {
+            Decision::Deny { reason } => {
+                self.denials.lock().expect("台账锁").push(DenialRecord {
+                    command: path.to_string_lossy().into_owned(),
+                    reason: reason.clone(),
+                });
+                Decision::Deny { reason }
+            }
+            allow => allow,
+        }
+    }
 }
 
 /// 审批模式（裁定 #3）。
@@ -454,6 +634,12 @@ pub enum ApprovalMode {
     /// #99-T2 `--approval-policy deny-readonly`：只读放行、写类拒绝。
     /// T3 判定表落地前 fail-closed：bash 一律拒绝（宁严勿漏，§4.12）。
     DenyReadonly,
+    /// #196 M2 auto 档：fs 读放行；fs 写（write/edit/patch）需同意；
+    /// bash/net 维持 AutoApprove 现状（业主裁定 Q2/Q1A）。
+    Auto,
+    /// #196 M2 strict 档：bash/net/fs 读写全需同意；fs 读支持会话级
+    /// always-allow 短路（复用 InteractiveGate 的 AtomicBool 机制，业主裁定 Q5）。
+    Strict,
 }
 
 /// #99-T2 四值策略映射（S3 决策 A：级联定序，与 argv 顺序无关）。
@@ -508,6 +694,8 @@ impl ApprovalMode {
             ApprovalMode::AutoApprove => Key::ApprModeAutoApprove,
             ApprovalMode::DenyBash => Key::ApprModeDenyBash,
             ApprovalMode::DenyReadonly => Key::ApprModeDenyReadonly,
+            ApprovalMode::Auto => Key::ApprModeAuto,
+            ApprovalMode::Strict => Key::ApprModeStrict,
         }
     }
 
@@ -538,6 +726,9 @@ impl ApprovalStack {
             ApprovalMode::DenyBash => Box::new(DenyBashGate),
             // #99-T3：deny-readonly 真闸门（判定表见 bash_assess；未知 fail-closed）。
             ApprovalMode::DenyReadonly => Box::new(DenyReadonlyGate),
+            // #196 M2：auto 档（fs 写需同意）+ strict 档（读写全需同意）。
+            ApprovalMode::Auto => Box::new(AutoFsGate::new(prompt)),
+            ApprovalMode::Strict => Box::new(StrictGate::new(prompt)),
         };
         Self {
             mode,
@@ -589,6 +780,12 @@ impl ApprovalGate for std::sync::Arc<ApprovalStack> {
     fn approve_net(&self, host: &str, url: &str) -> Decision {
         self.gate().approve_net(host, url)
     }
+    fn approve_fs_read(&self, path: &std::path::Path) -> Decision {
+        self.gate().approve_fs_read(path)
+    }
+    fn approve_fs_write(&self, path: &std::path::Path) -> Decision {
+        self.gate().approve_fs_write(path)
+    }
     fn denials(&self) -> Vec<DenialRecord> {
         self.gate().denials()
     }
@@ -597,6 +794,114 @@ impl ApprovalGate for std::sync::Arc<ApprovalStack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #196 M2 钉板：AutoFsGate —— fs 读放行 / fs 写需同意 / always-allow 短路。
+    #[test]
+    fn t196_m2_auto_fs_gate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asks = AtomicUsize::new(0);
+        let gate = AutoFsGate::new(|_p: &str| {
+            asks.fetch_add(1, Ordering::SeqCst);
+            PromptAnswer::AllowOnce
+        });
+        // fs 读：放行且**不问**（auto 档读零打扰）。
+        assert!(matches!(
+            gate.approve_fs_read(std::path::Path::new("a.txt")),
+            Decision::Allow
+        ));
+        assert_eq!(asks.load(Ordering::SeqCst), 0, "读不得提问");
+        // fs 写：提问一次（AllowOnce）。
+        assert!(matches!(
+            gate.approve_fs_write(std::path::Path::new("b.txt")),
+            Decision::Allow
+        ));
+        assert_eq!(asks.load(Ordering::SeqCst), 1, "写须提问一次");
+        // bash/net 维持放行（auto 档不收紧 bash/net——业主裁定 Q1A）。
+        assert!(matches!(gate.approve_bash("echo hi"), Decision::Allow));
+        assert!(matches!(
+            gate.approve_net("h", "https://h/x"),
+            Decision::Allow
+        ));
+        // always-allow 短路：置位后写不再提问。
+        let gate2 = AutoFsGate::new(|_p: &str| PromptAnswer::AlwaysAllow);
+        assert!(matches!(
+            gate2.approve_fs_write(std::path::Path::new("c.txt")),
+            Decision::Allow
+        ));
+        assert!(gate2.always_allow_enabled());
+        assert!(matches!(
+            gate2.approve_fs_write(std::path::Path::new("d.txt")),
+            Decision::Allow
+        ));
+    }
+
+    /// #196 M2 钉板：StrictGate —— 读写均提问 / 拒绝入 reason / always-allow 短路（Q5）。
+    #[test]
+    fn t196_m2_strict_gate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asks = AtomicUsize::new(0);
+        let gate = StrictGate::new(|_p: &str| {
+            asks.fetch_add(1, Ordering::SeqCst);
+            PromptAnswer::Deny
+        });
+        // strict：读也提问（并被拒 ⇒ reason 三语键路径）。
+        match gate.approve_fs_read(std::path::Path::new("x.txt")) {
+            Decision::Deny { reason } => assert!(!reason.is_empty(), "拒绝须带原因"),
+            other => panic!("strict 读默认拒绝臂，实际 {other:?}"),
+        }
+        assert!(matches!(
+            gate.approve_fs_write(std::path::Path::new("x.txt")),
+            Decision::Deny { .. }
+        ));
+        assert!(matches!(gate.approve_bash("ls"), Decision::Deny { .. }));
+        assert_eq!(asks.load(Ordering::SeqCst), 3, "读/写/bash 各问一次");
+        // always-allow：用户答 `a` 后本会话全部放行且不再提问（业主裁定 Q5）。
+        let gate2 = StrictGate::new(|_p: &str| PromptAnswer::AlwaysAllow);
+        assert!(matches!(
+            gate2.approve_fs_read(std::path::Path::new("y.txt")),
+            Decision::Allow
+        ));
+        assert!(gate2.always_allow_enabled());
+        // AllowOnce 不置位 always-allow ⇒ 每次都问（设计如此，与 bash 语义一致）。
+        let asks2 = AtomicUsize::new(0);
+        let gate3 = StrictGate::new(|_p: &str| {
+            asks2.fetch_add(1, Ordering::SeqCst);
+            PromptAnswer::AllowOnce
+        });
+        let _ = gate3.approve_fs_read(std::path::Path::new("z1"));
+        let _ = gate3.approve_fs_read(std::path::Path::new("z2"));
+        assert_eq!(asks2.load(Ordering::SeqCst), 2, "AllowOnce 每次都问");
+        assert!(!gate3.always_allow_enabled());
+        // AlwaysAllow 才短路：置位后不再提问。
+        let asks3 = AtomicUsize::new(0);
+        let gate4 = StrictGate::new(|_p: &str| {
+            asks3.fetch_add(1, Ordering::SeqCst);
+            PromptAnswer::AlwaysAllow
+        });
+        let _ = gate4.approve_fs_read(std::path::Path::new("w1"));
+        let _ = gate4.approve_fs_read(std::path::Path::new("w2"));
+        assert_eq!(asks3.load(Ordering::SeqCst), 1, "AlwaysAllow 短路后不得再问");
+    }
+
+    /// #196 M2 钉板：ApprovalStack 三档装配 + 旧 AutoApprove（bypass 兼容别名）行为不变。
+    #[test]
+    fn t196_m2_stack_modes() {
+        // bypass 别名：AutoApprove 行为零变化（全放行、不问）。
+        let bypass = ApprovalStack::new(ApprovalMode::AutoApprove, |_| PromptAnswer::Deny);
+        assert!(matches!(bypass.gate().approve_fs_read(std::path::Path::new("a")), Decision::Allow));
+        assert!(matches!(bypass.gate().approve_fs_write(std::path::Path::new("a")), Decision::Allow));
+        assert!(matches!(bypass.gate().approve_bash("rm -rf /"), Decision::Allow));
+        // auto 档：读放行、写被拒（提示恒 Deny）。
+        let auto = ApprovalStack::new(ApprovalMode::Auto, |_| PromptAnswer::Deny);
+        assert!(matches!(auto.gate().approve_fs_read(std::path::Path::new("a")), Decision::Allow));
+        assert!(matches!(auto.gate().approve_fs_write(std::path::Path::new("a")), Decision::Deny { .. }));
+        // strict 档：读也拒。
+        let strict = ApprovalStack::new(ApprovalMode::Strict, |_| PromptAnswer::Deny);
+        assert!(matches!(strict.gate().approve_fs_read(std::path::Path::new("a")), Decision::Deny { .. }));
+        // 模式名取词不 panic（新增三语键可达）。
+        assert!(!ApprovalMode::Auto.label().is_empty());
+        assert!(!ApprovalMode::Strict.label().is_empty());
+    }
 
     /// #108-T8 波6：net 拒绝同样入台账（#101-T1 口径——command 字段记 URL）。
     #[test]
