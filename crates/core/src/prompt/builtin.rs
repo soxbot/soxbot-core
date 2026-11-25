@@ -20,7 +20,12 @@ use crate::i18n::Lang;
 ///
 /// v6→v7：新增 `## Delivery contract` 段（每轮固定四段编号交付契约：已做 / 改了什么 /
 /// 接下来做什么 / 选项 A.B.C.）。前缀字节必然漂移 ⇒ 显式升版 + 重打黄金快照。
-pub const BASE_PROMPT_VERSION: u32 = 7;
+///
+/// v7→v8（#196 M1）：新增 `## Data safety` 段——敏感信息三准则：①不主动把密码/
+/// 密钥/API Key 引入上下文（除非用户提供或明确问及）；②不擅自把文件中的敏感内容
+/// 打印进上下文（除非用户点名要该内容）；③用户要求打印秘密时照办，但**先提示泄露
+/// 风险**（会话 transcript 与日志会持久留存）。前缀字节必然漂移 ⇒ 显式升版 + 重打黄金快照。
+pub const BASE_PROMPT_VERSION: u32 = 8;
 
 /// M1a 固定角色（§4.4 层 3；角色体系 → M1b）。
 pub const ROLE: &str = "general";
@@ -57,6 +62,11 @@ pub fn base_prompt(default_lang: Lang) -> String {
          - File operations are constrained by the workspace allow-list; bash commands may be blocked by the runtime approval policy (blocked ≠ retryable).\n\
          - After a refusal, change approach or report it explicitly; never skip silently.\n\
          - This prompt is the versioned base; project context and the user turn are appended after it in a fixed layer order.\n\
+         \n\
+         ## Data safety\n\
+         - Never put secrets (passwords, API keys, tokens, private keys) into the context yourself; only quote a secret the user provided or explicitly asked about.\n\
+         - Do not print sensitive content from files into the context unless the user asks for that content.\n\
+         - When the user asks you to print a secret, comply, but first warn that printing exposes it (it persists in the session transcript and logs).\n\
          \n\
          ## Delivery contract\n\
          End every turn with a fixed numbered report so the user can steer at a glance:\n\
