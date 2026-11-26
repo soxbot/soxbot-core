@@ -595,3 +595,4 @@
 - 2026-11-26 | docs(tasks): Jev 意图路由立案草案 issue-jev-intent-draft.md（B1 每轮 + 三目，TC-JR 空闲已核；546570f）| gates=ci-check PASS
 
 | 2026-11-26 | docs: issue-197 台账建立 + 草案状态改已立案（ci-check PASS） | 556f5f7 |
+| 2026-11-26 | docs(tasks) | **Issue #197 S2 评审完成**（主 Agent 代评——本会话无 delegate 工具挂载不了 glm-5.3，业主明示选项 A，偏离 roles.md §2 已登记）：报告 `issue-197-review.md`，**0 blocker / 2 major / 3 minor**。**F1（major·契约级）**：正文把 `unclear` 同时放进 choice 候选集与 companion Noul 两个 Unclear 通道，与 spike 判例矛盾（choice 永远返回选项）——修订为候选集收敛 trivial/work 两目、Unclear 唯一来源 = Noul（≤0.3 无适用 / 0.3~0.7 中间带），「三目」澄清为路由结果三态非 choice 候选数；**F2（major）**：AC-9 的 TUI 独立旋钮在 config 段缺字段——补 `showInTui`（缺省 true，显示开关 ≠ 路由开关）；F3 TC-AC8-2 更名 TC-AC2-2（live 挂 AC-2 名下）；F4 §4.4 钉板 run = 单用户轮处理周期（B1 等价性）；F5 补 `timeoutMs`（缺省 800）。正文同轮修订已推 Issue + 评论留痕；待业主确认 3 项按默认推荐先落。**事实核验 5/5 吻合**（supports_tools/rank/明文拒载/0.7-0.3 一致/self.model ×5）。门禁 ci-check PASS。| `ci-check` | 绿 |

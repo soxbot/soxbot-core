@@ -2,7 +2,7 @@
 
 - **Issue**：<https://github.com/soxbot/soxbot-core/issues/197>
 - **类型**：feature（Jev 系列第 1 正式项；前置 = `spikes/jev-classify` 映射核已验证，commit `0b9651e`）
-- **状态**：已立案（2026-11-26，业主会话内批准）——待 S2 评审 / S3 实现
+- **状态**：S2 评审完成（2026-11-26，需修改 0B/2M/3m → 已同轮修订清零 major）——待 S3 实现
 
 ## 决策记录
 
@@ -13,6 +13,7 @@
 | 2026-11-26 | 设计定稿（业主拍板 A） | **B1 每轮路由 + 三目分类目**（trivial/work/unclear）；fail-open 语义（Unclear/Unavailable/超时 ⇒ 主力）——D1–D5 |
 | 2026-11-26 | 立案草案成文 | `docs/tasks/issue-jev-intent-draft.md`；`546570f` / `556f5f7` |
 | 2026-11-26 | **业主批准 → 正式立案** | Issue #197 创建（label `feature`，正文含完整 8 章 + 2 Mermaid 图 + TC-<AC>-<n> 命名，TC-JR 草案前缀弃用）；台账 `docs/tasks/issue-197.md` 建立 |
+| 2026-11-26 | **S2 评审（主 Agent 代评）** | 报告 `docs/tasks/issue-197-review.md`：**0 blocker / 2 major / 3 minor**；F1 契约级修订——choice 候选集收敛 trivial/work 两目，Unclear 唯一来源 = companion Noul（spike 判例：choice 永远返回选项）；F2 补 `showInTui`、F5 补 `timeoutMs`；正文同轮修订 + Issue 评论留痕；待业主确认 3 项按默认推荐先落 |
 
 ## 接缝钉板（实现前置事实，S3 前需实测复核行号）
 
@@ -40,9 +41,11 @@ T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + M
 | --- | --- | --- | --- | --- | --- |
 | 2026-11-26 | classify-change | `bash scripts/classify-change.sh` | gates=ci-check | 立案草案（文档改动） | soxbot |
 | 2026-11-26 | ci-check | `bash scripts/gate.sh ci-check` | PASS（failed=0） | 草案提交前 | soxbot |
+| 2026-11-26 | classify-change | `bash scripts/classify-change.sh` | gates=ci-check | 评审报告（文档改动） | soxbot |
+| 2026-11-26 | ci-check | `bash scripts/gate.sh ci-check` | PASS（failed=0） | 评审报告提交前 | soxbot |
 
 ## 待办
 
-- [ ] S2：issue-reviewer 评审（glm-5.3）
+- [x] S2：评审完成（主 Agent 代评，业主明示选项 A；glm-5.3 挂载因本会话无 delegate 工具不可达，偏离已登记）
 - [ ] S3：T1–T4 实现（T5 需 live key）
 - [ ] T5 前置：业主提供 `TYPESAFE_API_KEY`（本机当前无此环境变量）
