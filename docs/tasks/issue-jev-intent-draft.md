@@ -1,6 +1,6 @@
 # feature(intent-routing): Jev 驱动的每轮意图路由（显式开关，默认关闭）
 
-- **状态**：草案（待业主批准 → 立案 GitHub Issue）
+- **状态**：已立案 → GitHub Issue #197（https://github.com/soxbot/soxbot-core/issues/197，2026-11-26 业主批准）；台账 `issue-197.md`；正式命名改用规范 `TC-<AC>-<n>`，本草案的 `TC-JR-x` 前缀弃用
 - **类型**：Feature（Jev 系列第 1 正式项；前置 = `spikes/jev-classify` 映射核已验证，commit `0b9651e`）
 - **日期**：2026-11-26
 - **前置**：spike 结论（choice 永远返回选项 ⇒ Unclear 必须由 companion Noul 判定，阈值 0.7/0.3）
