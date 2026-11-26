@@ -47,5 +47,6 @@ T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + M
 ## 待办
 
 - [x] S2：评审完成（主 Agent 代评，业主明示选项 A；glm-5.3 挂载因本会话无 delegate 工具不可达，偏离已登记）
-- [ ] S3：T1–T4 实现（T5 需 live key）
+- [x] S3-T1：JevTransport 落地（`crates/core/src/provider/jev.rs`，10 测试全绿，四门禁 PASS；`a170a64` + `fb1027d`）
+- [ ] S3：T2–T4 实现（T5 需 live key）
 - [ ] T5 前置：业主提供 `TYPESAFE_API_KEY`（本机当前无此环境变量）
