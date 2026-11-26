@@ -126,6 +126,72 @@ pub struct Config {
     /// （= 现状串行零变化）、单子 Run 无 token 上限、墙钟 600s。
     #[serde(default)]
     pub delegate: DelegateConfig,
+    /// **#197 T2**：TypeSafe Jev（System One）意图路由配置段（`jev.*`）。
+    ///
+    /// **缺段 = 完全不挂载**（AC-1 零配置不变式，与 advisor/classifier 同判例）：
+    /// 路由模块不构造、不注入、journal 无 `intent-route` 行 ⇒ 主环行为逐字节一致。
+    /// 配置后 = **显式数据出域同意**（业主口径：「配置了就能使用，默认不配置不能使用」）。
+    #[serde(default)]
+    pub jev: Option<JevConfig>,
+}
+
+/// **#197 T2**：Jev 段（provider 选择 + 凭据 + 意图路由旋钮）。
+///
+/// 凭据口径与 `providers.*.apiKey` 同判例（红线 R13）：只接受 `$ENV_VAR` 引用，
+/// 明文在 [`Config::validate`] **加载期即拒**；key 不进 argv/日志。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JevConfig {
+    /// transport provider 标识（`typesafe` 缺省；预留本地无出域替代 `laya`）。
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// `$ENV_VAR` 引用（R13 禁明文）；缺省 = 无鉴权（仅自建/本地 stub 有意义）。
+    #[serde(default)]
+    pub api_key_ref: Option<String>,
+    /// endpoint 覆盖（缺省 `https://api.typesafe.ai`；自建/本地替代/测试用）。
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// 意图路由段——**缺段 = 路由关闭**（AC-1）。
+    #[serde(default)]
+    pub intent_routing: Option<IntentRoutingConfig>,
+}
+
+/// **#197**：意图路由旋钮（`jev.intentRouting.*`）。
+///
+/// 「三态」是**路由结果**（trivial/work/Unclear）而非 choice 候选数：choice 候选集只有
+/// `trivial`/`work` 两目，Unclear 由 companion Noul 唯一判定（S2 F1 契约级修订，
+/// spike 实证 choice 永远返回某个选项）。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntentRoutingConfig {
+    /// 路由总开关；**缺段即关**。`false` 与缺段等价（不挂载）。
+    #[serde(default)]
+    pub enabled: bool,
+    /// 简单任务的目标模型（`provider/model` 或短名）；**必须具备工具能力**，
+    /// 否则启动 fail-loud（#197 R2——工具轮需工具面）。
+    #[serde(default)]
+    pub cheap_model: Option<String>,
+    /// 采信阈值（choice 概率下限；S2 判据：`noul>0.7` **且** `choice_prob>=threshold`）。
+    #[serde(default = "jev_default_threshold")]
+    pub threshold: f64,
+    /// 判定超时（毫秒，缺省 800；超时 ⇒ fail-open 回落主力，AC-3）。
+    #[serde(default = "jev_default_timeout_ms")]
+    pub timeout_ms: u64,
+    /// TUI 状态栏显示**独立开关**（缺省 true；显示开关 ≠ 路由开关，AC-9）。
+    #[serde(default = "jev_default_show_in_tui")]
+    pub show_in_tui: bool,
+}
+
+fn jev_default_threshold() -> f64 {
+    0.7
+}
+
+fn jev_default_timeout_ms() -> u64 {
+    800
+}
+
+fn jev_default_show_in_tui() -> bool {
+    true
 }
 
 /// **ADR-033 D5**：delegate 预算/并发护栏配置段（`delegate.*`，camelCase）。
@@ -845,6 +911,32 @@ impl Config {
                 ));
             }
         }
+        // #197 T2：jev 段 fail-closed 校验（缺段 = 关闭 = 直接跳过，AC-1）。
+        if let Some(jev) = &self.jev {
+            // R13：凭据只接受 $ENV_VAR 引用（明文加载即拒；**不回显原文**——
+            // provider 面 `plaintext_api_key_is_refused_fail_closed` 同判例）。
+            if let Some(r) = &jev.api_key_ref
+                && !r.starts_with('$')
+            {
+                return Err(RuntimeError::config(ConfigKind::JevApiKeyRefInvalid));
+            }
+            if let Some(ir) = &jev.intent_routing
+                && ir.enabled
+            {
+                if !(0.0..=1.0).contains(&ir.threshold) {
+                    return Err(RuntimeError::config(ConfigKind::JevThresholdInvalid {
+                        got: ir.threshold.to_string(),
+                    }));
+                }
+                if ir.timeout_ms == 0 {
+                    return Err(RuntimeError::config(ConfigKind::JevTimeoutZero));
+                }
+                let cheap = ir.cheap_model.as_deref().unwrap_or("").trim();
+                if cheap.is_empty() {
+                    return Err(RuntimeError::config(ConfigKind::JevCheapModelEmpty));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -872,7 +964,8 @@ impl Config {
             "images": {"type":"object","properties": props(&[("autoResize","boolean")])},
             "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])},
             "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("councilMembers","integer"),("chainMaxSteps","integer"),("enabled","boolean"),("intercom","object")])},
-            "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])}
+            "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])},
+            "jev": {"type":"object","properties": props(&[("provider","string"),("apiKeyRef","string"),("baseUrl","string"),("intentRouting","object")])}
         })
         .as_object()
         .cloned()
@@ -937,6 +1030,16 @@ impl Config {
                 "advisorModel": {"type": "string", "description": sdoc(Key::SchemaDocAdvisorModel)},
                 "classifierModel": {"type": "string", "description": sdoc(Key::SchemaDocClassifierModel)},
                 "lang": {"enum": ["zh", "en", "ja"], "description": sdoc(Key::SchemaDocLang)},
+                "jev": {"type": "object", "description": sdoc(Key::SchemaDocJev), "properties": {
+                    "provider": {"type": "string", "default": "typesafe"},
+                    "apiKeyRef": {"type": "string", "description": sdoc(Key::SchemaDocApiKeyRef)},
+                    "baseUrl": {"type": "string"},
+                    "intentRouting": {"type": "object", "properties": {
+                        "enabled": {"type": "boolean", "default": false},
+                        "cheapModel": {"type": "string"},
+                        "threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7},
+                        "timeoutMs": {"type": "integer", "minimum": 1, "default": 800},
+                        "showInTui": {"type": "boolean", "default": true}}}}},
                 "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash", "auto-mode", "strict"], "description": sdoc(Key::SchemaDocApprovalMode)}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
                     "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocMaxConcurrent)},
@@ -1750,5 +1853,158 @@ mod tests {
             )),
             "{warns:?}"
         );
+    }
+
+    // ============ #197 T2：jev 段 ============
+
+    const GOLDEN_JEV: &str = r#"{
+  "schema_version": 1,
+  "defaultProvider": "jingyuan",
+  "defaultModel": "glm-5.3",
+  "defaultThinkingLevel": "medium",
+  "sessionDir": "~/.soxbot/sessions",
+  "approval": { "mode": "auto" },
+  "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+  "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+  "jev": {
+    "apiKeyRef": "$TYPESAFE_API_KEY",
+    "intentRouting": {
+      "enabled": true,
+      "cheapModel": "jingyuan/haiku-class",
+      "threshold": 0.7,
+      "timeoutMs": 800,
+      "showInTui": true
+    }
+  }
+}"#;
+
+    /// TC-AC1-1（配置面）：黄金配置（无 jev 段）⇒ `jev == None`——零配置不变式。
+    #[test]
+    fn t197_jev_absent_means_none() {
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        assert!(c.jev.is_none(), "缺段 = None = 路由不挂载");
+        // 缺段校验零错误（fail-closed 链不触发）。
+        c.validate().expect("缺段必须通过校验");
+    }
+
+    /// 合法 jev 段：解析 + 缺省值钉板（threshold=0.7 / timeoutMs=800 / showInTui=true）。
+    #[test]
+    fn t197_jev_parse_defaults_and_values() {
+        let c = Config::from_json_validated(GOLDEN_JEV).expect("合法 jev 段");
+        let jev = c.jev.as_ref().expect("段存在");
+        assert_eq!(jev.api_key_ref.as_deref(), Some("$TYPESAFE_API_KEY"));
+        assert_eq!(jev.provider, None, "provider 缺省 = typesafe（None 承载）");
+        let ir = jev.intent_routing.as_ref().expect("ir");
+        assert!(ir.enabled);
+        assert_eq!(ir.cheap_model.as_deref(), Some("jingyuan/haiku-class"));
+        assert!((ir.threshold - 0.7).abs() < 1e-9);
+        assert_eq!(ir.timeout_ms, 800);
+        assert!(ir.show_in_tui);
+        c.validate().expect("合法值必须过校验");
+    }
+
+    /// 缺省旋钮：只写 enabled+cheapModel ⇒ threshold/timeoutMs/showInTui 走缺省。
+    #[test]
+    fn t197_jev_minimal_segment_defaults() {
+        let json = GOLDEN.replace(
+            "\"sessionDir\"",
+            "\"jev\": {\"intentRouting\": {\"enabled\": true, \"cheapModel\": \"jingyuan/m\"}},\"sessionDir\"",
+        );
+        let c = Config::from_json_validated(&json).expect("最小段合法");
+        let ir = c.jev.as_ref().expect("jev").intent_routing.as_ref().expect("ir");
+        assert!((ir.threshold - 0.7).abs() < 1e-9, "threshold 缺省 0.7");
+        assert_eq!(ir.timeout_ms, 800, "timeoutMs 缺省 800（S2 F5）");
+        assert!(ir.show_in_tui, "showInTui 缺省 true（S2 F2）");
+    }
+
+    /// TC-AC6-1：明文 apiKeyRef ⇒ 加载即拒（R13）；错误信息不得回显 key 本体。
+    #[test]
+    fn t197_jev_plaintext_key_refused() {
+        let json = GOLDEN.replace(
+            "\"sessionDir\"",
+            "\"jev\": {\"apiKeyRef\": \"sk-plaintext-0123456789abcdef\"},\"sessionDir\"",
+        );
+        let err = Config::from_json_validated(&json).expect_err("明文必须拒绝");
+        let msg = err.to_string();
+        assert!(msg.contains("apiKeyRef") || msg.contains("jev"), "{msg}");
+        assert!(
+            !msg.contains("sk-plaintext"),
+            "错误信息不得含明文：{msg}"
+        );
+    }
+
+    /// threshold 超界（1.5 / -0.1）⇒ fail-closed 定位到字段。
+    #[test]
+    fn t197_jev_threshold_out_of_range_rejected() {
+        for bad in ["1.5", "-0.1"] {
+            let json = GOLDEN.replace(
+                "\"sessionDir\"",
+                &format!(
+                    "\"jev\": {{\"intentRouting\": {{\"enabled\": true, \"cheapModel\": \"jingyuan/m\", \"threshold\": {bad}}}}},\"sessionDir\""
+                ),
+            );
+            let err = Config::from_json_validated(&json).expect_err("超界必须拒绝");
+            assert!(err.to_string().contains("threshold"), "{bad}: {err}");
+        }
+    }
+
+    /// timeoutMs=0 ⇒ fail-closed（每轮必超时的配置没有意义，写配置即拒）。
+    #[test]
+    fn t197_jev_timeout_zero_rejected() {
+        let json = GOLDEN.replace(
+            "\"sessionDir\"",
+            "\"jev\": {\"intentRouting\": {\"enabled\": true, \"cheapModel\": \"jingyuan/m\", \"timeoutMs\": 0}},\"sessionDir\"",
+        );
+        let err = Config::from_json_validated(&json).expect_err("0 必须拒绝");
+        assert!(err.to_string().contains("timeoutMs"), "{err}");
+    }
+
+    /// enabled=true 但 cheapModel 缺失/空 ⇒ fail-closed（#197 R2 前置闸）。
+    #[test]
+    fn t197_jev_cheap_model_required() {
+        for seg in [
+            "{\"intentRouting\": {\"enabled\": true}}",
+            "{\"intentRouting\": {\"enabled\": true, \"cheapModel\": \"\"}}",
+            "{\"intentRouting\": {\"enabled\": true, \"cheapModel\": \"  \"}}",
+        ] {
+            let json = GOLDEN.replace(
+                "\"sessionDir\"",
+                &format!("\"jev\": {seg},\"sessionDir\""),
+            );
+            let err = Config::from_json_validated(&json).expect_err("缺 cheapModel 必须拒绝");
+            assert!(err.to_string().contains("cheapModel"), "{seg}: {err}");
+        }
+    }
+
+    /// enabled=false 时其余旋钮不校验（路由未开，旋钮值不影响行为——缺省即关）。
+    #[test]
+    fn t197_jev_disabled_skips_knob_validation() {
+        let json = GOLDEN.replace(
+            "\"sessionDir\"",
+            "\"jev\": {\"intentRouting\": {\"enabled\": false, \"threshold\": 9.9, \"timeoutMs\": 0}},\"sessionDir\"",
+        );
+        let c = Config::from_json_validated(&json).expect("enabled=false 时旋钮不校验");
+        c.validate().expect("同上");
+    }
+
+    /// `jev` 是已知键 + 进 schema（不产生「未知顶层键」告警）。
+    #[test]
+    fn t197_jev_known_key_and_in_schema() {
+        assert!(Config::known_keys().contains_key("jev"));
+        let schema = Config::json_schema();
+        let props = schema["properties"]["jev"]["properties"]
+            .as_object()
+            .expect("jev properties");
+        for k in ["provider", "apiKeyRef", "baseUrl", "intentRouting"] {
+            assert!(props.contains_key(k), "schema 缺 jev.{k}");
+        }
+        let ir = schema["properties"]["jev"]["properties"]["intentRouting"]["properties"]
+            .as_object()
+            .expect("intentRouting properties");
+        for k in ["enabled", "cheapModel", "threshold", "timeoutMs", "showInTui"] {
+            assert!(ir.contains_key(k), "schema 缺 intentRouting.{k}");
+        }
+        let (_, warns) = Config::from_json_with_warnings(GOLDEN_JEV).expect("合法");
+        assert!(warns.is_empty(), "jev 已是已知键：{warns:?}");
     }
 }

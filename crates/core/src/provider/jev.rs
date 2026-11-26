@@ -32,6 +32,13 @@ use crate::i18n::{Key, Lang};
 /// companion Noul「明确是」阈值（官方判例 YES=0.7；S2 F1 采信条件之一）。
 pub const NOUL_YES: f64 = 0.7;
 
+/// 路由 choice 候选集（#197 D2 / S2 F1 修订：**两目**——`Unclear` 不进候选集，
+/// 由 companion Noul 唯一判定；判成 `work` 的代价 = 回到现状，fail-open 无害）。
+pub const ROUTE_OPTIONS: [&str; 2] = ["trivial", "work"];
+
+/// 简单任务标签（AC-2 采信条件之一：仅 `choice == ROUTE_TRIVIAL` 才可能路由到 cheap）。
+pub const ROUTE_TRIVIAL: &str = "trivial";
+
 /// Jev System One 端点路径（拼接在调用方给的 base 之后）。
 pub const SYSTEM_ONE_PATH: &str = "/v1/systemone";
 
@@ -128,6 +135,56 @@ impl JevTransport {
             Err(e) => outcome_unavailable(&e.to_string()),
         }
     }
+
+    /// #197 T2：意图路由判定（[`ROUTE_OPTIONS`] 两目）。
+    ///
+    /// 与 [`JevTransport::classify`] 同一 wire 面（AC-8：请求体仅 state+questions），
+    /// 但返回 [`RouteVerdict`]——额外携带 choice 置信度（AC-2 采信条件第三项
+    /// `choice_prob ≥ threshold` 由调用方 [`ModelRouter`] 判定，本层不做策略）。
+    #[must_use]
+    pub fn route(&self, user_message: &str) -> RouteVerdict {
+        let body = build_request(user_message, &ROUTE_OPTIONS);
+        match self.system_one(&body) {
+            Ok(resp) => map_route(&resp).unwrap_or_else(|e| RouteVerdict::unavailable(&e)),
+            Err(e) => RouteVerdict::unavailable(&e.to_string()),
+        }
+    }
+}
+
+/// 路由判定结果（#197 T2：`ModelRouter` 的输入面——三态 + 判定证据）。
+///
+/// 与 [`ClassifyOutcome`] 的差异：label 固定 ∈ [`ROUTE_OPTIONS`] ∪ 空串，
+/// 且带 choice 置信度（AC-2 采信条件之一）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteVerdict {
+    /// `Classified` ⇒ label ∈ [`ROUTE_OPTIONS`]；`Unclear`/`Unavailable` ⇒ 空串
+    /// （诊断走 `error`）。
+    pub status: ClassifyStatus,
+    /// Classified 且 status 采信时 = 命中标签（`trivial`/`work`）。
+    pub label: String,
+    /// choice 置信度（Jev 应答 `confidence`；缺失 ⇒ 0.0——**不猜**，0.0 过不了
+    /// 任何合理阈值，天然 fail-open）。
+    pub choice_prob: f64,
+    /// Unavailable ⇒ 错误渲染；Unclear ⇒ 判定证据（`noul=x choice=y`）；
+    /// Classified ⇒ 空。限长 200（诊断面，不进用户可见面）。
+    pub error: String,
+    /// provider 真值 token 计数（无 usage ⇒ 0）。
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+}
+
+impl RouteVerdict {
+    /// `Unavailable` 收敛（error 限长 200，判例 `outcome_unavailable`）。
+    fn unavailable(error: &str) -> Self {
+        Self {
+            status: ClassifyStatus::Unavailable,
+            label: String::new(),
+            choice_prob: 0.0,
+            error: error.chars().take(200).collect(),
+            tokens_in: 0,
+            tokens_out: 0,
+        }
+    }
 }
 
 /// 构造 System One 请求（choice + companion Noul 两问并行；官方 quickstart 契约：
@@ -199,6 +256,56 @@ fn map_answer(resp: &Value, options: &[&str]) -> Result<ClassifyOutcome, String>
     }
 }
 
+/// 路由应答 → [`RouteVerdict`]（#197 T2；解析判例 `map_answer`，额外取 choice
+/// `confidence`——缺失 ⇒ 0.0 不猜，天然过不了采信阈值 ⇒ fail-open）。
+fn map_route(resp: &Value) -> Result<RouteVerdict, String> {
+    let answers = resp
+        .get("answers")
+        .and_then(Value::as_object)
+        .ok_or(Key::JevErrNoAnswers.get(Lang::Zh))?;
+    let decision = answers
+        .get("decision")
+        .ok_or(Key::JevErrNoChoice.get(Lang::Zh))?;
+    let choice = decision
+        .get("choice")
+        .and_then(Value::as_str)
+        .ok_or(Key::JevErrNoChoice.get(Lang::Zh))?;
+    let noul = answers
+        .get("any_option_fits")
+        .and_then(|a| a.get("noul"))
+        .and_then(Value::as_f64)
+        .ok_or(Key::JevErrNoNoul.get(Lang::Zh))?;
+    let choice_prob = decision.get("confidence").and_then(Value::as_f64).unwrap_or(0.0);
+    let (tokens_in, tokens_out) = resp.get("usage").map_or((0, 0), |u| {
+        (
+            u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+            u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+        )
+    });
+    // 采信条件（S2 F1）：noul >= NOUL_YES 且 choice ∈ ROUTE_OPTIONS——两问任一
+    // 不满足 ⇒ Unclear（choice 永远有值，可能硬选错；confidence 只作证据透传，
+    // 策略判定在 ModelRouter）。
+    if noul >= NOUL_YES && ROUTE_OPTIONS.contains(&choice) {
+        Ok(RouteVerdict {
+            status: ClassifyStatus::Classified,
+            label: choice.to_string(),
+            choice_prob,
+            error: String::new(),
+            tokens_in,
+            tokens_out,
+        })
+    } else {
+        Ok(RouteVerdict {
+            status: ClassifyStatus::Unclear,
+            label: String::new(),
+            choice_prob: 0.0,
+            error: format!("noul={noul:.2} choice={choice}"),
+            tokens_in,
+            tokens_out,
+        })
+    }
+}
+
 /// `Unavailable` 收敛（error 限长 200——诊断面，不是回显面）。
 fn outcome_unavailable(error: &str) -> ClassifyOutcome {
     ClassifyOutcome {
@@ -213,7 +320,7 @@ fn outcome_unavailable(error: &str) -> ClassifyOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
     use std::net::TcpListener;
     use std::thread;
 
@@ -451,5 +558,81 @@ mod tests {
     fn t197_constants_match_spike() {
         assert!((NOUL_YES - 0.7_f64).abs() < 1e-9);
         assert_eq!(SYSTEM_ONE_PATH, "/v1/systemone");
+    }
+
+    // ============ #197 T2：route() 面 ============
+
+    /// route()：noul 高 + choice=trivial ⇒ Classified + confidence 透传。
+    #[test]
+    fn t197_route_classified_trivial_with_conf() {
+        let stub = Stub::start(vec![ok_body("trivial", 0.93, 0.95, 428, 73)]);
+        let t = jev(stub.port);
+        let v = t.route("这个函数什么意思？");
+        assert!(matches!(v.status, ClassifyStatus::Classified), "{v:?}");
+        assert_eq!(v.label, "trivial");
+        assert!((v.choice_prob - 0.93).abs() < 1e-9, "{:?}", v.choice_prob);
+        assert_eq!((v.tokens_in, v.tokens_out), (428, 73));
+        let _ = stub.requests();
+    }
+
+    /// route()：noul 低（choice 硬选陷阱）⇒ Unclear + error 留证据。
+    #[test]
+    fn t197_route_unclear_hard_pick_trapped() {
+        let stub = Stub::start(vec![ok_body("work", 0.96, 0.02, 10, 2)]);
+        let t = jev(stub.port);
+        let v = t.route("hello");
+        assert!(matches!(v.status, ClassifyStatus::Unclear), "{v:?}");
+        assert!(v.label.is_empty());
+        assert!(v.error.contains("noul=0.02"), "error={}", v.error);
+        let _ = stub.requests();
+    }
+
+    /// route()：confidence 缺失 ⇒ 0.0（不猜；fail-open 靠调用方阈值兜底）。
+    #[test]
+    fn t197_route_conf_missing_zero() {
+        let stub = Stub::start(vec![json!({
+            "answers": {
+                "decision": {"type": "choice", "choice": "trivial"},
+                "any_option_fits": {"type": "noul", "noul": 0.9}
+            }
+        })
+        .to_string()]);
+        let t = jev(stub.port);
+        let v = t.route("q?");
+        assert!(matches!(v.status, ClassifyStatus::Classified), "{v:?}");
+        assert_eq!(v.choice_prob, 0.0, "confidence 缺失 ⇒ 0.0 不猜");
+        let _ = stub.requests();
+    }
+
+    /// route()：连接拒绝 ⇒ Unavailable（AC-3/AC-7 收敛路径；策略回落在调用方）。
+    #[test]
+    fn t197_route_unavailable_connection_refused() {
+        let t = JevTransport::with_endpoint("http://127.0.0.1:1/v1/systemone", "k".into(), 500);
+        let v = t.route("q?");
+        assert!(matches!(v.status, ClassifyStatus::Unavailable), "{v:?}");
+        assert!(!v.error.is_empty());
+        assert_eq!((v.tokens_in, v.tokens_out), (0, 0));
+    }
+
+    /// route() 请求 wire 与 classify 同构（AC-8 复验：仅 state+questions 两问，
+    /// 选项集 = ROUTE_OPTIONS 两目）。
+    #[test]
+    fn t197_route_wire_same_shape_as_classify() {
+        let stub = Stub::start(vec![ok_body("work", 0.9, 0.9, 10, 2)]);
+        let t = jev(stub.port);
+        let v = t.route("把 #151 的语义改成三态");
+        assert!(matches!(v.status, ClassifyStatus::Classified), "{v:?}");
+        let req_bytes = stub.requests();
+        let text = String::from_utf8_lossy(&req_bytes);
+        let body_start = text.find("\r\n\r\n").expect("header end") + 4;
+        let body: Value = serde_json::from_str(text[body_start..].trim_end_matches('\0'))
+            .expect("stub body json");
+        assert_eq!(body["state"], json!("把 #151 的语义改成三态"));
+        let criteria = body["questions"]["decision"]["criteria"]
+            .as_object()
+            .expect("criteria map");
+        let keys: Vec<&String> = criteria.keys().collect();
+        assert_eq!(keys.len(), 2, "候选集 = ROUTE_OPTIONS 两目：{keys:?}");
+        assert!(criteria.contains_key("trivial") && criteria.contains_key("work"));
     }
 }

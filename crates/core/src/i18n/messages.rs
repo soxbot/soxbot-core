@@ -1897,6 +1897,55 @@ catalog! { Key:
         en: "Jev response is not JSON: {}",
         ja: "Jev 応答が JSON ではありません：{}"
     },
+    /// #197 T2：`jev.intentRouting.cheapModel` 非 provider/model 形式（装配 fail-loud）。
+    RtCfgJevCheapModelSpecMalformed = {
+        zh: "jev.intentRouting.cheapModel「{}」不是 provider/model 形式",
+        en: "jev.intentRouting.cheapModel \"{}\" is not in provider/model form",
+        ja: "jev.intentRouting.cheapModel「{}」は provider/model 形式ではありません"
+    },
+    /// #197 T2 / R2：cheapModel 无工具能力（装配 fail-loud，不静默降级）。
+    RtCfgJevCheapModelNoTools = {
+        zh: "jev.intentRouting.cheapModel「{}」不支持工具调用（supports_tools=false）——工具轮需要工具面，请换具备能力的模型",
+        en: "jev.intentRouting.cheapModel \"{}\" does not support tool calling (supports_tools=false) — tool rounds need a tool-capable model; choose another",
+        ja: "jev.intentRouting.cheapModel「{}」はツール呼び出し非対応（supports_tools=false）——ツールラウンドにはツール対応モデルが必要です"
+    },
+    /// #197 T2：凭据环境变量未设置（装配 fail-loud；`{}` = 变量名）。
+    RtCfgJevEnvMissing = {
+        zh: "环境变量 {} 未设置（jev.apiKeyRef）",
+        en: "environment variable {} is not set (jev.apiKeyRef)",
+        ja: "環境変数 {} が未設定です（jev.apiKeyRef）"
+    },
+    /// #197 T2：`intent-route` journal 行（诊断面；不含用户消息文本；字段序固定，
+    /// 机器可读面——三语措辞不同但字段语义一致）。
+    JevRouteJournal = {
+        zh: "状态={} 概率={} 便宜目标={}",
+        en: "state={} prob={} cheapTarget={}",
+        ja: "状態={} 確率={} 安価側={}"
+    },
+    /// #197 T2：`jev.intentRouting.threshold` 超界（0.0..=1.0 之外；fail-closed）。
+    RtCfgJevThresholdInvalid = {
+        zh: "jev.intentRouting.threshold 的值「{}」非法——合法：0.0 ..= 1.0",
+        en: "jev.intentRouting.threshold value \"{}\" is invalid — valid: 0.0 ..= 1.0",
+        ja: "jev.intentRouting.threshold の値「{}」が不正——有効：0.0 ..= 1.0"
+    },
+    /// #197 T2：`jev.intentRouting.timeoutMs` 为 0（超时旋钮 0 = 每轮必超时，fail-closed）。
+    RtCfgJevTimeoutZero = {
+        zh: "jev.intentRouting.timeoutMs 必须为正整数（0 会让每轮路由必然超时）",
+        en: "jev.intentRouting.timeoutMs must be a positive integer (0 would make every routing decision time out)",
+        ja: "jev.intentRouting.timeoutMs は正の整数である必要があります（0 は毎回タイムアウトします）"
+    },
+    /// #197 T2：`jev.intentRouting.cheapModel` 缺失或为空（enabled=true 时必需；fail-closed）。
+    RtCfgJevCheapModelEmpty = {
+        zh: "jev.intentRouting.enabled=true 时必须配置 jev.intentRouting.cheapModel（models.json 已有模型，须支持工具调用）",
+        en: "jev.intentRouting.cheapModel is required when jev.intentRouting.enabled=true (a models.json model that supports tool calling)",
+        ja: "jev.intentRouting.enabled=true の場合、jev.intentRouting.cheapModel が必要です（models.json の既存モデル、ツール呼び出し対応）"
+    },
+    /// #197 T2：`jev.apiKeyRef` 非 `$ENV_VAR` 形式（R13 明文拒载；**不回显原文**）。
+    RtCfgJevApiKeyRefInvalid = {
+        zh: "jev.apiKeyRef 非法（仅允许 $ENV_VAR 形式；红线 R13 禁止明文，原文不回显）",
+        en: "jev.apiKeyRef is invalid (only $ENV_VAR form is allowed; red line R13 forbids plaintext, the value is never echoed back)",
+        ja: "jev.apiKeyRef が不正（$ENV_VAR 形式のみ許可；赤線 R13 は平文を禁止、値は一切表示しません）"
+    },
 
     // ───────────────────── MCP 错误体（T4；`crates/core/src/mcp.rs`） ─────────────────────
     /// MCP 子进程 spawn 失败（`{}` = 路径，`{}` = 底层 io 原因；均原样）。
@@ -3582,6 +3631,11 @@ catalog! { Key:
         zh: "#176 T4：分类器模型（provider/model 或短名；内部结构化判定用，缺省=不挂载）",
         en: "#176 T4: classifier model (provider/model or short name; for internal structured decisions, default = not mounted)",
         ja: "#176 T4：分類モデル（provider/model または短縮名；内部構造化判定用、既定 = 未マウント）"
+    },
+    SchemaDocJev = {
+        zh: "#197：Jev 意图路由（TypeSafe System One；缺省=整段缺失=关闭=现状）",
+        en: "#197: Jev intent routing (TypeSafe System One; default = section absent = off = status quo)",
+        ja: "#197：Jev 意図ルーティング（TypeSafe System One；既定 = セクションなし = オフ = 現状）"
     },
     SchemaDocTuiMode = {
         zh: "#178：全屏渲染模式（regular|fullscreen；缺省 fullscreen，DOC-6）",

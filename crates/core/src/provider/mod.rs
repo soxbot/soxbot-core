@@ -27,7 +27,9 @@ pub use error::{
     CapabilityErrorKind, ConfigErrorKind, ConfigPath, KeychainContext, NetworkDetail,
     ProviderError, SseApi, TimeoutPhase,
 };
-pub use jev::{JevTransport, NOUL_YES, SYSTEM_ONE_PATH};
+pub use jev::{
+    JevTransport, NOUL_YES, ROUTE_OPTIONS, ROUTE_TRIVIAL, RouteVerdict, SYSTEM_ONE_PATH,
+};
 pub use keychain::{KeychainError, SecurityFailure, ValueDomainError};
 pub use retry::{BALANCE_BODY_KEYS, DEFAULT_MAX_ATTEMPTS, PauseKind, RETRY_BACKOFF, RetryEffect, RetryPolicy};
 pub use stream_contract::{DeliveryGoal, InvalidReason, StreamVerdict, classify};
