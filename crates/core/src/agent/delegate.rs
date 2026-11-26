@@ -54,6 +54,36 @@ pub struct ChildResult {
     pub ok: bool,
 }
 
+/// **P1（异步派生）**：`wait: false` 的即时回执。
+///
+/// 语义：派生**已经发生**（子会话已建、子 Run 已在后台跑），这里只带回寻址句柄与
+/// 模型面文本；**结果不经 tool_result 交付**，而是子代理完成后由唤醒通道送回
+/// （[`DelegateSpawnExecutor`] 的 runtime 落地负责）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegateSpawn {
+    /// 寻址句柄（展示形 `sub-<hex>`；模型后续可用 `subagent` action 面寻址）。
+    pub handle: String,
+    /// 子会话 id（`--no-session` ⇒ 空串，诚实语义同 [`DelegateOutcome`]）。
+    pub child_session_id: String,
+    /// 模型面文本（tool_result 正文——「已在后台启动，去做别的活」）。
+    pub text: String,
+}
+
+/// **P1（异步派生）**：即时派生 seam（`wait: false` 专用）。
+///
+/// 与 [`DelegateExecutor`] 的差异**只在交付时机**：
+/// - 同步臂：阻塞到子 Run 结束，结果文本作 tool_result（现状）；
+/// - 异步臂：**立即返回** [`DelegateSpawn`]，子 Run 在后台跑，完成后经唤醒通道
+///   （runtime 侧 steer 队列 follow-up）把结果摘要送回主模型。
+///
+/// 事件契约：`SubagentStarted` 仍由 core 臂在派生**前**派发（与同步臂同款观测面）；
+/// 异步臂无法在派生瞬间给出真子会话 id ⇒ 用句柄占位，`SubagentFinished` 由完成
+/// 钩子派发（`id` = 子会话 id 或句柄）。
+pub type DelegateSpawnExecutor<'a> = &'a dyn Fn(
+    &str,
+    Option<&str>,
+) -> Result<DelegateSpawn, String>;
+
 /// 委派执行 seam（**闭包解耦**——core 不依赖 runtime，与 steer_source 判例同款）。
 ///
 /// 入参：
@@ -105,12 +135,13 @@ pub type DelegateBatchExecutor<'a> = &'a dyn Fn(
 pub fn tool_def() -> crate::prompt::ToolDef {
     crate::prompt::ToolDef {
         name: DELEGATE_TOOL_NAME.to_string(),
-        description: "Delegate a subtask to a subagent: it runs as its own session with its own context and tool set, then hands the result back to you. Use it proactively when a subtask is self-contained (research, bulk checks, independent review) or when the task splits into independent parts — pass a `tasks` array to run them in parallel (results come back in the same order). Do NOT delegate subtasks that depend on each other or write to the same files. Each goal should state: the objective, which files/scope it may touch, and what a good result looks like. Parameters: goal (required unless tasks), role (optional), tasks (optional array of {goal, role}).".to_string(),
+        description: "Delegate a subtask to a subagent: it runs as its own session with its own context and tool set, then hands the result back to you. Use it proactively when a subtask is self-contained (research, bulk checks, independent review) or when the task splits into independent parts — pass a `tasks` array to run them in parallel (results come back in the same order). Do NOT delegate subtasks that depend on each other or write to the same files. Each goal should state: the objective, which files/scope it may touch, and what a good result looks like. Pass \"wait\": false to start the subagent in the background and keep working meanwhile — the result is delivered back automatically when it finishes. Parameters: goal (required unless tasks), role (optional), tasks (optional array of {goal, role}), wait (optional bool, default true).".to_string(),
         parameters_schema: serde_json::json!({
             "type": "object",
             "properties": {
                 "goal": {"type": "string", "description": "Self-contained subtask description for the subagent (single-task form)"},
                 "role": {"type": "string", "description": "Optional role name (a role defined in the roles directory) for the subagent (single-task form)"},
+                "wait": {"type": "boolean", "description": "true (default) = block until the subagent finishes and return its result; false = start it in the background and continue — the result is delivered back automatically on completion (single-task form only)"},
                 "tasks": {
                     "type": "array",
                     "description": "Parallel fanout: run several independent subtasks concurrently; results are returned in the same order as this array",
@@ -133,10 +164,22 @@ pub fn tool_def() -> crate::prompt::ToolDef {
 /// 明显滥用，N 更大时应拆多次调用让累计护栏记账）。
 pub const MAX_FANOUT: usize = 8;
 
+/// **P1（异步派生）**：`wait` 参数解析——缺省/`true` = 同步等待（现状），`false` = 即时回执。
+/// 非布尔值 fail-closed。
+fn parse_wait_arg(args: &serde_json::Value) -> Result<bool, String> {
+    match args.get("wait") {
+        None | Some(serde_json::Value::Bool(true)) => Ok(true),
+        Some(serde_json::Value::Bool(false)) => Ok(false),
+        Some(_) => Err("delegate: wait must be a boolean (true = block until done, false = start in background)".to_string()),
+    }
+}
+
 /// `delegate` 入参解析（fail-closed；单任务形态 `goal` 必填非空）。
 ///
 /// **路线甲（M2）**：`tasks` 数组优先——存在即按批量解析（每项 goal 必填非空、
 /// 条数 `1..=MAX_FANOUT`）；`tasks` 缺失/非数组 ⇒ 回退单任务旧形态（**字节级不变**）。
+/// **P1**：`wait: false` 仅单任务形态有效（批量 fanout 本身是阻塞聚合面，
+/// `wait:false` 与批量组合 ⇒ fail-closed）。
 /// 返回 `(单任务形态), Err` / `Ok(批量)` 由调用方按形状分派。
 #[must_use]
 pub fn parse_args(
@@ -159,6 +202,37 @@ pub fn parse_args(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     Ok((goal, role, tasks))
+}
+
+/// **P1**：解析结果（goal/role/tasks + wait 位）——`parse_args` 的超集。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedArgs {
+    pub goal: String,
+    pub role: Option<String>,
+    pub tasks: Option<Vec<DelegateTask>>,
+    /// `wait: false` ⇒ 后台派生（缺省 true = 同步等待，与现状逐字节一致）。
+    pub wait: bool,
+}
+
+/// `parse_args` 的 P1 扩展版（新增 `wait` 位；单任务 `goal` + `wait:false` 组合合法，
+/// 批量 + `wait:false` fail-closed）。
+///
+/// # Errors
+/// 同 [`parse_args`]；另加：`wait` 非布尔、批量形态携带 `wait:false`。
+pub fn parse_args_v2(args: &serde_json::Value) -> Result<ParsedArgs, String> {
+    let (goal, role, tasks) = parse_args(args)?;
+    let wait = parse_wait_arg(args)?;
+    if tasks.is_some() && !wait {
+        return Err(
+            "delegate: wait:false is only supported for the single-task form (tasks fanout always delivers as a whole)".to_string(),
+        );
+    }
+    Ok(ParsedArgs {
+        goal,
+        role,
+        tasks,
+        wait,
+    })
 }
 
 /// `tasks` 数组解析（fail-closed；缺失/非数组 ⇒ `None` = 单任务形态回退）。

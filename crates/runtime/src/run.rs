@@ -573,7 +573,270 @@ fn execute_delegate_subagent(
     })
 }
 
-/// **ADR-033 M2（fanout，路线甲）**：批量执行核（`delegate` `tasks` 数组的 runtime 落地）。
+/// **P1（异步派生）+ P2（完成唤醒）**：`wait:false` 执行核。
+///
+/// 形态：后台线程跑 [`run_delegate_child`]（同款子会话/journal/角色覆盖/深度=1），
+/// 立即返回 [`DelegateSpawn`]（句柄 + 模型面文本）；完成后经 `wakeup` 投递
+/// 结果摘要到**父会话的唤醒通道**（P2：`Arc<Mutex<SteerQueue>>` 的 steer 臂——
+/// 下一模型请求前注入，主模型下一轮自动看到）。
+///
+/// join 语义（裁决 A）：调用方（`run_once`）把「执行核构造 + 主 run 调用」包进
+/// `std::thread::scope`，本核在**该 scope** 上 spawn——scope 结束 = 强制 join。
+/// `-p` 面 run 收尾必然收线；TUI 面 run 线程退出同样过 scope 收线。
+///
+/// 事件面（诚实降级）：异步 worker 无法回传 Progress（父回调 `&mut dyn FnMut`
+/// 不可跨线程共享，spawn 返回后即归还主环）——观测面 = `SubagentStarted`（core
+/// 臂派生前即派）+ journal 留痕（`delegate.spawn_started` / `delegate.finished`）。
+///
+/// 预算：派生瞬间 `try_acquire`（拒绝 = 模型面文本，同同步臂）；RAII
+/// `BudgetGuard` 在 worker 线程持有（scope 保证释放——线程退出即 -1）。
+///
+/// 留痕：子会话 `delegate.spawned`（`async: true`）**完成时**写；派生时先写
+/// 父会话 `delegate.spawn_started`（异步语义：不等完成）。父 `delegate.finished`
+/// 由完成线程写（真子会话 id + `async: true`）——异步期间父会话无假完成帧。
+#[allow(clippy::too_many_arguments)]
+struct SpawnWakeup {
+    /// 父会话唤醒通道（None = 无 inbox ⇒ 派生仍可用，完成只留痕不唤醒——
+    /// 模型面文本已明示「结果只入子会话 journal」，诚实语义）。
+    inbox: Option<std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
+    /// 父会话 id（唤醒消息归属 + 父 journal 留痕锚点）。
+    parent_session_id: String,
+}
+
+fn execute_delegate_spawn<'scope, 'env>(
+    config: &'env Config,
+    paths: &'env RuntimePaths,
+    workspace: &'env Path,
+    // goal/child_role/store **owned**——goal/role 来自 core 拦截臂的 HRTB 短借用、
+    // store 是调用点槽位克隆：都进 worker 的 move 闭包（config 等长寿命引用保持借用面）。
+    goal: String,
+    child_role: Option<String>,
+    policy: ApprovalPolicy,
+    cancel: &'env AtomicBool,
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    skills: &'env SkillRoots,
+    mcp: Option<&'env std::sync::Arc<McpPool>>,
+    overrides: &'env RunOverrides,
+    budget: &'env DelegateBudgetState,
+    store: Option<std::sync::Arc<soxbot_core::session::SessionStore>>,
+    wakeup: SpawnWakeup,
+    // scope 双生命周期（std 形态）：'scope = scope 体、'env = 可借用环境——
+    // 二者**不得合并**（Scope 对 'scope 不变，见 nomicon subtyping）。
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+) -> Result<soxbot_core::agent::delegate::DelegateSpawn, String> {
+    let dcfg = &config.delegate;
+    // D5 护栏①②：派生瞬间 acquire（拒绝 = 模型面文本，同同步臂）。
+    if let Err(e) = budget.try_acquire(dcfg.max_subagents, dcfg.max_concurrent) {
+        return Err(budget_reject_text(e, dcfg.max_subagents, dcfg.max_concurrent));
+    }
+    // handle：6 位十六进制短 id（subagent.rs 注册表同款形态）。
+    let handle = format!(
+        "{:06x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64 ^ (d.as_secs() & 0xff_ffff))
+            .unwrap_or(0)
+    );
+    // 子会话 journal 句柄：store 已 owned 传入（C4 复用 / 派生链自开 skip_recover）。
+    let sessions_dir = overrides
+        .sessions_dir
+        .clone()
+        .unwrap_or_else(|| paths.root().join("sessions"));
+    let child_store: Option<std::sync::Arc<soxbot_core::session::SessionStore>> = match store {
+        Some(s) => Some(s),
+        None => soxbot_core::session::SessionStore::open_skip_recover(&sessions_dir, None)
+            .ok()
+            .map(std::sync::Arc::new),
+    };
+    // 派生即写：父会话 `delegate.spawn_started`（异步派生的启动留痕；fail-open）。
+    if let Some(cs) = &child_store
+        && !wakeup.parent_session_id.is_empty()
+    {
+        let _ = cs.append_event(
+            &wakeup.parent_session_id,
+            "delegate.spawn_started",
+            serde_json::json!({
+                "handle": handle,
+                "role": child_role,
+                "async": true,
+                "goalHead": goal.lines().next().unwrap_or(&goal),
+            }),
+        );
+    }
+    // 后台 worker：借用父栈引用（存活期由外层 scope 结构保证——scope 结束前必 join）。
+    // 事件 sink 用 no-op（诚实降级——见函数 doc「事件面」）。
+    // 主线程侧先取走回执所需的副本（worker move 走 handle/inbox 的原值）。
+    let ack_text = spawn_ack_text(
+        child_role.as_deref(),
+        &goal,
+        &handle,
+        wakeup.inbox.is_some(),
+    );
+    let handle_for_ack = handle.clone();
+    scope.spawn(move || {
+        // RAII 预算守卫：线程任何退出路径都释放并发计数。
+        let _guard = BudgetGuard(budget);
+        let mut no_op = |_ev: &soxbot_core::agent::RunEvent| {};
+        let child = run_delegate_child(
+            config,
+            paths,
+            workspace,
+            &goal,
+            policy,
+            cancel,
+            on_ask,
+            skills,
+            mcp,
+            overrides,
+            child_role.as_deref(),
+            None,
+            ChildEventSink::Direct(&mut no_op),
+        );
+        let (child_ok, child_text, child_session_id) = match child {
+            Err(role_err) => (false, role_err, String::new()),
+            Ok(c) => {
+                let mut text = if c.ok {
+                    c.model_text.clone()
+                } else {
+                    c.contract.clone()
+                };
+                let mut ok = c.ok;
+                if let Some(info) = &c.budget_guard_info
+                    && info.exceeded()
+                {
+                    ok = false;
+                    if !text.is_empty() {
+                        text.push_str("\n\n");
+                    }
+                    text.push_str(&info.reason_text());
+                }
+                (ok, text, c.session_id)
+            }
+        };
+        // 完成留痕（fail-open）：子会话 spawned + 父会话 finished（均带 async:true）。
+        if let Some(cs) = &child_store {
+            if !child_session_id.is_empty() {
+                let _ = cs.append_event(
+                    &child_session_id,
+                    "delegate.spawned",
+                    serde_json::json!({
+                        "parentSessionId": wakeup.parent_session_id,
+                        "role": child_role,
+                        "async": true,
+                    }),
+                );
+            }
+            if !wakeup.parent_session_id.is_empty() {
+                let _ = cs.append_event(
+                    &wakeup.parent_session_id,
+                    "delegate.finished",
+                    serde_json::json!({
+                        "childSessionId": child_session_id,
+                        "role": child_role,
+                        "ok": child_ok,
+                        "async": true,
+                        "handle": handle,
+                    }),
+                );
+            }
+        }
+        // P2 唤醒：结果摘要投父会话 steer 臂（下一模型请求前注入）。
+        if let Some(inbox) = &wakeup.inbox {
+            let head = if child_ok { "done" } else { "failed" };
+            let mut msg = format!(
+                "[subagent {head}] handle={handle} role={} session={child_session_id}\n",
+                child_role.as_deref().unwrap_or("-")
+            );
+            msg.push_str(&truncate_wakeup_text(&child_text));
+            if let Ok(mut q) = inbox.lock() {
+                q.push_steer(crate::steer::QueuedMessage {
+                    session_id: wakeup.parent_session_id.clone(),
+                    text: msg,
+                });
+            }
+        }
+    });
+    Ok(soxbot_core::agent::delegate::DelegateSpawn {
+        handle: format!("sub-{handle_for_ack}"),
+        // 真子会话 id 由完成线程写 journal（异步语义：派生瞬间尚不存在）。
+        child_session_id: String::new(),
+        text: ack_text,
+    })
+}
+
+/// 异步派生的即时回执文本（模型面——明示后台形态与结果送达方式）。
+fn spawn_ack_text(role: Option<&str>, goal: &str, handle: &str, will_wakeup: bool) -> String {
+    let head = goal.lines().next().unwrap_or(goal);
+    let head = if head.chars().count() > 80 {
+        format!("{}…", head.chars().take(80).collect::<String>())
+    } else {
+        head.to_string()
+    };
+    let delivery = if will_wakeup {
+        "its result will be delivered back to you automatically when it finishes (or in the final delivery note if it finishes after this run ends)"
+    } else {
+        "no wakeup channel is wired in this session, so the result will only be recorded in the session journal (delegate.finished)"
+    };
+    format!(
+        "delegate: subagent {handle} started in the background (role: {}, goal: {head}). Keep working on other tasks; {delivery}.",
+        role.unwrap_or("-")
+    )
+}
+
+/// 唤醒消息正文截断（子 Run 结果可能很长——摘要面，全量在子会话 journal）。
+fn truncate_wakeup_text(text: &str) -> String {
+    const MAX: usize = 1200;
+    if text.chars().count() <= MAX {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(MAX).collect();
+    format!("{head}\n…(truncated; full text in the subagent session)")
+}
+
+/// **P2（收尾兜底排水）**：run 结束（scope 已 join 全部异步 worker）后排干
+/// steer 臂里**迟到的** subagent 唤醒消息（`[subagent` 前缀——定向排水，不动
+/// intercom `/tell` 等其它生产者），逐条落父会话 journal（User 角色装配）并拼进
+/// 契约尾巴——`-p` 面不丢结果；TUI 面下一轮 drain 前已被本函数带走的消息等价
+/// 送达（契约即呈现）。返回 (追加文本, 排干条数)。
+fn drain_late_subagent_wakeups(
+    inbox: Option<&std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
+    lang: soxbot_core::i18n::Lang,
+) -> (String, usize) {
+    let Some(q) = inbox else {
+        return (String::new(), 0);
+    };
+    let Ok(mut queue) = q.lock() else {
+        return (String::new(), 0);
+    };
+    let mut kept: Vec<crate::steer::QueuedMessage> = Vec::new();
+    let mut late: Vec<String> = Vec::new();
+    while let Some(m) = queue.pop_next() {
+        // 定向：只取本批异步 worker 的唤醒消息（前缀钉板 = worker 投递格式）。
+        if m.text.starts_with("[subagent ") {
+            late.push(m.text);
+        } else {
+            kept.push(m);
+        }
+    }
+    // 非本批消息原样放回（steer 臂优先序保持）。
+    for m in kept.into_iter().rev() {
+        queue.push_steer(m);
+    }
+    let n = late.len();
+    if n == 0 {
+        return (String::new(), 0);
+    }
+    let mut out = String::from(
+        soxbot_core::i18n::Key::RtRunLateSubagentHeader.render(lang, &[]),
+    );
+    for m in late {
+        out.push_str("\n\n");
+        out.push_str(&m);
+    }
+    (out, n)
+}
+
+
 ///
 /// 工作池：`std::thread::scope` 派 `min(maxConcurrent, tasks.len())` 个 worker（并发闸 =
 /// `delegate.maxConcurrent`，`0` 视作 1——fail-closed 语义与单任务一致）；任务索引队列 +
@@ -2384,6 +2647,59 @@ pub fn run_once(
         used: std::sync::Mutex::new(0),
         running: std::sync::Mutex::new(0),
     };
+    // **P2（完成唤醒）**：父会话唤醒队列（overrides.steer_inbox 的 Arc 克隆）。
+    // 后台 worker 完成时投这里（`execute_delegate_spawn`），主 run 每轮经 `steer_inj`
+    // 排水即注入；收尾兜底排水在 scope **外**，故本变量定义在 scope 之前。
+    let wakeup_inbox = overrides.steer_inbox.clone();
+    // **P1（异步派生）**：整个执行核构造 + 主 run 包进 `thread::scope`——
+    // `wait:false` 的后台 worker 在**本 scope** 上 spawn（借用 config/paths/budget
+    // 等父栈引用，零 unsafe、零 'static 约束）；scope 结束 = 强制 join（裁决 A：
+    // run 收尾收线，`-p` 面结果落契约尾巴、TUI 面下一轮排水前先收线）。
+    // no-session 路径无唤醒语境（无会话即无 inbox）⇒ spawn seam 恒 None
+    // （fail-closed 与批量 seam 同款语义）。
+    let scope_result: Result<
+        (
+            RunOnceOutcome,
+            Option<std::sync::Arc<soxbot_core::session::SessionStore>>,
+        ),
+        String,
+    > = std::thread::scope(|scope| {
+    let delegate_spawn_executor: Option<soxbot_core::agent::delegate::DelegateSpawnExecutor<'_>> =
+        if can_delegate && !overrides.no_session {
+            let on_ask_cl = on_ask.clone();
+            let slot_ref = &parent_slot;
+            let budget_ref = &budget_state;
+            let store_slot_ref = &parent_store_slot;
+            let inbox = overrides.steer_inbox.clone();
+            Some(&move |goal: &str,
+                        child_role: Option<&str>| {
+                // spawn seam 在主 run 期间被调 ⇒ 此刻必在 scope 内 ⇒ 直取本 scope。
+                // goal/child_role 转 owned（HRTB 短借用不能进 'env——见核签名注释）；
+                // store 句柄克隆 owned Arc（同上——借用锚定不过闭包体）。
+                execute_delegate_spawn(
+                    config,
+                    paths,
+                    workspace,
+                    goal.to_string(),
+                    child_role.map(str::to_string),
+                    policy,
+                    cancel,
+                    on_ask_cl.clone(),
+                    skills,
+                    mcp,
+                    overrides,
+                    budget_ref,
+                    store_slot_ref.borrow().clone(),
+                    SpawnWakeup {
+                        inbox: inbox.clone(),
+                        parent_session_id: slot_ref.borrow().clone(),
+                    },
+                    scope,
+                )
+            })
+        } else {
+            None
+        };
     let delegate_executor: Option<soxbot_core::agent::delegate::DelegateExecutor<'_>> =
         if can_delegate {
             let on_ask_cl = on_ask.clone();
@@ -2481,14 +2797,16 @@ pub fn run_once(
             advisor.as_ref(),
             delegate_executor,
             delegate_batch_executor,
+            delegate_spawn_executor, // P1：no-session ⇒ None（fail-closed）
+            None,                    // P2：no-session 无 inbox ⇒ 不排水
             None, // no-session 路径：无排水口（会话面才接——无会话即无子代理语境）
             overrides.session_mode.clone(), // ADR-043 #186：会话模式真值
             overrides.dangerously_bypass, // #196 M3：沙盒放宽旗（no-session 面同源）
         );
-        return Ok(RunOnceOutcome {
+        return Ok((RunOnceOutcome {
             session_id: String::new(),
             ..outcome
-        });
+        }, None));
     }
     // **ADR-033 D2（B 批次）**：steer 排水口构造（overrides.steer_inbox Some ⇒ 注入器；
     // 生命周期 = 本函数内——`run_once_with_prompt` 在返回前排干完；无 inbox ⇒ None 零变化）。
@@ -2506,10 +2824,10 @@ pub fn run_once(
     } {
         Ok(s) => s,
         Err(e) => {
-            return Ok(failure_contract(&rtzh(
+            return Err(rtzh(
                 soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed,
                 &[&e.to_string()],
-            )));
+            ));
         }
     };
     let title: String = overrides.session_title.clone().unwrap_or_else(|| {
@@ -2525,10 +2843,10 @@ pub fn run_once(
     let meta = match store.create_session_in(&title, Some(&scope)) {
         Ok(m) => m,
         Err(e) => {
-            return Ok(failure_contract(&rtzh(
+            return Err(rtzh(
                 soxbot_core::i18n::Key::RtRunSessionCreateFailed,
                 &[&e.to_string()],
-            )));
+            ));
         }
     };
     let store = std::sync::Arc::new(store);
@@ -2545,13 +2863,13 @@ pub fn run_once(
         sel.caps.image_auto_resize_or(config.images.auto_resize),
     ) {
         Ok(m) => m,
-        Err(e) => return Ok(failure_contract(&e)),
+        Err(e) => return Err(e),
     };
     if let Err(e) = store.append_message(&meta.id, soxbot_core::session::model::Role::User, goal) {
-        return Ok(failure_contract(&rtzh(
+        return Err(rtzh(
             soxbot_core::i18n::Key::RtRunUserMsgPersistFailed,
             &[&e.to_string()],
-        )));
+        ));
     }
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut sink = make_journal_sink(store.clone(), meta.id.clone(), dropped.clone());
@@ -2579,6 +2897,8 @@ pub fn run_once(
         advisor.as_ref(),
         delegate_executor,
         delegate_batch_executor,
+        delegate_spawn_executor, // P1：异步派生 seam（scope 内借用构造）
+        wakeup_inbox.as_ref(), // P2：run 收尾兜底排水（迟到的 worker 结果落契约）
         // **ADR-033 D2（B 批次）**：steer 排水口（overrides.steer_inbox Some ⇒ 注入；
         // 生命周期 = 本函数内——`run_once_with_prompt` 返回前排干完）。
         steer_inj.as_ref(),
@@ -2597,12 +2917,41 @@ pub fn run_once(
     }
     // 助手侧落盘（#128a）：**模型原文**进会话记忆；契约只在 stdout 展示。
     persist_turn(&store, &meta.id, &outcome);
-    Ok(RunOnceOutcome {
+    Ok((RunOnceOutcome {
         session_id: meta.id,
         ..outcome
-    })
+    }, Some(store)))
+    }); // scope 至此已 join 全部后台 worker（P1：scope 结束 = 强制 join，裁决 A）
+    // —— join 完成后才可能收齐「主 run 最后一轮之后才完成的 worker」的迟到唤醒；
+    // 此前版本排水在 scope 闭包内部（join 前），race 下必漏。定向排干落契约尾巴，
+    // `-p` 面不丢结果。
+    let (late_text, late_n) = drain_late_subagent_wakeups(wakeup_inbox.as_ref(), lang);
+    if late_n > 0 {
+        eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::RtRunLateSubagentWakeups.render(lang, &[&late_n.to_string()])
+        );
+    }
+    let (mut outcome, post_store) = scope_result?;
+    if late_n > 0 {
+        // P2：迟到的 worker 结果落会话记忆（User 装配——下一轮模型可见）+ 契约尾巴。
+        if let Some(store) = post_store.as_ref() {
+            if let Err(e) = store.append_message(
+                &outcome.session_id,
+                soxbot_core::session::model::Role::User,
+                &late_text,
+            ) {
+                warn_line(
+                    Key::RtRunJournalWriteFailed,
+                    lang,
+                    &[&e.to_string(), &outcome.session_id],
+                );
+            }
+        }
+        outcome.contract.push_str(&late_text);
+    }
+    Ok(outcome)
 }
-
 /// 既有会话续跑（#106-T2 会话连续性）：装载 journal 历史 → loop 注入 → 本轮落盘。
 /// fail-closed：未知会话拒启（不静默新建）；历史=journal 消息重放面（工具消息不落盘，
 /// T0 边界延续——跨轮记忆为 user/assistant 文本）。
@@ -2872,6 +3221,8 @@ pub fn run_once_in_session(
         advisor.as_ref(),
         None,               // delegate seam（续跑面待后续接线——B 批 resume 设计）
         None,               // 批量 seam 同上（续跑面待后续接线）
+        None,               // P1 异步派生 seam（续跑面待后续接线——同上）
+        None,               // P2 收尾排水（续跑面无 worker）
         steer_inj.as_ref(), // **ADR-033 D2**：子代理 resume 的插话排水口（None = 现状）
         overrides.session_mode.clone(), // ADR-043 #186：resume 链模式真值（调用方从 journal last_mode 恢复）
         overrides.dangerously_bypass, // #196 M3：沙盒放宽旗（resume 面同源）
@@ -3672,6 +4023,8 @@ pub fn run_once_with_selected(
         advisor,
         None, // run_once_with_selected 兼容入口：无角色 ⇒ 无 delegate seam（现状零变化）
         None, // 批量 seam 同上
+        None, // P1 异步派生 seam（兼容入口不接）
+        None, // P2 收尾排水（兼容入口不接）
         None, // steer 排水口（兼容入口不接——派生链经 RunOverrides.steer_inbox 承载）
         soxbot_core::session::model::SessionMode::Normal, // ADR-043 #186：兼容入口无 overrides ⇒ Normal
         false, // #196 M3：兼容入口无 overrides ⇒ 不放宽（现状零变化）
@@ -3727,6 +4080,12 @@ pub fn run_once_with_prompt(
     delegate: Option<soxbot_core::agent::delegate::DelegateExecutor<'_>>,
     // ADR-033 M2：批量执行 seam（`tasks` 数组命中 ⇒ 走这里；None = 单任务语义不变）。
     delegate_batch: Option<soxbot_core::agent::delegate::DelegateBatchExecutor<'_>>,
+    // **P1（异步派生）**：`wait:false` 执行 seam（由调用方在其 `thread::scope` 内构造——
+    // scope 结束 = 强制 join 全部后台子代理，裁决 A 的 join 语义天然成立）。
+    // None = 会话语境不具备（no-session / resume 面）⇒ `wait:false` fail-closed。
+    delegate_spawn: Option<soxbot_core::agent::delegate::DelegateSpawnExecutor<'_>>,
+    // **P2（收尾兜底排水）**：父会话唤醒队列（run 收尾后排干迟到的 worker 结果）。
+    wakeup_inbox: Option<&std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
     // **ADR-033 D2（B 批次）**：steer 排水口（Some ⇒ `loop_.steer_source` 接线——
     // 每轮开始排水，`Role::User` 注入 + `SteerInjected` 派发；None = 现状零变化）。
     steer: Option<&crate::steer::SteerInjector>,
@@ -3902,6 +4261,8 @@ pub fn run_once_with_prompt(
     loop_.delegate_executor = delegate;
     // ADR-033 M2：批量 seam → AgentLoop（tasks 数组分派面；None ⇒ tasks 拒文本）。
     loop_.delegate_batch_executor = delegate_batch;
+    // P1：异步派生 seam → AgentLoop（`wait:false` 臂；None ⇒ fail-closed 拒文本）。
+    loop_.delegate_spawn_executor = delegate_spawn;
     // ADR-031 D7：BgTaskRegistry → AgentLoop（注入点 + 析构 + bash_bg 工具面）。
     loop_.bg_registry = Some(&bg_registry);
     // #168：技能库 → AgentLoop → ToolContext（层 4 索引的按需加载面；两者同源）。
@@ -3969,8 +4330,15 @@ pub fn run_once_with_prompt(
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);
     let ok = report.outcome == RunOutcome::Succeeded;
+    let mut contract = format_contract(&report);
+    // **P2（收尾兜底排水）**：主 run 结束后排干迟到的 subagent 唤醒消息（定向
+    // `[subagent ` 前缀；intercom 等其它生产者不动）——契约尾巴承载，`-p` 面不丢。
+    let (late_text, _late_n) = drain_late_subagent_wakeups(wakeup_inbox, lang);
+    if !late_text.is_empty() {
+        contract.push_str(&late_text);
+    }
     RunOnceOutcome {
-        contract: format_contract(&report),
+        contract,
         model_text: report.final_text.clone(),
         ok,
         session_id: String::new(),
@@ -6473,6 +6841,237 @@ data: [DONE]\n\n"
         let (_m1, m2) = server.join().expect("mock 线程");
         assert_eq!(m2, 2, "两个子 run 各被服务一次");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **P1（异步派生 wait:false）e2e**：主模型调 `delegate{goal, wait:false}` ⇒
+    /// 立即拿句柄回执（不阻塞）⇒ 后台 worker 真跑子会话（m2 模型服务）⇒ 完成后
+    /// 唤醒消息投 steer 臂 ⇒ run 收尾排水落契约尾巴（P2）+ 父 journal
+    /// `delegate.finished`（async:true）。变异面：mock 主模型第 1 轮发
+    /// wait:false 调用、第 2 轮收尾；worker 的 m2 请求在主 run 结束前后都可能到达。
+    #[test]
+    fn p1_delegate_async_end_to_end_with_wakeup_drain() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse_for = |model: &str, call_seq: usize| -> String {
+            if model == "m2" {
+                return format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"后台子任务完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+data: [DONE]\n\n"
+                );
+            }
+            if call_seq == 0 {
+                // 主 run 首轮：wait:false 异步委派。
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_p1\",\"function\":{\"name\":\"delegate\",\"arguments\":\"{\\\"goal\\\":\\\"后台调研\\\",\\\"role\\\":\\\"senior\\\",\\\"wait\\\":false}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+data: [DONE]\n\n"
+            )
+        };
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).expect("非阻塞");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut m1_calls = 0usize;
+            let mut m2_served = false;
+            loop {
+                if std::time::Instant::now() > deadline {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut header_end = 0usize;
+                        let mut body_len = 0usize;
+                        loop {
+                            let n = sock.read(&mut tmp).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end == 0
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = pos + 4;
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                body_len = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())?
+                                    })
+                                    .unwrap_or(0);
+                            }
+                            if header_end > 0 && buf.len() >= header_end + body_len {
+                                break;
+                            }
+                        }
+                        let body = String::from_utf8_lossy(&buf[header_end..]).to_string();
+                        let has_m2 = body.contains("\"model\": \"m2\"");
+                        if has_m2 {
+                            m2_served = true;
+                            let _ = sock.write_all(sse_for("m2", 0).as_bytes());
+                        } else {
+                            let seq = m1_calls;
+                            m1_calls += 1;
+                            let _ = sock.write_all(sse_for("m1", seq).as_bytes());
+                        }
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        // 收线：主 run 二轮收尾 + worker 的 m2 已服务（后台完成）。
+                        if m2_served && m1_calls >= 2 {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+            (m1_calls, m2_served)
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-p1-async-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("roles")).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}},"m2":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        std::fs::write(
+            root.join("roles").join("senior.toml"),
+            "can_delegate = true\n\n[model]\npreferred = \"mock/m2\"\n",
+        )
+        .expect("写 role sidecar");
+        std::fs::write(root.join("roles").join("senior.md"), "你是资深研究员。")
+            .expect("写 role 正文");
+        let paths = RuntimePaths::from_root(&root);
+        // delegate.enabled = true（无角色语境也开；本测试带 role=senior 走 sidecar 面）。
+        let mut cfg = config();
+        cfg.delegate.enabled = true;
+        let ws = std::env::temp_dir().join("soxbot-p1-async-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        // 唤醒通道：父 run 的 steer inbox（P2 面——与 daemon/TUI 同型 Arc<Mutex>）。
+        let inbox = std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new()));
+        let mut overrides = RunOverrides::default();
+        overrides.steer_inbox = Some(std::sync::Arc::clone(&inbox));
+        let role_prompt = soxbot_core::prompt::load_role(paths.root(), "senior").ok();
+        let r = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "做个后台任务",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            role_prompt.as_deref(),
+            None,
+            &SkillRoots::default(),
+            None,
+            &overrides,
+            Some("senior"),
+        );
+        let out = r.expect("主 run 应成功");
+        assert!(out.ok, "主 run 成功：{}", out.contract);
+        assert!(out.model_text.contains("主线完成"), "主线收尾：{}", out.model_text);
+        // P2 收尾排水实证：worker 已完成（m2_served）⇒ 唤醒消息被排水进契约尾巴。
+        let (_m1, m2_served) = server.join().expect("mock 线程");
+        assert!(m2_served, "后台 worker 真跑了子会话（m2 被服务）");
+        // P1 异步臂铁证（回执进 tool_result 而非契约——契约只含主线收尾）：
+        // 父 journal 的 `delegate.spawn_started` 留痕（**只有异步臂写这条**）+ 
+        // `delegate.finished` 带 `async:true`（worker 完成线程写）。
+        let sessions = root.join("sessions");
+        let parent_raw =
+            std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
+                .expect("父 journal 在盘");
+        assert!(
+            parent_raw.contains("delegate.spawn_started"),
+            "异步启动留痕：{parent_raw}"
+        );
+        assert!(
+            parent_raw.contains("delegate.finished"),
+            "完成留痕：{parent_raw}"
+        );
+        // P2 唤醒落点（两条合法路径，取决于 worker 完成时刻）：
+        //   (a) 主 run 还在跑 ⇒ `steer_inj` 下一轮注入（真·无感唤醒，进会话记忆）；
+        //   (b) 主 run 已收尾 ⇒ scope join 后 `drain_late_subagent_wakeups` 落契约尾巴。
+        // 两条路径都以「唤醒消息带子 run 模型原文」为判据——统一从父 journal 取证：
+        // (a) 走 `persist_turn` 的 User 记忆、(b) 走迟到排水补写的 User 记忆。
+        assert!(
+            parent_raw.contains("[subagent done]") && parent_raw.contains("后台子任务完成"),
+            "P2 唤醒（注入或收尾排水）落会话记忆：{parent_raw}"
+        );
+        // (b) 路径的额外铁证：契约尾巴（仅当迟到排水命中时存在）。
+        if out.contract.contains("== Background subagent result") || out.contract.contains("== 后台子代理结果") {
+            assert!(
+                out.contract.contains("[subagent done]"),
+                "收尾排水路径须带唤醒正文：{}",
+                out.contract
+            );
+        }
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&ws).ok();
+    }
+
+    /// **P2（收尾排水）单元**：定向排干 `[subagent ` 前缀消息、保留其它生产者消息、
+    /// 恢复 steer 优先序。
+    #[test]
+    fn p2_drain_late_subagent_wakeups_targeted() {
+        let q = std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new()));
+        q.lock()
+            .expect("锁")
+            .push_steer(crate::steer::QueuedMessage {
+                session_id: "s1".into(),
+                text: "[subagent done] handle=abc\n结果正文".into(),
+            });
+        q.lock()
+            .expect("锁")
+            .push_steer(crate::steer::QueuedMessage {
+                session_id: "s1".into(),
+                text: "intercom 消息（非本批）".into(),
+            });
+        q.lock()
+            .expect("锁")
+            .push_steer(crate::steer::QueuedMessage {
+                session_id: "s1".into(),
+                text: "[subagent failed] handle=def\n失败原因".into(),
+            });
+        let lang = soxbot_core::i18n::Lang::Zh;
+        let (late, n) = drain_late_subagent_wakeups(Some(&q), lang);
+        assert_eq!(n, 2, "只排 subagent 前缀消息");
+        assert!(late.contains("[subagent done]"), "done 消息在排水面：{late}");
+        assert!(late.contains("[subagent failed]"), "failed 消息在排水面：{late}");
+        assert!(
+            !late.contains("intercom"),
+            "非本批消息不被带走：{late}"
+        );
+        // 非本批消息已放回。
+        let rest = q.lock().expect("锁").pop_next();
+        assert_eq!(
+            rest.map(|m| m.text),
+            Some("intercom 消息（非本批）".to_string()),
+            "保留消息可继续消费"
+        );
+        // 空 inbox / 无 inbox 语义。
+        let (none_text, none_n) = drain_late_subagent_wakeups(None, lang);
+        assert_eq!((none_text.as_str(), none_n), ("", 0));
+        let (empty_text, empty_n) = drain_late_subagent_wakeups(Some(&q), lang);
+        assert_eq!((empty_text.as_str(), empty_n), ("", 0));
     }
 
     /// **ADR-033（/spawn）**：未知 role ⇒ Err 直传（role 装载 fail-closed；无 HTTP——
