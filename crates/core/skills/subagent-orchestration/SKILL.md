@@ -1,57 +1,78 @@
 ---
 name: subagent-orchestration
-description: "Subagent orchestration and multi-agent collaboration: delegation to subagents, intercom cross-session messaging, and the orchestration principles and capability limits of swarm collaboration. Trigger when a task splits naturally into parallel subagents, or when sessions must coordinate."
+description: "Subagent delegation and parallel fanout via the `delegate` tool: when to delegate (self-contained or independently-splittable subtasks), how to write delegation briefs, and how to fan out independent subtasks in parallel. Trigger when a task can run as isolated subtasks or splits into independent parts — delegate proactively rather than doing everything in the main session."
 ---
 
-# Subagent Orchestration and Multi-Agent Collaboration (subagent / intercom / swarm)
+# Subagent Delegation and Parallel Fanout (delegate)
 
-> **Purpose**: the prompt surface for subagent delegation, intercom cross-session messaging, and swarm multi-agent collaboration.
-> **Status**: infrastructure is scheduled for v0.6 (ADR-033); this skill is a prompt-surface placeholder and will guide the main agent once the capability lands.
+> **Purpose**: guide the main agent to use the `delegate` tool **proactively** ("该用就用") —
+> delegate self-contained subtasks, and fan out independently-splittable work via the
+> `tasks` array — without being asked.
+> **授权口径**: this project authorizes proactive delegation (owner ruling); complexity
+> alone is not a reason to delegate, but isolation or independent splittability is.
 
-## Core concepts
+## When to delegate (decision rules)
 
-### Subagent
-- **Independent run**: a subagent has its own session / context window / optional model.
-- **Context isolation**: a subagent does not inherit the main session history (unless explicitly forked).
-- **Result merging**: when the sub-run finishes, its summary is injected into the main session.
+Delegate (single `delegate(goal)` call) when **all** of:
+1. The subtask is **self-contained**: it can be fully described without referencing
+   the main conversation (research, broad searches, bulk checks, independent review,
+   drafting).
+2. Doing it inline would flood the main context (large tool outputs, many files).
 
-### Swarm
-- **council**: several advisors review the same decision in parallel; a supervisor aggregates.
-- **rolling fanout**: a pool of subagents takes turns running long tasks.
-- **mission**: multiple agents share a goal / budget / progress.
+Fan out (`delegate(tasks=[{goal}, {goal}, ...])`) when the work splits into **≥2
+mutually independent** subtasks — different files, different topics, no data flow
+between them. They run concurrently; results return in input order.
 
-### Intercom (cross-session messaging)
-- Message passing between soxbot processes on the same machine.
-- Primitives: `send(to, msg)` / `ask(to, msg)` / `handover(to, task)`.
+Do **NOT** delegate when:
+- Subtasks depend on each other's outputs (delegate sequentially, one per call).
+- Subtasks write to the **same files** (parallel writers race — keep them in the
+  main session or serialize).
+- The task is trivial (a single tool call answers it).
+- You need the intermediate reasoning in the main context.
 
-## When to use
+If a `delegate` call is rejected (tool absent = session gate; error text = budget or
+role problem), **explain the constraint and continue in the main session** — never
+silently skip the work.
 
-- **Subagent**: subtasks are well-isolated with disjoint context (e.g. "review this file", "run this test group").
-- **Swarm**: multiple perspectives needed (council review) or long tasks need sharding (rolling fanout).
-- **Intercom**: cross-workspace collaboration or planner–worker setups.
+## How to write a delegation brief
 
-## Orchestration principles
+Each `goal` is executed by a fresh session with **no visibility into this
+conversation**. A good brief states:
+- **Objective**: what to accomplish (one sentence).
+- **Scope/boundaries**: which files, directories, or services it may touch (read-only
+  vs. write).
+- **Success criteria**: what a correct result looks like.
+- **Output shape**: what to return (summary? file path? list of findings?) — keep
+  results compact; the text comes back into the main context.
 
-1. **Bounded handoff**: every subtask has explicit bounds (goal + acceptance criteria); never delegate unboundedly.
-2. **Depth and budget limits**: subagents may delegate further, but with a depth cap and a tool-call budget.
-3. **Write isolation**: concurrent subagents do not share a cwd (worktree isolation or controlled sharing).
-4. **Safety governance**: subagent tool sets are restricted (no arbitrary privilege escalation); concurrency caps prevent fork bombs.
+Bad: `"查一下测试"` · Good: `"运行 crates/core 的全部单元测试（cargo test -p soxbot-core），
+返回失败用例名 + 失败断言行，不超过 20 行；只读，不修改任何文件"`
 
-## Current status (v0.6, ADR-033 M1/M2 landed)
+## Parallel patterns
 
-soxbot today: single-agent main loop **plus subagent delegation**:
-- **Single delegation** (`delegate(goal, role?)`): the main agent spawns a subagent (own session, own context, optional role with its own model); depth is capped at 1.
-- **Parallel fanout** (`delegate(tasks=[{goal, role?}, ...])`): up to 8 independent subtasks run concurrently (bounded by `delegate.maxConcurrent`); results come back in the same order as the input array.
-- **Budget guardrails** (`config.json` `delegate` section): cumulative subagent count, concurrency cap, per-child wall-clock and token budgets — guardrails are on by default; disabling them emits a startup warning.
+- **Scout / worker split**: one subagent gathers facts read-only; main session acts.
+- **Bulk fanout**: N independent checks/tests/reviews as a `tasks` array (cap 8 per
+  call; larger batches → multiple calls).
+- **Review isolation**: delegate a code review of files the main session just wrote —
+  fresh context catches what the author is blind to.
 
-Still on the roadmap (ADR-033): intercom cross-process messaging, council / rolling fanout swarm modes.
+## Guardrails (what the runtime enforces)
 
-This skill should guide the main agent to:
-- suggest a subagent when an independent subtask can be delegated;
-- use the `tasks` array form when several **independent** subtasks can run in parallel;
-- suggest intercom for cross-workspace collaboration (not yet implemented).
+- **Depth = 1**: subagents cannot spawn further subagents (structurally prevented).
+- **Budgets** (`config.json` `delegate`): `maxSubagents` (cumulative per run, default 8),
+  `maxConcurrent` (default 4), per-child wall-clock (`timeoutSecs`, default 600s) and
+  token caps. Rejections are fail-closed with actionable text — follow its guidance
+  (wait, merge into a batch, or finish inline).
+- **Roles** (optional): pass `role` to give a subagent a role prompt and model override
+  from `~/.soxbot/roles/<name>.md|.toml`. A role that forbids delegation
+  (`can_delegate = false`) is rejected; unknown role names are rejected — retry without
+  `role`. A missing sidecar falls back to the global `delegate.enabled` gate.
+- **Cross-process messaging** (`/tell`, intercom) and swarm modes (council / rolling
+  fanout chains) exist for long-running coordination; prefer plain `delegate` for
+  in-task parallelism.
 
 ## References
 
-- ADR-033: subagent orchestration and multi-agent collaboration (M1 delegation + M2 fanout landed; intercom / swarm scheduled).
-- pi-subagents skill: reference point (bounded handoff / council / fanout).
+- ADR-033: subagent orchestration (M1 delegation + M2 fanout + M4 gates landed).
+- pi-subagents: reference design (skill-driven triggering; async runners + native
+  wake-up are on the soxbot roadmap, not yet implemented).

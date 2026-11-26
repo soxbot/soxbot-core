@@ -6848,9 +6848,12 @@ pub fn run_tui(
                                             continue;
                                         }
                                         Some(_) => {
-                                            match soxbot_core::prompt::load_role_can_delegate(
+                                            // 门控翻转（T1）：同 run.rs 口径——显式 false 拒；
+                                            // sidecar 缺文件/字段缺省 ⇒ 跟随全局开关。
+                                            match soxbot_core::prompt::role_or_global_can_delegate(
                                                 paths.root(),
-                                                rn,
+                                                Some(rn.as_str()),
+                                                config.delegate.enabled,
                                             ) {
                                                 Ok(true) => {}
                                                 Ok(false) => {

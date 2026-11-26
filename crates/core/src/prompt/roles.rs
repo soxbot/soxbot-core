@@ -64,6 +64,10 @@ pub enum RoleError {
         available: Vec<String>,
         home: String,
     },
+    /// **门控翻转（T1）**：角色派生开关**未表态**——sidecar 缺文件 / `can_delegate`
+    /// 字段缺省。非错误态（调用方按全局开关合并）；单独成体例防与「角色不存在」
+    /// 文案混淆（模型/用户面必须区分「无此角色」与「角色未说可否派生」）。
+    DelegateUndeclared { name: String },
     /// 读取 .toml 失败。
     ReadFailed {
         root: String,
@@ -100,6 +104,9 @@ impl RoleError {
         use crate::i18n::Key;
         match self {
             Self::NameInvalid { name } => Key::RolNameInvalid.render(lang, &[name]),
+            Self::DelegateUndeclared { name } => {
+                Key::RolDelegateUndeclared.render(lang, &[name])
+            }
             Self::NotFound {
                 name,
                 available,
@@ -340,10 +347,15 @@ pub fn load_role_preferred(home: &Path, name: &str) -> Result<Option<String>, Ro
     }
 }
 
-/// #173 M4：角色**派生开关**——sidecar 顶层 `can_delegate = true`（设计文档 §2 草案字段）。
+/// #173 M4 / 门控翻转（T1，业主裁定「该用就用」）：角色**派生开关**——sidecar 顶层
+/// `can_delegate`（设计文档 §2 草案字段）。
 ///
-/// - 文件不存在 / 字段缺省 ⇒ `Ok(false)`（默认不可派生 ⇒ 零配置零变化，AC-6）；
-/// - `true` ⇒ 该角色可被 `delegate` 工具派生（模型覆盖/任务交接随 sidecar 生效）。
+/// 语义（三态，供调用方合并全局开关）：
+/// - `Ok(true)`  = sidecar **显式** `can_delegate = true`（含字段缺省? 否 ⇒ 见下）；
+/// - `Ok(false)` = sidecar **显式** `can_delegate = false` ⇒ 禁派生（唯一否定面——
+///   角色方明示「此角色不派生」是更近的意图，任何全局开关都不翻真）；
+/// - `Err(DelegateUndeclared)` = **sidecar 缺文件 / 字段缺省** ⇒ 未表态（调用方按
+///   全局 `delegate.enabled` 合并；角色未表态时不替角色方收权）。
 ///
 /// 顶层字段（非 `[model]` 段内）；与工具段/模型段共读同一文件，互不干扰。
 pub fn load_role_can_delegate(home: &Path, name: &str) -> Result<bool, RoleError> {
@@ -355,7 +367,12 @@ pub fn load_role_can_delegate(home: &Path, name: &str) -> Result<bool, RoleError
     let path = roles_dir(home).join(format!("{name}.toml"));
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        // sidecar 缺文件 ⇒ 未表态。
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(RoleError::DelegateUndeclared {
+                name: name.to_string(),
+            });
+        }
         Err(e) => {
             return Err(RoleError::ReadFailed {
                 root: path.display().to_string(),
@@ -367,14 +384,40 @@ pub fn load_role_can_delegate(home: &Path, name: &str) -> Result<bool, RoleError
     #[derive(serde::Deserialize)]
     struct Raw {
         #[serde(default)]
-        can_delegate: bool,
+        can_delegate: Option<bool>,
     }
     let raw: Raw = toml::from_str(&text).map_err(|e| RoleError::ParseFailed {
         root: path.display().to_string(),
         source: e.to_string(),
         section: RoleSection::Policy,
     })?;
-    Ok(raw.can_delegate)
+    // 字段缺省 ⇒ 未表态（与「显式 false」严格区分——前者可被全局开关放行）。
+    match raw.can_delegate {
+        Some(v) => Ok(v),
+        None => Err(RoleError::DelegateUndeclared {
+            name: name.to_string(),
+        }),
+    }
+}
+
+/// **门控合并（T1 单一真相源）**：主会话派生门控 = 角色侧三态 × 全局开关。
+///
+/// - 角色显式 `can_delegate = true` ⇒ 开（角色点头的最短路径）；
+/// - 角色显式 `can_delegate = false` ⇒ 关（唯一否定面，全局开关不翻真）；
+/// - 角色未表态（sidecar 缺文件 / 字段缺省）⇒ 跟随全局 `delegate.enabled`。
+pub fn role_or_global_can_delegate(
+    home: &Path,
+    role_name: Option<&str>,
+    global_enabled: bool,
+) -> Result<bool, RoleError> {
+    match role_name {
+        None => Ok(global_enabled),
+        Some(rn) => match load_role_can_delegate(home, rn) {
+            Ok(v) => Ok(v),
+            Err(RoleError::DelegateUndeclared { .. }) => Ok(global_enabled),
+            Err(e) => Err(e),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -728,13 +771,17 @@ mod t173_m4_tests {
                 .as_deref(),
             Some("mock/m2")
         );
-        // 缺文件：preferred ⇒ Ok(None)（不覆盖）；can_delegate ⇒ Ok(false)（默认不可派生）。
+        // 缺文件：preferred ⇒ Ok(None)（不覆盖）；can_delegate ⇒ Err(DelegateUndeclared)
+        // （门控翻转 T1：未表态 ⇒ 调用方按全局 delegate.enabled 合并，不再硬编码 false）。
         assert_eq!(
             load_role_preferred(home.path(), "none").expect("缺文件 ⇒ None"),
             None
         );
-        assert!(!load_role_can_delegate(home.path(), "none").expect("缺文件 ⇒ false"));
-        // 字段缺省（有文件无字段）⇒ 同上。
+        assert!(matches!(
+            load_role_can_delegate(home.path(), "none"),
+            Err(RoleError::DelegateUndeclared { .. })
+        ));
+        // 字段缺省（有文件无字段）⇒ 同上（未表态 ≠ 显式 false）。
         std::fs::write(
             roles_dir(home.path()).join("y.toml"),
             "tools_allow = [\"fs\"]\n",
@@ -744,7 +791,17 @@ mod t173_m4_tests {
             load_role_preferred(home.path(), "y").expect("无字段 ⇒ None"),
             None
         );
-        assert!(!load_role_can_delegate(home.path(), "y").expect("无字段 ⇒ false"));
+        assert!(matches!(
+            load_role_can_delegate(home.path(), "y"),
+            Err(RoleError::DelegateUndeclared { .. })
+        ));
+        // 显式 false ⇒ Ok(false)（唯一否定面，全局开关不可翻真）。
+        std::fs::write(
+            roles_dir(home.path()).join("n.toml"),
+            "can_delegate = false\n",
+        )
+        .expect("写");
+        assert!(!load_role_can_delegate(home.path(), "n").expect("显式 false ⇒ Ok(false)"));
         // NameInvalid：非法角色名（与 load_role 同口径 fail-closed）。
         assert!(matches!(
             load_role_preferred(home.path(), ""),
@@ -817,7 +874,6 @@ mod t173_m4_tests {
     }
 
     /// 回归守卫：`RolNotFound` 必须**同时**给出两文件职责，且点出 `can_delegate`。
-    ///
     /// 失效形态（本测试防的就是它，实测踩中过）：原文案只写「编辑 `<name>.md`」，而
     /// `can_delegate` 实际读 `<name>.toml` ⇒ 严格照提示操作的用户**永远打不开**
     /// `delegate`（工具表恒 14 个）。文案与实现脱节不会有编译错、不会有其它测试红，
@@ -839,5 +895,57 @@ mod t173_m4_tests {
             );
             assert!(m.contains("true"), "{lang} 面必须给出取值 true：{m}");
         }
+    }
+
+    /// **门控翻转（T1）钉板**：`role_or_global_can_delegate` 三态合并判据。
+    ///
+    /// 失效形态（本条防的就是它）：旧实现「sidecar 缺文件 ⇒ false」且无角色侧全局
+    /// 合流 ⇒ 业主设了 `delegate.enabled = true` 并挂了角色后，`delegate` 工具直接
+    /// 从工具段消失，模型只能反复「不会触发」（会话日志实证：`roles/` 不存在时
+    /// 零 delegate 工具）。
+    #[test]
+    fn t1_role_or_global_can_delegate_three_state() {
+        let home = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
+        // 无角色 ⇒ 全局开关直通（两向）。
+        assert!(role_or_global_can_delegate(home.path(), None, true).expect("无角色 + 全局开"));
+        assert!(!role_or_global_can_delegate(home.path(), None, false).expect("无角色 + 全局关"));
+        // 未表态（sidecar 缺文件）⇒ 跟随全局（T1 的核心翻转点）。
+        assert!(
+            role_or_global_can_delegate(home.path(), Some("ghost"), true)
+                .expect("缺 sidecar + 全局开 ⇒ 放行"),
+            "缺 sidecar 不得再一票否决全局开关"
+        );
+        assert!(
+            !role_or_global_can_delegate(home.path(), Some("ghost"), false)
+                .expect("缺 sidecar + 全局关 ⇒ 关")
+        );
+        // 未表态（sidecar 有文件无字段）⇒ 同样跟随全局。
+        std::fs::write(
+            roles_dir(home.path()).join("quiet.toml"),
+            "tools_allow = [\"fs\"]\n",
+        )
+        .expect("写");
+        assert!(role_or_global_can_delegate(home.path(), Some("quiet"), true).expect("无字段 + 开"));
+        // 显式 true ⇒ 开（即便全局关——角色点头的最短路径）。
+        std::fs::write(
+            roles_dir(home.path()).join("yes.toml"),
+            "can_delegate = true\n",
+        )
+        .expect("写");
+        assert!(role_or_global_can_delegate(home.path(), Some("yes"), false).expect("显式 true"));
+        // 显式 false ⇒ 关（唯一否定面，全局开也不翻真）。
+        std::fs::write(
+            roles_dir(home.path()).join("no.toml"),
+            "can_delegate = false\n",
+        )
+        .expect("写");
+        assert!(
+            !role_or_global_can_delegate(home.path(), Some("no"), true).expect("显式 false"),
+            "显式否定 > 全局便利"
+        );
+        // 坏 sidecar ⇒ 仍 fail-loud（不吞错）。
+        std::fs::write(roles_dir(home.path()).join("bad.toml"), "[oops\n").expect("写坏");
+        assert!(role_or_global_can_delegate(home.path(), Some("bad"), true).is_err());
     }
 }

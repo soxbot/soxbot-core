@@ -105,7 +105,7 @@ pub type DelegateBatchExecutor<'a> = &'a dyn Fn(
 pub fn tool_def() -> crate::prompt::ToolDef {
     crate::prompt::ToolDef {
         name: DELEGATE_TOOL_NAME.to_string(),
-        description: "Delegate a subtask to a subagent: it runs as its own session with its own context and tool set, then hands the result back to you. Use this for self-contained subtasks (research, bulk checks, drafting) that would flood the main conversation. For several independent subtasks pass a `tasks` array — they run in parallel and results come back in the same order. Parameters: goal (required unless tasks), role (optional), tasks (optional array of {goal, role}).".to_string(),
+        description: "Delegate a subtask to a subagent: it runs as its own session with its own context and tool set, then hands the result back to you. Use it proactively when a subtask is self-contained (research, bulk checks, independent review) or when the task splits into independent parts — pass a `tasks` array to run them in parallel (results come back in the same order). Do NOT delegate subtasks that depend on each other or write to the same files. Each goal should state: the objective, which files/scope it may touch, and what a good result looks like. Parameters: goal (required unless tasks), role (optional), tasks (optional array of {goal, role}).".to_string(),
         parameters_schema: serde_json::json!({
             "type": "object",
             "properties": {
