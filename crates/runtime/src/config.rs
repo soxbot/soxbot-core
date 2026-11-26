@@ -146,8 +146,10 @@ pub struct DelegateConfig {
     /// `0` = 关闭总数护栏。
     #[serde(default = "delegate_default_max_subagents")]
     pub max_subagents: u32,
-    /// 同时运行的子代理数上限（M1 fanout 落地前的并发闸；当前串行实现恒 ≤1）。
-    /// 缺省 1 = 现状零变化；`0` 视作 1（并发 0 = delegate 永远失败，无意义）。
+    /// 同时运行的子代理数上限。
+    /// **缺省 4（T2，业主裁定「该用就用」）**——旧缺省 1 使 fanout 实际串行（worker
+    /// 池大小 = max(1, max_concurrent)，tasks 并行名存实亡）；单发路径不受此值影响
+    /// 顺序语义。`0` 视作 1（并发 0 = delegate 永远失败，无意义）。
     #[serde(default = "delegate_default_max_concurrent")]
     pub max_concurrent: u32,
     /// 单个子 Run 墙钟上限（秒）。超时 ⇒ 子 Run 被取消，结果 `ok=false`（诚实交付）。
@@ -241,7 +243,7 @@ fn delegate_default_max_subagents() -> u32 {
     8
 }
 fn delegate_default_max_concurrent() -> u32 {
-    1
+    4
 }
 fn delegate_default_timeout_secs() -> u64 {
     600
@@ -1033,11 +1035,11 @@ mod tests {
         assert_eq!(c.logging.dir, "~/.soxbot/logs");
         assert_eq!(c.concurrency().global_permits(), 1);
         assert_eq!(c.session_dir_raw(), "~/.soxbot/sessions");
-        // ADR-033 D5：用户未写 `delegate` 段 ⇒ 缺省保守护栏（8/1/600s/0）。
+        // ADR-033 D5：用户未写 `delegate` 段 ⇒ 缺省保守护栏（8/4/600s/0）。
         assert_eq!(c.delegate.max_subagents, 8, "缺省 maxSubagents = 8");
         assert_eq!(
-            c.delegate.max_concurrent, 1,
-            "缺省 maxConcurrent = 1（现状串行）"
+            c.delegate.max_concurrent, 4,
+            "缺省 maxConcurrent = 4（T2：并行真生效，旧缺省 1 使 fanout 实际串行）"
         );
         assert_eq!(c.delegate.timeout_secs, 600, "缺省 timeoutSecs = 600");
         assert_eq!(c.delegate.max_tokens, 0, "缺省 maxTokens = 0（关闭）");

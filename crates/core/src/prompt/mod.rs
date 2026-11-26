@@ -23,7 +23,7 @@ pub use builtin::{BASE_PROMPT_VERSION, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
 pub use roles::{
     RoleError, RoleSection, list_roles, load_role, load_role_can_delegate, load_role_policy,
-    load_role_preferred, load_role_thinking, roles_dir,
+    load_role_preferred, load_role_thinking, role_or_global_can_delegate, roles_dir,
 };
 pub use skills::{
     ReloadReport, SKILL_ALIASES, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary,

@@ -2346,21 +2346,19 @@ pub fn run_once(
         .unwrap_or_else(|| paths.root().join("sessions"));
     // #124 CLI-4 `--no-session`：**不落盘**——不建会话、不挂 journal sink。
     // `session_id` 返空串（调用方据此判定「无会话可续」）；其余语义与普通一次跑一致。
-    // ── #173 M4（AC-5）：delegate 执行核构造 ──
-    // 门控：主会话角色 sidecar `can_delegate = true`，或无角色时全局开关
-    // `config.delegate.enabled`（缺省 false = 零变化）⇒ 注入 seam；否则 None（零变化）。
+    // ── #173 M4（AC-5）+ 门控翻转（T1）：delegate 执行核构造 ──
+    // 门控（单一真相源 = core `role_or_global_can_delegate`）：角色 sidecar 显式
+    // `can_delegate=false` ⇒ 关（唯一否定面）；sidecar 缺文件/字段缺省 ⇒ 跟随全局
+    // `config.delegate.enabled`；显式 true ⇒ 开。无角色时同读全局开关。
     // 执行核 = 递归调 `run_once`（模型覆盖经 `model_spec` = role `[model] preferred`；
     // 子会话/journal 由 run_once 自建；**深度 = 1**——child 的 role_name 恒 None ⇒
     // 不再构造 seam，结构性防环）。parent_session_id 在 store 建立后回填（RefCell）。
-    let can_delegate = match role_name {
-        // 有角色：sidecar 显式声明优先（`can_delegate=true` 才开；sidecar 缺文件/未开
-        // ⇒ false——角色方未放行不因全局开关翻真：显式否定 > 全局便利）。
-        Some(rn) => soxbot_core::prompt::load_role_can_delegate(paths.root(), rn)
-            .map_err(|e| e.message(lang))?,
-        // 无角色（`-p` 裸跑 / TUI 默认）：读全局开关 `delegate.enabled`
-        // （缺省 false = 现状零变化；true = 无角色也可派生，业主裁定「该用就用」）。
-        None => config.delegate.enabled,
-    };
+    let can_delegate = soxbot_core::prompt::role_or_global_can_delegate(
+        paths.root(),
+        role_name,
+        config.delegate.enabled,
+    )
+    .map_err(|e| e.message(lang))?;
     let parent_slot: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
     // C4：父 Run 会话库句柄槽（与 parent_slot 同款 late-fill 语义；no-session 路径恒空
     // ⇒ 批量 seam fail-closed 拒批量）。`RefCell<Option<Arc<…>>>` 单线程借用线性，

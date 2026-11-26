@@ -3268,15 +3268,15 @@ catalog! { Key:
     },
     /// ADR-033 D5：`delegate` 调用被护栏拒绝（单 Run 累计总数超限；fail-closed 入 tool_result）。
     RtRunDelegateBudgetCountExceeded = {
-        zh: "delegate: 单次会话累计子代理数已达上限 {}（delegate.maxSubagents）——本调用被拒",
-        en: "delegate: cumulative subagent limit reached for this run ({} = delegate.maxSubagents) — call rejected",
-        ja: "delegate: このセッションの累積サブエージェント数が上限 {}（delegate.maxSubagents）に達したため拒否"
+        zh: "delegate: 单次会话累计子代理数已达上限 {}（delegate.maxSubagents）——本调用被拒。请改为在主会话内直接完成剩余工作，或待当前子代理结束后再派生",
+        en: "delegate: cumulative subagent limit reached for this run ({} = delegate.maxSubagents) — call rejected. Finish the remaining work directly in the main session, or retry after the current subagents complete",
+        ja: "delegate: このセッションの累積サブエージェント数が上限 {}（delegate.maxSubagents）に達したため拒否。残りの作業はメインセッションで直接行うか、現在のサブエージェントの完了後に再試行してください"
     },
     /// ADR-033 D5：`delegate` 调用被并发闸拒绝（同时运行数超限；fail-closed 入 tool_result）。
     RtRunDelegateBudgetConcurrency = {
-        zh: "delegate: 已有 {} 个子代理在运行，达到并发上限 {}（delegate.maxConcurrent）——本调用被拒",
-        en: "delegate: {} subagent(s) already running, at the concurrency cap {} (delegate.maxConcurrent) — call rejected",
-        ja: "delegate: 実行中のサブエージェントが {} 個で同時実行上限 {}（delegate.maxConcurrent）に達したため拒否"
+        zh: "delegate: 已有 {} 个子代理在运行，达到并发上限 {}（delegate.maxConcurrent）——本调用被拒。请等待任一子代理结束后重试，或将多个子任务合并进一次 delegate 的 tasks 数组（下次调用）",
+        en: "delegate: {} subagent(s) already running, at the concurrency cap {} (delegate.maxConcurrent) — call rejected. Wait for a running subagent to finish and retry, or batch multiple subtasks into one delegate `tasks` array on the next call",
+        ja: "delegate: 実行中のサブエージェントが {} 個で同時実行上限 {}（delegate.maxConcurrent）に達したため拒否。いずれかの完了を待って再試行するか、次回の delegate の tasks 配列に複数サブタスクをまとめてください"
     },
     /// ADR-033 D5：子 Run 超出墙钟预算被终止（诚实交付：ok=false + 原因）。
     RtRunDelegateBudgetTimeout = {
@@ -4830,7 +4830,8 @@ catalog! { Key:
     /// **`<name>.toml`**（`roles.rs::load_role_can_delegate`）——严格照原文案只建 `.md`
     /// 的用户，`delegate` 工具**永不出现**（实测：14 个工具，无 delegate）。
     /// 故两文件职责都写明，且点出开关名与取值，让报错本身可操作。
-    RolNotFound = { zh: "角色不存在：{}——可用：{}（roles 目录 {}：<name>.md = 角色提示词；<name>.toml 内 can_delegate = true 才允许被 delegate 派生）", en: "role not found: {} — available: {} (roles dir {}: <name>.md = role prompt; <name>.toml with can_delegate = true enables delegate spawning)", ja: "ロールが存在しない：{} — 利用可能：{}（roles ディレクトリ {}：<name>.md = ロールプロンプト、<name>.toml の can_delegate = true で delegate 派生が可能）" },
+    RolNotFound = { zh: "角色不存在：{}——可用：{}（roles 目录 {}：<name>.md = 角色提示词；<name>.toml 内 can_delegate = true 才允许被 delegate 派生）。请改用不带 role 参数的 delegate 调用（无角色子代理直接可用）", en: "role not found: {} — available: {} (roles dir {}: <name>.md = role prompt; <name>.toml with can_delegate = true enables delegate spawning). Retry the delegate call WITHOUT the role parameter — role-less subagents always work", ja: "ロールが存在しない：{} — 利用可能：{}（roles ディレクトリ {}：<name>.md = ロールプロンプト、<name>.toml の can_delegate = true で delegate 派生が可能）。role 引数なしで delegate を再試行してください（ロールなしサブエージェントは常に利用可）" },
+    RolDelegateUndeclared = { zh: "角色 {} 未声明 can_delegate（sidecar 缺文件或字段缺省）——派生门控跟随全局 delegate.enabled", en: "role {} does not declare can_delegate (sidecar file or field missing) — delegation gate falls back to global delegate.enabled", ja: "ロール {} は can_delegate を未宣言（sidecar ファイルまたは項目が未定義）——派生ゲートはグローバル delegate.enabled に従う" },
     /// roles/prompt。
     RolNone = { zh: "（无）", en: "(none)", ja: "（なし）" },
     /// roles（root/e）。

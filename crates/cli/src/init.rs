@@ -156,7 +156,8 @@ impl InitReport {
 /// 1. **不能含中文**：`scripts/check-i18n-hardcoded.py` 对 `crates/*/src/**/*.rs` 的裸 CJK
 ///    字面量做**只降不升**的棘轮（`scripts/i18n-baseline.txt` 现为 `cli=0`）⇒ 这里写中文
 ///    会直接把门禁顶红。
-/// 2. **不能真生效**：全注释 ⇒ `toml::from_str` 得到空表 ⇒ `can_delegate` 缺省 `false`、
+/// 2. **不能真生效**：全注释 ⇒ `toml::from_str` 得到空表 ⇒ `can_delegate` 缺省「未表态」
+///    （派生门控跟随全局 `delegate.enabled`，见 roles.rs `load_role_can_delegate`）、
 ///    工具策略缺省「全允许」、`[model]` 缺省「不覆盖」⇒ 即使用户把文件名改成
 ///    `<name>.toml` 也不会意外改变行为。
 /// 3. 示例值必须是**真实合法值**（组名取自 `TOOL_GROUP_NAMES`，档位取自
@@ -170,7 +171,8 @@ const ROLE_EXAMPLE_TOML: &str = r#"# soxbot role sidecar example (this file is i
 # Uncomment what you need, then copy/rename to <name>.toml next to <name>.md.
 
 # Spawn permission for the `delegate` tool (TOP-LEVEL field, not inside [model]).
-# Only with `can_delegate = true` is `delegate` injected into that session's tools.
+# Three-state gate: absent/undeclared = follow the global delegate.enabled switch;
+# `false` = this role can never spawn subagents; `true` = this role can.
 # can_delegate = true
 
 # Tool policy by GROUP. Group names: bash fs git search net skill mcp.
