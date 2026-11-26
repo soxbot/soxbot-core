@@ -6875,10 +6875,12 @@ data: [DONE]\n\n"
         let paths = RuntimePaths::from_root(&root);
         let mut cfg = config();
         cfg.default_thinking_level = "off".into();
-        // role 面：首棒经 worker role 成功；mock 服务完棒1 后删 role ⇒ 棒2 resume
+        // role 面：首棒经 chainexec role 成功；mock 服务完棒1 后删 role ⇒ 棒2 resume
         // 的 load_role fail-closed Err（链 Err 臂真覆盖）。
+        // ★ 必须用**非内置**角色名：C 项内置角色库落地后，worker/researcher 等
+        //   删用户文件会回落内置提示词（load_role 成功），fail-closed 不再触发。
         std::fs::create_dir_all(root.join("roles")).expect("建 roles");
-        std::fs::write(root.join("roles").join("worker.md"), "你是执行者。").expect("写 role");
+        std::fs::write(root.join("roles").join("chainexec.md"), "你是执行者。").expect("写 role");
         std::fs::write(
             root.join("models.json"),
             format!(
@@ -6921,7 +6923,7 @@ data: [DONE]\n\n"
             let body =
                 "data: {\"choices\":[{\"delta\":{\"content\":\"棒1完成\"}}]}\n\ndata: [DONE]\n\n"
                     .as_bytes();
-            let _ = std::fs::remove_file(root_for_server.join("roles").join("worker.md"));
+            let _ = std::fs::remove_file(root_for_server.join("roles").join("chainexec.md"));
             let http = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -6940,7 +6942,7 @@ data: [DONE]\n\n"
             &paths,
             &root,
             &steps,
-            Some("worker"),
+            Some("chainexec"),
             &sid,
             ApprovalPolicy::Deny,
             &cancel,

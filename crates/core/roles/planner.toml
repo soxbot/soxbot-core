@@ -1,0 +1,7 @@
+# planner：只读方案设计（内置角色 sidecar，用户同名文件可覆盖）
+tools_allow = ["fs", "search", "git", "net", "skill"]
+tools_deny = ["bash"]
+can_delegate = false
+
+[model]
+thinking = "high"

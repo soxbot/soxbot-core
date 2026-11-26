@@ -449,10 +449,30 @@ mod tests {
         run_init(&paths).expect("init");
         let roles = soxbot_core::prompt::roles_dir(paths.root());
         assert!(roles.is_dir(), "roles/ 骨架必须存在：{}", roles.display());
-        // 只建目录：不得凭空生成角色（空态 = 可用清单为空，--role 仍 fail-closed）。
+        // 只建目录：不得凭空生成角色**文件**（`roles/` 盘上仍只有 EXAMPLE.toml）。
+        // C 项起内置角色恒在清单里（编入二进制，非盘上文件）——这不是「自动生成」，
+        // 所以断言口径改为「盘上无用户角色文件」而非「清单为空」。
+        let on_disk: Vec<_> = std::fs::read_dir(&roles)
+            .expect("roles/")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            on_disk,
+            vec![soxbot_core::prompt::roles_dir(paths.root())
+                .join(ROLE_EXAMPLE_NAME)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_string()],
+            "盘上不得生成角色文件（只有 EXAMPLE.toml 示例）：{on_disk:?}"
+        );
+        // 内置角色恒可用（C 项承诺：开箱即用）。
         assert!(
-            soxbot_core::prompt::list_roles(paths.root()).is_empty(),
-            "不得自动生成角色文件"
+            soxbot_core::prompt::list_roles(paths.root())
+                .iter()
+                .any(|r| r == "reviewer"),
+            "内置角色应在清单里"
         );
         // 幂等：二次 init 不报错。
         run_init(&paths).expect("二次 init");
@@ -490,9 +510,11 @@ mod tests {
         );
         assert!(ex_path.is_file(), "示例文件应落盘：{}", ex_path.display());
 
-        // 2) 不构成角色：可用清单为空，且 `--role EXAMPLE` 走 NotFound 分支。
+        // 2) 不构成角色：`--role EXAMPLE` 仍走 NotFound 分支（内置清单里也没这个名字）。
         assert!(
-            soxbot_core::prompt::list_roles(paths.root()).is_empty(),
+            !soxbot_core::prompt::list_roles(paths.root())
+                .iter()
+                .any(|r| r == "EXAMPLE"),
             "示例不得出现在角色清单里"
         );
         let err =

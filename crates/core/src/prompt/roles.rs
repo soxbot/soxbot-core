@@ -12,6 +12,18 @@
 //!
 //! 只建 `.md` ⇒ 角色可用但**不可被派生**（`delegate` 工具不注入）；只建 `.toml` ⇒
 //! 角色**不存在**（`.md` 缺失 ⇒ `NotFound`）。本条曾被实测踩中，已写入 `RolNotFound`。
+//!
+//! # 内置角色（C 项，业主裁定命名：researcher / planner / worker / reviewer）
+//!
+//! 4 个只读/执行子代理角色经 `include_str!` 编入二进制（与内置技能同款手法，
+//! `builtin_skills.rs` 判例）：**开箱即用、零配置可 `--role` / 可被 `delegate` 派生**。
+//! 合并规则（单一真源，[`list_roles`] / [`load_role`] 两处共用）：
+//! - **用户同名文件优先**（`<home>/roles/<name>.md` 存在 ⇒ 完全取代内置，不做拼接）；
+//! - 内置仅补空位 ⇒ 用户删除体验不受影响，`list_roles` 纯函数可测；
+//! - sidecar 同理：`load_role_policy` / `load_role_can_delegate` 先读用户文件，
+//!   缺文件再落内置 sidecar（下沉读文件的私有助手 [`read_sidecar_text`]）。
+//! 用户**覆盖**内置角色时建议连 sidecar 一起复制（`/skill copy` 面暂不含角色；
+//! 手工复制 `<home>/roles/` 即可）。
 
 use std::path::Path;
 
@@ -33,10 +45,36 @@ pub fn roles_dir(home: &Path) -> std::path::PathBuf {
     home.join("roles")
 }
 
-/// 可用角色清单（stem 排序；目录缺失 = 空）。
+/// 内置角色注册表（业主裁定命名：与工作内容强绑定的直白名，不用行话）。
+///
+/// `.md` = 角色提示词（存在性锚点）；`.toml` = sidecar（工具白名单 + `can_delegate` +
+/// `[model]` 档位）。全部 `can_delegate = false`：**内置角色是「干活的」不是「派活的」**——
+/// 派生深度=1 结构性防环之外再收一道角色面（子代理不再生子代理）。
+const BUILTIN_ROLES: &[(&str, &str, &str)] = &[
+    ("researcher", include_str!("../../roles/researcher.md"), include_str!("../../roles/researcher.toml")),
+    ("planner", include_str!("../../roles/planner.md"), include_str!("../../roles/planner.toml")),
+    ("worker", include_str!("../../roles/worker.md"), include_str!("../../roles/worker.toml")),
+    ("reviewer", include_str!("../../roles/reviewer.md"), include_str!("../../roles/reviewer.toml")),
+];
+
+/// 内置角色是否有同名**用户文件**（存在性判定只认 `.md`——角色 = 两文件，但
+/// 存在性锚点是 `.md`，与用户角色的判定口径完全一致）。
+///
+/// 消费面 = [`list_roles`]（去重）与 [`load_role`]（用户优先判定）的共同口径说明；
+/// 判定本身在两处内联（避免为一次 `is_file` 多一层间接）。
+#[cfg(test)]
+#[must_use]
+fn user_role_exists(home: &Path, name: &str) -> bool {
+    roles_dir(home).join(format!("{name}.md")).is_file()
+}
+
+/// 可用角色清单（stem 排序；用户文件 ∪ 内置角色，同名去重）。
+///
+/// 内置角色**并入**清单（用户同名角色优先时两者同名只出现一次——名字本身相同）；
+/// 用户文件不做过滤：哪怕是 `EXAMPLE.toml` 这类孤儿 sidecar 也进不了清单（只认 `.md`）。
 #[must_use]
 pub fn list_roles(home: &Path) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(roles_dir(home)) {
         for e in rd.flatten() {
             let p = e.path();
@@ -45,6 +83,12 @@ pub fn list_roles(home: &Path) -> Vec<String> {
             {
                 out.push(stem.to_string());
             }
+        }
+    }
+    // 内置补空位：用户已建同名 ⇒ 不重复（名字相同，清单去重即可）。
+    for (name, _, _) in BUILTIN_ROLES {
+        if !out.iter().any(|x| x == name) {
+            out.push((*name).to_string());
         }
     }
     out.sort();
@@ -157,6 +201,9 @@ impl std::fmt::Display for RoleError {
 impl std::error::Error for RoleError {}
 
 /// 载入角色内容（追加式 system 段全文）；未知/非法 fail-closed + 可用清单。
+///
+/// **用户文件优先**：`<home>/roles/<name>.md` 存在 ⇒ 用它的内容（完全取代内置）；
+/// 否则回退内置角色（若有）；两者都无 ⇒ `NotFound` 并列清单。
 pub fn load_role(home: &Path, name: &str) -> Result<String, RoleError> {
     if !valid_name(name) {
         return Err(RoleError::NameInvalid {
@@ -164,11 +211,56 @@ pub fn load_role(home: &Path, name: &str) -> Result<String, RoleError> {
         });
     }
     let path = roles_dir(home).join(format!("{name}.md"));
-    std::fs::read_to_string(&path).map_err(|_| RoleError::NotFound {
-        name: name.to_string(),
-        available: list_roles(home),
-        home: home.display().to_string(),
-    })
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BUILTIN_ROLES
+            .iter()
+            .find(|(n, _, _)| *n == name)
+            .map(|(_, prompt, _)| (*prompt).to_string())
+            .ok_or_else(|| RoleError::NotFound {
+                name: name.to_string(),
+                available: list_roles(home),
+                home: home.display().to_string(),
+            }),
+        // 存在但读不了（权限/是目录）⇒ 如实报错，不静默回退内置（掩盖真实故障）。
+        Err(_) => Err(RoleError::NotFound {
+            name: name.to_string(),
+            available: list_roles(home),
+            home: home.display().to_string(),
+        }),
+    }
+}
+
+/// sidecar 文本的双源读取（**用户文件优先、内置回退**；单一真源，四个 loader 共用）。
+///
+/// 返回值 `(文本, 来源标签)`：来源标签用于解析错误文案（`ParseFailed.root`）——
+/// 用户文件报真实路径，内置文件报 `builtin/<name>.toml`，避免把内置语法错误
+/// 误指到用户目录下的不存在的路径。
+///
+/// - 用户 `<home>/roles/<name>.toml` 可读 ⇒ 用它的文本；
+/// - 用户文件**不存在** 且内置角色有 sidecar ⇒ 用内置文本；
+/// - 两者都无 ⇒ `Ok(None)`（= 调用方的「未表态 / 不干预」语义）；
+/// - 用户文件存在但读失败 ⇒ `Err(ReadFailed)`（不静默回退内置，掩盖真实故障）。
+fn read_sidecar_text(
+    home: &Path,
+    name: &str,
+    section: RoleSection,
+) -> Result<Option<(String, String)>, RoleError> {
+    let path = roles_dir(home).join(format!("{name}.toml"));
+    match std::fs::read_to_string(&path) {
+        Ok(t) => Ok(Some((t, path.display().to_string()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BUILTIN_ROLES
+            .iter()
+            .find(|(n, _, _)| *n == name)
+            .map(|(n, _, sidecar)| {
+                ((*sidecar).to_string(), format!("builtin/{n}.toml"))
+            })),
+        Err(e) => Err(RoleError::ReadFailed {
+            root: path.display().to_string(),
+            source: e.to_string(),
+            section,
+        }),
+    }
 }
 
 /// 角色工具策略 sidecar（#118）：`<home>/roles/<name>.toml`（**可选**）。
@@ -185,17 +277,8 @@ pub fn load_role_policy(
             name: name.to_string(),
         });
     }
-    let path = roles_dir(home).join(format!("{name}.toml"));
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(RoleError::ReadFailed {
-                root: path.display().to_string(),
-                source: e.to_string(),
-                section: RoleSection::Policy,
-            });
-        }
+    let Some((text, root)) = read_sidecar_text(home, name, RoleSection::Policy)? else {
+        return Ok(None);
     };
     #[derive(serde::Deserialize)]
     struct Raw {
@@ -205,7 +288,7 @@ pub fn load_role_policy(
         tools_deny: Vec<String>,
     }
     let raw: Raw = toml::from_str(&text).map_err(|e| RoleError::ParseFailed {
-        root: path.display().to_string(),
+        root,
         source: e.to_string(),
         section: RoleSection::Policy,
     })?;
@@ -242,17 +325,8 @@ pub fn load_role_thinking(
             name: name.to_string(),
         });
     }
-    let path = roles_dir(home).join(format!("{name}.toml"));
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(RoleError::ReadFailed {
-                root: path.display().to_string(),
-                source: e.to_string(),
-                section: RoleSection::Model,
-            });
-        }
+    let Some((text, root)) = read_sidecar_text(home, name, RoleSection::Model)? else {
+        return Ok(None);
     };
     #[derive(serde::Deserialize)]
     struct ModelSection {
@@ -265,7 +339,7 @@ pub fn load_role_thinking(
         model: Option<ModelSection>,
     }
     let raw: Raw = toml::from_str(&text).map_err(|e| RoleError::ParseFailed {
-        root: path.display().to_string(),
+        root,
         source: e.to_string(),
         section: RoleSection::Model,
     })?;
@@ -294,17 +368,8 @@ pub fn load_role_preferred(home: &Path, name: &str) -> Result<Option<String>, Ro
             name: name.to_string(),
         });
     }
-    let path = roles_dir(home).join(format!("{name}.toml"));
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(RoleError::ReadFailed {
-                root: path.display().to_string(),
-                source: e.to_string(),
-                section: RoleSection::Model,
-            });
-        }
+    let Some((text, root)) = read_sidecar_text(home, name, RoleSection::Model)? else {
+        return Ok(None);
     };
     #[derive(serde::Deserialize)]
     struct ModelSection {
@@ -317,14 +382,14 @@ pub fn load_role_preferred(home: &Path, name: &str) -> Result<Option<String>, Ro
         model: Option<ModelSection>,
     }
     let raw: Raw = toml::from_str(&text).map_err(|e| RoleError::ParseFailed {
-        root: path.display().to_string(),
+        root: root.clone(),
         source: e.to_string(),
         section: RoleSection::Model,
     })?;
     match raw.model.and_then(|m| m.preferred) {
         None => Ok(None),
         Some(v) if v.is_empty() => Err(RoleError::ParseFailed {
-            root: path.display().to_string(),
+            root: root.clone(),
             source: "model.preferred is empty".to_string(),
             section: RoleSection::Model,
         }),
@@ -336,7 +401,7 @@ pub fn load_role_preferred(home: &Path, name: &str) -> Result<Option<String>, Ro
                 || v.contains('/') && v.split('/').count() != 2 =>
         {
             Err(RoleError::ParseFailed {
-                root: path.display().to_string(),
+                root,
                 source: format!(
                     "model.preferred must be \"provider/model\" or a short model name, got \"{v}\""
                 ),
@@ -364,22 +429,10 @@ pub fn load_role_can_delegate(home: &Path, name: &str) -> Result<bool, RoleError
             name: name.to_string(),
         });
     }
-    let path = roles_dir(home).join(format!("{name}.toml"));
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        // sidecar 缺文件 ⇒ 未表态。
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(RoleError::DelegateUndeclared {
-                name: name.to_string(),
-            });
-        }
-        Err(e) => {
-            return Err(RoleError::ReadFailed {
-                root: path.display().to_string(),
-                source: e.to_string(),
-                section: RoleSection::Policy,
-            });
-        }
+    let Some((text, root)) = read_sidecar_text(home, name, RoleSection::Policy)? else {
+        return Err(RoleError::DelegateUndeclared {
+            name: name.to_string(),
+        });
     };
     #[derive(serde::Deserialize)]
     struct Raw {
@@ -387,7 +440,7 @@ pub fn load_role_can_delegate(home: &Path, name: &str) -> Result<bool, RoleError
         can_delegate: Option<bool>,
     }
     let raw: Raw = toml::from_str(&text).map_err(|e| RoleError::ParseFailed {
-        root: path.display().to_string(),
+        root,
         source: e.to_string(),
         section: RoleSection::Policy,
     })?;
@@ -460,18 +513,110 @@ mod tests {
         );
     }
 
+    /// 清单 = 用户文件 ∪ 内置（排序去重）；目录缺失 ⇒ 仅内置 4 角色。
+    ///
+    /// 旧断言「目录缺失 = 空」随内置角色并入而失效——`list_roles` 现在恒含
+    /// researcher/planner/worker/reviewer（业主裁定命名：与工作内容强绑定的直白名）。
     #[test]
-    fn list_roles_sorted_and_empty_safe() {
+    fn list_roles_sorted_and_builtin_merged() {
         let home = tempfile::tempdir().expect("tempdir");
-        assert!(list_roles(home.path()).is_empty(), "目录缺失 = 空");
+        // 目录缺失：只有内置 4 角色（内置并入是 C 项的核心承诺）。
+        assert_eq!(
+            list_roles(home.path()),
+            vec![
+                "planner".to_string(),
+                "researcher".to_string(),
+                "reviewer".to_string(),
+                "worker".to_string()
+            ]
+        );
         std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
         std::fs::write(roles_dir(home.path()).join("b.md"), "").expect("写");
         std::fs::write(roles_dir(home.path()).join("a.md"), "").expect("写");
         std::fs::write(roles_dir(home.path()).join("c.txt"), "").expect("非 md 忽略");
         assert_eq!(
             list_roles(home.path()),
-            vec!["a".to_string(), "b".to_string()]
+            vec![
+                "a".to_string(),
+                "b".to_string(),
+                "planner".to_string(),
+                "researcher".to_string(),
+                "reviewer".to_string(),
+                "worker".to_string()
+            ]
         );
+        // 用户同名角色 ⇒ 不重复出现（去重按名字本身）。
+        std::fs::write(roles_dir(home.path()).join("worker.md"), "自定义 worker").expect("写");
+        let all = list_roles(home.path());
+        assert_eq!(
+            all.iter().filter(|n| n.as_str() == "worker").count(),
+            1,
+            "同名只出现一次：{all:?}"
+        );
+    }
+
+    /// **内置角色（C 项）钉板**：存在、内容非空、sidecar 全部 `can_delegate = false`
+    /// （内置角色是「干活的」不是「派活的」——子代理不再派生子代理）、
+    /// sidecar 的工具组名全部真实合法（照抄即生效，示例非法比没有更糟）。
+    #[test]
+    fn builtin_roles_exist_with_valid_sidecars() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let names = list_roles(home.path());
+        for expected in ["researcher", "planner", "worker", "reviewer"] {
+            assert!(names.contains(&expected.to_string()), "缺内置角色 {expected}");
+            // 提示词：非空且可载入（用户目录为空 ⇒ 命中内置回退臂）。
+            let prompt = load_role(home.path(), expected).expect("内置角色可载入");
+            assert!(
+                prompt.len() > 100,
+                "{expected} 提示词过短（占位实现？）：{}",
+                prompt.len()
+            );
+            assert!(prompt.contains(expected), "{expected} 提示词应自报家门");
+            // sidecar：can_delegate 显式 false（派生链角色面防线）。
+            assert!(
+                !load_role_can_delegate(home.path(), expected).expect("显式 false"),
+                "{expected} 必须显式 can_delegate = false"
+            );
+            // sidecar：工具策略可解析且组名全部合法（toml 解析在 loader 内已 fail-loud）。
+            assert!(
+                load_role_policy(home.path(), expected)
+                    .expect("sidecar 可解析")
+                    .is_some(),
+                "{expected} 应有工具策略"
+            );
+            // 档位段可解析（不钉具体档位——调优不动测试）。
+            let _ = load_role_thinking(home.path(), expected).expect("thinking 段可解析");
+        }
+    }
+
+    /// **用户覆盖优先**：同名用户 `.md` 完全取代内置（内容逐字，不做拼接）；
+    /// sidecar 同理（用户 sidecar 优先，删除用户 sidecar 回落内置）。
+    #[test]
+    fn user_files_override_builtin() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let dir = roles_dir(home.path());
+        std::fs::create_dir_all(&dir).expect("建 roles");
+        // 1) 只覆盖 .md ⇒ 提示词用用户的，sidecar 仍回落内置。
+        std::fs::write(dir.join("worker.md"), "CUSTOM WORKER PROMPT").expect("写");
+        assert_eq!(load_role(home.path(), "worker").expect("用户优先"), "CUSTOM WORKER PROMPT");
+        assert!(
+            !load_role_can_delegate(home.path(), "worker").expect("sidecar 回落内置显式 false")
+        );
+        // 2) 覆盖 .toml ⇒ 用户 sidecar 完全取代内置（显式 true 生效）。
+        std::fs::write(dir.join("worker.toml"), "can_delegate = true\n").expect("写");
+        assert!(load_role_can_delegate(home.path(), "worker").expect("用户 sidecar 优先"));
+        // 3) 删用户 sidecar ⇒ 回落内置（显式 false）。
+        std::fs::remove_file(dir.join("worker.toml")).expect("删");
+        assert!(
+            !load_role_can_delegate(home.path(), "worker").expect("回落内置"),
+            "删用户 sidecar 后必须回落内置的显式 false，不得残留用户值"
+        );
+        // 4) 普通用户角色（非内置名）不受影响：无 sidecar ⇒ 未表态。
+        std::fs::write(dir.join("mine.md"), "我的角色").expect("写");
+        assert!(matches!(
+            load_role_can_delegate(home.path(), "mine"),
+            Err(RoleError::DelegateUndeclared { .. })
+        ));
     }
 
     /// #118 TC-AC5-1：无 sidecar ⇒ `Ok(None)`（= 全允许，向后兼容）。

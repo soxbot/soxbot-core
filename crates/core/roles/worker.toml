@@ -1,0 +1,6 @@
+# worker：按 brief 落地编码（内置角色 sidecar，用户同名文件可覆盖）
+tools_allow = ["bash", "fs", "git", "search", "skill"]
+can_delegate = false
+
+[model]
+thinking = "medium"

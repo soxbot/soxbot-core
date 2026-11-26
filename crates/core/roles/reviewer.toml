@@ -1,0 +1,7 @@
+# reviewer：只读评审（内置角色 sidecar，用户同名文件可覆盖）
+tools_allow = ["fs", "search", "git", "skill"]
+tools_deny = ["bash", "net"]
+can_delegate = false
+
+[model]
+thinking = "high"
