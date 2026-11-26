@@ -19819,8 +19819,16 @@ mod session_cli_tests {
             ]
         );
         assert_eq!(ins(&src.args_for("/theme", "li")), ["/theme light"]);
-        // `/role ` ⇒ 角色目录（排序）。
-        assert_eq!(ins(&src.args_for("/role", "")), ["/role reviewer"]);
+        // `/role ` ⇒ 角色目录 + 内置角色（排序）。
+        assert_eq!(
+            ins(&src.args_for("/role", "")),
+            [
+                "/role planner",
+                "/role researcher",
+                "/role reviewer",
+                "/role worker"
+            ]
+        );
         // `/resume ` ⇒ **只列本工作区**（P1 作用域）+ label 带短 id/标题。
         let resumes = src.args_for("/resume", "");
         assert_eq!(resumes.len(), 1, "跨工作区不得出现：{resumes:?}");
