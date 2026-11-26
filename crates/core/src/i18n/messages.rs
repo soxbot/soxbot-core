@@ -3266,6 +3266,18 @@ catalog! { Key:
         en: "⚠ journal: failed to persist delegate lineage record (session {}) — main session unaffected",
         ja: "⚠ journal：delegate 派生チェーンの記録書き込みに失敗（セッション {}）——メインセッションは継続"
     },
+    /// P2：run 收尾后仍有后台子代理完成（迟到唤醒已落契约尾巴）。
+    RtRunLateSubagentWakeups = {
+        zh: "ℹ {} 个后台子代理在本轮收尾后完成——结果已追加到交付末尾",
+        en: "ℹ {} background subagent(s) finished after this run ended — result(s) appended to the delivery",
+        ja: "ℹ {} 個のバックグラウンドサブエージェントがこのラウンド終了後に完了——結果は成果物の末尾に追記"
+    },
+    /// P2：迟到唤醒契约尾巴的分节表头（按条目数重复渲染）。
+    RtRunLateSubagentHeader = {
+        zh: "\n\n== 后台子代理结果（run 收尾后送达）==",
+        en: "\n\n== Background subagent result(s) (delivered after run end) ==",
+        ja: "\n\n== バックグラウンドサブエージェント結果（run 終了後に届出）=="
+    },
     /// ADR-033 D5：`delegate` 调用被护栏拒绝（单 Run 累计总数超限；fail-closed 入 tool_result）。
     RtRunDelegateBudgetCountExceeded = {
         zh: "delegate: 单次会话累计子代理数已达上限 {}（delegate.maxSubagents）——本调用被拒。请改为在主会话内直接完成剩余工作，或待当前子代理结束后再派生",

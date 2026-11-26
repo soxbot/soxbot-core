@@ -69,6 +69,10 @@ pub struct AgentLoop<'a> {
     /// 工具不存在 = 现状）。runtime 注入真实执行核（子会话 + 子 journal）；core 不依赖
     /// runtime（与 steer_source 同款闭包解耦）。
     pub delegate_executor: Option<crate::agent::delegate::DelegateExecutor<'a>>,
+    /// **P1（异步派生）**：`wait:false` 即时派生 seam（None ⇒ 异步请求 fail-closed
+    /// 回退同步等待或拒——按单/批形态分派；接线后单任务 `wait:false` 走这里）。
+    pub delegate_spawn_executor:
+        Option<crate::agent::delegate::DelegateSpawnExecutor<'a>>,
     /// **ADR-033 M2（fanout 路线甲）**：批量执行 seam（`tasks` 数组命中 ⇒ 走这里）。
     /// `None` + 模型仍发 `tasks` ⇒ fail-closed 错误文本（seam 未升级的调用方零假设）。
     pub delegate_batch_executor: Option<crate::agent::delegate::DelegateBatchExecutor<'a>>,
@@ -416,6 +420,7 @@ impl<'a> AgentLoop<'a> {
             council_members: None,
             classifier: None,
             delegate_executor: None,
+            delegate_spawn_executor: None,
             delegate_batch_executor: None,
             retry_backoff: &RETRY_BACKOFF,
             retry_max_attempts: crate::provider::retry::DEFAULT_MAX_ATTEMPTS,
@@ -1141,107 +1146,27 @@ impl<'a> AgentLoop<'a> {
                 }
                 // #173 M4（AC-5）：delegate 拦截（advisor 同构 D1①；不进 registry::execute）。
                 // fail-closed：Err ⇒ 错误文本入 tool_result（模型可换方案），不炸主会话（AC-6）。
+                // 门控仍以同步 seam 为准（注入点）；P1 异步 seam 接线与否只影响
+                // `wait:false` 臂（未接线 ⇒ fail-closed 拒文本，不静默降级假异步）。
                 if call.name == crate::agent::delegate::DELEGATE_TOOL_NAME
                     && delegate_active
-                    && let Some(exec) = self.delegate_executor
+                    && self.delegate_executor.is_some()
                 {
                     let started_at = std::time::Instant::now();
-                    let parsed = crate::agent::delegate::parse_args(&args);
+                    let parsed = crate::agent::delegate::parse_args_v2(&args);
                     let (out_text, ok) = match parsed {
                         Err(e) => (e, false),
-                        Ok((goal, role, tasks)) => {
-                            // **ADR-033 M2（路线甲）**：`tasks` 数组命中 ⇒ 批量 seam。
-                            // 批量 seam 未接线 ⇒ fail-closed 文本（seam 未升级的调用方零假设）。
-                            if let Some(tasks) = tasks {
-                                // 事件面：Started 即刻逐个派发（批量 id = probe 序号占位，
-                                // 执行核经 Progress/Finished 用同款 id 关联——状态区树据此
-                                // 在批量期间就显示全部子代理）。
-                                let probe_ids: Vec<String> = (0..tasks.len())
-                                    .map(|i| format!("sub-{}-{}", executed + 1, i + 1))
-                                    .collect();
-                                for (t, pid) in tasks.iter().zip(&probe_ids) {
-                                    on_event(&RunEvent::SubagentStarted {
-                                        id: pid.clone(),
-                                        role: t.role.clone(),
-                                        goal: t.goal.lines().next().unwrap_or(&t.goal).to_string(),
-                                        parent_id: String::new(),
-                                    });
-                                }
-                                let out = match self.delegate_batch_executor {
-                                    None => {
-                                        // 批量 seam 缺位：fail-closed 拒文本 + 已 Started
-                                        // 的 probe 节点逐个以 ok=false 终结（状态区树不悬挂）。
-                                        let duration_ms = started_at.elapsed().as_millis() as u64;
-                                        for pid in &probe_ids {
-                                            on_event(&RunEvent::SubagentFinished {
-                                                id: pid.clone(),
-                                                ok: false,
-                                                duration_ms,
-                                            });
-                                        }
-                                        (
-                                            "delegate: tasks (parallel fanout) is not available in this session; use the single-task form (goal/role) instead"
-                                                .to_string(),
-                                            false,
-                                        )
-                                    }
-                                    Some(batch_exec) => {
-                                        // 子任务工具活动经 Progress 透传（同款 probe id）；
-                                        // Finished 由执行核派发（真子会话 id）。
-                                        let mut fwd = |ev: &RunEvent| {
-                                            if let RunEvent::ToolStarted { name, .. } = ev {
-                                                for pid in &probe_ids {
-                                                    on_event(&RunEvent::SubagentProgress {
-                                                        id: pid.clone(),
-                                                        tool: name.clone(),
-                                                    });
-                                                }
-                                            }
-                                        };
-                                        match batch_exec(&tasks, &probe_ids, &mut fwd) {
-                                            Err(e) => (e, false),
-                                            Ok(batch) => {
-                                                for (cr, pid) in
-                                                    batch.results.iter().zip(&probe_ids)
-                                                {
-                                                    let duration_ms =
-                                                        started_at.elapsed().as_millis() as u64;
-                                                    on_event(&RunEvent::SubagentFinished {
-                                                        id: if cr.child_session_id.is_empty() {
-                                                            pid.clone()
-                                                        } else {
-                                                            cr.child_session_id.clone()
-                                                        },
-                                                        ok: cr.ok,
-                                                        duration_ms,
-                                                    });
-                                                }
-                                                // tool_result 正文 = 逐子任务编号交付（稳定序），
-                                                // 整批汇总 ok 让模型能一眼判定是否需要补救。
-                                                let mut body = String::new();
-                                                for (i, cr) in batch.results.iter().enumerate() {
-                                                    if i > 0 {
-                                                        body.push_str("\n\n");
-                                                    }
-                                                    body.push_str(&format!(
-                                                        "== task {} ({}) ==\n{}",
-                                                        i + 1,
-                                                        if cr.ok { "ok" } else { "failed" },
-                                                        cr.text
-                                                    ));
-                                                }
-                                                (body, batch.ok)
-                                            }
-                                        }
-                                    }
-                                };
-                                out
-                            } else {
-                                // 单任务臂（#173 M4 原逻辑，字节级不变）。
-                                // ADR-033 D1 观测面：派生**即刻**通知父事件流（子 Run 开跑前），
-                                // 使状态区在子任务运行期间就能显示它（而不是事后才知道）。
-                                // id 此时未知（子会话由 runtime 建）⇒ 用 goal+role 摘要占位，
-                                // 由执行核在拿到真 id 后经 `SubagentProgress` 补齐关联。
+                        Ok(p) => {
+                            let crate::agent::delegate::ParsedArgs {
+                                goal,
+                                role,
+                                tasks,
+                                wait,
+                            } = p;
+                            // **P1（异步派生）**：单任务 + `wait:false` ⇒ 即时回执臂。
+                            // 背景：长任务阻塞主会话（模型只能干等）——异步臂立即返回
+                            // 句柄，子 Run 完成后由 runtime 唤醒通道投递结果。
+                            if !wait && tasks.is_none() {
                                 let probe_id = format!("sub-{}", executed + 1);
                                 on_event(&RunEvent::SubagentStarted {
                                     id: probe_id.clone(),
@@ -1249,40 +1174,47 @@ impl<'a> AgentLoop<'a> {
                                     goal: goal.lines().next().unwrap_or(&goal).to_string(),
                                     parent_id: String::new(),
                                 });
-                                // 子 Run 事件转发：Progress 逐条透传（状态区据此显示子代理当前工具），
-                                // 其余子事件（TextDelta 等）**不**透传主事件流——子代理的输出属
-                                // 子会话 transcript，倒灌主会话会污染主 transcript（ADR-033 D1
-                                // 「上下文隔离」）。只转发观测面所需的最小集合。
-                                let mut fwd = |ev: &RunEvent| {
-                                    if let RunEvent::ToolStarted { name, .. } = ev {
-                                        on_event(&RunEvent::SubagentProgress {
-                                            id: probe_id.clone(),
-                                            tool: name.clone(),
+                                match self.delegate_spawn_executor {
+                                    None => {
+                                        // 异步 seam 未接线 ⇒ fail-closed（不静默降级成阻塞——
+                                        // 模型以为已后台化而继续，实际会被卡住 ⇒ 假异步）。
+                                        on_event(&RunEvent::SubagentFinished {
+                                            id: probe_id,
+                                            ok: false,
+                                            duration_ms: started_at.elapsed().as_millis() as u64,
                                         });
+                                        (
+                                            "delegate: wait:false (background delegation) is not available in this session; call again without wait (it will block until the subagent finishes)"
+                                                .to_string(),
+                                            false,
+                                        )
                                     }
-                                };
-                                let r = exec(&goal, role.as_deref(), &mut fwd);
-                                let duration_ms = started_at.elapsed().as_millis() as u64;
-                                match &r {
-                                    Ok(o) => on_event(&RunEvent::SubagentFinished {
-                                        id: if o.child_session_id.is_empty() {
-                                            probe_id.clone()
-                                        } else {
-                                            o.child_session_id.clone()
-                                        },
-                                        ok: o.ok,
-                                        duration_ms,
-                                    }),
-                                    Err(_) => on_event(&RunEvent::SubagentFinished {
-                                        id: probe_id.clone(),
-                                        ok: false,
-                                        duration_ms,
-                                    }),
+                                    Some(spawn) => match spawn(&goal, role.as_deref()) {
+                                        Ok(sp) => (sp.text, true),
+                                        Err(e) => {
+                                            on_event(&RunEvent::SubagentFinished {
+                                                id: probe_id,
+                                                ok: false,
+                                                duration_ms: started_at
+                                                    .elapsed()
+                                                    .as_millis()
+                                                    as u64,
+                                            });
+                                            (e, false)
+                                        }
+                                    },
                                 }
-                                match r {
-                                    Ok(o) => (o.text, o.ok),
-                                    Err(e) => (e, false),
-                                }
+                            } else {
+                                // 同步臂（#173 M4 原逻辑 + M2 批量；字节级不变）。
+                                Self::run_delegate_sync(
+                                    self,
+                                    goal,
+                                    role,
+                                    tasks,
+                                    executed,
+                                    started_at,
+                                    on_event,
+                                )
                             }
                         }
                     };
@@ -1470,6 +1402,154 @@ impl<'a> AgentLoop<'a> {
             AdvisorStatus::Unavailable => body,
         };
         (out_text, true, status, tokens_in, tokens_out)
+    }
+
+    /// **P1**：delegate 同步臂（单任务阻塞 / 批量 fanout）——#173 M4 + ADR-033 M2
+    /// 原逻辑原样搬迁（从主环拦截分支提取为关联函数，行为字节级不变）。
+    #[allow(clippy::too_many_arguments)]
+    fn run_delegate_sync(
+        &self,
+        goal: String,
+        role: Option<String>,
+        tasks: Option<Vec<crate::agent::delegate::DelegateTask>>,
+        executed: usize,
+        started_at: std::time::Instant,
+        on_event: &mut dyn FnMut(&RunEvent),
+    ) -> (String, bool) {
+        // **ADR-033 M2（路线甲）**：`tasks` 数组命中 ⇒ 批量 seam。
+        // 批量 seam 未接线 ⇒ fail-closed 文本（seam 未升级的调用方零假设）。
+        if let Some(tasks) = tasks {
+            let probe_ids: Vec<String> = (0..tasks.len())
+                .map(|i| format!("sub-{}-{}", executed + 1, i + 1))
+                .collect();
+            for (t, pid) in tasks.iter().zip(&probe_ids) {
+                on_event(&RunEvent::SubagentStarted {
+                    id: pid.clone(),
+                    role: t.role.clone(),
+                    goal: t.goal.lines().next().unwrap_or(&t.goal).to_string(),
+                    parent_id: String::new(),
+                });
+            }
+            let out = match self.delegate_batch_executor {
+                None => {
+                    // 批量 seam 缺位：fail-closed 拒文本 + 已 Started
+                    // 的 probe 节点逐个以 ok=false 终结（状态区树不悬挂）。
+                    let duration_ms = started_at.elapsed().as_millis() as u64;
+                    for pid in &probe_ids {
+                        on_event(&RunEvent::SubagentFinished {
+                            id: pid.clone(),
+                            ok: false,
+                            duration_ms,
+                        });
+                    }
+                    (
+                        "delegate: tasks (parallel fanout) is not available in this session; use the single-task form (goal/role) instead"
+                            .to_string(),
+                        false,
+                    )
+                }
+                Some(batch_exec) => {
+                    // 子任务工具活动经 Progress 透传（同款 probe id）；
+                    // Finished 由执行核派发（真子会话 id）。
+                    let mut fwd = |ev: &RunEvent| {
+                        if let RunEvent::ToolStarted { name, .. } = ev {
+                            for pid in &probe_ids {
+                                on_event(&RunEvent::SubagentProgress {
+                                    id: pid.clone(),
+                                    tool: name.clone(),
+                                });
+                            }
+                        }
+                    };
+                    match batch_exec(&tasks, &probe_ids, &mut fwd) {
+                        Err(e) => (e, false),
+                        Ok(batch) => {
+                            for (cr, pid) in batch.results.iter().zip(&probe_ids) {
+                                let duration_ms = started_at.elapsed().as_millis() as u64;
+                                on_event(&RunEvent::SubagentFinished {
+                                    id: if cr.child_session_id.is_empty() {
+                                        pid.clone()
+                                    } else {
+                                        cr.child_session_id.clone()
+                                    },
+                                    ok: cr.ok,
+                                    duration_ms,
+                                });
+                            }
+                            // tool_result 正文 = 逐子任务编号交付（稳定序），
+                            // 整批汇总 ok 让模型能一眼判定是否需要补救。
+                            let mut body = String::new();
+                            for (i, cr) in batch.results.iter().enumerate() {
+                                if i > 0 {
+                                    body.push_str("\n\n");
+                                }
+                                body.push_str(&format!(
+                                    "== task {} ({}) ==\n{}",
+                                    i + 1,
+                                    if cr.ok { "ok" } else { "failed" },
+                                    cr.text
+                                ));
+                            }
+                            (body, batch.ok)
+                        }
+                    }
+                }
+            };
+            out
+        } else {
+            // 单任务臂（#173 M4 原逻辑，字节级不变）。
+            // ADR-033 D1 观测面：派生**即刻**通知父事件流（子 Run 开跑前），
+            // 使状态区在子任务运行期间就能显示它（而不是事后才知道）。
+            // id 此时未知（子会话由 runtime 建）⇒ 用 goal+role 摘要占位，
+            // 由执行核在拿到真 id 后经 `SubagentProgress` 补齐关联。
+            let probe_id = format!("sub-{}", executed + 1);
+            on_event(&RunEvent::SubagentStarted {
+                id: probe_id.clone(),
+                role: role.clone(),
+                goal: goal.lines().next().unwrap_or(&goal).to_string(),
+                parent_id: String::new(),
+            });
+            // 子 Run 事件转发：Progress 逐条透传（状态区据此显示子代理当前工具），
+            // 其余子事件（TextDelta 等）**不**透传主事件流——子代理的输出属
+            // 子会话 transcript，倒灌主会话会污染主 transcript（ADR-033 D1
+            // 「上下文隔离」）。只转发观测面所需的最小集合。
+            let mut fwd = |ev: &RunEvent| {
+                if let RunEvent::ToolStarted { name, .. } = ev {
+                    on_event(&RunEvent::SubagentProgress {
+                        id: probe_id.clone(),
+                        tool: name.clone(),
+                    });
+                }
+            };
+            let r = self
+                .delegate_executor
+                .expect("同步臂必有 delegate_executor（拦截分支已判 Some）")(
+                &goal,
+                role.as_deref(),
+                &mut fwd,
+            );
+            let duration_ms = started_at.elapsed().as_millis() as u64;
+            match &r {
+                Ok(o) => on_event(&RunEvent::SubagentFinished {
+                    id: if o.child_session_id.is_empty() {
+                        probe_id.clone()
+                    } else {
+                        o.child_session_id.clone()
+                    },
+                    ok: o.ok,
+                    duration_ms,
+                }),
+                Err(_) => on_event(&RunEvent::SubagentFinished {
+                    id: probe_id.clone(),
+                    ok: false,
+                    duration_ms,
+                }),
+            }
+            match r {
+                Ok(o) => (o.text, o.ok),
+                Err(e) => (e, false),
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6005,5 +6085,198 @@ mod tests {
             })
             .collect();
         assert_eq!(finished, vec![false]);
+    }
+
+    // ── P1（异步派生 wait:false）：解析 + 拦截臂两臂 ──
+
+    #[test]
+    fn p1_parse_args_v2_wait_semantics() {
+        use crate::agent::delegate::parse_args_v2;
+        // 缺省 wait = true（字节级不变）。
+        let p = parse_args_v2(&serde_json::json!({"goal": "g"})).expect("合法");
+        assert!(p.wait, "缺省同步");
+        assert_eq!(p.goal, "g");
+        // 显式 false ⇒ 异步。
+        let p = parse_args_v2(&serde_json::json!({"goal": "g", "wait": false})).expect("合法");
+        assert!(!p.wait);
+        // 显式 true ⇒ 同步。
+        let p = parse_args_v2(&serde_json::json!({"goal": "g", "wait": true})).expect("合法");
+        assert!(p.wait);
+        // 非布尔 ⇒ fail-closed。
+        let e = parse_args_v2(&serde_json::json!({"goal": "g", "wait": "yes"}))
+            .expect_err("非布尔必拒");
+        assert!(e.contains("wait must be a boolean"), "{e}");
+        // 批量 + wait:false ⇒ fail-closed（批量是阻塞聚合面）。
+        let e = parse_args_v2(&serde_json::json!({
+            "tasks": [{"goal": "a"}],
+            "wait": false
+        }))
+        .expect_err("批量 + wait:false 必拒");
+        assert!(e.contains("single-task form"), "{e}");
+        // 批量 + 缺省 wait（true）⇒ 合法。
+        let p = parse_args_v2(&serde_json::json!({"tasks": [{"goal": "a"}]})).expect("合法");
+        assert!(p.wait);
+        assert!(p.tasks.is_some());
+    }
+
+    #[test]
+    fn p1_async_delegate_spawn_dispatches() {
+        // 异步臂：spawn seam 被调 + 即刻回执文本入 tool_result（不阻塞子 Run）。
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(
+                    0,
+                    Some("call_p1a"),
+                    Some("delegate"),
+                    r#"{"goal":"异步任务","wait":false}"#
+                ),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("已后台启动"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let spawned = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawned_cl = spawned.clone();
+        let spawn_exec =
+            |goal: &str, role: Option<&str>| -> Result<
+                crate::agent::delegate::DelegateSpawn,
+                String,
+            > {
+                spawned_cl
+                    .lock()
+                    .expect("锁")
+                    .push(format!("{goal}|{}", role.unwrap_or("-")));
+                Ok(crate::agent::delegate::DelegateSpawn {
+                    handle: "sub-abc123".into(),
+                    child_session_id: "child-bg".into(),
+                    text: "delegate: 子代理 sub-abc123 已在后台启动（完成后结果自动送达）".into(),
+                })
+            };
+        // 同步 seam 也必须接线（门控注入点以它为准）——此处只验证不会被调用。
+        let sync_called = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let sync_called_cl = sync_called.clone();
+        let single_exec = move |_g: &str,
+                                _r: Option<&str>,
+                                _e: &mut dyn FnMut(&crate::agent::events::RunEvent)|
+              -> Result<crate::agent::delegate::DelegateOutcome, String> {
+            *sync_called_cl.lock().expect("锁") += 1;
+            Ok(crate::agent::delegate::DelegateOutcome {
+                child_session_id: "should-not-run".into(),
+                text: "同步臂不该被调".into(),
+                ok: true,
+            })
+        };
+        loop_.delegate_executor = Some(&single_exec);
+        loop_.delegate_spawn_executor = Some(&spawn_exec);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("异步派生", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(
+            spawned.lock().expect("锁").as_slice(),
+            &["异步任务|-".to_string()],
+            "spawn seam 收到 goal|role"
+        );
+        assert_eq!(
+            *sync_called.lock().expect("锁"),
+            0,
+            "异步臂不碰同步 seam"
+        );
+        let ev = ev_iter(&collector);
+        // Started 已派（观测面）；Finished 由 runtime 完成钩子负责 ⇒ 拦截臂不派 Finished。
+        assert!(
+            ev.iter().any(|e| matches!(e, RunEvent::SubagentStarted { .. })),
+            "异步臂仍派 Started（观测面）"
+        );
+        assert!(
+            !ev.iter().any(|e| matches!(e, RunEvent::SubagentFinished { .. })),
+            "异步臂不派 Finished（完成钩子负责）"
+        );
+    }
+
+    #[test]
+    fn p1_async_delegate_without_seam_fails_closed() {
+        // 异步 seam 未接线 ⇒ fail-closed（不静默降级阻塞）。
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(
+                    0,
+                    Some("call_p1b"),
+                    Some("delegate"),
+                    r#"{"goal":"异步任务","wait":false}"#
+                ),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("收到"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let sync_called = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let sync_called_cl = sync_called.clone();
+        let single_exec = move |_g: &str,
+                                _r: Option<&str>,
+                                _e: &mut dyn FnMut(&crate::agent::events::RunEvent)|
+              -> Result<crate::agent::delegate::DelegateOutcome, String> {
+            *sync_called_cl.lock().expect("锁") += 1;
+            Ok(crate::agent::delegate::DelegateOutcome {
+                child_session_id: "x".into(),
+                text: "不该走到这".into(),
+                ok: true,
+            })
+        };
+        loop_.delegate_executor = Some(&single_exec);
+        // delegate_spawn_executor 故意留 None。
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("异步无 seam", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(
+            *sync_called.lock().expect("锁"),
+            0,
+            "无异步 seam ⇒ 不降级同步（假异步禁令）"
+        );
+        let ev = ev_iter(&collector);
+        assert!(
+            ev.iter().any(|e| matches!(
+                e,
+                RunEvent::ToolFinished { summary, .. }
+                    if summary.contains("background delegation) is not available")
+            )),
+            "拒文本回模型"
+        );
+        // Started + Finished(ok=false)——状态区树不悬挂。
+        assert!(
+            ev.iter().any(|e| matches!(e, RunEvent::SubagentFinished { ok: false, .. })),
+            "fail-closed 落 Finished(ok=false)"
+        );
     }
 }
