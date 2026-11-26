@@ -1873,6 +1873,30 @@ catalog! { Key:
         en: "the streaming response ended before delivering any valid content ({}) — advice: check the server logs for a local model; check quotas/billing/content filtering in the cloud",
         ja: "ストリーミング応答が有効な内容を返す前に終了しました（{}）——対処：ローカルモデルは server ログを、クラウドは割り当て・課金・コンテンツフィルタを確認してください"
     },
+    /// Jev 应答缺 answers 对象（#197 T1）。
+    JevErrNoAnswers = {
+        zh: "Jev 应答缺 answers 对象",
+        en: "Jev response is missing the answers object",
+        ja: "Jev 応答に answers オブジェクトがありません"
+    },
+    /// Jev 应答缺 decision.choice（#197 T1）。
+    JevErrNoChoice = {
+        zh: "Jev 应答缺 decision.choice",
+        en: "Jev response is missing decision.choice",
+        ja: "Jev 応答に decision.choice がありません"
+    },
+    /// Jev 应答缺 any_option_fits.noul（#197 T1）。
+    JevErrNoNoul = {
+        zh: "Jev 应答缺 any_option_fits.noul",
+        en: "Jev response is missing any_option_fits.noul",
+        ja: "Jev 応答に any_option_fits.noul がありません"
+    },
+    /// Jev 应答非 JSON（`{}` = serde reason，原样）。
+    JevErrNotJson = {
+        zh: "Jev 应答非 JSON：{}",
+        en: "Jev response is not JSON: {}",
+        ja: "Jev 応答が JSON ではありません：{}"
+    },
 
     // ───────────────────── MCP 错误体（T4；`crates/core/src/mcp.rs`） ─────────────────────
     /// MCP 子进程 spawn 失败（`{}` = 路径，`{}` = 底层 io 原因；均原样）。

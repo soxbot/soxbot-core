@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use super::error::{NetworkDetail, ProviderError};
 use crate::agent::classifier::{ClassifyOutcome, ClassifyStatus};
+use crate::i18n::{Key, Lang};
 
 /// companion Noul「明确是」阈值（官方判例 YES=0.7；S2 F1 采信条件之一）。
 pub const NOUL_YES: f64 = 0.7;
@@ -108,9 +109,12 @@ impl JevTransport {
                 detail: NetworkDetail::StreamRead(e.to_string()),
             });
         }
-        serde_json::from_slice(&bytes).map_err(|e| ProviderError::Network {
-            url: self.endpoint.clone(),
-            detail: NetworkDetail::Transport(format!("应答非 JSON: {e}")),
+        serde_json::from_slice(&bytes).map_err(|e| {
+            ProviderError::Network {
+                url: self.endpoint.clone(),
+                detail: NetworkDetail::Transport(Key::JevErrNotJson
+                    .render(Lang::Zh, &[&e.to_string()])),
+            }
         })
     }
 
@@ -157,17 +161,17 @@ fn map_answer(resp: &Value, options: &[&str]) -> Result<ClassifyOutcome, String>
     let answers = resp
         .get("answers")
         .and_then(Value::as_object)
-        .ok_or("应答缺 answers 对象")?;
+        .ok_or(Key::JevErrNoAnswers.get(Lang::Zh))?;
     let choice = answers
         .get("decision")
         .and_then(|a| a.get("choice"))
         .and_then(Value::as_str)
-        .ok_or("应答缺 decision.choice")?;
+        .ok_or(Key::JevErrNoChoice.get(Lang::Zh))?;
     let noul = answers
         .get("any_option_fits")
         .and_then(|a| a.get("noul"))
         .and_then(Value::as_f64)
-        .ok_or("应答缺 any_option_fits.noul")?;
+        .ok_or(Key::JevErrNoNoul.get(Lang::Zh))?;
     let (tokens_in, tokens_out) = resp.get("usage").map_or((0, 0), |u| {
         (
             u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
