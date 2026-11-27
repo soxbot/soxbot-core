@@ -2,7 +2,7 @@
 
 - **Issue**：<https://github.com/soxbot/soxbot-core/issues/197>
 - **类型**：feature（Jev 系列第 1 正式项；前置 = `spikes/jev-classify` 映射核已验证，commit `0b9651e`）
-- **状态**：S3 进行中——T1/T2 完成（T2 `25d27a6`，四门禁 + 契约门 L2 全绿）——待 T3 run 接缝
+- **状态**：S3 进行中——T1/T2/T3 完成（T3 `05ee2e5`，五门禁全绿）——待 T4 journal + TUI
 
 ## 决策记录
 
@@ -33,7 +33,7 @@ AC-1 零配置不变式（缺段=关，逐字节） / AC-2 命中路由走 cheap
 
 ## 任务拆分（T1–T5）
 
-T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + ModelRouter（TC-AC1-1/TC-AC6-1）→ T3 run 接缝 5 处使用点（TC-AC2-1/3/4/5）→ T4 journal + TUI（TC-AC7-1/TC-AC9-1）→ T5 live 冒烟 + 文档（TC-AC8-2，需业主 `TYPESAFE_API_KEY`）。
+T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + ModelRouter（TC-AC1-1/TC-AC6-1）→ T3 run 接缝（**实施偏差已登记**：AgentLoop 零改动，插入点改在 sel 解析后 / transport 构造前，AC-4 由全链跟随天然满足；TC-AC2-1/3/5 已验，AC-5 集成面待 T4）→ T4 journal + TUI（TC-AC7-1/TC-AC9-1）→ T5 live 冒烟 + 文档（TC-AC8-2，需业主 `TYPESAFE_API_KEY`）。
 
 ## 门禁执行记录
 
@@ -43,11 +43,13 @@ T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + M
 | 2026-11-26 | ci-check | `bash scripts/gate.sh ci-check` | PASS（failed=0） | 草案提交前 | soxbot |
 | 2026-11-26 | classify-change | `bash scripts/classify-change.sh` | gates=ci-check | 评审报告（文档改动） | soxbot |
 | 2026-11-26 | ci-check | `bash scripts/gate.sh ci-check` | PASS（failed=0） | 评审报告提交前 | soxbot |
+| 2026-12-05 | 全矩阵 | unit+coverage+ci-check+i18n+contract | **全 PASS** | T3 提交后：coverage 94.05%（扫描面 131/133）；contract_check=0（L1 rc=0）；全量回归 0 failed | soxbot |
 
 ## 待办
 
 - [x] S2：评审完成（主 Agent 代评，业主明示选项 A；glm-5.3 挂载因本会话无 delegate 工具不可达，偏离已登记）
 - [x] S3-T1：JevTransport 落地（`crates/core/src/provider/jev.rs`，10 测试全绿，四门禁 PASS；`a170a64` + `fb1027d`）
 - [x] S3-T2：config 段 + ModelRouter（`crates/runtime/src/router.rs`，core 15 + runtime 16 测试全绿，四门禁 + 契约门 PASS；`25d27a6`）
-- [ ] S3：T3–T4 实现（T5 需 live key）
+- [x] S3-T3：run 入口接线（`apply_intent_routing` 单一真源，AgentLoop 零改动；6 项集成测试全绿，五门禁 PASS；`05ee2e5`）
+- [ ] S3：T4 journal + TUI（T5 需 live key）
 - [ ] T5 前置：业主提供 `TYPESAFE_API_KEY`（本机当前无此环境变量）
