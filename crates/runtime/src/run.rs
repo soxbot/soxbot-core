@@ -2241,6 +2241,41 @@ fn load_models_for_classifier(soxbot_home: &Path) -> soxbot_core::provider::conf
         .unwrap_or_default()
 }
 
+/// #197 T3：意图路由装配 + 判定（run 入口单一真源；`run_once` /
+/// `run_once_in_session` 两调用点共用——判定一次，整 run 复用，AC-5 不重判）。
+///
+/// - 未配置 `jev` / `intentRouting` 缺段 / `enabled=false` ⇒ 原样返回（AC-1 零变化）；
+/// - 派生链（`overrides.model_spec`，role preferred）**不路由**——#173 语义优先；
+/// - `ModelRouter::assemble` 失败 ⇒ fail-loud（R2：cheapModel 指错/无工具/凭据缺失
+///   是**配置错**，不得静默装作没配路由）；
+/// - `decide` 命中 `trivial` 且采信 ⇒ cheapModel（clone 替换——`SelectedModel`
+///   轻量值，下游引用形态零改动）；其余（work/Unclear/Unavailable/超时）⇒ 原样
+///   （fail-open，AC-3/AC-7：路由永不使会话变差）。
+fn apply_intent_routing(
+    config: &Config,
+    models: &soxbot_core::provider::config::ModelsConfig,
+    overrides: &RunOverrides,
+    sel: SelectedModel,
+    goal: &str,
+) -> Result<SelectedModel, String> {
+    if overrides.model_spec.is_some() {
+        return Ok(sel);
+    }
+    let Some(jev) = &config.jev else {
+        return Ok(sel);
+    };
+    let Some(ir) = jev.intent_routing.as_ref().filter(|ir| ir.enabled) else {
+        return Ok(sel);
+    };
+    let env = |name: &str| match &overrides.api_key {
+        Some(k) => Some(k.clone()),
+        None => std::env::var(name).ok(),
+    };
+    let router = crate::router::ModelRouter::assemble(jev, ir, models, &env, config.use_keychain)?;
+    let chosen = router.and_then(|r| r.decide(goal).cloned());
+    Ok(chosen.unwrap_or(sel))
+}
+
 /// #151 AC-5：rank 配对校验（声明制；两方都声明 rank 时，顾问 rank 须 ≥ 主模型 rank）。
 ///
 /// 任一方未声明 rank（`None`）⇒ 跳过（声明可选）。不满足 ⇒ `Err`（调用方拒挂载 + 告警，不退出会话）。
@@ -2559,6 +2594,15 @@ pub fn run_once(
                 )
             })?
     };
+    // #197 T3（AC-2/3/4/5）：意图路由——transport/compact/AgentLoop 全部跟随
+    // 替换后的 `sel`（就地替换 = 接缝零改动）；派生链（model_spec）不路由。
+    let sel = apply_intent_routing(config, &models, overrides, sel, goal)
+        .map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunIntentRouteAssembleFailed,
+                &[&e],
+            )
+        })?;
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
             Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
@@ -3022,6 +3066,15 @@ pub fn run_once_in_session(
                 )
             })?
     };
+    // #197 T3（AC-2/3/4/5）：意图路由——transport/compact/AgentLoop 全部跟随
+    // 替换后的 `sel`（就地替换 = 接缝零改动）；派生链（model_spec）不路由。
+    let sel = apply_intent_routing(config, &models, overrides, sel, goal)
+        .map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunIntentRouteAssembleFailed,
+                &[&e],
+            )
+        })?;
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
             Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
@@ -11106,6 +11159,323 @@ mod t5e_attach_err_tests {
         assert!(
             m.blocks.iter().any(|b| matches!(b, ContentBlock::Image(_))),
             "2200px 图应产出 Image block"
+        );
+    }
+}
+
+// ============================================================
+// #197 T3：意图路由接缝集成测试（run 入口级，本地 stub 全链路）
+// ============================================================
+
+#[cfg(test)]
+mod t197_intent_routing_tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    /// Jev System One 应答体（T2 契约：answers.decision=choice + any_option_fits=noul）。
+    fn jev_body(choice: &str, conf: f64, noul: f64) -> String {
+        format!(
+            r#"{{"answers":{{"decision":{{"type":"choice","choice":"{choice}","confidence":{conf}}},"any_option_fits":{{"type":"noul","noul":{noul}}}}}}}"#
+        )
+    }
+
+    /// 读完整 HTTP 请求（content-length 定长，#162 判例——读满才回，防 broken pipe 竞态）。
+    fn read_full(sock: &mut std::net::TcpStream) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 8192];
+        let (mut he, mut bl, mut n) = (0usize, 0usize, 1usize);
+        while n > 0 && !(he > 0 && buf.len() >= he + bl) {
+            n = sock.read(&mut tmp).unwrap_or(0);
+            buf.extend_from_slice(&tmp[..n]);
+            if he == 0
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                he = pos + 4;
+                bl = String::from_utf8_lossy(&buf[..pos])
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+            }
+        }
+        buf
+    }
+
+    /// SSE 单应答（#106 判例）。
+    const SSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+
+    /// 三服务 stub：Jev + 主力端点 + cheap 端点（各自独立端口，路由证据 = 请求落在哪个端口）。
+    struct Stubs {
+        jev_port: u16,
+        primary_port: u16,
+        cheap_port: u16,
+        llm_reqs: std::sync::mpsc::Receiver<Vec<u8>>,
+        cheap_reqs: std::sync::mpsc::Receiver<Vec<u8>>,
+    }
+
+    fn stubs(jb: String) -> Stubs {
+        let jl = std::net::TcpListener::bind("127.0.0.1:0").expect("bind jev");
+        let jp = jl.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            let (mut sock, _) = jl.accept().expect("accept");
+            let _ = read_full(&mut sock);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{jb}",
+                jb.len()
+            );
+            let _ = sock.write_all(resp.as_bytes());
+            let _ = sock.flush();
+        });
+        let (ltx, lrx) = std::sync::mpsc::channel();
+        let (ctx, crx) = std::sync::mpsc::channel();
+        let mut pp = 0u16;
+        let mut cp = 0u16;
+        for (tx, model_name) in [(ltx, "m1"), (ctx, "haiku-class")] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind llm");
+            let port = l.local_addr().expect("addr").port();
+            if model_name == "m1" {
+                pp = port;
+            } else {
+                cp = port;
+            }
+            std::thread::spawn(move || {
+                let (mut sock, _) = l.accept().expect("accept");
+                let req = read_full(&mut sock);
+                let _ = tx.send(req);
+                let _ = sock.write_all(SSE.as_bytes());
+                let _ = sock.flush();
+            });
+        }
+        Stubs {
+            jev_port: jp,
+            primary_port: pp,
+            cheap_port: cp,
+            llm_reqs: lrx,
+            cheap_reqs: crx,
+        }
+    }
+
+    fn models_cfg(primary: u16, cheap: u16, cheap_supports_tools: bool) -> String {
+        format!(
+            r#"{{"providers":{{
+                "mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{}/v1","models":{{
+                    "m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096,"supportsTools":true}}
+                }}}},
+                "cheap":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{}/v1","models":{{
+                    "haiku-class":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096,"supportsTools":{}}}
+                }}}}
+            }}}}"#,
+            primary,
+            cheap,
+            cheap_supports_tools
+        )
+    }
+
+    fn jev_cfg(jp: u16, cheap: &str) -> Config {
+        Config::from_json_validated(&format!(
+            r#"{{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/tmp-t197-sessions",
+                "approval": {{ "mode": "deny-bash" }},
+                "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
+                "logging": {{ "level": "info", "dir": "~/tmp-t197-logs" }},
+                "jev": {{
+                    "provider": "typesafe",
+                    "baseUrl": "http://127.0.0.1:{jp}",
+                    "intentRouting": {{
+                        "enabled": true,
+                        "cheapModel": "{cheap}"
+                    }}
+                }}
+            }}"#
+        ))
+        .expect("jev 配置")
+    }
+
+    fn run_with(cfg: &Config, root: &std::path::Path, goal: &str) -> Result<RunOnceOutcome, String> {
+        let paths = RuntimePaths::from_root(root);
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("ws");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        run_once(
+            cfg,
+            &paths,
+            ws.as_path(),
+            goal,
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None,
+        )
+    }
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("soxbot-t197-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        root
+    }
+
+    /// TC-AC2-1（stub 面）：采信条件全满足 ⇒ LLM 请求落在 **cheap 端口**。
+    #[test]
+    fn t197_run_hit_routes_to_cheap() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("hit");
+        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
+        let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "这个函数什么意思");
+        assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "run: {:?}", out.err());
+        let req = String::from_utf8_lossy(
+            &s.cheap_reqs.recv_timeout(std::time::Duration::from_secs(5)).expect("cheap 收到请求"),
+        )
+        .to_string();
+        assert!(req.contains("这个函数什么意思"), "goal 进 cheap 请求体");
+        assert!(
+            s.llm_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            "主力端口不得收到请求"
+        );
+    }
+
+    /// TC-AC2-2 fail-open（stub 面）：work / noul 低 / conf 低三路 ⇒ 全回落主力端口。
+    #[test]
+    fn t197_run_fail_open_falls_back_to_primary() {
+        for (tag, jb) in [
+            ("work", jev_body("work", 0.99, 0.99)),
+            ("noul-low", jev_body("trivial", 0.99, 0.10)),
+            ("conf-low", jev_body("trivial", 0.50, 0.99)),
+        ] {
+            let s = stubs(jb);
+            let root = temp_root(tag);
+            std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
+            let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "把 #151 的 council 语义改成三态");
+            assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "[{tag}] run: {:?}", out.err());
+            let req = String::from_utf8_lossy(
+                &s.llm_reqs.recv_timeout(std::time::Duration::from_secs(5)).expect("主力收到请求"),
+            )
+            .to_string();
+            assert!(req.contains("把 #151"), "[{tag}] goal 进主力请求体");
+            assert!(
+                s.cheap_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+                "[{tag}] cheap 端口不得收到请求"
+            );
+        }
+    }
+
+    /// TC-AC1-1（入口级）：未配置 jev ⇒ 行为逐字节不变——Jev 端口零连接、主力端口收到请求。
+    #[test]
+    fn t197_run_no_config_zero_change() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95)); // 应答不会被读——无 Jev 调用
+        let root = temp_root("noconf");
+        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
+        let cfg = Config::from_json_validated(
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/tmp-t197-sessions",
+                "approval": { "mode": "deny-bash" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/tmp-t197-logs" }
+            }"#,
+        )
+        .expect("无 jev 配置");
+        let out = run_with(&cfg, &root, "任意消息");
+        assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "run: {:?}", out.err());
+        let req = String::from_utf8_lossy(
+            &s.llm_reqs.recv_timeout(std::time::Duration::from_secs(5)).expect("主力收到请求"),
+        )
+        .to_string();
+        assert!(req.contains("任意消息"));
+        assert!(
+            s.cheap_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            "cheap 端口不得收到请求"
+        );
+    }
+
+    /// TC-AC3-1（入口级）：Jev 不可达（连接拒绝）⇒ fail-open 回主力，会话不炸。
+    #[test]
+    fn t197_run_jev_down_fail_open() {
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let dead_port = dead.local_addr().expect("addr").port();
+        drop(dead);
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("down");
+        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
+        let out = run_with(&jev_cfg(dead_port, "cheap/haiku-class"), &root, "判断一下");
+        assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "run: {:?}", out.err());
+        let req = String::from_utf8_lossy(
+            &s.llm_reqs.recv_timeout(std::time::Duration::from_secs(5)).expect("主力收到请求"),
+        )
+        .to_string();
+        assert!(req.contains("判断一下"), "fail-open ⇒ goal 走主力");
+    }
+
+    /// #197 R2（入口级 fail-loud）：cheapModel 无工具能力 ⇒ run 直接 Err（不静默降级）。
+    #[test]
+    fn t197_run_cheap_no_tools_fails_loud() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("notools");
+        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, false)).expect("models");
+        let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "任意");
+        let err = out.expect_err("必须 fail-loud");
+        assert!(err.contains("haiku-class"), "错误指认 cheap 模型：{err}");
+    }
+
+    /// AC-5 派生链豁免：`overrides.model_spec`（role preferred）⇒ 不路由（#173 语义优先）。
+    #[test]
+    fn t197_run_derived_chain_skips_routing() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("derived");
+        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
+        let paths = RuntimePaths::from_root(&root);
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("ws");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let ov = RunOverrides {
+            model_spec: Some("mock/m1".into()),
+            ..Default::default()
+        };
+        let out = run_once(
+            &jev_cfg(s.jev_port, "cheap/haiku-class"),
+            &paths,
+            ws.as_path(),
+            "这个函数什么意思",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            &ov,
+            None,
+        );
+        assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "run: {:?}", out.err());
+        let req = String::from_utf8_lossy(
+            &s.llm_reqs.recv_timeout(std::time::Duration::from_secs(5)).expect("主力收到请求"),
+        )
+        .to_string();
+        assert!(req.contains("这个函数什么意思"), "派生链 ⇒ goal 走主力（不路由）");
+        assert!(
+            s.cheap_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            "cheap 端口不得收到请求"
         );
     }
 }

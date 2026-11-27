@@ -4074,6 +4074,12 @@ catalog! { Key:
         en: "model selection failed: {}",
         ja: "モデル選択に失敗：{}"
     },
+    // #197 T3：意图路由装配失败（fail-loud——配置错不得静默当没配）。
+    RtRunIntentRouteAssembleFailed = {
+        zh: "意图路由配置无效：{}",
+        en: "invalid intent routing config: {}",
+        ja: "インテントルーティング設定が不正：{}"
+    },
     RtRunSessionIndexOpenFailed = {
         zh: "会话索引打开失败：{}",
         en: "failed to open session index: {}",
