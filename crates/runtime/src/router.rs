@@ -131,6 +131,25 @@ impl ModelRouter {
         }
     }
 
+    /// 判定并返回**完整证据**（#197 T4：journal/事件面需要 status/confidence，
+    /// `decide` 的 `Option` 形态承载不了——一次调用产出两者，不二次请求 Jev）。
+    #[must_use]
+    pub fn verdict(&self, user_message: &str) -> RouteVerdict {
+        self.transport.route(user_message)
+    }
+
+    /// 采信阈值（T4 侧复算命中，避免 `decide`/`verdict` 两次语义漂移）。
+    #[must_use]
+    pub fn threshold(&self) -> f64 {
+        self.threshold
+    }
+
+    /// 路由目标（便宜模型；未命中时调用方不消费）。
+    #[must_use]
+    pub fn cheap(&self) -> &SelectedModel {
+        &self.cheap
+    }
+
     /// journal 行载荷（诊断面；不含用户消息——消息文本不进 journal）。
     #[must_use]
     pub fn journal_fields(&self, verdict: &RouteVerdict) -> String {

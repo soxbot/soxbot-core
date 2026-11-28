@@ -124,6 +124,11 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         RunEvent::ToolFinished { .. } => UiAction::Ignored,
         // #151 T3（待渲染）：顾问完成事件——T2 先 Ignored，T3 改 Advising 行渲染。
         RunEvent::AdvisingFinished { .. } => UiAction::Ignored,
+        // #197 T4：意图路由判定——**不迁移 7 态、不入 scrollback**。
+        // 呈现面走两条不改历史流的通道：① journal `intent-route` 行（审计/回放）；
+        // ② `push_event_line_raw` 的瞬时限时行（footer 上方，3 条上限，自动过期）。
+        // 与 `Retrying`/`ThinkingDegraded` 同组：判定是过程信息，不是正文。
+        RunEvent::IntentRouted { .. } => UiAction::Ignored,
         // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。
         RunEvent::NodeStarted { done, total, .. } | RunEvent::NodeFinished { done, total, .. } => {
             UiAction::Transition(TuiEvent::NodeProgress {

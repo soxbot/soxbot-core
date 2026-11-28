@@ -26,7 +26,9 @@ pub enum RunOutcome {
 }
 
 /// Run 事件（循环过程与终态的统一流）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+// `IntentRouted.confidence` 是 f64 ⇒ 枚举只能 derive `PartialEq`（`Eq` 需全字段
+// 总序；`AssertParamIsEq` 判例）。既有消费面全部按臂匹配，无 `Eq` 依赖。
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunEvent {
     /// 轮次开始（1-based）。
     RoundStarted(usize),
@@ -193,6 +195,21 @@ pub enum RunEvent {
         id: String,
         ok: bool,
         duration_ms: u64,
+    },
+    /// **意图路由判定完成**（#197 T4）：本轮 run 入口判定后派发（每 run 至多一次，
+    /// AC-5 不重判）。**进程内呈现事件**（与 `SubagentStarted` 同组——不上 wire，
+    /// RPC 消费方看 journal `intent-route` 行）。
+    ///
+    /// * `routed`：是否命中便宜模型（false = 回落主力，含未配置以外的所有 fail-open 臂）。
+    /// * `from`/`to`：主力/实际生效模型名（`provider/model`；未命中时 from == to）。
+    /// * `status`：判定三态（`Classified`/`Unclear`/`Unavailable`——与 #176 同款语义）。
+    /// * `confidence`：choice 置信度（无真值 ⇒ 0.0，不造数——AC-9 口径）。
+    IntentRouted {
+        routed: bool,
+        from: String,
+        to: String,
+        status: crate::agent::classifier::ClassifyStatus,
+        confidence: f64,
     },
 }
 

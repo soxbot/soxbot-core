@@ -1693,6 +1693,30 @@ pub(crate) fn push_event_line_raw(
         RunEvent::StreamInterrupted { reason, .. } => Some(reason.message(lang)),
         // B3（#180）：降档重试 = 换参重试（note 已是 zh 恒定机器面文本）。
         RunEvent::ThinkingDegraded { note, .. } => Some(note.clone()),
+        // #197 T4（AC-9）：路由判定瞬时行（不迁 7 态、不入 scrollback；
+        // 派发侧已按 `showInTui` 闸门过滤——此处恒显示，双闸冗余但语义各管一头）。
+        RunEvent::IntentRouted {
+            routed,
+            to,
+            status,
+            confidence,
+            ..
+        } => {
+            use soxbot_core::i18n::Key;
+            let msg = if *routed {
+                Key::TuiEvIntentRoutedHit.render(
+                    lang,
+                    &[to.as_str(), status.as_str(), &format!("{:.2}", confidence)],
+                )
+            } else {
+                Key::TuiEvIntentRoutedMiss.render(
+                    lang,
+                    &[to.as_str(), status.as_str(), &format!("{:.2}", confidence)],
+                )
+            };
+            push_event_line(events, EV_OK, msg);
+            return;
+        }
         _ => return,
     };
     *retry_count += 1;

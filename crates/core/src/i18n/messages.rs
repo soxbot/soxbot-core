@@ -2315,6 +2315,19 @@ catalog! { Key:
         en: "⟳ {} retries so far - latest: {}",
         ja: "⟳ {} 回再試行·最新：{}"
     },
+    /// #197 T4：意图路由瞬时行（footer 上方 events 行；**含路由结果**——
+    /// 命中显便宜目标、未命中显回落主力）。`{}` = 目标模型，`{}` = 三态，`{}` = 概率。
+    TuiEvIntentRoutedHit = {
+        zh: "⚡ 意图路由 → {}（{}·{}）",
+        en: "⚡ intent routed → {} ({}, {})",
+        ja: "⚡ 意図ルーティング → {}（{}·{}）"
+    },
+    /// #197 T4：意图路由未命中（回落主力——**不静默**：告诉用户「判了、没命中」）。
+    TuiEvIntentRoutedMiss = {
+        zh: "⚡ 意图路由 未命中·回落 {}（{}·{}）",
+        en: "⚡ intent routing missed: fallback {} ({}, {})",
+        ja: "⚡ 意図ルーティング 不一致·フォールバック {}（{}·{}）"
+    },
 
     // ══════════════ 工具错误链（T4-E）—— `ToolError` 消息表 ══════════════
     // 判例同 `ProviderError` / `McpError` / `RuntimeError`（台账 §23.1 / §23.2）：

@@ -2257,23 +2257,79 @@ fn apply_intent_routing(
     overrides: &RunOverrides,
     sel: SelectedModel,
     goal: &str,
-) -> Result<SelectedModel, String> {
+    on_event: &mut dyn FnMut(&RunEvent),
+) -> Result<(SelectedModel, Option<IntentRouteTrace>), String> {
     if overrides.model_spec.is_some() {
-        return Ok(sel);
+        return Ok((sel, None));
     }
     let Some(jev) = &config.jev else {
-        return Ok(sel);
+        return Ok((sel, None));
     };
     let Some(ir) = jev.intent_routing.as_ref().filter(|ir| ir.enabled) else {
-        return Ok(sel);
+        return Ok((sel, None));
     };
     let env = |name: &str| match &overrides.api_key {
         Some(k) => Some(k.clone()),
         None => std::env::var(name).ok(),
     };
-    let router = crate::router::ModelRouter::assemble(jev, ir, models, &env, config.use_keychain)?;
-    let chosen = router.and_then(|r| r.decide(goal).cloned());
-    Ok(chosen.unwrap_or(sel))
+    let Some(router) =
+        crate::router::ModelRouter::assemble(jev, ir, models, &env, config.use_keychain)?
+    else {
+        return Ok((sel, None));
+    };
+    // 判定一次 + 取判定证据（T4：journal/事件面所需的 verdict 由 router 一次产出，
+    // 不二次调用 Jev——AC-5 每 run 至多一条 `intent-route` 行）。
+    let verdict = router.verdict(goal);
+    let routed = matches!(
+        verdict.status,
+        soxbot_core::agent::classifier::ClassifyStatus::Classified
+    ) && verdict.label == soxbot_core::provider::ROUTE_TRIVIAL
+        && verdict.choice_prob >= router.threshold();
+
+    let trace = IntentRouteTrace {
+        routed,
+        status: verdict.status,
+        confidence: verdict.choice_prob,
+        journal: router.journal_fields(&verdict),
+        from: format!("{}/{}", sel.provider, sel.model),
+        to: if routed {
+            format!("{}/{}", router.cheap().provider, router.cheap().model)
+        } else {
+            format!("{}/{}", sel.provider, sel.model)
+        },
+    };
+    // TUI 呈现面（AC-9）：`showInTui=false` ⇒ **不派发事件**（渲染逐字节不变）。
+    if router.show_in_tui {
+        on_event(&RunEvent::IntentRouted {
+            routed,
+            from: trace.from.clone(),
+            to: trace.to.clone(),
+            status: verdict.status,
+            confidence: verdict.choice_prob,
+        });
+    }
+    let chosen = if routed {
+        router.cheap().clone()
+    } else {
+        sel
+    };
+    Ok((chosen, Some(trace)))
+}
+
+/// #197 T4：一次路由判定的**留痕载荷**（journal 行 + 事件面共用的单一来源）。
+struct IntentRouteTrace {
+    /// 是否命中便宜模型。
+    routed: bool,
+    /// 判定三态（诊断面）。
+    status: soxbot_core::agent::classifier::ClassifyStatus,
+    /// choice 置信度（无真值 ⇒ 0.0，不造数）。
+    confidence: f64,
+    /// journal 行正文（`router.journal_fields` 单一真源）。
+    journal: String,
+    /// 判定前的主力模型（`provider/model`）。
+    from: String,
+    /// 判定后实际生效模型（`provider/model`）。
+    to: String,
 }
 
 /// #151 AC-5：rank 配对校验（声明制；两方都声明 rank 时，顾问 rank 须 ≥ 主模型 rank）。
@@ -2596,13 +2652,19 @@ pub fn run_once(
     };
     // #197 T3（AC-2/3/4/5）：意图路由——transport/compact/AgentLoop 全部跟随
     // 替换后的 `sel`（就地替换 = 接缝零改动）；派生链（model_spec）不路由。
-    let sel = apply_intent_routing(config, &models, overrides, sel, goal)
-        .map_err(|e| {
-            rtzh(
-                soxbot_core::i18n::Key::RtRunIntentRouteAssembleFailed,
-                &[&e],
-            )
-        })?;
+    // T4：trace 带出（journal `intent-route` 行在 store 建立后直写——判定发生
+    // 早于 sink，事件面承载不了「sink 建立前的事件」，#175 T3 旁路判例）。
+    let (sel, route_trace) = {
+        // `on_event` 是 `&mut dyn FnMut`——闭包借用来派发 IntentRouted（AC-9 闸门内）。
+        let (m, t) = apply_intent_routing(config, &models, overrides, sel, goal, on_event)
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunIntentRouteAssembleFailed,
+                    &[&e],
+                )
+            })?;
+        (m, t)
+    };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
             Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
@@ -2915,6 +2977,31 @@ pub fn run_once(
             &[&e.to_string()],
         ));
     }
+    // #197 T4（AC-2/AC-7）：路由判定留痕（每 run 至多一条；**存结构不存渲染句**——
+    // journal 持久层不焊死语种；`journal` 字段是诊断正文，恒 zh 机器面）。
+    // 写失败不静默（同 sink 的 dropped 计数语义——诊断面非正确性面）。
+    if let Some(t) = route_trace.as_ref()
+        && store
+            .append_event(
+                &meta.id,
+                "intent-route",
+                serde_json::json!({
+                    "routed": t.routed,
+                    "status": t.status.as_str(),
+                    "confidence": t.confidence,
+                    "from": t.from,
+                    "to": t.to,
+                    "detail": t.journal,
+                }),
+            )
+            .is_err()
+    {
+        warn_line(
+            soxbot_core::i18n::Key::RtRunJournalWriteFailed,
+            lang,
+            &["1", &meta.id],
+        );
+    }
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut sink = make_journal_sink(store.clone(), meta.id.clone(), dropped.clone());
     let mut on_event_journal = |ev: &soxbot_core::agent::RunEvent| {
@@ -3068,13 +3155,19 @@ pub fn run_once_in_session(
     };
     // #197 T3（AC-2/3/4/5）：意图路由——transport/compact/AgentLoop 全部跟随
     // 替换后的 `sel`（就地替换 = 接缝零改动）；派生链（model_spec）不路由。
-    let sel = apply_intent_routing(config, &models, overrides, sel, goal)
-        .map_err(|e| {
-            rtzh(
-                soxbot_core::i18n::Key::RtRunIntentRouteAssembleFailed,
-                &[&e],
-            )
-        })?;
+    // T4：trace 带出（journal `intent-route` 行在 store 建立后直写——判定发生
+    // 早于 sink，事件面承载不了「sink 建立前的事件」，#175 T3 旁路判例）。
+    let (sel, route_trace) = {
+        // `on_event` 是 `&mut dyn FnMut`——闭包借用来派发 IntentRouted（AC-9 闸门内）。
+        let (m, t) = apply_intent_routing(config, &models, overrides, sel, goal, on_event)
+            .map_err(|e| {
+                rtzh(
+                    soxbot_core::i18n::Key::RtRunIntentRouteAssembleFailed,
+                    &[&e],
+                )
+            })?;
+        (m, t)
+    };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
             Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
@@ -3242,6 +3335,29 @@ pub fn run_once_in_session(
             soxbot_core::i18n::Key::RtRunUserMsgPersistFailed,
             &[&e.to_string()],
         )));
+    }
+    // #197 T4（AC-2/AC-7）：路由判定留痕（同 run_once——结构载荷，每 run 至多一条）。
+    if let Some(t) = route_trace.as_ref()
+        && store
+            .append_event(
+                session_id,
+                "intent-route",
+                serde_json::json!({
+                    "routed": t.routed,
+                    "status": t.status.as_str(),
+                    "confidence": t.confidence,
+                    "from": t.from,
+                    "to": t.to,
+                    "detail": t.journal,
+                }),
+            )
+            .is_err()
+    {
+        warn_line(
+            soxbot_core::i18n::Key::RtRunJournalWriteFailed,
+            lang,
+            &["1", session_id],
+        );
     }
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut sink = make_journal_sink(store.clone(), session_id.to_string(), dropped.clone());
@@ -3992,7 +4108,11 @@ impl RpcProjector {
             // B3（#180）：降档重试是**进程内呈现事件**（同 Retrying 组——
             // 每次降档必派发不静默，journal 侧已留痕；RPC 消费方经终局
             // 契约的降档台账行感知）。
-            | RunEvent::ThinkingDegraded { .. } => return None,
+            | RunEvent::ThinkingDegraded { .. }
+            // #197 T4：意图路由判定是**进程内呈现事件**（同 SubagentStarted 组——
+            // journal `intent-route` 行是 RPC 消费方的观测面；判定载荷含置信度等
+            // 诊断面，wire 契约未定版前不上）。
+            | RunEvent::IntentRouted { .. } => return None,
         })
     }
 }
@@ -11477,5 +11597,123 @@ data: [DONE]\n\n";
             s.cheap_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
             "cheap 端口不得收到请求"
         );
+    }
+
+    /// T4（AC-5 观测证据）：路由命中 ⇒ journal 恰有一条 `intent-route` 行，
+    /// 载荷为结构化字段（routed/status/confidence/from/to），`to` 指向 cheap。
+    #[test]
+    fn t197_journal_line_on_route_hit() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("journal-hit");
+        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
+        let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "这个函数什么意思").expect("run");
+        assert!(out.ok && !out.session_id.is_empty());
+        let path = root.join("sessions").join(format!("{}.jsonl", out.session_id));
+        let text = std::fs::read_to_string(&path).expect("journal 文件");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"intent-route\""))
+            .collect();
+        assert_eq!(lines.len(), 1, "恰一条 intent-route 行（AC-5）：{text}");
+        let payload: serde_json::Value =
+            serde_json::from_str(lines[0]).expect("journal 行是合法 JSON");
+        let p = &payload["payload"];
+        assert_eq!(p["routed"], serde_json::json!(true), "routed=true: {p}");
+        // `status.as_str()` 是机器面小写形态（ClassifyStatus 既有序列化，不为此改契约）。
+        assert_eq!(p["status"], serde_json::json!("classified"), "三态诊断: {p}");
+        assert_eq!(p["from"], serde_json::json!("mock/m1"), "判定前主力: {p}");
+        assert_eq!(p["to"], serde_json::json!("cheap/haiku-class"), "路由目标: {p}");
+        assert!(
+            p["confidence"].as_f64().expect("confidence 数值") >= 0.7,
+            "choice 置信度透传: {p}"
+        );
+    }
+
+    /// T4：fail-open（work）⇒ journal 仍留痕但 routed=false（判定发生 ≠ 命中）。
+    #[test]
+    fn t197_journal_line_on_fail_open() {
+        let s = stubs(jev_body("work", 0.99, 0.99));
+        let root = temp_root("journal-miss");
+        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
+        let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "改三态语义").expect("run");
+        assert!(out.ok);
+        let path = root.join("sessions").join(format!("{}.jsonl", out.session_id));
+        let text = std::fs::read_to_string(&path).expect("journal 文件");
+        let line = text
+            .lines()
+            .find(|l| l.contains("\"intent-route\""))
+            .expect("fail-open 仍留痕");
+        let payload: serde_json::Value = serde_json::from_str(line).expect("合法 JSON");
+        assert_eq!(payload["payload"]["routed"], serde_json::json!(false));
+        assert_eq!(payload["payload"]["to"], serde_json::json!("mock/m1"), "未命中 ⇒ to=主力");
+    }
+
+    /// AC-9 事件闸门：`showInTui=true` ⇒ on_event 收到 IntentRouted；
+    /// `showInTui=false` ⇒ **零事件**（渲染逐字节不变的派发侧保证）。
+    #[test]
+    fn t197_show_in_tui_gate() {
+        for (tag, show) in [("show", true), ("hide", false)] {
+            let s = stubs(jev_body("trivial", 0.93, 0.95));
+            let root = temp_root(&format!("tui-{tag}"));
+            std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true))
+                .expect("models");
+            let cfg_json = format!(
+                r#"{{
+                    "schema_version": 1,
+                    "defaultProvider": "mock",
+                    "defaultModel": "m1",
+                    "defaultThinkingLevel": "off",
+                    "sessionDir": "~/tmp-t197-sessions",
+                    "approval": {{ "mode": "deny-bash" }},
+                    "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
+                    "logging": {{ "level": "info", "dir": "~/tmp-t197-logs" }},
+                    "jev": {{
+                        "provider": "typesafe",
+                        "baseUrl": "http://127.0.0.1:{}",
+                        "intentRouting": {{
+                            "enabled": true,
+                            "cheapModel": "cheap/haiku-class",
+                            "showInTui": {}
+                        }}
+                    }}
+                }}"#,
+                s.jev_port, show
+            );
+            let cfg = Config::from_json_validated(&cfg_json).expect("cfg");
+            let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let ev_clone = std::sync::Arc::clone(&events);
+            let paths = RuntimePaths::from_root(&root);
+            let ws = root.join("ws");
+            std::fs::create_dir_all(&ws).expect("ws");
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let mut on_event = move |e: &RunEvent| {
+                if let RunEvent::IntentRouted { .. } = e {
+                    ev_clone.lock().expect("lock").push("IntentRouted".into());
+                }
+            };
+            let out = run_once(
+                &cfg,
+                &paths,
+                ws.as_path(),
+                "这个函数什么意思",
+                ApprovalPolicy::Deny,
+                &cancel,
+                &mut on_event,
+                None,
+                None,
+                None,
+                &SkillRoots::default(),
+                None,
+                &RunOverrides::default(),
+                None,
+            );
+            assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "[{tag}] run: {:?}", out.err());
+            let got = events.lock().expect("lock").len();
+            if show {
+                assert_eq!(got, 1, "[{tag}] showInTui=true ⇒ 恰一次 IntentRouted");
+            } else {
+                assert_eq!(got, 0, "[{tag}] showInTui=false ⇒ 零事件（AC-9）");
+            }
+        }
     }
 }
