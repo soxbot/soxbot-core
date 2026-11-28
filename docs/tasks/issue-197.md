@@ -2,7 +2,7 @@
 
 - **Issue**：<https://github.com/soxbot/soxbot-core/issues/197>
 - **类型**：feature（Jev 系列第 1 正式项；前置 = `spikes/jev-classify` 映射核已验证，commit `0b9651e`）
-- **状态**：S3 进行中——T1/T2/T3 完成（T3 `05ee2e5`，五门禁全绿）——待 T4 journal + TUI
+- **状态**：S3 进行中——T1/T2/T3/T4 完成（T4 `db4f89e`，五门禁全绿）——待 T5 live 冒烟（需业主 `TYPESAFE_API_KEY`）
 
 ## 决策记录
 
@@ -51,5 +51,6 @@ T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + M
 - [x] S3-T1：JevTransport 落地（`crates/core/src/provider/jev.rs`，10 测试全绿，四门禁 PASS；`a170a64` + `fb1027d`）
 - [x] S3-T2：config 段 + ModelRouter（`crates/runtime/src/router.rs`，core 15 + runtime 16 测试全绿，四门禁 + 契约门 PASS；`25d27a6`）
 - [x] S3-T3：run 入口接线（`apply_intent_routing` 单一真源，AgentLoop 零改动；6 项集成测试全绿，五门禁 PASS；`05ee2e5`）
-- [ ] S3：T4 journal + TUI（T5 需 live key）
+- [x] S3-T4：journal 路由行 + TUI 瞬时行（`IntentRouteTrace` 带出 + `RunEvent::IntentRouted` + `showInTui` 闸门；26 项 t197 全绿，全量 2006 passed 0 failed；`db4f89e`）
+- [ ] S3-T5：live 冒烟 + 文档（**需业主 `TYPESAFE_API_KEY`**）
 - [ ] T5 前置：业主提供 `TYPESAFE_API_KEY`（本机当前无此环境变量）
