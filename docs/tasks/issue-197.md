@@ -2,7 +2,7 @@
 
 - **Issue**：<https://github.com/soxbot/soxbot-core/issues/197>
 - **类型**：feature（Jev 系列第 1 正式项；前置 = `spikes/jev-classify` 映射核已验证，commit `0b9651e`）
-- **状态**：S3 进行中——T1/T2/T3/T4 完成（T4 `db4f89e`，五门禁全绿）——待 T5 live 冒烟（需业主 `TYPESAFE_API_KEY`）
+- **状态**：S3 进行中——T1/T2/T3/T4 完成（T4 `db4f89e`，五门禁全绿）；**T5 live 冒烟已通（jingyuan 网关 `jev-preview`，wire 契约差异已探明）——待 T5 文档面**
 
 ## 决策记录
 
@@ -35,7 +35,24 @@ AC-1 零配置不变式（缺段=关，逐字节） / AC-2 命中路由走 cheap
 
 T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + ModelRouter（TC-AC1-1/TC-AC6-1）→ T3 run 接缝（**实施偏差已登记**：AgentLoop 零改动，插入点改在 sel 解析后 / transport 构造前，AC-4 由全链跟随天然满足；TC-AC2-1/3/5 已验，AC-5 集成面待 T4）→ T4 journal + TUI（TC-AC7-1/TC-AC9-1）→ T5 live 冒烟 + 文档（TC-AC8-2，需业主 `TYPESAFE_API_KEY`）。
 
-## 门禁执行记录
+## live 契约钉板（2026-12-05，jingyuan 网关实测，T5② 契约适配的依据）
+
+**网关 `jev-preview`（实际版本 `jev-1.14.0`）的 wire 契约与官方文档（docs.typesafe.ai）不一致**；`/v1/systemone` 端点存在（503 `NO_CHANNEL` 结构化响应 + 422 Pydantic 校验，FastAPI 面透传），但**不在网关 OpenAPI 规格**（`/docs/openapi.json` 仅 chat/completions+models+admin）。实测契约：
+
+| 维度 | 官方文档 | jingyuan 网关实测 |
+| --- | --- | --- |
+| `questions` 容器 | **数组**（每题 `{type, criteria}`） | **字典**（`{name: {...}}`） |
+| 题型判别 | `type` 字段 | 同为 `type`（422 discriminator `union_tag_not_found` 证实） |
+| choice criteria | `{name, options:[{value,label?}]}` | `{<选项名>: <描述>}` **扁平映射**（options 数组形态会把 `"options"` 当成单一选项名，恒 1.0） |
+| noul criteria | `{...}` 对象 | **仅 `instructions` 字段**（`criteria`/`question`/`description` 均报 400 must have criteria or instructions） |
+| score criteria | 对象 | **list**（`list_type` 报错证实；字段细节未探完） |
+| 应答形状 | `{answers:{name:{choice?,...}}, usage}` | 同构：`{model:"jev-1.14.0", answers:{name:{type,choice,confidence,probabilities|noul}}, usage:{input_tokens,output_tokens}}` |
+| 拒答语义 | companion Noul ≤0.3 拒 | **复现成立**：无灯场景 noul=0.19（拒）、明确场景 0.73（≥0.7 采信判例成立） |
+| 硬选陷阱 | choice 恒返选项 | **复现成立**：无灯场景仍选 desk_pro（0.6）——companion Noul 仍为必需 |
+
+**T5② 决策待业主**：JevTransport 现按官方文档契约实现（T1 十测试钉板）。网关形态差异 → ① 双后端（官方形态 + 网关形态，config 旋钮选）② 只按网关形态重写（放弃官方文档口径）③ 保持现状，网关侧等其 OpenAPI 收编 systemone 后再适配。初步推荐 ①——spike 判例与 T1 测试矩阵保住，网关用户即刻可用。
+
+
 
 | 日期 | 门禁 | 命令 | 结果 | 备注 | 执行者 |
 | --- | --- | --- | --- | --- | --- |
@@ -44,6 +61,7 @@ T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + M
 | 2026-11-26 | classify-change | `bash scripts/classify-change.sh` | gates=ci-check | 评审报告（文档改动） | soxbot |
 | 2026-11-26 | ci-check | `bash scripts/gate.sh ci-check` | PASS（failed=0） | 评审报告提交前 | soxbot |
 | 2026-12-05 | 全矩阵 | unit+coverage+ci-check+i18n+contract | **全 PASS** | T3 提交后：coverage 94.05%（扫描面 131/133）；contract_check=0（L1 rc=0）；全量回归 0 failed | soxbot |
+| 2026-12-05 | live 冒烟 | curl @ `gateway.jingyuan.ai/v1/systemone`（key 经 0600 curl config，不进 argv） | **三判例真机复现** | 台灯 1.0 命中 / 硬选陷阱复现（无灯仍选 desk_pro 0.6）/ companion Noul 0.19 ⇒ 拒答面成立；**wire 契约与官方文档不一致（见钉板）** | soxbot |
 
 ## 待办
 
@@ -52,5 +70,6 @@ T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + M
 - [x] S3-T2：config 段 + ModelRouter（`crates/runtime/src/router.rs`，core 15 + runtime 16 测试全绿，四门禁 + 契约门 PASS；`25d27a6`）
 - [x] S3-T3：run 入口接线（`apply_intent_routing` 单一真源，AgentLoop 零改动；6 项集成测试全绿，五门禁 PASS；`05ee2e5`）
 - [x] S3-T4：journal 路由行 + TUI 瞬时行（`IntentRouteTrace` 带出 + `RunEvent::IntentRouted` + `showInTui` 闸门；26 项 t197 全绿，全量 2006 passed 0 failed；`db4f89e`）
-- [ ] S3-T5：live 冒烟 + 文档（**需业主 `TYPESAFE_API_KEY`**）
-- [ ] T5 前置：业主提供 `TYPESAFE_API_KEY`（本机当前无此环境变量）
+- [x] S3-T5①：live 冒烟（2026-12-05，jingyuan 网关 `jev-preview` ⇒ `jev-1.14.0`，`JINGYUAN_API_KEY`；官方三判例真机复现：硬选陷阱 / companion Noul 0.19 拒答 / 1.0 高置信命中）——**发现网关 wire 契约与官方文档不一致，见下方钉板**
+- [ ] S3-T5②：文档面（README / docs/design 或 schema 的契约差异登记 + JevTransport 契约适配决策）
+- [ ] ~~T5 前置：业主提供 `TYPESAFE_API_KEY`~~（已解除：业主明示「jingyuan 就有 jev 模型」，实测 `https://gateway.jingyuan.ai/v1/systemone` 透传可用）
