@@ -2,7 +2,7 @@
 
 - **Issue**：<https://github.com/soxbot/soxbot-core/issues/197>
 - **类型**：feature（Jev 系列第 1 正式项；前置 = `spikes/jev-classify` 映射核已验证，commit `0b9651e`）
-- **状态**：S3 进行中——T1/T2/T3/T4 完成（T4 `db4f89e`，五门禁全绿）；**T5 live 冒烟已通（jingyuan 网关 `jev-preview`，wire 契约差异已探明）——待 T5 文档面**
+- **状态**：S3 基本完成——T1/T2/T3/T4 完成（T4 `db4f89e`）；**T5 live 标定完成并据此重写路由采信架构（`5ffe80f`，两次独立请求）**；剩余 = 文档面 + 验收评审 + 版本号（发布门轨道）
 
 ## 决策记录
 
@@ -35,11 +35,18 @@ AC-1 零配置不变式（缺段=关，逐字节） / AC-2 命中路由走 cheap
 
 T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + ModelRouter（TC-AC1-1/TC-AC6-1）→ T3 run 接缝（**实施偏差已登记**：AgentLoop 零改动，插入点改在 sel 解析后 / transport 构造前，AC-4 由全链跟随天然满足；TC-AC2-1/3/5 已验，AC-5 集成面待 T4）→ T4 journal + TUI（TC-AC7-1/TC-AC9-1）→ T5 live 冒烟 + 文档（TC-AC8-2，需业主 `TYPESAFE_API_KEY`）。
 
-## live 契约钉板（2026-12-05，jingyuan 网关实测，T5② 契约适配的依据）
+## live 契约钉板（2026-12-05 初测；**2026-02-14 复测推翻「网关不兼容」结论**）
+
+> **勘误（2026-02-14，业主质疑「jingyuan 就是按官方文档实现的」触发复测）**：初测
+> 「网关契约不一致」系**我方手搓畸形请求所致**（数组 criteria、漏 `type` 判别字段、
+> 把字面量 `"options"` 当选项名）。逐字核对官方 choice/noul/advanced 文档后确认：
+> **T1 的 wire 实现（questions 字典 + `type` 判别 + choice criteria 扁平映射 +
+> noul 仅 instructions）与官方文档完全一致，网关 `jev-latest` 直通官方契约，无需任何适配**。
+> 以下初测表保留作历史记录，**「网关实测」列作废**。
 
 **网关 `jev-preview`（实际版本 `jev-1.14.0`）的 wire 契约与官方文档（docs.typesafe.ai）不一致**；`/v1/systemone` 端点存在（503 `NO_CHANNEL` 结构化响应 + 422 Pydantic 校验，FastAPI 面透传），但**不在网关 OpenAPI 规格**（`/docs/openapi.json` 仅 chat/completions+models+admin）。实测契约：
 
-| 维度 | 官方文档 | jingyuan 网关实测 |
+| 维度 | 官方文档 | jingyuan 网关实测（作废，见勘误） |
 | --- | --- | --- |
 | `questions` 容器 | **数组**（每题 `{type, criteria}`） | **字典**（`{name: {...}}`） |
 | 题型判别 | `type` 字段 | 同为 `type`（422 discriminator `union_tag_not_found` 证实） |
@@ -50,7 +57,26 @@ T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + M
 | 拒答语义 | companion Noul ≤0.3 拒 | **复现成立**：无灯场景 noul=0.19（拒）、明确场景 0.73（≥0.7 采信判例成立） |
 | 硬选陷阱 | choice 恒返选项 | **复现成立**：无灯场景仍选 desk_pro（0.6）——companion Noul 仍为必需 |
 
-**T5② 决策待业主**：JevTransport 现按官方文档契约实现（T1 十测试钉板）。网关形态差异 → ① 双后端（官方形态 + 网关形态，config 旋钮选）② 只按网关形态重写（放弃官方文档口径）③ 保持现状，网关侧等其 OpenAPI 收编 systemone 后再适配。初步推荐 ①——spike 判例与 T1 测试矩阵保住，网关用户即刻可用。
+~~T5② 决策待业主~~：**已作废**——复测证实网关兼容官方契约，T1 无需适配，T5② 只剩文档面。
+
+## T5 live 标定与路由采信架构裁定（2026-02-14，业主拍板 AB）
+
+**单请求双问（companion Noul）被真机数据否决**，两轮措辞均不可用：
+
+| 措辞 | 数据 | 后果 |
+| --- | --- | --- |
+| 元判断「Exactly one of the options applies」 | noul 恒 0.37–0.48（命中/off-topic 无区分度） | 全部 Unclear ⇒ 路由永不生效 |
+| 具体判准「read-only simple question」 | trivial 样例 choice 翻转成 work（conf 0.12）；off-topic-en 双票同向 0.82+0.98 | trivial 判不出 + off-topic 错路由 |
+
+**裁定（业主 A=具体措辞→live 否决→业主 AB=回滚+两次独立请求）**：`route()` 改**两次独立请求**——choice 单发 + 相关性 Noul 单发（`ROUTE_RELEVANCE_INSTRUCTIONS`），双闸采信 `choice==trivial && relevance≥0.7`。真机数据（jev-latest）：
+
+| 样例类 | choice 单发 | relevance 单发 | 判定 |
+| --- | --- | --- | --- |
+| trivial | trivial（conf 0.02–0.16） | 0.85–0.93 | **CHEAP** ✓ |
+| work | work（conf 0.72–0.80） | 0.94 | PRIMARY ✓ |
+| off-topic | trivial（硬选 p=1.0 陷阱实锤） | 0.07 | **PRIMARY**（Noul 门拦截）✓ |
+
+已知残留：trivial-zh 样例偶发翻转 work conf=0.0 ⇒ fail-open 回主力（安全侧，不误路由）。代价：延迟×2、成本×2（裁定接受）。落地 `5ffe80f`：jev 17 / router 8 / run 26 测试全绿，6 连跑零竞态（Jev stub 补 `Connection: close` 防 keep-alive 复用撞已关 socket）。
 
 
 
@@ -71,5 +97,6 @@ T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + M
 - [x] S3-T3：run 入口接线（`apply_intent_routing` 单一真源，AgentLoop 零改动；6 项集成测试全绿，五门禁 PASS；`05ee2e5`）
 - [x] S3-T4：journal 路由行 + TUI 瞬时行（`IntentRouteTrace` 带出 + `RunEvent::IntentRouted` + `showInTui` 闸门；26 项 t197 全绿，全量 2006 passed 0 failed；`db4f89e`）
 - [x] S3-T5①：live 冒烟（2026-12-05，jingyuan 网关 `jev-preview` ⇒ `jev-1.14.0`，`JINGYUAN_API_KEY`；官方三判例真机复现：硬选陷阱 / companion Noul 0.19 拒答 / 1.0 高置信命中）——**发现网关 wire 契约与官方文档不一致，见下方钉板**
-- [ ] S3-T5②：文档面（README / docs/design 或 schema 的契约差异登记 + JevTransport 契约适配决策）
+- [x] S3-T5②：live 标定裁定路由采信架构（2026-02-14，业主 AB：回滚单请求双问 → 两次独立请求；`5ffe80f`，jev 17/router 8/run 26 全绿）——**契约差异结论已勘误作废（网关兼容官方文档）**
+- [ ] S3-T5③：文档面（README / schema 记录 route() 双请求架构与 live 标定数据）
 - [ ] ~~T5 前置：业主提供 `TYPESAFE_API_KEY`~~（已解除：业主明示「jingyuan 就有 jev 模型」，实测 `https://gateway.jingyuan.ai/v1/systemone` 透传可用）
