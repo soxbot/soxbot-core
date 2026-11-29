@@ -347,4 +347,83 @@ mod tests {
             KeychainError::NotFound
         ));
     }
+
+    /// 覆盖加固（#197 发布门 T5 缓冲）：错误渲染面——三枚 enum 全变体 × 三语。
+    /// 载荷与模板分离（Epic #169 T4 判例），渲染不触真实 keychain。
+    #[test]
+    fn keychain_error_message_all_variants_all_langs() {
+        let all = [
+            KeychainError::NotFound,
+            KeychainError::Security(SecurityFailure::Spawn("io boom".into())),
+            KeychainError::Security(SecurityFailure::Exit {
+                subcommand: "find-generic-password".into(),
+                code: 51,
+                stderr: "locked".into(),
+            }),
+            KeychainError::Security(SecurityFailure::Signaled),
+            KeychainError::ValueDomain(ValueDomainError::Charset {
+                field: "service".into(),
+            }),
+            KeychainError::ValueDomain(ValueDomainError::EmptyPassword),
+            KeychainError::ValueDomain(ValueDomainError::LeadingDash),
+        ];
+        for e in &all {
+            for lang in [Lang::Zh, Lang::En, Lang::Ja] {
+                let s = e.message(lang);
+                assert!(!s.is_empty(), "{e:?} × {lang:?} 渲染不得为空");
+            }
+            // Display = zh 面无参形态（判例）。
+            assert_eq!(e.to_string(), e.message(Lang::Zh));
+        }
+        // 措辞钉板（含参数注入位置）：子命令名与退出码必须原样进消息。
+        let exit = KeychainError::Security(SecurityFailure::Exit {
+            subcommand: "add-generic-password".into(),
+            code: 45,
+            stderr: "interaction not allowed".into(),
+        });
+        let zh = exit.message(Lang::Zh);
+        assert!(zh.contains("add-generic-password") && zh.contains("45"));
+        let en = exit.message(Lang::En);
+        assert!(en.contains("interaction not allowed"));
+    }
+
+    /// 覆盖加固（#197 发布门 T5 缓冲）：`valid_credential_part` 值域边界逐格。
+    #[test]
+    fn valid_credential_part_boundaries() {
+        assert!(valid_credential_part("a"));
+        assert!(valid_credential_part(&"x".repeat(128))); // 上界含
+        assert!(!valid_credential_part(&"x".repeat(129))); // 上界外
+        assert!(!valid_credential_part("")); // 空
+        assert!(valid_credential_part("A9._-"));
+        assert!(!valid_credential_part("a b")); // 空格
+        assert!(!valid_credential_part("一")); // 非 ASCII
+    }
+
+    /// 覆盖加固（#197 发布门 T5 缓冲）：Mac 侧 set 的值域前置守卫——
+    /// 空 / 前导 `-` / 非法字符都在触 `security` CLI **之前**拒绝（零系统调用）。
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_set_value_domain_guards_reject_before_cli() {
+        let k = MacKeychain;
+        assert!(matches!(
+            k.set("soxbot", "cov-guard", "").unwrap_err(),
+            KeychainError::ValueDomain(ValueDomainError::EmptyPassword)
+        ));
+        assert!(matches!(
+            k.set("soxbot", "cov-guard", "-dash").unwrap_err(),
+            KeychainError::ValueDomain(ValueDomainError::LeadingDash)
+        ));
+        assert!(matches!(
+            k.set("bad svc", "cov-guard", "v").unwrap_err(),
+            KeychainError::ValueDomain(ValueDomainError::Charset { .. })
+        ));
+        assert!(matches!(
+            k.get("bad svc", "cov-guard").unwrap_err(),
+            KeychainError::ValueDomain(ValueDomainError::Charset { .. })
+        ));
+        assert!(matches!(
+            k.delete("soxbot", "bad/account").unwrap_err(),
+            KeychainError::ValueDomain(ValueDomainError::Charset { .. })
+        ));
+    }
 }

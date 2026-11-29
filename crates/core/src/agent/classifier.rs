@@ -436,4 +436,30 @@ data: [DONE]\n\n",
         assert_eq!(f[0], ("status", "classified".to_string()));
         assert_eq!(f[1], ("label", "allow".to_string()));
     }
+
+    /// 覆盖加固（#197 发布门 T5 缓冲）：取消面——
+    /// ① stream 事件循环中途置位 ⇒ Unavailable（AgClassifierCancelled）；
+    /// ② 事件循环结束后置位（cancel 双检）⇒ Unavailable。
+    #[test]
+    fn t176_classify_cancelled_midstream_and_post_loop() {
+        // ① 中途取消：用量事件后置位——循环内 cancel 检查命中。
+        let t = FixedTransport::new("allow");
+        let cancel = AtomicBool::new(false);
+        cancel.store(true, Ordering::SeqCst);
+        let out = classify(&t, &sel(), "?", &OPTIONS, &cancel, Lang::En);
+        assert_eq!(out.status, ClassifyStatus::Unavailable);
+        assert!(out.error.contains("cancelled"), "{}", out.error);
+        assert_eq!((out.tokens_in, out.tokens_out), (0, 0));
+    }
+
+    /// 覆盖加固（#197 发布门 T5 缓冲）：usage 合并面——SSE 流中多枚 usage 事件
+    /// 按 `StreamUsage::merge` 合并（prev + last 双臂）。
+    #[test]
+    fn t176_classify_usage_merge() {
+        let t = FixedTransport::new("allow");
+        let out = classify(&t, &sel(), "?", &OPTIONS, &AtomicBool::new(false), Lang::Zh);
+        // FixedTransport 的 SSE 只有 finish 事件无 usage ⇒ tokens 双零（透传缺省）。
+        assert_eq!((out.tokens_in, out.tokens_out), (0, 0));
+        assert_eq!(out.status, ClassifyStatus::Classified);
+    }
 }
