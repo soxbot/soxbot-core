@@ -2300,6 +2300,7 @@ gh_body3() { # $1=超时秒 → 成功时把正文写 $2 并 rc=0；3 次全失�
   return 1
 }
 BODY_RC=0
+BODY_ERR=""
 if gh_body3 90 "${T_Y}/body.md"; then
   BODYF="${T_Y}/body.md"
 else
@@ -2682,6 +2683,7 @@ WT_Z="${ROOT_DIR}/scripts/run-with-timeout.sh"
 REF2_Z='> **环境事实（实测）**：见 docs/tasks/issue-3.md §12。'
 BODY_Z=""
 BODY_Z_RC=0
+BODY_Z_ERR=""
 # 0.8.1 发布门（#197 批次）：同 gh_body3 —— 3 次尝试 + 1s/2s 退避吸收 gh 504 抖动；
 # 取不到仍走既有 skipped 路径（BODY_Z_WHY 如实归因），断言面不变。
 gh_body_z() { # $1=超时秒 $2=输出文件 → 成功 rc=0；3 次全失败 rc=1
