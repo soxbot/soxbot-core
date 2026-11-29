@@ -2286,15 +2286,26 @@ BODYF=""
 # TT-2：**不再无条件丢弃 stderr** —— 用 `2>&1 >文件`（先复制 fd2 到命令替换管道，再把 fd1
 # 重定向到文件）把 stderr 捕获到变量、stdout 原样落入 body.md（两者**不混流**）。
 WT_Y="${ROOT_DIR}/scripts/run-with-timeout.sh"
+# 0.8.1 发布门（#197 批次）：gh 单发偶发 504 ⇒ BODYF 取空 ⇒ TC-Y-10b 误判（首个红因）。
+# 3 次尝试 + 1s/2s 退避（与 check-task-ledger.sh AC-Y-4 修复同形）；取不到仍走既有
+# skipped 路径（BODY_WHY 如实归因），断言面不变。
+gh_body3() { # $1=超时秒 → 成功时把正文写 $2 并 rc=0；3 次全失败 rc=1
+  local i
+  for i in 1 2 3; do
+    if "${WT_Y}" "$1" gh issue view 3 --json body -q .body >"$2" 2>/dev/null && [ -s "$2" ]; then
+      return 0
+    fi
+    [ "$i" -lt 3 ] && sleep "$i"
+  done
+  return 1
+}
 BODY_RC=0
-BODY_ERR="$("${WT_Y}" 90 gh issue view 3 --json body -q .body 2>&1 >"${T_Y}/body.md")" || BODY_RC=$?
-if [ "${BODY_RC}" -eq 0 ]; then
+if gh_body3 90 "${T_Y}/body.md"; then
   BODYF="${T_Y}/body.md"
 else
-  # 承接 #45 S6 nit M-1：失败者可能是**包装**（run-with-timeout 缺失/超时）而非 gh，
-  # 故标签含**包装路径**（不再固定写 `gh issue view 3`），与同行 stderr 首行共同归因。
-  printf '        ! 取正文失败（%s 90 gh issue view 3）：rc=%s；stderr 首行=%s\n' \
-    "${WT_Y}" "${BODY_RC}" "$(printf '%s\n' "${BODY_ERR}" | head -n 1)"
+  BODY_RC=1
+  BODY_ERR="gh issue view 3 三次尝试均失败（含 1s/2s 退避）"
+  printf '        ! 取正文失败：%s\n' "${BODY_ERR}"
 fi
 # TT-3：跳过原因的可诊断文案（rc + stderr 首行）；4 处跳过分支共用，避免各自静默
 BODY_WHY="未能取得正文：rc=${BODY_RC}"
@@ -2671,12 +2682,24 @@ WT_Z="${ROOT_DIR}/scripts/run-with-timeout.sh"
 REF2_Z='> **环境事实（实测）**：见 docs/tasks/issue-3.md §12。'
 BODY_Z=""
 BODY_Z_RC=0
-BODY_Z_ERR="$("${WT_Z}" 90 gh issue view 3 --json body -q .body 2>&1 >"${T_Z}/body.md")" || BODY_Z_RC=$?
-if [ "${BODY_Z_RC}" -eq 0 ]; then
+# 0.8.1 发布门（#197 批次）：同 gh_body3 —— 3 次尝试 + 1s/2s 退避吸收 gh 504 抖动；
+# 取不到仍走既有 skipped 路径（BODY_Z_WHY 如实归因），断言面不变。
+gh_body_z() { # $1=超时秒 $2=输出文件 → 成功 rc=0；3 次全失败 rc=1
+  local i
+  for i in 1 2 3; do
+    if "${WT_Z}" "$1" gh issue view 3 --json body -q .body >"$2" 2>/dev/null && [ -s "$2" ]; then
+      return 0
+    fi
+    [ "$i" -lt 3 ] && sleep "$i"
+  done
+  return 1
+}
+if gh_body_z 90 "${T_Z}/body.md"; then
   BODY_Z="${T_Z}/body.md"
 else
-  printf '        ! 取正文失败（%s 90 gh issue view 3）：rc=%s；stderr 首行=%s\n' \
-    "${WT_Z}" "${BODY_Z_RC}" "$(printf '%s\n' "${BODY_Z_ERR}" | head -n 1)"
+  BODY_Z_RC=1
+  BODY_Z_ERR="gh issue view 3 三次尝试均失败（含 1s/2s 退避）"
+  printf '        ! 取正文失败：%s\n' "${BODY_Z_ERR}"
 fi
 BODY_Z_WHY="未能取得正文：rc=${BODY_Z_RC}"
 if [ -n "${BODY_Z_ERR}" ]; then

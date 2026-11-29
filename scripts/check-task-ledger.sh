@@ -184,8 +184,22 @@ fi
 if [ "$MODE" = "offline" ]; then
   report "AC-Y-4" "显式降级（--offline）——不得用作 S5/S6 门禁证据" "Issue #4/#6 = CLOSED 且与 done 一致" NOT_VERIFIED
 else
-  s4="$(gh issue view 4 --json state -q .state 2>/dev/null || true)"
-  s6="$(gh issue view 6 --json state -q .state 2>/dev/null || true)"
+  # 0.8.1 发布门（#197 批次）：gh 单发偶发 504 ⇒ `|| true` 取空 ⇒ AC-Y-4 误判 FAIL
+  # （TC-Y-6a 首发红即此根因）。吸收网络抖动：3 次尝试 + 1s/2s 退避（ADR-041 同形）；
+  # 持续失败仍落到原 FAIL 路径（**不降级 NOT_VERIFIED——不得弱化门禁**，R3）。
+  gh_state() { # $1=issue 号 → 输出 state；3 次尝试全失败 ⇒ 空串（走原 FAIL）
+    local i out
+    for i in 1 2 3; do
+      out="$(gh issue view "$1" --json state -q .state 2>/dev/null)" && {
+        printf '%s' "$out"
+        return 0
+      }
+      [ "$i" -lt 3 ] && sleep "$i"
+    done
+    return 0
+  }
+  s4="$(gh_state 4)"
+  s6="$(gh_state 6)"
   if [ "$s4" = "CLOSED" ] && [ "$s6" = "CLOSED" ] && [ "$st_a" = "done" ] && [ "$st_b" = "done" ]; then
     report "AC-Y-4" "#4=$s4 #6=${s6}；台账 T0a/T0b=done" "均 CLOSED 且与 done 一致" PASS
   else
