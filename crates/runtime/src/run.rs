@@ -11292,11 +11292,16 @@ mod t197_intent_routing_tests {
     use super::*;
     use std::io::{Read as _, Write as _};
 
-    /// Jev System One 应答体（T2 契约：answers.decision=choice + any_option_fits=noul）。
-    fn jev_body(choice: &str, conf: f64, noul: f64) -> String {
-        format!(
-            r#"{{"answers":{{"decision":{{"type":"choice","choice":"{choice}","confidence":{conf}}},"any_option_fits":{{"type":"noul","noul":{noul}}}}}}}"#
-        )
+    /// Jev System One 应答体（T5 裁定：两次独立请求——choice 一发 + 相关性
+    /// Noul 一发，两份 JSON 以换行连接，stub 按序回放）。
+    fn jev_body(choice: &str, conf: f64, relevance: f64) -> String {
+        let first = format!(
+            r#"{{"answers":{{"decision":{{"type":"choice","choice":"{choice}","confidence":{conf}}}}}}}"#
+        );
+        let second = format!(
+            r#"{{"answers":{{"relevance":{{"type":"noul","noul":{relevance}}}}}}}"#
+        );
+        format!("{first}\n{second}")
     }
 
     /// 读完整 HTTP 请求（content-length 定长，#162 判例——读满才回，防 broken pipe 竞态）。
@@ -11342,15 +11347,22 @@ data: [DONE]\n\n";
     fn stubs(jb: String) -> Stubs {
         let jl = std::net::TcpListener::bind("127.0.0.1:0").expect("bind jev");
         let jp = jl.local_addr().expect("addr").port();
+        // 两次独立请求（T5 裁定）：choice + 相关性 Noul 各一连接，按序回放。
+        let replies: Vec<String> = jb.split('\n').map(str::to_string).collect();
         std::thread::spawn(move || {
-            let (mut sock, _) = jl.accept().expect("accept");
-            let _ = read_full(&mut sock);
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{jb}",
-                jb.len()
-            );
-            let _ = sock.write_all(resp.as_bytes());
-            let _ = sock.flush();
+            for reply in replies {
+                let (mut sock, _) = match jl.accept() {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                let _ = read_full(&mut sock);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = sock.write_all(resp.as_bytes());
+                let _ = sock.flush();
+            }
         });
         let (ltx, lrx) = std::sync::mpsc::channel();
         let (ctx, crx) = std::sync::mpsc::channel();

@@ -115,9 +115,10 @@ impl ModelRouter {
 
     /// 一轮用户消息 → 路由判定（fail-open）。
     ///
-    /// 采信条件（#197 AC-2 / S2 F1）：`choice == trivial` **且** `noul ≥ 0.7`
-    /// **且** `choice_prob ≥ threshold`；其余（work / Unclear / Unavailable）一律
-    /// `None` = 回落主力——路由永不使会话变差（AC-3/AC-7）。
+    /// 采信条件（#197 AC-2 + T5 live 裁定）：`choice == trivial`（jev 层已并检
+    /// `relevance ≥ NOUL_YES` 相关性门——两次独立请求架构）**且**
+    /// `choice_prob ≥ threshold`；其余（work / 低相关 / Unclear / Unavailable）
+    /// 一律 `None` = 回落主力——路由永不使会话变差（AC-3/AC-7）。
     #[must_use]
     pub fn decide(&self, user_message: &str) -> Option<&SelectedModel> {
         let v: RouteVerdict = self.transport.route(user_message);
@@ -217,20 +218,23 @@ mod tests {
         }
     }
 
-    /// 本地 TCP stub（jev.rs 判例的最小复刻——单请求 canned 应答）。
+    /// 本地 TCP stub（jev.rs 判例的最小复刻——按序回放多份 canned 应答，
+    /// route() 的两次独立请求各消费一份）。
     struct Stub {
         port: u16,
         handle: Option<thread::JoinHandle<Vec<u8>>>,
     }
 
     impl Stub {
-        fn start(reply: String) -> Stub {
+        fn start(replies: Vec<String>) -> Stub {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
             let port = listener.local_addr().expect("addr").port();
             let handle = thread::spawn(move || {
+                let mut buf_all: Vec<u8> = Vec::new();
+                for reply in replies {
                 let (mut sock, _) = match listener.accept() {
                     Ok(s) => s,
-                    Err(_) => return Vec::new(),
+                    Err(_) => return buf_all,
                 };
                 // 完整读取请求（header + content-length 定长 body）再回复——只读到
                 // header 就回，会在 ureq 未发完 body 时关 socket，撞 broken pipe ⇒
@@ -270,7 +274,9 @@ mod tests {
                 );
                 let _ = sock.write_all(resp.as_bytes());
                 let _ = sock.flush();
-                buf
+                buf_all.extend_from_slice(&buf);
+                }
+                buf_all
             });
             Stub {
                 port,
@@ -283,14 +289,18 @@ mod tests {
         }
     }
 
-    fn answers_json(choice: &str, conf: f64, noul: f64) -> String {
-        serde_json::json!({
-            "answers": {
-                "decision": {"type": "choice", "choice": choice, "confidence": conf},
-                "any_option_fits": {"type": "noul", "noul": noul}
-            }
-        })
-        .to_string()
+    /// route() 双应答（两次独立请求：choice 一发 + 相关性 Noul 一发）。
+    fn answers_json(choice: &str, conf: f64, relevance: f64) -> Vec<String> {
+        vec![
+            serde_json::json!({
+                "answers": {"decision": {"type": "choice", "choice": choice, "confidence": conf}}
+            })
+            .to_string(),
+            serde_json::json!({
+                "answers": {"relevance": {"type": "noul", "noul": relevance}}
+            })
+            .to_string(),
+        ]
     }
 
     /// TC-AC1-1（配置面）：缺段 ⇒ None（路由器不构造）；enabled=false 同。

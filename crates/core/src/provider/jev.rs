@@ -39,6 +39,15 @@ pub const ROUTE_OPTIONS: [&str; 2] = ["trivial", "work"];
 /// 简单任务标签（AC-2 采信条件之一：仅 `choice == ROUTE_TRIVIAL` 才可能路由到 cheap）。
 pub const ROUTE_TRIVIAL: &str = "trivial";
 
+/// 路由 choice 题面（两次独立请求架构；保持中性——策略语义全在 Noul 门）。
+pub const ROUTE_CHOICE_INSTRUCTIONS: &str =
+    "Which option applies to the state? Choose exactly one.";
+
+/// 路由相关性 Noul 门题面（T5 live 标定裁定：措辞「is a relevant coding-assistant
+/// request」实测区分度 trivial 0.87–0.93 / work 0.94 / off-topic 0.07–0.08）。
+pub const ROUTE_RELEVANCE_INSTRUCTIONS: &str =
+    "The state is a relevant coding-assistant request (either a simple question or actual work).";
+
 /// Jev System One 端点路径（拼接在调用方给的 base 之后）。
 pub const SYSTEM_ONE_PATH: &str = "/v1/systemone";
 
@@ -138,16 +147,49 @@ impl JevTransport {
 
     /// #197 T2：意图路由判定（[`ROUTE_OPTIONS`] 两目）。
     ///
-    /// 与 [`JevTransport::classify`] 同一 wire 面（AC-8：请求体仅 state+questions），
-    /// 但返回 [`RouteVerdict`]——额外携带 choice 置信度（AC-2 采信条件第三项
-    /// `choice_prob ≥ threshold` 由调用方 [`ModelRouter`] 判定，本层不做策略）。
+    /// **两次独立请求**（T5 live 标定裁定，台账 2026-02-14）：单请求双问会互相
+    /// 干扰（具体化 Noul 措辞使 choice 在 trivial 样例翻转 conf 0.12，且
+    /// off-topic 双票同向误判 0.82+0.98 ⇒ 错路由）。拆分后真机数据：
+    /// choice 单发 trivial 命中 conf 0.02–0.16 / work 0.74–0.80；相关性 Noul
+    /// 单发（[`ROUTE_RELEVANCE_INSTRUCTIONS`]）trivial 0.87–0.93 / work
+    /// 0.94 / off-topic 0.07–0.08——硬选陷阱（off-topic p=1.0 选 trivial）被
+    /// 独立 Noul 门干净拦截。
+    ///
+    /// 采信语义（双闸）：`choice == ROUTE_TRIVIAL` 且 `relevance ≥ NOUL_YES`
+    /// ⇒ `Classified(trivial)`；其余（work / 低相关 / 解析失败 / 网络失败）⇒
+    /// `Unclear`/`Unavailable`——fail-open 回落主力由调用方 [`ModelRouter`]
+    /// 判定。延迟×2、成本×2 是裁定接受的代价。
     #[must_use]
     pub fn route(&self, user_message: &str) -> RouteVerdict {
-        let body = build_request(user_message, &ROUTE_OPTIONS);
-        match self.system_one(&body) {
-            Ok(resp) => map_route(&resp).unwrap_or_else(|e| RouteVerdict::unavailable(&e)),
-            Err(e) => RouteVerdict::unavailable(&e.to_string()),
-        }
+        let choice_body = json!({
+            "model": "jev-latest",
+            "state": user_message,
+            "questions": {
+                "decision": {
+                    "type": "choice",
+                    "instructions": ROUTE_CHOICE_INSTRUCTIONS,
+                    "criteria": route_criteria(&ROUTE_OPTIONS),
+                },
+            },
+        });
+        let relevance_body = json!({
+            "model": "jev-latest",
+            "state": user_message,
+            "questions": {
+                "relevance": {
+                    "type": "noul",
+                    "instructions": ROUTE_RELEVANCE_INSTRUCTIONS,
+                },
+            },
+        });
+        let (choice_resp, relevance_resp) = match (|| {
+            Ok::<_, ProviderError>((self.system_one(&choice_body)?, self.system_one(&relevance_body)?))
+        })() {
+            Ok(pair) => pair,
+            Err(e) => return RouteVerdict::unavailable(&e.to_string()),
+        };
+        map_route(&choice_resp, &relevance_resp)
+            .unwrap_or_else(|e| RouteVerdict::unavailable(&e))
     }
 }
 
@@ -191,10 +233,6 @@ impl RouteVerdict {
 /// choice `criteria` = 选项 map，noul 带 instructions 说明判定边界；请求体仅含
 /// state + questions 两键——出域最小化，AC-8）。
 fn build_request(question: &str, options: &[&str]) -> Value {
-    let mut criteria = serde_json::Map::new();
-    for o in options {
-        criteria.insert((*o).to_string(), json!(format!("The decision is: {o}")));
-    }
     json!({
         "model": "jev-latest",
         "state": question,
@@ -202,7 +240,7 @@ fn build_request(question: &str, options: &[&str]) -> Value {
             "decision": {
                 "type": "choice",
                 "instructions": "Which option applies to the state? Choose exactly one.",
-                "criteria": criteria,
+                "criteria": route_criteria(options),
             },
             "any_option_fits": {
                 "type": "noul",
@@ -210,6 +248,15 @@ fn build_request(question: &str, options: &[&str]) -> Value {
             },
         },
     })
+}
+
+/// choice `criteria` 选项 map（官方契约：键 = 选项名，值 = 描述）。
+fn route_criteria(options: &[&str]) -> serde_json::Map<String, Value> {
+    let mut criteria = serde_json::Map::new();
+    for o in options {
+        criteria.insert((*o).to_string(), json!(format!("The decision is: {o}")));
+    }
+    criteria
 }
 
 /// System One 应答 → 三态（映射核——spike 判例逐分支对齐；解析失败 ⇒ Err，由
@@ -256,10 +303,12 @@ fn map_answer(resp: &Value, options: &[&str]) -> Result<ClassifyOutcome, String>
     }
 }
 
-/// 路由应答 → [`RouteVerdict`]（#197 T2；解析判例 `map_answer`，额外取 choice
-/// `confidence`——缺失 ⇒ 0.0 不猜，天然过不了采信阈值 ⇒ fail-open）。
-fn map_route(resp: &Value) -> Result<RouteVerdict, String> {
-    let answers = resp
+/// 路由应答 → [`RouteVerdict`]（#197 T2；两次独立请求——choice 应答与相关性
+/// Noul 应答分别解析，双闸采信：`choice == trivial` 且 `relevance ≥ NOUL_YES`；
+/// 任一不满足 ⇒ Unclear，label 空且 error 留判定证据。live 判据见
+/// [`JevTransport::route`] 文档）。
+fn map_route(choice_resp: &Value, relevance_resp: &Value) -> Result<RouteVerdict, String> {
+    let answers = choice_resp
         .get("answers")
         .and_then(Value::as_object)
         .ok_or(Key::JevErrNoAnswers.get(Lang::Zh))?;
@@ -270,22 +319,28 @@ fn map_route(resp: &Value) -> Result<RouteVerdict, String> {
         .get("choice")
         .and_then(Value::as_str)
         .ok_or(Key::JevErrNoChoice.get(Lang::Zh))?;
-    let noul = answers
-        .get("any_option_fits")
+    let relevance = relevance_resp
+        .get("answers")
+        .and_then(|a| a.get("relevance"))
         .and_then(|a| a.get("noul"))
         .and_then(Value::as_f64)
         .ok_or(Key::JevErrNoNoul.get(Lang::Zh))?;
     let choice_prob = decision.get("confidence").and_then(Value::as_f64).unwrap_or(0.0);
-    let (tokens_in, tokens_out) = resp.get("usage").map_or((0, 0), |u| {
+    let (tokens_in, tokens_out) = [
+        choice_resp.get("usage"),
+        relevance_resp.get("usage"),
+    ]
+    .into_iter()
+    .fold((0u64, 0u64), |(ci, co), u| {
+        let u = u.unwrap_or(&Value::Null);
         (
-            u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
-            u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+            ci + u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+            co + u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
         )
     });
-    // 采信条件（S2 F1）：noul >= NOUL_YES 且 choice ∈ ROUTE_OPTIONS——两问任一
-    // 不满足 ⇒ Unclear（choice 永远有值，可能硬选错；confidence 只作证据透传，
-    // 策略判定在 ModelRouter）。
-    if noul >= NOUL_YES && ROUTE_OPTIONS.contains(&choice) {
+    // 双闸采信（T5 live 裁定）：choice 命中 trivial 且相关性门 ≥ NOUL_YES。
+    // work / 低相关 / off-topic 硬选 ⇒ Unclear（error 留证据，fail-open 在调用方）。
+    if choice == ROUTE_TRIVIAL && relevance >= NOUL_YES {
         Ok(RouteVerdict {
             status: ClassifyStatus::Classified,
             label: choice.to_string(),
@@ -299,7 +354,7 @@ fn map_route(resp: &Value) -> Result<RouteVerdict, String> {
             status: ClassifyStatus::Unclear,
             label: String::new(),
             choice_prob: 0.0,
-            error: format!("noul={noul:.2} choice={choice}"),
+            error: format!("relevance={relevance:.2} choice={choice}"),
             tokens_in,
             tokens_out,
         })
@@ -401,6 +456,24 @@ mod tests {
             "usage": { "input_tokens": tin, "output_tokens": tout }
         })
         .to_string()
+    }
+
+
+    /// route() 双请求 canned 应答（T5 裁定：两次独立请求——第一发 choice、
+    /// 第二发相关性 Noul）。
+    fn route_body(choice: &str, conf: f64, relevance: f64, tin: u64, tout: u64) -> Vec<String> {
+        vec![
+            json!({
+                "answers": { "decision": { "type": "choice", "choice": choice, "confidence": conf } },
+                "usage": { "input_tokens": tin / 2, "output_tokens": tout / 2 }
+            })
+            .to_string(),
+            json!({
+                "answers": { "relevance": { "type": "noul", "noul": relevance } },
+                "usage": { "input_tokens": tin - tin / 2, "output_tokens": tout - tout / 2 }
+            })
+            .to_string(),
+        ]
     }
 
     const OPTIONS: [&str; 2] = ["trivial", "work"];
@@ -565,7 +638,7 @@ mod tests {
     /// route()：noul 高 + choice=trivial ⇒ Classified + confidence 透传。
     #[test]
     fn t197_route_classified_trivial_with_conf() {
-        let stub = Stub::start(vec![ok_body("trivial", 0.93, 0.95, 428, 73)]);
+        let stub = Stub::start(route_body("trivial", 0.93, 0.95, 428, 73));
         let t = jev(stub.port);
         let v = t.route("这个函数什么意思？");
         assert!(matches!(v.status, ClassifyStatus::Classified), "{v:?}");
@@ -578,25 +651,48 @@ mod tests {
     /// route()：noul 低（choice 硬选陷阱）⇒ Unclear + error 留证据。
     #[test]
     fn t197_route_unclear_hard_pick_trapped() {
-        let stub = Stub::start(vec![ok_body("work", 0.96, 0.02, 10, 2)]);
+        // work ⇒ 不路由（fail-open 回主力）；相关性门数值留证据。
+        let stub = Stub::start(route_body("work", 0.96, 0.94, 10, 2));
         let t = jev(stub.port);
-        let v = t.route("hello");
+        let v = t.route("Implement the router and run tests");
         assert!(matches!(v.status, ClassifyStatus::Unclear), "{v:?}");
         assert!(v.label.is_empty());
-        assert!(v.error.contains("noul=0.02"), "error={}", v.error);
+        assert!(v.error.contains("choice=work"), "error={}", v.error);
         let _ = stub.requests();
     }
 
-    /// route()：confidence 缺失 ⇒ 0.0（不猜；fail-open 靠调用方阈值兜底）。
+    /// route()：off-topic 硬选陷阱（T5 live 判例）——choice=trivial 但相关性门
+    /// 0.07 ⇒ Unclear（第二闸拦截）。
+    #[test]
+    fn t197_route_offtopic_relevance_gate_blocks() {
+        let stub = Stub::start(route_body("trivial", 1.0, 0.07, 20, 4));
+        let t = jev(stub.port);
+        let v = t.route("hey, nice weather today");
+        assert!(matches!(v.status, ClassifyStatus::Unclear), "{v:?}");
+        assert!(v.error.contains("relevance=0.07"), "error={}", v.error);
+        let _ = stub.requests();
+    }
+
+    /// route()：choice=trivial + relevance 恰在阈值边界（0.7）⇒ Classified。
+    #[test]
+    fn t197_route_relevance_boundary_pass() {
+        let stub = Stub::start(route_body("trivial", 0.02, 0.7, 20, 4));
+        let t = jev(stub.port);
+        let v = t.route("这个函数什么意思？");
+        assert!(matches!(v.status, ClassifyStatus::Classified), "{v:?}");
+        let _ = stub.requests();
+    }
+
+    /// route()：choice 应答缺 confidence ⇒ 0.0（不猜；透传面）。
     #[test]
     fn t197_route_conf_missing_zero() {
-        let stub = Stub::start(vec![json!({
-            "answers": {
-                "decision": {"type": "choice", "choice": "trivial"},
-                "any_option_fits": {"type": "noul", "noul": 0.9}
-            }
-        })
-        .to_string()]);
+        let stub = Stub::start(vec![
+            json!({
+                "answers": { "decision": {"type": "choice", "choice": "trivial"} }
+            })
+            .to_string(),
+            json!({ "answers": { "relevance": {"type": "noul", "noul": 0.9} } }).to_string(),
+        ]);
         let t = jev(stub.port);
         let v = t.route("q?");
         assert!(matches!(v.status, ClassifyStatus::Classified), "{v:?}");
@@ -618,21 +714,41 @@ mod tests {
     /// 选项集 = ROUTE_OPTIONS 两目）。
     #[test]
     fn t197_route_wire_same_shape_as_classify() {
-        let stub = Stub::start(vec![ok_body("work", 0.9, 0.9, 10, 2)]);
+        let stub = Stub::start(route_body("work", 0.9, 0.9, 10, 2));
         let t = jev(stub.port);
         let v = t.route("把 #151 的语义改成三态");
-        assert!(matches!(v.status, ClassifyStatus::Classified), "{v:?}");
+        assert!(matches!(v.status, ClassifyStatus::Unclear), "{v:?}");
         let req_bytes = stub.requests();
         let text = String::from_utf8_lossy(&req_bytes);
-        let body_start = text.find("\r\n\r\n").expect("header end") + 4;
-        let body: Value = serde_json::from_str(text[body_start..].trim_end_matches('\0'))
-            .expect("stub body json");
-        assert_eq!(body["state"], json!("把 #151 的语义改成三态"));
-        let criteria = body["questions"]["decision"]["criteria"]
-            .as_object()
-            .expect("criteria map");
-        let keys: Vec<&String> = criteria.keys().collect();
-        assert_eq!(keys.len(), 2, "候选集 = ROUTE_OPTIONS 两目：{keys:?}");
-        assert!(criteria.contains_key("trivial") && criteria.contains_key("work"));
+        // 两次独立请求（T5 裁定）：各解析一发。
+        let bodies: Vec<&str> = text
+            .split("POST /v1/systemone HTTP/1.1")
+            .filter(|seg| seg.contains("\r\n\r\n"))
+            .collect();
+        assert_eq!(bodies.len(), 2, "route() = 恰两次请求：{}", bodies.len());
+        let mut saw_choice = false;
+        let mut saw_relevance = false;
+        for seg in bodies {
+            let body_start = seg.find("\r\n\r\n").expect("header end") + 4;
+            let body: Value = serde_json::from_str(seg[body_start..].trim_end_matches('\0'))
+                .expect("stub body json");
+            assert_eq!(body["state"], json!("把 #151 的语义改成三态"));
+            assert_eq!(body["model"], json!("jev-latest"));
+            let keys: Vec<&String> = body.as_object().expect("obj").keys().collect();
+            assert_eq!(keys.len(), 3, "出域最小化：{keys:?}");
+            let q = &body["questions"];
+            if q.get("decision").is_some() {
+                saw_choice = true;
+                let criteria = q["decision"]["criteria"].as_object().expect("criteria map");
+                assert_eq!(criteria.len(), 2, "候选集 = ROUTE_OPTIONS 两目");
+                assert!(criteria.contains_key("trivial") && criteria.contains_key("work"));
+            }
+            if q.get("relevance").is_some() {
+                saw_relevance = true;
+                assert_eq!(q["relevance"]["type"], "noul");
+                assert_eq!(q["relevance"]["instructions"], ROUTE_RELEVANCE_INSTRUCTIONS);
+            }
+        }
+        assert!(saw_choice && saw_relevance, "choice/relevance 各一发齐备");
     }
 }
