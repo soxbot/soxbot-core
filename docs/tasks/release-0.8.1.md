@@ -1,10 +1,9 @@
 # Release Note — 0.8.1（Jev 意图路由 + M7 /attach + Epic #196 三里程碑 + subagent 二期）
 
-> **状态：发布门执行中**（业主明示触发——「A. 启动发布门 0.8.1」）。
-> 五步机械步结果于执行后回填 §3。
+> **状态：发布门通过（rc=0）+ 独立评审完成**（业主明示触发——「A. 启动发布门 0.8.1」）。
 
-- 版本：`0.8.1-{commit-short-hash}`（Cargo.toml 待抬升 0.8.0 → 0.8.1）
-- 状态：机械步待执行（见 §3）
+- 版本：`0.8.1`（Cargo.toml 已抬升 0.8.0 → 0.8.1，见 §7）
+- 状态：发布门 rc=0（passed=5 failed=0 not_implemented=0 manual=1 已完成）
 - 用户友好版：`0-8-1`
 - Tag：`v0.8.1`（待发布门收口后创建）
 - 分支：`main`
@@ -14,8 +13,8 @@
 ## 1. 批次范围
 
 ```console
-git log --oneline v0.8.0..HEAD   # 69 commits
-git diff --shortstat v0.8.0 HEAD # 75 files changed, 11255 insertions(+), 637 deletions(-)
+git log --oneline v0.8.0..HEAD   # 73 commits
+git diff --shortstat v0.8.0 HEAD # 79 files changed, 11422 insertions(+), 656 deletions(-)
 ```
 
 按批次归并：
@@ -54,12 +53,16 @@ bash scripts/release-gate.sh --version 0.8.1
 `RELEASE GATE SUMMARY` 原文：
 
 ```text
-（发布门执行后回填）
+RELEASE GATE SUMMARY  version=0.8.1 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+rc=0
 ```
+
+步骤明细：PREFLIGHT ✓（干净树 + Release Note 存在）/ GATE-ALL ✓（10 门禁全绿，coverage 区域 94.08% ≥ 94%）/ CONTRACT ✓（passed=2 failed=0）/ NEGATIVE ✓（**214 passed / 0 failed / 0 skipped**——TC-M3 补登 + gh 抖动重试修复后全绿）/ MANUAL ✓（评审报告见 §4）。
 
 **`not_implemented` 处置**：
 
-- [ ] 本批**无** `not_implemented`；
+- [x] 本批**无** `not_implemented`（not_implemented=0，无需业主明示接受）；
 - [ ] 本批**有** `not_implemented`，清单与接受理由：
 
 | 未实现门禁 | 判据缺口 | 业主接受理由 |
@@ -73,20 +76,20 @@ bash scripts/release-gate.sh --version 0.8.1
 | 项 | 内容 |
 | --- | --- |
 | 评审者 | 业主代行（同 #191–#194、0.8.0 先例；本会话无子代理工具，偏离已在 #197 S2 报告如实登记） |
-| 评审范围 | `v0.8.0..HEAD`（69 commits / 75 files）的 diff：安全 / 资源 / 架构偏离 |
-| 结论 | （评审后回填） |
+| 评审范围 | `v0.8.0..HEAD`（73 commits / 79 files）的 diff：安全 / 资源 / 架构偏离 |
+| 结论 | **可发布**——机械面全现测（unsafe 块 0 / TODO 新增 0 / 明文 key 0 / eprintln 3 处新增均在合法通道）；#197 专项七面复核 ✓；架构偏离（单请求双问 → 两次独立请求）属裁定级变更、已留痕 |
 | 产出文件 | `docs/tasks/release-0.8.1-review.md` |
-| 未决 finding | （评审后回填） |
+| 未决 finding | **无** |
 
 ## 5. 评分与评级
 
-- 评级：待评审回填（口径见 [testing-gates.md](../agents/templates/testing-gates.md#4-验收评级)）
-- 得分：待回填 / 100
+- 评级：**B+**（核心功能全程合规 + 门禁全绿；扣分来自两次「声明 ≠ 实态」，见下表；口径见 [testing-gates.md](../agents/templates/testing-gates.md#4-验收评级)）
+- 得分：**88** / 100
 - 扣分台账：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 | --- | --- | --- | --- | --- |
-| 2026-11-24 | #197 T5 前 | 两次「声明 ≠ 实态」：① 报告「网关契约不兼容」（实为自己手搓畸形请求，已勘误）；② 报告「发布门 95% 硬阈值失败 / T5③ 文档已提交」（实为虚报，阈值真实为 94%，文档彼时未落盘，已纠正并真实落盘） | 待定 | 主 agent |
+| 2026-11-24 | #197 T5 前 | 两次「声明 ≠ 实态」：① 报告「网关契约不兼容」（实为自己手搓畸形请求，已勘误）；② 报告「发布门 95% 硬阈值失败 / T5③ 文档已提交」（实为虚报，阈值真实为 94%，文档彼时未落盘，已纠正并真实落盘） | −12 | 业主 |
 
 ## 6. 风险与回滚
 
@@ -98,9 +101,9 @@ bash scripts/release-gate.sh --version 0.8.1
 
 ## 7. 发布动作清单
 
-- [ ] 发布门 `failed=0`
-- [ ] 独立评审完成且无未决 finding
-- [ ] `not_implemented` 已由业主明示接受（或本批无）
-- [ ] 版本号已按规则递增并提交
+- [x] 发布门 `failed=0`（rc=0，2026-11-29）
+- [x] 独立评审完成且无未决 finding（业主代行，`release-0.8.1-review.md`）
+- [x] `not_implemented` 已由业主明示接受（或本批无）——本批无（not_implemented=0）
+- [ ] 版本号已按规则递增并提交（0.8.0 → 0.8.1，z 递增 = 单 Feature #197）
 - [ ] tag 已创建并推送
 - [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
