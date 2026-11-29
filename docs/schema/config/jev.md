@@ -78,13 +78,28 @@
 
 ## 5. 路由语义（采信与回落）
 
-| Jev 结果 | 本轮模型 |
-| --- | --- |
-| `choice=trivial` 且 `noul ≥ 0.7` 且 `choice_prob ≥ threshold` | `cheapModel` |
-| `choice=work` / Unclear（noul 低或中间带）/ Unavailable / 超时 / 网络错 | **主力模型 = 现状**（fail-open） |
+> **架构 = 两次独立请求**（T5 live 裁定，2026-11-28）：单请求双问
+> （choice + companion Noul）经真机数据否决——具体化 Noul 措辞会使
+> choice 面翻转（trivial 样例 conf 0.12）且 off-topic 双票同向误判
+> （noul 0.82 + conf 0.98 ⇒ 错路由）。拆分后：
 
-「三态」是**路由结果**（trivial / work / Unclear），不是 choice 候选数：choice
-候选集只有 `trivial` / `work` 两目，Unclear 由 companion Noul 唯一判定
-（spike 实证：choice **永远返回某个选项**，即使无一适用也会硬选最近的）。
+1. **请求一（choice）**：`questions.decision`，`criteria` 为选项 map
+   （官方契约），采信面 = `choice` + `confidence`；
+2. **请求二（relevance Noul）**：`questions.relevance`，仅
+   `instructions` = [`ROUTE_RELEVANCE_INSTRUCTIONS`]（相关性判准，
+   live 实测区分度：trivial 0.87–0.93 / work 0.94 / off-topic 0.07–0.08）；
+3. **双闸采信**：`choice == trivial` **且** `relevance ≥ threshold`（缺省
+   0.7）⇒ `cheapModel`；其余（work / 低相关 / 硬选 / Unavailable /
+   超时）⇒ **主力模型 = 现状**（fail-open）。
+   `confidence` 随 verdict 透传（`RouteVerdict.choice_prob`），供观测
+   与后续标定，不参与采信判定。
+
+「三态」是**路由结果**（trivial / work / Unclear），不是 choice 候选数：
+choice 候选集只有 `trivial` / `work` 两目，Unclear 由相关性 Noul 唯一判定
+（spike + live 双实证：choice **永远返回某个选项**，即使无一适用也会硬选
+最近的——live 复现 off-topic p=1.0 硬选 trivial）。
+
+模型版本：请求 `jev-latest` 别名（jingyuan 网关直通，应答 `model` 字段
+返回真实版本 `jev-1.14.0`）。
 
 工具轮跟随首轮选择，不逐轮重判（每 run 至多一条 `intent-route` journal 行）。

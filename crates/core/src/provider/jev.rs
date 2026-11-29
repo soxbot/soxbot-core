@@ -306,7 +306,9 @@ fn map_answer(resp: &Value, options: &[&str]) -> Result<ClassifyOutcome, String>
 /// 路由应答 → [`RouteVerdict`]（#197 T2；两次独立请求——choice 应答与相关性
 /// Noul 应答分别解析，双闸采信：`choice == trivial` 且 `relevance ≥ NOUL_YES`；
 /// 任一不满足 ⇒ Unclear，label 空且 error 留判定证据。live 判据见
-/// [`JevTransport::route`] 文档）。
+/// [`JevTransport::route`] 文档）。`choice_prob` 仅透传供观测（T5 裁定：
+/// 单判据 conf 对 trivial 误判样例无区分度，live 数据 conf 0.74–0.82 落在
+/// work 与误判之间不可分），不参与采信。
 fn map_route(choice_resp: &Value, relevance_resp: &Value) -> Result<RouteVerdict, String> {
     let answers = choice_resp
         .get("answers")
