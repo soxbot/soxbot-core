@@ -2,7 +2,7 @@
 
 - **Issue**：<https://github.com/soxbot/soxbot-core/issues/197>
 - **类型**：feature（Jev 系列第 1 正式项；前置 = `spikes/jev-classify` 映射核已验证，commit `0b9651e`）
-- **状态**：S3 基本完成——T1/T2/T3/T4 完成（T4 `db4f89e`）；**T5 live 标定完成并据此重写路由采信架构（`5ffe80f`，两次独立请求）**；剩余 = 文档面 + 验收评审 + 版本号（发布门轨道）
+- **状态**：S3 完成——T1/T2/T3/T4/T5 全部完成（T5③ `3a05b90`、覆盖率加固 `69a3827`）；剩余 = 验收评级 + 版本号 + 发布门（业主批准轨道）
 
 ## 决策记录
 
@@ -98,5 +98,6 @@ T1 ClassifyTransport trait 化 + JevTransport（TC-AC8-1）→ T2 config 段 + M
 - [x] S3-T4：journal 路由行 + TUI 瞬时行（`IntentRouteTrace` 带出 + `RunEvent::IntentRouted` + `showInTui` 闸门；26 项 t197 全绿，全量 2006 passed 0 failed；`db4f89e`）
 - [x] S3-T5①：live 冒烟（2026-12-05，jingyuan 网关 `jev-preview` ⇒ `jev-1.14.0`，`JINGYUAN_API_KEY`；官方三判例真机复现：硬选陷阱 / companion Noul 0.19 拒答 / 1.0 高置信命中）——**发现网关 wire 契约与官方文档不一致，见下方钉板**
 - [x] S3-T5②：live 标定裁定路由采信架构（2026-02-14，业主 AB：回滚单请求双问 → 两次独立请求；`5ffe80f`，jev 17/router 8/run 26 全绿）——**契约差异结论已勘误作废（网关兼容官方文档）**
-- [ ] S3-T5③：文档面（README / schema 记录 route() 双请求架构与 live 标定数据）
+- [x] S3-T5③：文档面（`3a05b90`：schema jev.md §5 双请求架构重写 + `docs/design/modules/jev-intent-routing.md` 设计记录 + `docs/design/README.md` 索引登记 + 代码注释 AC-2 偏差修正）
+- [x] 发布门覆盖率缓冲加固（`69a3827`：keychain 62.66→79.64% + classifier 取消面补测；区域覆盖 94.04%→94.08%）
 - [ ] ~~T5 前置：业主提供 `TYPESAFE_API_KEY`~~（已解除：业主明示「jingyuan 就有 jev 模型」，实测 `https://gateway.jingyuan.ai/v1/systemone` 透传可用）
