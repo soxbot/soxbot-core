@@ -286,7 +286,6 @@ pub fn resolve_lang(config_lang: Option<&str>) -> Resolved {
 ///
 /// ★ 指令本身英文书写（prompt 面统一英文）；`Chinese`/`Japanese` 是**语言名**，
 ///   不是把指令翻译成中文——两者不矛盾。
-#[must_use]
 /// **#198 T1**：平台 locale → 缺省币种映射（业主裁定 A）。
 ///
 /// ★ 与 `Lang` 三语归一**解耦**（Issue #198 P2 断层）：`Lang` 只有 `Zh|En|Ja` 三值，

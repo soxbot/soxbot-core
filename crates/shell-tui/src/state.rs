@@ -62,6 +62,8 @@ pub struct StateMachine {
     pub usage: Option<(u64, u64)>,
     /// 累计真实 input/output token（#136 TUI-2：footer 计数段；`(0,0)` = 无真值）。
     pub usage_tokens: (u64, u64),
+    /// 累计真实缓存分项 token（#198 T2：`(cache_read, cache_write)`；`(0,0)`=无真值）。
+    pub usage_cache_tokens: (u64, u64),
     /// 节点进度（#100-T6；None = 无编排/单节点）。
     pub node_progress: Option<(usize, usize)>,
 }
@@ -74,6 +76,7 @@ impl StateMachine {
             queued_notice: None,
             usage: None,
             usage_tokens: (0, 0),
+            usage_cache_tokens: (0, 0),
             node_progress: None,
         }
     }
@@ -96,11 +99,15 @@ impl StateMachine {
                 limit,
                 input,
                 output,
+                cache_read,
+                cache_write,
             } => {
                 self.usage = Some((used, limit));
                 // #136 TUI-2：计数段**只认真实值**（`0` = 该 provider 没给 usage ⇒
                 // 呈现层不显示该段；不估算 split、不造数）。
                 self.usage_tokens = (input, output);
+                // #198 T2：缓存分项同链入状态机（成本计价用）。
+                self.usage_cache_tokens = (cache_read, cache_write);
                 return Ok(());
             }
             TuiEvent::NodeProgress { done, total } => {
@@ -367,6 +374,8 @@ mod tests {
             limit: 128_000,
             input: 30_000,
             output: 8_200,
+            cache_read: 0,
+            cache_write: 0,
         })
         .expect("用量");
         assert_eq!(m.state(), TuiState::Idle);

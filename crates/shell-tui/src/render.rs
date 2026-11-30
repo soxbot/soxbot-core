@@ -640,6 +640,8 @@ pub struct FrameCtx<'a> {
     pub usage: Option<(u64, u64)>,
     /// 累计**真实** input/output token（#136 TUI-2：footer `↑in ↓out`；0=无真值 ⇒ 不显示）。
     pub usage_tokens: (u64, u64),
+    /// 累计**真实**缓存分项 token（#198 T2：footer 成本段计价用；`(0,0)`=无真值 ⇒ 不计）。
+    pub usage_cache_tokens: (u64, u64),
     /// home 目录（footer 的 `~` 缩写；None ⇒ 不缩写）。
     pub home: Option<&'a str>,
     /// git 分支（None = 非仓库/未知 ⇒ 不显示）。
@@ -1926,6 +1928,7 @@ mod frame_tests {
             queued: None,
             usage: Some((291, 1000)),
             usage_tokens: (0, 0),
+            usage_cache_tokens: (0, 0),
             home: Some("~"),
             git_branch: Some("main"),
             session_name: None,
@@ -2375,6 +2378,7 @@ mod footer_tests {
             queued: None,
             usage: Some((291, 1000)),
             usage_tokens: (0, 0),
+            usage_cache_tokens: (0, 0),
             home: Some("~"),
             git_branch: Some("main"),
             session_name: None,

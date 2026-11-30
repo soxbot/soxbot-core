@@ -4409,6 +4409,7 @@ pub fn run_tui(
             queued: m.queued_notice,
             usage: m.usage,
             usage_tokens: m.usage_tokens,
+            usage_cache_tokens: m.usage_cache_tokens,
             home: info.home.as_deref(),
             git_branch,
             session_name: info.session_name.as_deref(),
@@ -10857,6 +10858,8 @@ mod tests {
                 limit: 1000,
                 input: 280,
                 output: 11,
+                cache_read: 0,
+                cache_write: 0,
             });
             std::thread::sleep(Duration::from_millis(100)); // 让 UI 绘制中间态帧
             on_event(&RunEvent::TextDelta("你好！".into()));
@@ -12550,6 +12553,8 @@ mod tests {
                 limit: 1000,
                 input: 90,
                 output: 10,
+                cache_read: 0,
+                cache_write: 0,
             });
             std::thread::sleep(Duration::from_millis(50));
             on_event(&RunEvent::TextDelta("收到".into()));
@@ -14557,6 +14562,8 @@ mod tests {
                 limit: 1000,
                 input: 90,
                 output: 10,
+                cache_read: 0,
+                cache_write: 0,
             });
             if goal == "任务" {
                 // 有界等待取消（#94 时序教训：禁无限阻塞）。
@@ -21020,6 +21027,7 @@ mod tc_obs_hint_tests {
             events: &[],
             usage: None,
             usage_tokens: (0, 0),
+            usage_cache_tokens: (0, 0),
             home: None,
             git_branch: None,
             session_name: None,

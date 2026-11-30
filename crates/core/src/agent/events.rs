@@ -73,12 +73,18 @@ pub enum RunEvent {
     /// - `limit`：模型上下文窗口。
     /// - `input` / `output`：累计**真实** input / output token（#136 TUI-2：footer 的
     ///   `↑in ↓out`）。`0` = 本次**无真值**（provider 不给 usage）⇒ 呈现层**不显示该段**
-    ///   （不造数：宁缺勿假）。计费/缓存（`$`/`R`/`W`/`CH`）本仓**无数据源**，不显示。
+    ///   （不造数：宁缺勿假）。
+    /// - `cache_read` / `cache_write`（#198 T2）：累计**真实**缓存分项 token。
+    ///   口径：anthropic `cache_read_input_tokens` / `cache_creation_input_tokens`；
+    ///   openai `prompt_tokens_details.cached_tokens`（cache_write 恒 0，无此概念）。
+    ///   `0` = 无真值 ⇒ footer 成本段不计该分项（不猜）。
     Usage {
         used: u64,
         limit: u64,
         input: u64,
         output: u64,
+        cache_read: u64,
+        cache_write: u64,
     },
     /// 节点开始执行（#100-T3 拓扑驱动；多节点编排）。done/total 供 TUI 计数（T6）。
     NodeStarted {

@@ -36,6 +36,9 @@ pub enum TuiEvent {
         limit: u64,
         input: u64,
         output: u64,
+        /// #198 T2：累计真实缓存分项（成本计价用；0=无真值）。
+        cache_read: u64,
+        cache_write: u64,
     },
     /// 节点进度（#100-T6 桥接）：**不改变状态**，渲染层显示节点计数行。
     NodeProgress { done: usize, total: usize },

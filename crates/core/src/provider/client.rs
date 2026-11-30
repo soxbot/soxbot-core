@@ -355,10 +355,21 @@ pub enum StreamEvent {
 }
 
 /// 流式真实用量（provider 计费口径；input=output 前置读入）。
+///
+/// #198 T2：缓存分项接入——
+/// - `cache_read_tokens`：命中的前缀缓存读入（anthropic `cache_read_input_tokens` /
+///   openai `prompt_tokens_details.cached_tokens`）。
+/// - `cache_write_tokens`：写入前缀缓存的 token（anthropic `cache_creation_input_tokens`；
+///   openai **无此概念** ⇒ 恒 0，不猜）。
+/// - ★ 口径：anthropic 的 `input_tokens` **不含** cache_read；openai 的 `prompt_tokens`
+///   **含** cached。两栈 input 口径不一致，成本计算按分项各自单价累加（T4），不用
+///   `total()` 反推。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
 }
 
 impl StreamUsage {
@@ -368,10 +379,15 @@ impl StreamUsage {
         Self {
             input_tokens: self.input_tokens.max(other.input_tokens),
             output_tokens: self.output_tokens.max(other.output_tokens),
+            cache_read_tokens: self.cache_read_tokens.max(other.cache_read_tokens),
+            cache_write_tokens: self.cache_write_tokens.max(other.cache_write_tokens),
         }
     }
 
     /// 总 tokens（计费面 used 口径）。
+    ///
+    /// ★ 口径钉板（#198 T2）：**不含** cache 分项——anthropic input 不含 cache_read、
+    /// openai prompt 含 cached，两栈不一致 ⇒ 缓存量不进 `total()`，仅供成本分项计价。
     #[must_use]
     pub fn total(self) -> u64 {
         self.input_tokens + self.output_tokens
@@ -1634,13 +1650,22 @@ fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError>
     })?;
     let mut out = Vec::new();
     // #108-T5：usage 提取（usage-only 块或 choices 内嵌；无 usage ⇒ 无事件——诚实零记录）。
+    // #198 T2：openai `prompt_tokens_details.cached_tokens` ⇒ cache_read；
+    // openai 无 cache_write 概念 ⇒ 恒 0（不猜）。
     if let Some(u) = v.get("usage") {
         let input = u.get("prompt_tokens").and_then(|t| t.as_u64());
         let output = u.get("completion_tokens").and_then(|t| t.as_u64());
+        let cache_read = u
+            .get("prompt_tokens_details")
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(|t| t.as_u64())
+            .unwrap_or(0);
         if let (Some(i), Some(o)) = (input, output) {
             out.push(StreamEvent::Usage(StreamUsage {
                 input_tokens: i,
                 output_tokens: o,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: 0,
             }));
         }
     }
@@ -1740,30 +1765,53 @@ fn parse_anthropic_payload(payload: &str) -> Result<Vec<StreamEvent>, ProviderEr
         }
         Some("message_start") => {
             // #108-T5：input_tokens 在流首声明；无 usage 字段 ⇒ 无事件（诚实零记录）。
-            let input = v
-                .get("message")
-                .and_then(|m| m.get("usage"))
+            // #198 T2：anthropic cache 分项同帧解析（`cache_read_input_tokens` /
+            // `cache_creation_input_tokens`）。
+            let usage = v.get("message").and_then(|m| m.get("usage"));
+            let input = usage
                 .and_then(|u| u.get("input_tokens"))
                 .and_then(|t| t.as_u64());
             match input {
-                Some(i) => Ok(vec![StreamEvent::Usage(StreamUsage {
-                    input_tokens: i,
-                    output_tokens: 0,
-                })]),
+                Some(i) => {
+                    let cache_read = usage
+                        .and_then(|u| u.get("cache_read_input_tokens"))
+                        .and_then(|t| t.as_u64())
+                        .unwrap_or(0);
+                    let cache_write = usage
+                        .and_then(|u| u.get("cache_creation_input_tokens"))
+                        .and_then(|t| t.as_u64())
+                        .unwrap_or(0);
+                    Ok(vec![StreamEvent::Usage(StreamUsage {
+                        input_tokens: i,
+                        output_tokens: 0,
+                        cache_read_tokens: cache_read,
+                        cache_write_tokens: cache_write,
+                    })])
+                }
                 None => Ok(Vec::new()),
             }
         }
         Some("message_delta") => {
             // #108-T5：output_tokens 随 message_delta 累计——Usage 先于 Done（事件序）。
+            // #198 T2：anthropic 流尾 message_delta 也带全量 usage（含 cache 分项）⇒
+            // merge 取最大口径下与 message_start 并集。
             let mut out = Vec::new();
-            if let Some(o) = v
-                .get("usage")
+            let usage = v.get("usage");
+            if let Some(o) = usage
                 .and_then(|u| u.get("output_tokens"))
                 .and_then(|t| t.as_u64())
             {
                 out.push(StreamEvent::Usage(StreamUsage {
                     input_tokens: 0,
                     output_tokens: o,
+                    cache_read_tokens: usage
+                        .and_then(|u| u.get("cache_read_input_tokens"))
+                        .and_then(|t| t.as_u64())
+                        .unwrap_or(0),
+                    cache_write_tokens: usage
+                        .and_then(|u| u.get("cache_creation_input_tokens"))
+                        .and_then(|t| t.as_u64())
+                        .unwrap_or(0),
                 }));
             }
             let fr = v
@@ -1994,12 +2042,104 @@ data: [DONE]\n\n";
         let merged = StreamUsage {
             input_tokens: 21,
             output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         }
         .merge(StreamUsage {
             input_tokens: 0,
             output_tokens: 13,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
         });
         assert_eq!(merged.total(), 34);
+    }
+
+    /// **#198 T2**：anthropic cache 分项解析——message_start 带
+    /// `cache_read_input_tokens` / `cache_creation_input_tokens`；message_delta
+    /// 流尾也带全量 usage（merge 取最大 ⇒ 与流首并集）。
+    #[test]
+    fn t198_anthropic_cache_tokens_parsed() {
+        let evs = parse_anthropic_payload(
+            "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":0,\"cache_read_input_tokens\":250,\"cache_creation_input_tokens\":40}}}",
+        )
+        .expect("应成");
+        let Some(StreamEvent::Usage(u)) = evs.first() else {
+            panic!("应 Usage");
+        };
+        assert_eq!(u.input_tokens, 100);
+        assert_eq!(u.cache_read_tokens, 250, "cache_read 分项入帧");
+        assert_eq!(u.cache_write_tokens, 40, "cache_write 分项入帧");
+
+        // 流尾 message_delta 带全量 usage（真实 wire 形态）⇒ merge 后 cache 分项保留。
+        let evs = parse_anthropic_payload(
+            "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":0,\"cache_read_input_tokens\":250,\"cache_creation_input_tokens\":40}}}",
+        )
+        .expect("应成");
+        let start = match evs.first() {
+            Some(StreamEvent::Usage(u)) => *u,
+            _ => panic!("应 Usage"),
+        };
+        let evs = parse_anthropic_payload(
+            "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":13,\"cache_read_input_tokens\":250,\"cache_creation_input_tokens\":40}}",
+        )
+        .expect("应成");
+        let delta = match evs.first() {
+            Some(StreamEvent::Usage(u)) => *u,
+            _ => panic!("应 Usage"),
+        };
+        let merged = start.merge(delta);
+        assert_eq!(merged.input_tokens, 100);
+        assert_eq!(merged.output_tokens, 13);
+        assert_eq!(merged.cache_read_tokens, 250);
+        assert_eq!(merged.cache_write_tokens, 40);
+    }
+
+    /// **#198 T2**：openai `prompt_tokens_details.cached_tokens` ⇒ cache_read；
+    /// 缺 details 块/缺 cached_tokens ⇒ 0（诚实零记录，不猜）；cache_write 恒 0。
+    #[test]
+    fn t198_openai_cache_read_parsed() {
+        let evs = parse_openai_events(
+            "{\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":13,\"prompt_tokens_details\":{\"cached_tokens\":80}}}",
+        )
+        .expect("应成");
+        let Some(StreamEvent::Usage(u)) = evs.first() else {
+            panic!("应 Usage");
+        };
+        assert_eq!(u.input_tokens, 100);
+        assert_eq!(u.output_tokens, 13);
+        assert_eq!(u.cache_read_tokens, 80, "cached_tokens ⇒ cache_read");
+        assert_eq!(u.cache_write_tokens, 0, "openai 无 cache_write 概念 ⇒ 恒 0");
+
+        // 无 prompt_tokens_details ⇒ cache_read 0（不猜）。
+        let evs =
+            parse_openai_events("{\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":13}}")
+                .expect("应成");
+        let Some(StreamEvent::Usage(u)) = evs.first() else {
+            panic!("应 Usage");
+        };
+        assert_eq!(u.cache_read_tokens, 0);
+        // cached_tokens: 0 显式值 ⇒ 0（同缺省，不算真值非零）。
+        let evs = parse_openai_events(
+            "{\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":13,\"prompt_tokens_details\":{\"cached_tokens\":0}}}",
+        )
+        .expect("应成");
+        let Some(StreamEvent::Usage(u)) = evs.first() else {
+            panic!("应 Usage");
+        };
+        assert_eq!(u.cache_read_tokens, 0);
+    }
+
+    /// **#198 T2**：`total()` 口径钉板——不含 cache 分项（两栈 input 口径不一致，
+    /// 缓存量仅供成本分项计价，不进 used/上下文占用）。
+    #[test]
+    fn t198_total_excludes_cache_tokens() {
+        let u = StreamUsage {
+            input_tokens: 100,
+            output_tokens: 13,
+            cache_read_tokens: 250,
+            cache_write_tokens: 40,
+        };
+        assert_eq!(u.total(), 113, "total = input+output，cache 分项不进");
     }
 
     /// #108-T5 TC-D3-7：无 usage 块 ⇒ 零 Usage 事件（诚实零记录）。

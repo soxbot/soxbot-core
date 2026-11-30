@@ -1837,6 +1837,8 @@ mod tests {
             limit: 128_000,
             input: 100_000,
             output: 10_000,
+            cache_read: 0,
+            cache_write: 0,
         })
         .expect("用量旁路");
         let mut t = Terminal {
@@ -1870,6 +1872,7 @@ mod tests {
             queued: None,
             usage: Some((110_000, 128_000)),
             usage_tokens: (100_000, 10_000),
+            usage_cache_tokens: (0, 0),
             home: None,
             git_branch: Some("main"),
             session_name: None,
@@ -1935,6 +1938,7 @@ mod tests {
             queued: None,
             usage: None,
             usage_tokens: (0, 0),
+            usage_cache_tokens: (0, 0),
             home: None,
             git_branch: None,
             session_name: None,

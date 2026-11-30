@@ -501,6 +501,9 @@ impl<'a> AgentLoop<'a> {
         //   **不得**再拿它当上下文占用（两者量纲不同：累计量 ÷ 窗口 必然 >100%，#173）。
         let mut cumulative_in: u64 = 0;
         let mut cumulative_out: u64 = 0;
+        // #198 T2：累计真实缓存分项（成本计价用；0 = 无真值 ⇒ 不计该分项）。
+        let mut cumulative_cache_read: u64 = 0;
+        let mut cumulative_cache_write: u64 = 0;
         // #173：**上下文占用**（最近一轮请求的 input+output，provider 真值优先；无 ⇒ 估算）——
         // footer 的 `pct%/窗口` 分子。口径对齐 pi `getContextUsage`：**不跨轮累加**
         //（pi 也只取最后一条 assistant 的 usage + 尾部估算；累计量只用于计数段）。
@@ -550,6 +553,7 @@ impl<'a> AgentLoop<'a> {
                     executed,
                     cumulative_in,
                     cumulative_out,
+                    (cumulative_cache_read, cumulative_cache_write),
                     context_used,
                     limit,
                     retry_total,
@@ -659,6 +663,8 @@ impl<'a> AgentLoop<'a> {
                     limit,
                     input: cumulative_in,
                     output: cumulative_out,
+                    cache_read: cumulative_cache_read,
+                    cache_write: cumulative_cache_write,
                 });
             }
             // #131 T3.5：张数上限在**组装侧**判定——超限 fail-loud。
@@ -863,9 +869,12 @@ impl<'a> AgentLoop<'a> {
             }
             // #108-T5：本轮流式用量结转累计（错误路径亦结转已收部分——诚实）。
             // #136 TUI-2：同时结转 input/output 分项（无真值 ⇒ 保持 0，不估 split）。
+            // #198 T2：cache 分项同链结转（成本计价用）。
             if let Some(u) = stream_usage.take() {
                 cumulative_in += u.input_tokens;
                 cumulative_out += u.output_tokens;
+                cumulative_cache_read += u.cache_read_tokens;
+                cumulative_cache_write += u.cache_write_tokens;
                 // #173：上下文占用 = **本轮**真值（input+output）；累计量只喂 ↑in ↓out。
                 // 重试轮不改写（重试属同一逻辑请求，同一份上下文）。
                 // 无真值 ⇒ context_used 保持 0：轮首已发估算帧，终局不再重复发同一估算
@@ -1313,6 +1322,7 @@ impl<'a> AgentLoop<'a> {
             executed,
             cumulative_in,
             cumulative_out,
+            (cumulative_cache_read, cumulative_cache_write),
             context_used,
             limit,
             retry_total,
@@ -1564,6 +1574,8 @@ impl<'a> AgentLoop<'a> {
         // #136 TUI-2：终局真实 input/output 分项（0=无真值）。
         cumulative_in: u64,
         cumulative_out: u64,
+        // #198 T2：终局真实缓存分项（0=无真值 ⇒ 成本不计该分项）。
+        cache: (u64, u64),
         // #173：上下文占用量（最近一轮）——footer 的 `pct%/窗口` 分子。
         context_used: u64,
         limit: u64,
@@ -1586,6 +1598,8 @@ impl<'a> AgentLoop<'a> {
                 limit,
                 input: cumulative_in,
                 output: cumulative_out,
+                cache_read: cache.0,
+                cache_write: cache.1,
             });
         }
         // ADR-031 D6/D10：Run 结束清理——先消费已完成（避免误报孤儿），再派发 orphaned + kill。

@@ -82,11 +82,15 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             limit,
             input,
             output,
+            cache_read,
+            cache_write,
         } => UiAction::Transition(TuiEvent::Usage {
             used: *used,
             limit: *limit,
             input: *input,
             output: *output,
+            cache_read: *cache_read,
+            cache_write: *cache_write,
         }),
         // #166：流中断重试——Push 中断标记行（不迁移 7 态；正文已在流式区，
         // 标记行告诉用户"这段是中断的半截，正在重试"）。
@@ -489,6 +493,8 @@ mod tests {
                     limit: 2,
                     input: 1,
                     output: 0,
+                    cache_read: 0,
+                    cache_write: 0,
                 },
                 &TuiState::Thinking
             ),
@@ -497,6 +503,8 @@ mod tests {
                 limit: 2,
                 input: 1,
                 output: 0,
+                cache_read: 0,
+                cache_write: 0,
             })
         );
         assert_eq!(

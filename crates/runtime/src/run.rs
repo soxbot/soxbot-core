@@ -4036,6 +4036,7 @@ impl RpcProjector {
                 limit,
                 input,
                 output,
+                ..
             } => Body::BudgetUpdated(v1::BudgetUpdated {
                 run_id: String::new(),
                 tokens_used: *used,
@@ -5624,6 +5625,8 @@ mod tests {
             limit: 9,
             input: 0,
             output: 0,
+            cache_read: 0,
+            cache_write: 0,
         });
         assert_eq!(
             dropped.load(std::sync::atomic::Ordering::SeqCst),
@@ -10280,6 +10283,8 @@ data: [DONE]\n\n";
             limit: 100,
             input: 5,
             output: 4,
+            cache_read: 0,
+            cache_write: 0,
         });
         let _ = p.push(&RunEvent::NodeStarted {
             node_id: "n1".into(),
