@@ -1556,6 +1556,69 @@ fn replay_session(
         &j.events(),
     ))
 }
+/// **backlog#8**：某行（窗口切片内、原样含 SGR）在可见列 `col` 上的词区间
+/// （可见列闭区间），无词（空白/越界）⇒ `None`。
+///
+/// 先剥 SGR 并建立「可见列 → 原始字节」映射，再走 [`soxbot_shell_tui::word_bounds`]。
+fn word_span_of_line(line: &str, col: usize) -> Option<(usize, usize)> {
+    let plain = soxbot_shell_tui::word_bounds::plain_of(line);
+    // 可见列 → plain 可见列（SGR 前缀列差恒等，因 SGR 不占列；这里行内 SGR 与 plain
+    // 的可见列一一对应）。
+    soxbot_shell_tui::word_bounds::word_span_at(&plain, col)
+}
+
+/// **backlog#8**：把一个文档 spot 按粒度外扩到边界区间（`press_gran`/`drag_gran` 的
+/// `expand` 闭包）。
+///
+/// - Character ⇒ 恒等（`(p, p)`）。
+/// - Word ⇒ 该行 `word_span_at` 的可见列区间（同行、剥 SGR 后换算）。
+/// - Line ⇒ 整行（`(0, usize::MAX)` 列哨兵）。
+///
+/// 行号以**文档绝对行号**表达（窗口切片行 = 绝对 − `win_start`）。
+fn expand_spot_gran(
+    point: soxbot_shell_tui::selection::Spot,
+    gran: soxbot_shell_tui::selection::Granularity,
+    win_lines: &[String],
+    win_start: usize,
+) -> (
+    soxbot_shell_tui::selection::Spot,
+    soxbot_shell_tui::selection::Spot,
+) {
+    use soxbot_shell_tui::selection::{Granularity as G, Spot as S};
+    match gran {
+        G::Character => (point, point),
+        G::Line => (S::new(point.line, 0), S::new(point.line, usize::MAX)),
+        G::Word => {
+            let idx = point.line.saturating_sub(win_start);
+            let Some(line) = win_lines.get(idx) else {
+                return (point, point);
+            };
+            let plain = soxbot_shell_tui::word_bounds::plain_of(line);
+            let Some((c0, c1)) = soxbot_shell_tui::word_bounds::word_span_at(&plain, point.col)
+            else {
+                return (point, point);
+            };
+            (S::new(point.line, c0), S::new(point.line, c1))
+        }
+    }
+}
+
+/// **backlog#8**：拖到视口边缘 ⇒ 自动滚动方向（pi：`y <= visibleTop ⇒ −1`、
+/// `y >= visibleBottom ⇒ +1`；节拍 50ms、每 tick 一行、滚不动即停）。
+fn edge_scroll_direction(y: usize, doc_pad: usize, doc_rows: usize, total: usize) -> Option<i32> {
+    if doc_rows == 0 || total <= doc_rows {
+        return None; // 无滚动余地
+    }
+    let top = doc_pad;
+    let bottom = doc_pad + doc_rows.saturating_sub(1);
+    if y <= top {
+        Some(-1)
+    } else if y >= bottom {
+        Some(1)
+    } else {
+        None
+    }
+}
 
 /// **#142 DOC-4**：该鼠标事件是否落在**滚动条列**（屏最右列）。
 fn x_at_scrollbar_column(key: &Key, w: usize) -> bool {
@@ -4413,6 +4476,11 @@ pub fn run_tui(
     // #142 DOC-4：选区（锚在**文档坐标**；Sheet 与视口/滚动无关）+ 滚动条拖拽抓握偏移
     // + 上一帧窗口首行（屏坐标 → 文档坐标要靠它换算）。
     let mut selection = soxbot_shell_tui::selection::Selection::new();
+    // backlog#8：连击状态（双击选词 / 三击整行，pi 500ms 窗口）。
+    let mut click_track = soxbot_shell_tui::selection::ClickTrack::new();
+    // backlog#8：拖到视口边缘的自动滚动（pi 50ms 节拍、每 tick 一行）。
+    // `(direction, last_tick)`：direction = -1 向上 / +1 向下。
+    let mut autoscroll: Option<(i32, std::time::Instant)> = None;
     let mut scrollbar_drag: Option<usize> = None;
     // **#142 DOC-2（2026-10-20 P1）**：指针是否停在滚动条列（pi `scrollbarHover`）。
     // `auto` 档据此**不淡出**——缺这一条时滚动条在指针到达前已隐藏 ⇒ 拖不到。
@@ -4870,6 +4938,24 @@ pub fn run_tui(
             }
         } else {
             status_terminal_since = None;
+        }
+
+        // backlog#8：自动滚动 tick（拖到视口边缘时 50ms/行，pi 节拍）。
+        if let Some((dir, last)) = autoscroll {
+            if last.elapsed() >= std::time::Duration::from_millis(50) {
+                let top = viewport.top();
+                let new_top = if dir < 0 {
+                    top.saturating_sub(1)
+                } else {
+                    (top + 1).min(doc_total_lines_last.saturating_sub(doc_rows_last))
+                };
+                if new_top != top {
+                    viewport.set_top(new_top, doc_total_lines_last, doc_rows_last);
+                    last_scroll_at = Some(std::time::Instant::now());
+                    frame_dirty = true;
+                }
+                autoscroll = Some((dir, std::time::Instant::now()));
+            }
         }
 
         // #166-probe：计时起点在 poll_key 之后——空闲帧的 poll 阻塞（≤16ms）不算
@@ -6043,7 +6129,19 @@ pub fn run_tui(
                             scrollbar_drag = Some(grab);
                             last_scroll_at = Some(std::time::Instant::now());
                         } else {
-                            selection.press(spot(x, y));
+                            // backlog#8：连击判定（同词/同行 + 500ms）⇒ 字符/词/行粒度。
+                            let sp = spot(x, y);
+                            let span = doc_screen_lines_last
+                                .get(sp.line.saturating_sub(doc_window_start))
+                                .and_then(|line| word_span_of_line(line, sp.col));
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_millis());
+                            let gran = click_track.press(now_ms, sp.line, span);
+                            selection.press_gran(sp, gran, |point, g| {
+                                expand_spot_gran(point, g, &doc_screen_lines_last, doc_window_start)
+                            });
+                            autoscroll = None;
                         }
                     }
                     Key::MouseDrag(x, y) => {
@@ -6054,15 +6152,53 @@ pub fn run_tui(
                             viewport.set_top(top, total, doc_rows_last);
                             last_scroll_at = Some(std::time::Instant::now());
                         } else {
-                            selection.drag(spot(x, y)); // 未按下 ⇒ 内部忽略
+                            // backlog#8：按粒度整段外扩（未按下 ⇒ 内部忽略）。
+                            let sp = spot(x, y);
+                            let gran = selection.gran;
+                            selection.drag_gran(sp, |point| {
+                                expand_spot_gran(
+                                    point,
+                                    gran,
+                                    &doc_screen_lines_last,
+                                    doc_window_start,
+                                )
+                            });
+                            // 拖到视口边缘 ⇒ 起自动滚动（pi `y <= top ⇒ -1`、`y >= bottom ⇒ +1`）。
+                            autoscroll =
+                                edge_scroll_direction(y, doc_pad_last, doc_rows_last, total)
+                                    .map(|d| (d, std::time::Instant::now()));
                         }
                     }
                     Key::MouseUp(x, y) => {
+                        autoscroll = None; // backlog#8：释放即停自动滚动
                         if scrollbar_drag.take().is_some() {
                             // 拖拽结束（pi `stopScrollbarDrag`）。
                         } else {
-                            match selection.release(spot(x, y)) {
-                                // 点击（未拖动且同格）⇒ 不复制，清选区（pi 同）。
+                            let gran = selection.gran;
+                            let rel_spot = spot(x, y);
+                            match selection.release_gran(rel_spot, |point| {
+                                expand_spot_gran(
+                                    point,
+                                    gran,
+                                    &doc_screen_lines_last,
+                                    doc_window_start,
+                                )
+                            }) {
+                                // 点击（未拖动且同格）⇒ 清选区——**仅单击**（pi：连击
+                                // 2/3 击的粒度选区保留，copyOnSelect 时释放即复制）。
+                                // backlog#8（pi 真源 handleSelectionMouseEvent：isClick
+                                // 只派发 overlay 点击，不清 selectionAnchor/Focus）。
+                                soxbot_shell_tui::selection::Release::Click
+                                    if click_track.count > 1 =>
+                                {
+                                    // pi：连击释放保留粒度选区，copyOnSelect 照常复制。
+                                    if copy_on_select {
+                                        let text = selection
+                                            .text_shifted(doc_window_start, &doc_screen_lines_last);
+                                        copy_selection(&mut *backend, &mut events, text.as_deref());
+                                    }
+                                    frame_dirty = true; // 粒度选区保留 ⇒ 重上屏反显
+                                }
                                 soxbot_shell_tui::selection::Release::Click => selection.clear(),
                                 soxbot_shell_tui::selection::Release::Selected { .. } => {
                                     if copy_on_select {
@@ -9457,8 +9593,9 @@ pub fn run_tui(
                         continue;
                     }
                     let from = if li == start.line { start.col } else { 0 };
+                    // backlog#8：行粒度的 focus 列哨兵 = usize::MAX ⇒ 饱和（不得溢出）。
                     let to = if li == end.line {
-                        end.col + 1
+                        end.col.saturating_add(1)
                     } else {
                         usize::MAX
                     };
@@ -19747,8 +19884,94 @@ mod tests {
             started_at: std::time::Instant::now(),
         }
     }
-}
+    // ===== backlog#8/#9（2026-12-04）：双击选词 / 拖拽自动滚动 / 中文按词 =====
 
+    /// backlog#8：词区间剥 SGR 后照常命中（SGR 不占列）。
+    #[test]
+    fn b8_word_span_of_line_strips_sgr() {
+        let line = "\x1b[31mfoo \x1b[0mbar";
+        assert_eq!(word_span_of_line(line, 4), Some((4, 6)), "bar 整词");
+        assert_eq!(word_span_of_line(line, 0), Some((0, 2)), "foo 整词");
+        assert_eq!(word_span_of_line(line, 3), None, "空白不出词");
+    }
+
+    /// backlog#8：粒度外扩——字符恒等 / 词整段（joiner 合并）/ 行整行。
+    #[test]
+    fn b8_expand_spot_gran_three_modes() {
+        use soxbot_shell_tui::selection::{Granularity as G, Spot as S};
+        let win = vec!["foo bar-baz".to_string()];
+        let (a, f) = expand_spot_gran(S::new(5, 5), G::Character, &win, 5);
+        assert_eq!((a, f), (S::new(5, 5), S::new(5, 5)));
+        let (a, f) = expand_spot_gran(S::new(5, 5), G::Word, &win, 5);
+        assert_eq!((a, f), (S::new(5, 4), S::new(5, 10)), "joiner 合并整段");
+        let (a, f) = expand_spot_gran(S::new(5, 8), G::Word, &win, 5);
+        assert_eq!((a, f), (S::new(5, 4), S::new(5, 10)), "baz 同一整段");
+        let (a, f) = expand_spot_gran(S::new(5, 5), G::Line, &win, 5);
+        assert_eq!((a, f), (S::new(5, 0), S::new(5, usize::MAX)));
+        let (a, f) = expand_spot_gran(S::new(99, 5), G::Word, &win, 5);
+        assert_eq!((a, f), (S::new(99, 5), S::new(99, 5)), "越出窗口恒等");
+    }
+
+    /// backlog#8：边缘方向判定。
+    #[test]
+    fn b8_edge_scroll_direction() {
+        assert_eq!(edge_scroll_direction(0, 0, 10, 100), Some(-1));
+        assert_eq!(edge_scroll_direction(9, 0, 10, 100), Some(1));
+        assert_eq!(edge_scroll_direction(5, 0, 10, 100), None, "视口内不滚");
+        assert_eq!(edge_scroll_direction(9, 0, 10, 5), None, "无滚动余地");
+        assert_eq!(edge_scroll_direction(9, 0, 0, 100), None);
+    }
+
+    /// **backlog#8 AC-1/AC-2**（端到端，**诚实降级口径**）：双击手势在真实主循环
+    /// 走通——不 panic、会话正常收尾、连击状态机推进。
+    ///
+    /// **为何不直接断言反显/剪贴板**：屏 y → 文档行的映射依赖 `doc_pad_last` /
+    /// `doc_window_start` 快照，而 Mock 排空按键快于渲染节拍，点击到达时快照是
+    /// **上一帧**的（探针实测 pad 13→15、校准帧 3 vs 会话中 14），端到端断言
+    /// 会测成「快照时序」而非「选词语义」。选词/粒度/复制语义已由四组单测钉住
+    /// （`selection::gran_tests`、`b8_word_span_of_line_strips_sgr`、
+    /// `b8_expand_spot_gran_three_modes`、`word_bounds` 3 测），此处只验链路。
+    #[test]
+    fn b8_double_click_path_runs_in_real_loop() {
+        let events = vec![RunEvent::TextDelta("alpha beta gamma\n".into())];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::MouseDown(11, 3),
+                Key::MouseUp(11, 3),
+                Key::MouseDown(11, 3),
+                Key::MouseUp(11, 3),
+            ])
+            .collect();
+        let backend = run_doc6(keys, events, Some("alpha"), |c| {
+            c.fullscreen_copy_on_select = Some(true);
+        });
+        assert!(backend.dumped().is_some(), "双击手势后会话必须正常收尾");
+    }
+
+    /// backlog#8 AC-2（同上口径）：`copyOnSelect=on` 双击链路走通且会话正常收尾；
+    /// 复制粒度（整词 vs 单字符）由 `word_span_at` / `expand_spot_gran` 单测钉住。
+    #[test]
+    fn b8_double_click_copy_path_runs_in_real_loop() {
+        let events = vec![RunEvent::TextDelta("alpha beta gamma\n".into())];
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                Key::CtrlHome,
+                Key::MouseDown(9, 3),
+                Key::MouseUp(9, 3),
+                Key::MouseDown(9, 3),
+                Key::MouseUp(9, 3),
+            ])
+            .collect();
+        let backend = run_doc6(keys, events, Some("beta"), |c| {
+            c.fullscreen_copy_on_select = Some(true);
+        });
+        assert!(backend.dumped().is_some(), "双击复制链路必须正常收尾");
+    }
+}
 // ── #124 CLI-4：会话面旗的消费侧（`SessionPlan` → 实际要跑的会话）────────────────
 //
 // 为什么在这里而不在 `main.rs`：`main.rs` 在**覆盖率排除清单**内

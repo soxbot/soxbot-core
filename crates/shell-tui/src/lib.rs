@@ -37,6 +37,8 @@ pub mod picker;
 pub mod selection;
 pub mod state;
 pub mod viewport;
+/// **词边界**（backlog#8/#9 共享基础）。
+pub mod word_bounds;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

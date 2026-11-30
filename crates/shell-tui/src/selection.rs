@@ -30,6 +30,73 @@ impl Spot {
     }
 }
 
+/// 选择粒度（pi `selectionGranularity`，backlog#8）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Granularity {
+    /// 字符粒度（pi 缺省）。
+    #[default]
+    Character,
+    /// 词粒度（双击）。
+    Word,
+    /// 整行粒度（三击）。
+    Line,
+}
+
+/// pi `DOUBLE_CLICK_INTERVAL_MS`：连击判定窗口。
+pub const DOUBLE_CLICK_INTERVAL_MS: u128 = 500;
+
+/// 连击状态（pi `handleSelectionMouseEvent` 的 `clickCount` 推导）。
+///
+/// pi 口径：同 row + 同词区间 && 距上次 < 500ms ⇒ `count = (prev % 3) + 1`
+/// （1→2→3→1 循环）；2 击 = 词、3 击 = 整行、否则字符。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClickTrack {
+    /// 上次点击时刻（调用方给 chrono/Instant 毫秒）。
+    pub last_ms: u128,
+    /// 上次点击的文档行。
+    pub last_line: usize,
+    /// 上次点击的词区间（可见列闭区间）。
+    pub last_span: Option<(usize, usize)>,
+    /// 连击计数（1..=3）。
+    pub count: u8,
+}
+
+impl ClickTrack {
+    /// 空状态（首次点击）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 登记一次按下：`now_ms` 时刻、`line` 行、命中词区间 `span` ⇒ 返回本次粒度。
+    ///
+    /// 判定：与上次**同行**且**同词区间**且间隔 `< 500ms` ⇒ 连击递增（3 之后回 1）；
+    /// 否则重置为 1。
+    pub fn press(
+        &mut self,
+        now_ms: u128,
+        line: usize,
+        span: Option<(usize, usize)>,
+    ) -> Granularity {
+        let within = now_ms.saturating_sub(self.last_ms) < DOUBLE_CLICK_INTERVAL_MS;
+        let same = within && self.last_line == line && self.last_span == span;
+        self.count = if same { (self.count % 3) + 1 } else { 1 };
+        self.last_ms = now_ms;
+        self.last_line = line;
+        self.last_span = span;
+        match self.count {
+            2 => Granularity::Word,
+            3 => Granularity::Line,
+            _ => Granularity::Character,
+        }
+    }
+
+    /// 重置（滚动 / 滚动条按下等非点击手势）。
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// 释放鼠标时的判定结果（对应 pi：点击走点击分支，拖动过才复制）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Release {
@@ -53,6 +120,8 @@ pub struct Selection {
     focus: Option<Spot>,
     press_active: bool,
     dragged: bool,
+    /// 本次手势的粒度（pi `selectionGranularity`；缺省字符）。
+    pub gran: Granularity,
 }
 
 impl Selection {
@@ -62,10 +131,26 @@ impl Selection {
         Self::default()
     }
 
-    /// 按下左键：起锚（并视作一次新的按下）。
+    /// 按下左键：起锚（并视作一次新的按下），字符粒度（边界恒等）。
     pub fn press(&mut self, spot: Spot) {
-        self.anchor = Some(spot);
-        self.focus = Some(spot);
+        self.press_gran(spot, Granularity::Character, |s, _| (s, s));
+    }
+
+    /// 按下左键（带粒度）：双击 = 词、三击 = 整行（pi `selectionGranularity`）。
+    ///
+    /// 词/行粒度下锚点立即**外扩到粒度边界**（pi：双击起选即整词、三击即整行）。
+    /// 边界换算由调用方给 `expand` 闭包（词边界属 word_bounds 职责，selection 保持
+    /// 无依赖）。
+    pub fn press_gran(
+        &mut self,
+        spot: Spot,
+        gran: Granularity,
+        expand: impl Fn(Spot, Granularity) -> (Spot, Spot),
+    ) {
+        self.gran = gran;
+        let (a, f) = expand(spot, gran);
+        self.anchor = Some(a);
+        self.focus = Some(f);
         self.press_active = true;
         self.dragged = false;
     }
@@ -79,6 +164,61 @@ impl Selection {
         }
         self.dragged = true;
         self.focus = Some(spot);
+    }
+
+    /// 拖动（带粒度扩展）：词/行粒度下焦点按粒度**整段**外扩（pi `updateSelectionFocus`）。
+    ///
+    /// `expand(spot, gran)` 返回该点所在的粒度区间（闭区间端点）。
+    pub fn drag_gran(&mut self, spot: Spot, expand: impl Fn(Spot) -> (Spot, Spot)) {
+        if !self.press_active {
+            return;
+        }
+        self.dragged = true;
+        let (seg_start, seg_end) = expand(spot);
+        // pi 反向前置：焦点区间在初始区间**之前** ⇒ anchor 取初始 end、focus 取新 start
+        // （向上拖时不粘连尾巴）。
+        let (Some(anchor), true) = (self.anchor, self.press_active) else {
+            return;
+        };
+        let before = (seg_start.line, seg_start.col) < (anchor.line, anchor.col);
+        if before {
+            // 反向前置：anchor 取**初始区间 end**（按下时 focus），focus = 新段首。
+            if let Some(init_end) = self.focus {
+                self.anchor = Some(init_end);
+            }
+            self.focus = Some(seg_start);
+        } else {
+            self.focus = Some(seg_end);
+        }
+    }
+
+    /// 释放（带粒度扩展）：pi release 分支走 `updateSelectionFocus(point)`——
+    /// 词/行粒度下焦点同样**按粒度整段外扩**（否则释放即塌缩回点击点）。
+    pub fn release_gran(&mut self, spot: Spot, expand: impl Fn(Spot) -> (Spot, Spot)) -> Release {
+        let was_active = self.press_active;
+        self.press_active = false;
+        let (Some(anchor), true) = (self.anchor, was_active) else {
+            self.focus = None;
+            return Release::Idle;
+        };
+        let (seg_start, seg_end) = expand(spot);
+        let before = (seg_start.line, seg_start.col) < (anchor.line, anchor.col);
+        if before {
+            if let Some(init_end) = self.focus {
+                self.anchor = Some(init_end);
+            }
+            self.focus = Some(seg_start);
+        } else {
+            self.focus = Some(seg_end);
+        }
+        let is_click = !self.dragged && anchor == spot;
+        if is_click {
+            return Release::Click;
+        }
+        match self.bounds() {
+            Some((start, end)) => Release::Selected { start, end },
+            None => Release::Idle,
+        }
     }
 
     /// 释放：更新焦点 → 判定点击/区间（pi `handleSelectionMouseEvent` 的 release 分支）。
@@ -177,7 +317,12 @@ impl Selection {
         let mut out = Vec::with_capacity(last - start.line + 1);
         for (i, line) in lines.iter().enumerate().take(last + 1).skip(start.line) {
             let from = if i == start.line { start.col } else { 0 };
-            let to = if i == last { end.col + 1 } else { usize::MAX };
+            // backlog#8：行粒度 focus 列哨兵 usize::MAX ⇒ 饱和（不得溢出）。
+            let to = if i == last {
+                end.col.saturating_add(1)
+            } else {
+                usize::MAX
+            };
             out.push(slice_visible_cols(line, from, to));
         }
         Some(out.join("\n"))
@@ -456,5 +601,80 @@ mod tests {
         assert!(s.has_selection());
         s.clear();
         assert!(!s.has_selection() && !s.press_active() && !s.dragged());
+    }
+}
+
+#[cfg(test)]
+mod gran_tests {
+    use super::*;
+
+    /// 连击状态机：同词 500ms 内 1→2→3→1；换词/超时重置。
+    #[test]
+    fn click_track_loops_and_resets() {
+        let mut t = ClickTrack::new();
+        assert_eq!(t.press(1000, 3, Some((0, 2))), Granularity::Character);
+        assert_eq!(t.press(1100, 3, Some((0, 2))), Granularity::Word);
+        assert_eq!(t.press(1200, 3, Some((0, 2))), Granularity::Line);
+        assert_eq!(
+            t.press(1300, 3, Some((0, 2))),
+            Granularity::Character,
+            "3 后回 1"
+        );
+        // 换词 ⇒ 重置 1。
+        assert_eq!(t.press(1400, 3, Some((4, 6))), Granularity::Character);
+        // 换行 ⇒ 重置 1。
+        assert_eq!(t.press(1500, 4, Some((4, 6))), Granularity::Character);
+        // 超 500ms ⇒ 重置 1（1500→2100 = 600ms）。
+        assert_eq!(t.press(2100, 4, Some((4, 6))), Granularity::Character);
+    }
+
+    /// 词粒度按压即整词（pi：双击起选即整词）。
+    #[test]
+    fn press_gran_expands_word_on_press() {
+        let mut s = Selection::new();
+        // 词区间 [4,6] 闭区间端点。
+        s.press_gran(Spot::new(0, 5), Granularity::Word, |sp, g| match g {
+            Granularity::Word => (Spot::new(0, 4), Spot::new(0, 6)),
+            _ => (sp, sp),
+        });
+        assert_eq!(
+            s.bounds(),
+            Some((Spot::new(0, 4), Spot::new(0, 6))),
+            "双击起选即整词"
+        );
+    }
+
+    /// 行粒度拖动整段外扩 + 反向前置（向上拖 anchor 取初始 end）。
+    #[test]
+    fn drag_gran_line_expands_and_reverse_prefers_forward() {
+        let mut s = Selection::new();
+        // 初始：行 3 整行（anchor=行3 首、focus=行3 尾）。
+        s.press_gran(Spot::new(3, 0), Granularity::Line, |sp, g| match g {
+            Granularity::Line => (Spot::new(3, 0), Spot::new(3, usize::MAX)),
+            _ => (sp, sp),
+        });
+        // 向下拖到行 5 ⇒ 区间扩到行 5 整行。
+        s.drag_gran(Spot::new(5, 1), |sp| {
+            (Spot::new(sp.line, 0), Spot::new(sp.line, usize::MAX))
+        });
+        assert_eq!(
+            s.bounds(),
+            Some((Spot::new(3, 0), Spot::new(5, usize::MAX))),
+            "行粒度拖动整段外扩"
+        );
+        // 反向：新按下后向上拖到行 1 ⇒ anchor 取初始 end（行3 尾），focus=行1 首。
+        let mut s2 = Selection::new();
+        s2.press_gran(Spot::new(3, 0), Granularity::Line, |sp, g| match g {
+            Granularity::Line => (Spot::new(3, 0), Spot::new(3, usize::MAX)),
+            _ => (sp, sp),
+        });
+        s2.drag_gran(Spot::new(1, 2), |sp| {
+            (Spot::new(sp.line, 0), Spot::new(sp.line, usize::MAX))
+        });
+        assert_eq!(
+            s2.bounds(),
+            Some((Spot::new(1, 0), Spot::new(3, usize::MAX))),
+            "反向前置：区间仍归一化且不粘连尾部"
+        );
     }
 }

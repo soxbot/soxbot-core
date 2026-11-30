@@ -57,57 +57,6 @@ const UNDO_CAP: usize = 200;
 /// 剪贴环上限（环首最近）。
 const KILL_RING_CAP: usize = 20;
 
-/// pi `PUNCTUATION_REGEX` 的等价 ASCII 标点集（`utils.js:915`）。
-fn is_ascii_punct(c: char) -> bool {
-    matches!(
-        c,
-        '(' | ')'
-            | '{'
-            | '}'
-            | '['
-            | ']'
-            | '<'
-            | '>'
-            | '.'
-            | ','
-            | ';'
-            | ':'
-            | '\''
-            | '"'
-            | '!'
-            | '?'
-            | '+'
-            | '-'
-            | '='
-            | '*'
-            | '/'
-            | '\\'
-            | '|'
-            | '&'
-            | '%'
-            | '^'
-            | '$'
-            | '#'
-            | '@'
-            | '~'
-            | '`'
-    )
-}
-
-/// 字符类：0 = 空白、1 = 词（字母/数字/汉字等非空白非 ASCII 标点）、2 = ASCII 标点。
-///
-/// ⚠️ **登记差异**：pi 用 `Intl.Segmenter`（word granularity，中文按词典分词）⇒
-/// 本仓把**整个汉字串**当一个词（连续同类字符 = 一个 Run）。见总账 §3 / ADR-024。
-fn char_class(c: char) -> u8 {
-    if c.is_whitespace() {
-        0
-    } else if is_ascii_punct(c) {
-        2
-    } else {
-        1
-    }
-}
-
 /// 逻辑行首的字节偏移（`pos` 所在行的开头，含多行输入）。
 fn line_start_offset(text: &str, pos: usize) -> usize {
     text[..pos].rfind('\n').map_or(0, |i| i + 1)
@@ -118,57 +67,18 @@ fn line_end_offset(text: &str, pos: usize) -> usize {
     text[pos..].find('\n').map_or(text.len(), |i| pos + i)
 }
 
-/// **按词左移的目标偏移**（pi `findWordBackward`，字符类近似）：
-/// 先跳尾部空白，再整块跳过一个「词」或一个「标点 Run」。
+/// **按词左移的目标偏移**（pi `findWordBackward`）——backlog#9（D-57 变更）：
+/// 字符类近似升级为 **UAX#29**（[`crate::word_bounds`]，ASCII 面与 pi `Intl.Segmenter`
+/// 逐字节等价；汉字 run 归并成一词粒度——中文按词典逐词已单列后续 Issue）。
 #[must_use]
 pub fn word_left_offset(text: &str, pos: usize) -> usize {
-    let mut p = pos;
-    while p > 0 {
-        let Some(c) = text[..p].chars().next_back() else {
-            break;
-        };
-        if char_class(c) != 0 {
-            break;
-        }
-        p -= c.len_utf8();
-    }
-    let Some(last) = text[..p].chars().next_back() else {
-        return p;
-    };
-    let cls = char_class(last);
-    while p > 0 {
-        let Some(c) = text[..p].chars().next_back() else {
-            break;
-        };
-        if char_class(c) != cls {
-            break;
-        }
-        p -= c.len_utf8();
-    }
-    p
+    crate::word_bounds::word_left_offset(text, pos)
 }
 
-/// **按词右移的目标偏移**（pi `findWordForward`，字符类近似）。
+/// **按词右移的目标偏移**（pi `findWordForward`，UAX#29 版，同上）。
 #[must_use]
 pub fn word_right_offset(text: &str, pos: usize) -> usize {
-    let mut p = pos;
-    while let Some(c) = text[p..].chars().next() {
-        if char_class(c) != 0 {
-            break;
-        }
-        p += c.len_utf8();
-    }
-    let Some(cur) = text[p..].chars().next() else {
-        return p;
-    };
-    let cls = char_class(cur);
-    while let Some(c) = text[p..].chars().next() {
-        if char_class(c) != cls {
-            break;
-        }
-        p += c.len_utf8();
-    }
-    p
+    crate::word_bounds::word_right_offset(text, pos)
 }
 
 impl LineEditor {

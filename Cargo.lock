@@ -1268,6 +1268,7 @@ dependencies = [
  "crossterm",
  "rustix",
  "soxbot-protocol",
+ "unicode-segmentation",
  "unicode-width",
 ]
 
