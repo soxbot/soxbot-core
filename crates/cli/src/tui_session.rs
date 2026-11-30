@@ -1427,6 +1427,47 @@ fn sync_bg_into_tree(bg_tasks: &[BgTaskRow], area: &mut soxbot_shell_tui::status
         .retain(|n| n.kind != TaskKind::Background || bg_tasks.iter().any(|t| t.task_id == n.id));
 }
 
+/// **#198 T4**：footer 成本段计算与格式化（cli 侧——shell-tui 依赖白名单只准
+/// protocol，`PriceService` 留在 core/cli 这层消费）。
+///
+/// 计价口径：`UsageTokens` 四分项 × 归一单价（百万 token）；目标币种 =
+/// config `currency`（显式）> 平台 locale 映射（裁定 A）> 源币种兜底；
+/// 查价走**只读缓存**（`price_cached`——后台线程负责刷新，渲染帧零阻塞）；
+/// 查不到价 ⇒ `None`，footer 不显示成本段（AC-2：映射不上就不显示，比错价强）。
+fn footer_cost_line(
+    svc: &soxbot_core::price::PriceService,
+    model_str: &str,
+    tokens: (u64, u64),
+    cache_tokens: (u64, u64),
+    currency_cfg: Option<&str>,
+) -> Option<String> {
+    use soxbot_core::price::{Currency, UsageTokens};
+
+    let price = svc.price_cached(model_str)?;
+    // 目标币种：config 显式 > locale 映射（en-GB→GBP 等 8 币种可达，裁定 A）>
+    // 源币种兜底（汇率缺失/映射失败时不造数——按源币种原样显示）。
+    let target = currency_cfg
+        .and_then(Currency::parse)
+        .or_else(|| {
+            soxbot_core::i18n::detect_platform_locale()
+                .map(|loc| soxbot_core::i18n::currency_for_locale(&loc))
+                .and_then(|code| Currency::parse(code))
+        })
+        .unwrap_or(price.currency);
+    let price = price.converted(target)?;
+
+    let usage = UsageTokens {
+        input: tokens.0,
+        output: tokens.1,
+        cache_read: cache_tokens.0,
+        cache_write: cache_tokens.1,
+    };
+    let amount = price.cost(usage);
+    // AC-1 展示形态：纯金额串（`¥0.87` / `$0.12`），`format_amount` 自带币种符号；
+    // 后缀 ISO 码消歧义（多币种环境同屏时 `¥`/`$` 有歧义）。
+    Some(price.currency.format_amount(amount))
+}
+
 /// 构建后台任务摘要行（输入框上方显示）。
 /// 列表为空 ⇒ 返回 None（不占行）。
 fn bg_task_summary_line(bg_tasks: &[BgTaskRow]) -> Option<String> {
@@ -4401,6 +4442,8 @@ pub fn run_tui(
         activity_hint: Option<&'a str>,
         // **业主需求（2026-11-04）**：current events 行（输入框下方彩色瞬时事件）。
         events: &'a [(String, String)],
+        // **#198 T4**：footer 成本段（cli 侧按后台价格缓存计价并格式化；None = 无价/无用量）。
+        usage_cost: Option<&'a str>,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
             text: pending,
@@ -4410,6 +4453,7 @@ pub fn run_tui(
             usage: m.usage,
             usage_tokens: m.usage_tokens,
             usage_cache_tokens: m.usage_cache_tokens,
+            usage_cost,
             home: info.home.as_deref(),
             git_branch,
             session_name: info.session_name.as_deref(),
@@ -4476,6 +4520,7 @@ pub fn run_tui(
             Some(&status_area),                                  // status_area：初始空树（不占行）
             None,                                                // activity_hint：初始无提示
             &[],                                                 // events：初始无事件
+            None, // usage_cost：初始无价（后台尚未拉到）
         );
         // **#166-render-thread**：主线程的绘制一律经渲染线程写出——`Terminal::draw`
         // 已改为“产出序列交给渲染线程”（[`Sink`]），不再直写 stdout。
@@ -4494,6 +4539,29 @@ pub fn run_tui(
     let (compact_tx, compact_rx) =
         std::sync::mpsc::channel::<Result<soxbot_core::agent::compact::CompactResult, String>>();
     // 审批桥（ask_rx/ans_tx）由调用方注入：生产 = main.rs 的 y/a/n 键桥；测试 = 直答钩子。
+
+    // **#198 T4**：价格源后台线程——TTL 预热 + 定时续期，主循环只读缓存零阻塞
+    //（Issue §4.5：拉取放后台，不阻塞首帧；失败退避在 PriceService 内部）。
+    let price_svc = {
+        let src = config
+            .price_source
+            .as_deref()
+            .and_then(soxbot_core::price::PriceSource::parse)
+            .unwrap_or(soxbot_core::price::PriceSource::Pricemon);
+        std::sync::Arc::new(soxbot_core::price::PriceService::new(src))
+    };
+    {
+        let svc = price_svc.clone();
+        std::thread::Builder::new()
+            .name("price-refresh".into())
+            .spawn(move || {
+                loop {
+                    let _ = svc.refresh_blocking(); // 退避/失败静默：stale-on-error，渲染侧自行降级
+                    std::thread::sleep(soxbot_core::price::DEFAULT_TTL);
+                }
+            })
+            .ok();
+    }
 
     let mut running: Option<(
         Arc<std::sync::atomic::AtomicBool>,
@@ -5147,18 +5215,13 @@ pub fn run_tui(
                                 // **#195 M7 T3（AC-4）**：审批问询 → TUI 应答 UI
                                 // （幂等：已有挂起问询时新问询排队到下一轮 drain）。
                                 if attach_approval.is_none() {
-                                    attach_approval = Some((
-                                        approval_id.clone(),
-                                        tool.clone(),
-                                        summary.clone(),
-                                    ));
+                                    attach_approval =
+                                        Some((approval_id.clone(), tool.clone(), summary.clone()));
                                 }
                                 sb.push(&format!(
                                     "{}\n",
-                                    soxbot_core::i18n::Key::TuiAttachApproval.render(
-                                        crate::tui_style::lang(),
-                                        &[tool, summary],
-                                    )
+                                    soxbot_core::i18n::Key::TuiAttachApproval
+                                        .render(crate::tui_style::lang(), &[tool, summary],)
                                 ));
                             }
                         }
@@ -5175,10 +5238,8 @@ pub fn run_tui(
                     sb.push_block_separator();
                     sb.push(&format!(
                         "✘ {}\n",
-                        soxbot_core::i18n::Key::TuiAttachLost.render(
-                            crate::tui_style::lang(),
-                            &[&reason],
-                        )
+                        soxbot_core::i18n::Key::TuiAttachLost
+                            .render(crate::tui_style::lang(), &[&reason],)
                     ));
                     if fullscreen {
                         committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
@@ -6089,17 +6150,22 @@ pub fn run_tui(
                                     let v = args.trim();
                                     match soxbot_runtime::run::ApprovalPolicy::parse(v) {
                                         Some(_) => {
-                                            let msg = config_set_key(&paths, "approval.mode", v, &mut config);
+                                            let msg = config_set_key(
+                                                &paths,
+                                                "approval.mode",
+                                                v,
+                                                &mut config,
+                                            );
                                             sb.push(&soxbot_core::i18n::Key::TuiPolicySet.render(
                                                 crate::tui_style::lang(),
                                                 &[v, &msg.to_string()],
                                             ));
                                         }
                                         None => {
-                                            sb.push(&soxbot_core::i18n::Key::TuiPolicyReject.render(
-                                                crate::tui_style::lang(),
-                                                &[v],
-                                            ));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiPolicyReject
+                                                    .render(crate::tui_style::lang(), &[v]),
+                                            );
                                         }
                                     }
                                 }
@@ -7439,24 +7505,26 @@ pub fn run_tui(
                                     prev
                                 };
                                 // journal 落盘（Task A 行型；fail-loud 回显不静默）。
-                                if let Some(sid) = session_cell.lock().unwrap_or_else(|_| {
-                                    panic!(
-                                        "{}",
-                                        soxbot_core::i18n::Key::TuiLockSessionCell
-                                            .get(crate::tui_style::lang())
-                                    )
-                                }).clone() {
+                                if let Some(sid) = session_cell
+                                    .lock()
+                                    .unwrap_or_else(|_| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiLockSessionCell
+                                                .get(crate::tui_style::lang())
+                                        )
+                                    })
+                                    .clone()
+                                {
                                     let jp = sessions_dir.join(&sid).join("journal.jsonl");
-                                    if let Err(e) = soxbot_core::session::SessionJournal
-                                        ::open(&jp)
+                                    if let Err(e) = soxbot_core::session::SessionJournal::open(&jp)
                                         .and_then(|mut j| j.append_mode(next))
                                     {
                                         sb.push(
-                                            &soxbot_core::i18n::Key::TuiModePersistFailed
-                                                .render(
-                                                    crate::tui_style::lang(),
-                                                    &[&e.to_string()],
-                                                ),
+                                            &soxbot_core::i18n::Key::TuiModePersistFailed.render(
+                                                crate::tui_style::lang(),
+                                                &[&e.to_string()],
+                                            ),
                                         );
                                         // 回滚 cell（fail-loud：盘上没落成 ⇒ 内存不同步）。
                                         *mode_cell.lock().unwrap_or_else(|_| {
@@ -7468,21 +7536,27 @@ pub fn run_tui(
                                         }) = prev;
                                     }
                                 }
-                                sb.push(
-                                    &soxbot_core::i18n::Key::TuiModeSet.render(
-                                        crate::tui_style::lang(),
-                                        &[
-                                            match prev {
-                                                soxbot_core::session::model::SessionMode::Plan => "plan",
-                                                soxbot_core::session::model::SessionMode::Normal => "normal",
-                                            },
-                                            match next {
-                                                soxbot_core::session::model::SessionMode::Plan => "plan",
-                                                soxbot_core::session::model::SessionMode::Normal => "normal",
-                                            },
-                                        ],
-                                    ),
-                                );
+                                sb.push(&soxbot_core::i18n::Key::TuiModeSet.render(
+                                    crate::tui_style::lang(),
+                                    &[
+                                        match prev {
+                                            soxbot_core::session::model::SessionMode::Plan => {
+                                                "plan"
+                                            }
+                                            soxbot_core::session::model::SessionMode::Normal => {
+                                                "normal"
+                                            }
+                                        },
+                                        match next {
+                                            soxbot_core::session::model::SessionMode::Plan => {
+                                                "plan"
+                                            }
+                                            soxbot_core::session::model::SessionMode::Normal => {
+                                                "normal"
+                                            }
+                                        },
+                                    ],
+                                ));
                                 line.clear();
                                 frame_dirty = true;
                                 continue;
@@ -7862,17 +7936,22 @@ pub fn run_tui(
                                     let v = args.trim();
                                     match soxbot_runtime::run::ApprovalPolicy::parse(v) {
                                         Some(_) => {
-                                            let msg = config_set_key(&paths, "approval.mode", v, &mut config);
+                                            let msg = config_set_key(
+                                                &paths,
+                                                "approval.mode",
+                                                v,
+                                                &mut config,
+                                            );
                                             sb.push(&soxbot_core::i18n::Key::TuiPolicySet.render(
                                                 crate::tui_style::lang(),
                                                 &[v, &msg.to_string()],
                                             ));
                                         }
                                         None => {
-                                            sb.push(&soxbot_core::i18n::Key::TuiPolicyReject.render(
-                                                crate::tui_style::lang(),
-                                                &[v],
-                                            ));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiPolicyReject
+                                                    .render(crate::tui_style::lang(), &[v]),
+                                            );
                                         }
                                     }
                                 }
@@ -8102,15 +8181,13 @@ pub fn run_tui(
                                         // #174 T3：与实发同源的暴露治理配置（config.tools）。
                                         &config.tools,
                                         // ADR-044 #189：与实发同源——mode_cell 真值（展示即实发）。
-                                        *mode_cell
-                                            .lock()
-                                            .unwrap_or_else(|_| {
-                                                panic!(
-                                                    "{}",
-                                                    soxbot_core::i18n::Key::TuiLockRoleCell
-                                                        .get(crate::tui_style::lang())
-                                                )
-                                            }),
+                                        *mode_cell.lock().unwrap_or_else(|_| {
+                                            panic!(
+                                                "{}",
+                                                soxbot_core::i18n::Key::TuiLockRoleCell
+                                                    .get(crate::tui_style::lang())
+                                            )
+                                        }),
                                     )
                                 })();
                                 sb.push(&match result {
@@ -8124,8 +8201,10 @@ pub fn run_tui(
                             // url 参数首版不解析（CLI 面已裁定 unix socket 缺省路径）。
                             SA::Attach => {
                                 if attach_watch.is_some() {
-                                    sb.push(&soxbot_core::i18n::Key::TuiAttachBusy
-                                        .get(crate::tui_style::lang()));
+                                    sb.push(
+                                        &soxbot_core::i18n::Key::TuiAttachBusy
+                                            .get(crate::tui_style::lang()),
+                                    );
                                 } else {
                                     match crate::attach::AttachWatch::enter(&paths.socket()) {
                                         Ok(watch) => {
@@ -8143,8 +8222,10 @@ pub fn run_tui(
                             // **#195 M7 T2**：/detach——收口监看态回本地视图（AC-3）：
                             // 断连（Drop）+ 本地会话状态零触碰（监看流只进转录行）。
                             SA::Detach => match attach_watch.take() {
-                                Some(_) => sb.push(&soxbot_core::i18n::Key::TuiDetachOk
-                                    .get(crate::tui_style::lang())),
+                                Some(_) => sb.push(
+                                    &soxbot_core::i18n::Key::TuiDetachOk
+                                        .get(crate::tui_style::lang()),
+                                ),
                                 None => sb.push(&format!(
                                     "✘ {}\n",
                                     soxbot_core::i18n::Key::TuiDetachNoSession
@@ -9058,6 +9139,19 @@ pub fn run_tui(
         let sel_sgr = crate::tui_theme::selected_sgr();
         let desc_sgr = crate::tui_theme::token_sgr("muted");
         let bg_line = bg_task_summary_line(&bg_tasks);
+        // **#198 T4**：footer 成本段——从后台价格缓存只读查价（零阻塞），
+        // 四分项 token 计价、目标币种换算（裁定 A 静态表）、格式化；查不到 ⇒ None 不显示。
+        let cost_line = if m.usage_tokens != (0, 0) || m.usage_cache_tokens != (0, 0) {
+            footer_cost_line(
+                &price_svc,
+                &model_str,
+                m.usage_tokens,
+                m.usage_cache_tokens,
+                config.currency.as_deref(),
+            )
+        } else {
+            None
+        };
         // **业主需求（2026-11-04）**：current events——先清过期（分级 TTL，业主 B2），
         // 再组帧。有活事件 ⇒ 帧内容变化（新入事件在入队处标 dirty，这里只做被动清理）。
         retain_events(&mut events, std::time::Instant::now());
@@ -9106,6 +9200,7 @@ pub fn run_tui(
             Some(&status_area),
             activity_hint.as_deref(),
             &events_view,
+            cost_line.as_deref(),
         );
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
@@ -10753,7 +10848,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -10810,7 +10907,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -10884,7 +10983,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -10945,7 +11046,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace, // M2 测试：custom 从 paths.root()/commands 发现；workspace 仅作用域键
             info,
             runner,
@@ -12049,7 +12152,9 @@ mod tests {
             Arc::clone(&paths),
             Arc::new(std::sync::Mutex::new(None)),
             Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             Arc::clone(&workspace),
             info,
             Arc::clone(&runner),
@@ -12136,7 +12241,9 @@ mod tests {
             paths2,
             Arc::new(std::sync::Mutex::new(None)),
             Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace2,
             info2,
             Arc::clone(&runner),
@@ -12243,7 +12350,9 @@ mod tests {
             paths,
             Arc::new(std::sync::Mutex::new(None)),
             Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             Arc::clone(&runner),
@@ -12429,7 +12538,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -12498,7 +12609,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -12579,7 +12692,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -12661,7 +12776,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -12719,7 +12836,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -12774,7 +12893,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -12851,7 +12972,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -12916,7 +13039,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(Some(sid))),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -12972,7 +13097,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -13065,7 +13192,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -13148,7 +13277,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -13227,7 +13358,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -13299,7 +13432,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -13395,7 +13530,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -13494,7 +13631,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -13558,7 +13697,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -13744,7 +13885,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -13885,7 +14028,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -13979,7 +14124,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -14085,7 +14232,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -14201,7 +14350,9 @@ mod tests {
                 paths,
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
-                std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+                std::sync::Arc::new(std::sync::Mutex::new(
+                    soxbot_core::session::model::SessionMode::Normal,
+                )), // ADR-043 #186
                 workspace,
                 info,
                 runner,
@@ -14260,7 +14411,9 @@ mod tests {
                 paths,
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
-                std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+                std::sync::Arc::new(std::sync::Mutex::new(
+                    soxbot_core::session::model::SessionMode::Normal,
+                )), // ADR-043 #186
                 workspace,
                 info,
                 runner,
@@ -14344,7 +14497,9 @@ mod tests {
                 paths,
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
-                std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+                std::sync::Arc::new(std::sync::Mutex::new(
+                    soxbot_core::session::model::SessionMode::Normal,
+                )), // ADR-043 #186
                 workspace,
                 info,
                 runner,
@@ -14408,7 +14563,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -14494,7 +14651,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(Some(sid))),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -14606,7 +14765,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -14685,7 +14846,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -14752,7 +14915,9 @@ mod tests {
             paths,
             session_cell.clone(),
             role_cell.clone(),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -14834,7 +14999,9 @@ mod tests {
             paths,
             session_cell,
             role_cell.clone(),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -14930,7 +15097,9 @@ mod tests {
             paths,
             session_cell,
             role_cell,
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15008,7 +15177,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(Some(sid))),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15073,7 +15244,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(Some(sid))),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15156,7 +15329,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(Some(sid))),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15242,7 +15417,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15305,7 +15482,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15383,7 +15562,9 @@ mod tests {
             paths,
             session_cell,
             role_cell,
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15449,7 +15630,9 @@ mod tests {
             paths,
             session_cell,
             role_cell,
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15559,7 +15742,9 @@ mod tests {
             paths,
             Arc::new(std::sync::Mutex::new(None)),
             Arc::new(std::sync::Mutex::new(None::<String>)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15613,7 +15798,9 @@ mod tests {
             paths,
             session_cell,
             role_cell,
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15666,7 +15853,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15726,7 +15915,9 @@ mod tests {
             Arc::clone(&paths),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15799,7 +15990,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -15864,7 +16057,9 @@ mod tests {
             paths,
             session_cell.clone(),
             role_cell.clone(),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -16040,7 +16235,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -16249,7 +16446,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -16319,7 +16518,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -16404,7 +16605,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -16457,7 +16660,16 @@ mod tests {
             approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
         };
         // 无会话。
-        let none = status_snapshot(None, None, &info, "jingyuan/glm-5.3", None, &soxbot_core::session::model::SessionMode::Normal, 3, false);
+        let none = status_snapshot(
+            None,
+            None,
+            &info,
+            "jingyuan/glm-5.3",
+            None,
+            &soxbot_core::session::model::SessionMode::Normal,
+            3,
+            false,
+        );
         assert!(none.contains("会话：（未开启"), "{none}");
         assert!(none.contains("模型：jingyuan/glm-5.3"), "{none}");
         assert!(none.contains("角色：（无）"), "{none}");
@@ -17268,7 +17480,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -17363,7 +17577,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -17740,7 +17956,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -18916,7 +19134,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -18978,7 +19198,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -19139,7 +19361,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -19215,7 +19439,9 @@ mod tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -20039,7 +20265,9 @@ mod session_cli_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -20101,7 +20329,9 @@ mod session_cli_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -20163,7 +20393,9 @@ mod session_cli_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -20205,7 +20437,9 @@ mod session_cli_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -20266,7 +20500,9 @@ mod session_cli_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -20338,7 +20574,9 @@ mod session_cli_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -20408,7 +20646,9 @@ mod session_cli_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             Arc::clone(&workspace),
             info,
             runner,
@@ -20464,7 +20704,9 @@ mod session_cli_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -20597,7 +20839,9 @@ mod session_cli_tests {
             Arc::clone(&paths),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             Arc::clone(&workspace),
             info,
             Arc::clone(&runner),
@@ -20639,7 +20883,9 @@ mod session_cli_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -20717,7 +20963,9 @@ mod session_cli_tests {
             Arc::clone(&paths),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -20785,7 +21033,9 @@ mod session_cli_tests {
             Arc::clone(&paths),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -21028,6 +21278,7 @@ mod tc_obs_hint_tests {
             usage: None,
             usage_tokens: (0, 0),
             usage_cache_tokens: (0, 0),
+            usage_cost: None,
             home: None,
             git_branch: None,
             session_name: None,
@@ -21064,6 +21315,105 @@ mod tc_obs_hint_tests {
             "提示不得进 sb（否则永久入 transcript）"
         );
         assert!(!sb.text().contains("工具执行中"), "sb 不得含提示文案");
+    }
+
+    // ── #198 T4：footer_cost_line（cli 侧计价与降级）──
+
+    /// 用注入 fetcher 的服务（零网络）+ 内联 pricemon 样例表（deepseek-flash:
+    /// input 2 / output 8 / cacheRead 0.04，CNY）。
+    const COST_SAMPLE: &str = r#"{"ok":true,"count":2,"data":[
+      {"modelId":"deepseek-flash","slug":"deepseek-flash","currency":"CNY","input":2,"output":8,
+       "cacheRead":0.04,"cacheWrite":null,"retired":false},
+      {"modelId":"glm-5","slug":"glm-5","currency":"CNY","input":1.5,"output":6,
+       "cacheRead":0.1,"cacheWrite":0.2,"retired":false}
+    ]}"#;
+
+    fn cost_svc() -> soxbot_core::price::PriceService {
+        let svc = soxbot_core::price::PriceService::with_fetcher(
+            soxbot_core::price::PriceSource::Pricemon,
+            soxbot_core::price::DEFAULT_TTL,
+            &[],
+            Box::new(|_url| Ok(COST_SAMPLE.to_string())),
+        );
+        // 渲染路径只读缓存（`price_cached` 不刷新）⇒ 测试里显式预热，
+        // 模拟主循环旁后台线程的首帧前拉取。
+        svc.refresh_blocking().expect("样例体应解析成功");
+        svc
+    }
+
+    /// AC-1：有价 + usage 真值 ⇒ 成本段按目标币种格式化（10k in × ¥2/M + 5k out
+    /// × ¥8/M = ¥0.02 + ¥0.04 = ¥0.06；cache 全 0 不计）。
+    /// 显式 `currency=CNY` 钉住目标币种（测试机 locale 不可控，不靠 env 兜底）。
+    #[test]
+    fn t198_cost_line_computes_and_formats() {
+        let line = footer_cost_line(
+            &cost_svc(),
+            "jingyuan/deepseek-flash",
+            (10_000, 5_000),
+            (0, 0),
+            Some("CNY"),
+        )
+        .expect("AC-1：有价有真值应显示");
+        assert_eq!(
+            line, "¥0.06",
+            "10k×2/1e6 + 5k×8/1e6 = 0.06（源币种 CNY，无需换算）"
+        );
+    }
+
+    /// AC-1（换算）：config `currency=USD` ⇒ CNY 价经静态表换算
+    ///（¥0.06 ÷ 7.15 = $0.008391… → $0.01）。
+    #[test]
+    fn t198_cost_line_converts_via_static_rates() {
+        let line = footer_cost_line(
+            &cost_svc(),
+            "deepseek-flash",
+            (10_000, 5_000),
+            (0, 0),
+            Some("USD"),
+        )
+        .expect("显式 currency 应生效");
+        assert_eq!(line, "$0.01", "¥0.06/7.15=0.00839 ⇒ 四舍五入 $0.01");
+    }
+
+    /// AC-2（模型映射不上）：无 alias 覆盖的模型 ⇒ None，不显示成本段（不造数）。
+    #[test]
+    fn t198_cost_line_unknown_model_is_none() {
+        assert!(
+            footer_cost_line(
+                &cost_svc(),
+                "mystery/model-x",
+                (10_000, 5_000),
+                (0, 0),
+                None
+            )
+            .is_none()
+        );
+    }
+
+    /// AC-2（无 usage 真值）：调用侧守卫（主循环 (0,0) 不调）+ 函数体内非负
+    /// 小额也如实显示（0 token ⇒ ¥0.00 是合法值，不算造数）。
+    #[test]
+    fn t198_cost_line_zero_usage_shows_zero() {
+        let line = footer_cost_line(&cost_svc(), "deepseek-flash", (0, 0), (0, 0), Some("CNY"))
+            .expect("有价即显示（守卫在调用侧）");
+        assert_eq!(line, "¥0.00");
+    }
+
+    /// 非法 currency 串 ⇒ 不当作币种，退回「config 未设」路径（locale 映射 >
+    /// 源币种兜底），不 fail-loud（config 层已拦非法值，此处只是纵深防御）。
+    #[test]
+    fn t198_cost_line_bad_currency_falls_back() {
+        let bad = footer_cost_line(
+            &cost_svc(),
+            "deepseek-flash",
+            (10_000, 5_000),
+            (0, 0),
+            Some("RMB"),
+        )
+        .expect("非法串走兜底仍应显示");
+        let none = footer_cost_line(&cost_svc(), "deepseek-flash", (10_000, 5_000), (0, 0), None)
+            .expect("源币种兜底");
+        assert_eq!(bad, none, "非法串与未设同口径（均走 locale/源币种）");
     }
 }
 
@@ -21182,7 +21532,9 @@ mod tc_tsf_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -21253,7 +21605,9 @@ mod tc_tsf_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -21367,7 +21721,9 @@ mod tc_tsf_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,
@@ -21680,7 +22036,9 @@ mod tc_tsf_defect_tests {
             paths,
             std::sync::Arc::new(std::sync::Mutex::new(None)),
             std::sync::Arc::new(std::sync::Mutex::new(None)),
-            std::sync::Arc::new(std::sync::Mutex::new(soxbot_core::session::model::SessionMode::Normal)), // ADR-043 #186
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
             workspace,
             info,
             runner,

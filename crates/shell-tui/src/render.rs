@@ -125,6 +125,7 @@ pub fn footer_stats_line(
     tokens: (u64, u64),
     model: &str,
     thinking: Option<&str>,
+    cost: Option<&str>,
     width: usize,
     c: &StatusColors,
 ) -> String {
@@ -134,6 +135,11 @@ pub fn footer_stats_line(
     }
     if tokens.1 > 0 {
         parts.push(format!("↓{}", format_tokens(tokens.1)));
+    }
+    // #198 T4：成本段（pi 同款 `$…`）——由调用方（cli）计价并格式化后传入；
+    // None ⇒ 整段省略（无价格源 / 无真值 ⇒ 不造数，与 `↑↓` 同口径）。
+    if let Some(seg) = cost {
+        parts.push(seg.to_string());
     }
     let (ctx_seg, ctx_sgr) = match usage {
         Some((used, limit)) if limit > 0 => {
@@ -642,6 +648,8 @@ pub struct FrameCtx<'a> {
     pub usage_tokens: (u64, u64),
     /// 累计**真实**缓存分项 token（#198 T2：footer 成本段计价用；`(0,0)`=无真值 ⇒ 不计）。
     pub usage_cache_tokens: (u64, u64),
+    /// 成本段（#198 T4：cli 侧计价格式化后的 `$…` 串；None=无价格源/无真值 ⇒ 不显示）。
+    pub usage_cost: Option<&'a str>,
     /// home 目录（footer 的 `~` 缩写；None ⇒ 不缩写）。
     pub home: Option<&'a str>,
     /// git 分支（None = 非仓库/未知 ⇒ 不显示）。
@@ -1093,6 +1101,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             ctx.usage_tokens,
             ctx.provider_model,
             ctx.thinking,
+            ctx.usage_cost,
             width.saturating_sub(1),
             c,
         ),
@@ -1929,6 +1938,7 @@ mod frame_tests {
             usage: Some((291, 1000)),
             usage_tokens: (0, 0),
             usage_cache_tokens: (0, 0),
+            usage_cost: None,
             home: Some("~"),
             git_branch: Some("main"),
             session_name: None,
@@ -2379,6 +2389,7 @@ mod footer_tests {
             usage: Some((291, 1000)),
             usage_tokens: (0, 0),
             usage_cache_tokens: (0, 0),
+            usage_cost: None,
             home: Some("~"),
             git_branch: Some("main"),
             session_name: None,
@@ -2483,6 +2494,7 @@ mod footer_tests {
             (0, 0),
             "glm-5.3",
             Some("high"),
+            None,
             60,
             &c,
         );
@@ -2498,7 +2510,7 @@ mod footer_tests {
         assert!(l.contains("glm-5.3 • high"), "{l:?}");
         assert_eq!(visible_cols(&l), 60, "右段右对齐到整宽：{l:?}");
 
-        let l2 = footer_stats_line(None, (1_234, 5_678), "m", None, 40, &c);
+        let l2 = footer_stats_line(None, (1_234, 5_678), "m", None, None, 40, &c);
         assert!(
             l2.contains("↑1.2k") && l2.contains("↓5.7k"),
             "pi 顺序 ↑ 前 ↓ 后：{l2:?}"
@@ -2509,28 +2521,58 @@ mod footer_tests {
         );
         assert!(!l2.contains('•'), "模型不支持推理 ⇒ 无档位段：{l2:?}");
 
-        let l3 = footer_stats_line(None, (0, 0), "m", Some("off"), 40, &c);
+        let l3 = footer_stats_line(None, (0, 0), "m", Some("off"), None, 40, &c);
         assert!(
             l3.contains("m • thinking off"),
             "pi 口径 off 写作 thinking off：{l3:?}"
         );
 
-        let warn = footer_stats_line(Some((80_000, 100_000)), (0, 0), "m", None, 40, &c);
+        let warn = footer_stats_line(Some((80_000, 100_000)), (0, 0), "m", None, None, 40, &c);
         assert!(warn.contains("1;33"), ">70% ⇒ warning：{warn:?}");
-        let err = footer_stats_line(Some((95_000, 100_000)), (0, 0), "m", None, 40, &c);
+        let err = footer_stats_line(Some((95_000, 100_000)), (0, 0), "m", None, None, 40, &c);
         assert!(err.contains("1;31"), ">90% ⇒ error：{err:?}");
-        let plain = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", None, 40, &c);
+        let plain = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", None, None, 40, &c);
         assert!(
             !plain.contains("1;33") && !plain.contains("1;31"),
             "{plain:?}"
         );
 
-        let narrow = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", Some("xhigh"), 20, &c);
+        let narrow = footer_stats_line(
+            Some((10_000, 100_000)),
+            (0, 0),
+            "m",
+            Some("xhigh"),
+            None,
+            20,
+            &c,
+        );
         assert!(visible_cols(&narrow) <= 20, "窄屏不得溢出：{narrow:?}");
-        let too_left = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", None, 3, &c);
+        let too_left = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", None, None, 3, &c);
         assert!(
             too_left.ends_with("..."),
             "左侧独宽 ⇒ 截断 + 尾标：{too_left:?}"
+        );
+    }
+
+    /// #198 T4：成本段两态——有串即显（原样透传，计价在 cli 侧）；None ⇒ 整段省略。
+    #[test]
+    fn t198_cost_segment_display_and_omit() {
+        let c = StatusColors::default();
+        let with_cost = footer_stats_line(None, (1_234, 5_678), "m", None, Some("$0.089"), 60, &c);
+        assert!(with_cost.contains("$0.089"), "{with_cost:?}");
+        assert!(
+            with_cost.contains("↑1.2k") && with_cost.contains("↓5.7k"),
+            "计数段在前、成本段随后：{with_cost:?}"
+        );
+        // 顺序钉板：↑in ↓out $cost —— 成本段必须在左组末尾（模型段在右）。
+        let cost_pos = with_cost.find("$0.089").expect("成本段在");
+        let model_pos = with_cost.rfind('m').expect("模型段在");
+        assert!(cost_pos < model_pos, "成本段在左组末尾：{with_cost:?}");
+
+        let no_cost = footer_stats_line(None, (1_234, 5_678), "m", None, None, 60, &c);
+        assert!(
+            !no_cost.contains('$'),
+            "无价格源 ⇒ 不造数，整段省略：{no_cost:?}"
         );
     }
 

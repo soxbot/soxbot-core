@@ -15,6 +15,8 @@ pub mod hooks;
 pub mod i18n;
 pub mod mcp;
 pub mod mcp_config;
+/// #198 T3：价格源客户端（footer token 成本的数据层）。
+pub mod price;
 pub mod prompt;
 pub mod provider;
 pub mod session;
@@ -41,8 +43,9 @@ pub const MODULES: [&str; 5] = [
     agent::NAME,
 ];
 
-/// 骨架期之后追加的模块名（#173：`i18n` 语言判定与 prompt 语种指令）。
-pub const EXTRA_MODULES: [&str; 1] = [i18n::NAME];
+/// 骨架期之后追加的模块名（#173：`i18n` 语言判定与 prompt 语种指令；
+/// #198 T3：`price` 价格源客户端）。
+pub const EXTRA_MODULES: [&str; 2] = [i18n::NAME, price::NAME];
 
 #[cfg(test)]
 mod tests {
