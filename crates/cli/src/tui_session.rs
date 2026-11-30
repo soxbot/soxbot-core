@@ -7390,20 +7390,26 @@ pub fn run_tui(
                                 // **ADR-043 #186**：/plan [off]——会话模式切换（cell + journal 落盘）。
                                 // 围栏与 prompt 段由每轮重放链（runner → RunOverrides.session_mode）
                                 // 在下一回合生效；切换单位 = 会话级。
-                                let next = if args.is_empty() || args == "on" || args == "plan" {
-                                    soxbot_core::session::model::SessionMode::Plan
-                                } else if args == "off" || args == "normal" {
-                                    soxbot_core::session::model::SessionMode::Normal
-                                } else {
-                                    sb.push(
-                                        &soxbot_core::i18n::Key::TuiModeUnknown.render(
-                                            crate::tui_style::lang(),
-                                            &[&args],
-                                        ),
-                                    );
-                                    line.clear();
-                                    frame_dirty = true;
-                                    continue;
+                                let next = {
+                                    // **#199**：args 归一（trim + 小写）——真机 PTY 矩阵实锤
+                                    // `/plan ON` 报 `未知模式「ON」`（输入法自动大写/历史回填
+                                    // 变体）；全角空格/Tab/多空格已被 parse 层 trim 消化，
+                                    // 大小写是唯一漏网形状。归一只作用于参数匹配面，
+                                    // fail-loud 回显仍用原始 args（诚实回显用户输入）。
+                                    let norm = args.trim().to_lowercase();
+                                    if norm.is_empty() || norm == "on" || norm == "plan" {
+                                        soxbot_core::session::model::SessionMode::Plan
+                                    } else if norm == "off" || norm == "normal" {
+                                        soxbot_core::session::model::SessionMode::Normal
+                                    } else {
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TuiModeUnknown
+                                                .render(crate::tui_style::lang(), &[&args]),
+                                        );
+                                        line.clear();
+                                        frame_dirty = true;
+                                        continue;
+                                    }
                                 };
                                 let prev = {
                                     let mut c = mode_cell.lock().unwrap_or_else(|_| {
@@ -15866,6 +15872,119 @@ mod tests {
             1,
             "导入消息复制"
         );
+    }
+
+    /// **#199 回归守卫**：`/plan` 参数形状变体不再误报 unknown mode——
+    /// 真机 PTY 矩阵实锤（`/plan ON` ⇒ `未知模式「ON」`，输入法自动大写/历史回填）。
+    /// 键序 = 输入行 + Enter，断言回显与 `mode_cell` 终值。
+    #[test]
+    fn issue199_plan_arg_variants_do_not_misreport_unknown() {
+        use soxbot_core::session::model::SessionMode;
+        struct Case<'a> {
+            input: &'a str,
+            // Some = 期望终值；None = 期望 fail-loud（模式不变）。
+            want: Option<SessionMode>,
+        }
+        let cases = [
+            // TC-REG-1：原触发形状（大小写变体）——修复后必须归一接受。
+            Case {
+                input: "/plan ON",
+                want: Some(SessionMode::Plan),
+            },
+            Case {
+                input: "/plan On",
+                want: Some(SessionMode::Plan),
+            },
+            Case {
+                input: "/plan OFF",
+                want: Some(SessionMode::Normal),
+            },
+            // TC-REG-2：四参行为不变。
+            Case {
+                input: "/plan on",
+                want: Some(SessionMode::Plan),
+            },
+            Case {
+                input: "/plan plan",
+                want: Some(SessionMode::Plan),
+            },
+            Case {
+                input: "/plan normal",
+                want: Some(SessionMode::Normal),
+            },
+            Case {
+                input: "/plan off",
+                want: Some(SessionMode::Normal),
+            },
+            Case {
+                input: "/plan",
+                want: Some(SessionMode::Plan),
+            },
+            // 负例仍 fail-loud。
+            Case {
+                input: "/plan yolo",
+                want: None,
+            },
+        ];
+        for c in cases {
+            let shape = c.input;
+            let keys = text_keys(c.input).into_iter().chain([Key::Enter]).collect();
+            let mut backend = MockBackend::new(keys, true).regular();
+            let (config, paths, workspace, info, _deps_tmp) = deps();
+            let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+            let (ans_tx, _ans_rx) =
+                std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+            let mode_cell = Arc::new(std::sync::Mutex::new(SessionMode::Normal));
+            let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _oe, _ask| {
+                Ok(RunOnceOutcome {
+                    session_id: String::new(),
+                    compact_cost_tokens: 0,
+                    model_text: String::new(),
+                    ok: true,
+                    contract: String::new(),
+                })
+            });
+            let _ = run_tui(
+                &mut backend,
+                config,
+                paths,
+                Arc::new(std::sync::Mutex::new(None)),
+                Arc::new(std::sync::Mutex::new(None)),
+                Arc::clone(&mode_cell),
+                workspace,
+                info,
+                runner,
+                None,
+                &ask_rx,
+                &ans_tx,
+                None,
+                soxbot_core::prompt::SkillRoots::default(),
+                None,
+                None,
+            );
+            let got = *mode_cell.lock().unwrap();
+            match c.want {
+                Some(want) => {
+                    assert_eq!(got, want, "/plan 形状 {shape:?} 应归一接受为 {want:?}")
+                }
+                None => {
+                    assert_eq!(
+                        got,
+                        SessionMode::Normal,
+                        "/plan 形状 {shape:?} 是负例，模式不得被改"
+                    );
+                    assert!(
+                        backend
+                            .frames
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|f| f.contains("未知模式")),
+                        "/plan 形状 {shape:?} 负例必须 fail-loud 回显"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
