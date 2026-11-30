@@ -155,8 +155,8 @@ pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol 
 2. ~~**转录内搜索**~~（2026-10-20 已落地；含 D-56 的框内光标/键位提示/可点 hover 按钮）；~~查询字段编辑能力~~（**2026-10-22 M2 已落地**：查询字段换 `LineEditor` 同源，见 §3 搜索框行）。
 3. ~~编辑能力补齐：按词移动/删除、`ctrl+u`/`ctrl+k`、yank/undo~~（**2026-10-20 已落地**，见 §3）；~~`ctrl+c` 两步语义、`ctrl+d` 空编辑器退出~~（**2026-10-22 M1 已落地**）。
 4. 主题 token 补齐：~~滚动条色走主题~~（已落地）、~~自定义主题 `vars` 别名层~~（**2026-10-22 M3 已落地**：与内建表同走 `resolve_var`，链式 + 环检测，fail-loud；短名路径值域仍严格 6 位 hex，未定义引用统一报 `BadColorValue`）。
-5. 模型选择/循环键位（`ctrl+l`/`ctrl+p`）、思考档位 `shift+tab`。
-6. 提问跳转（`ctrl+↑/↓`，ADR-024 D-32）、半页/单行滚动绑定。
+5. ~~模型选择/循环键位（`ctrl+l`/`ctrl+p`）、思考档位 `shift+tab`~~（**2026-12-06 已落地**：`ctrl+l`=选择器（/model 同路径）、`ctrl+p`/`ctrl+shift+p`=循环（models.json 字典序稳定 + wrap + 全量校验落盘）、`shift+tab`=思考七档循环；提交 `ed4de30`）。
+6. ~~提问跳转（`ctrl+↑/↓`，ADR-024 D-32）~~（**2026-12-06 已落地**：渲染期 User 块锚点 + 严格前/后最近定位，含 `ctrl+shift+↑/↓` 变体；提交 `ed4de30`）；半页/单行滚动绑定——**动作槽已开**（`halfPageUp/Down`、`lineUp/Down` 四 action 可经 keybindings.json 绑定；pi 缺省同为 None，键位待业主定）。
 7. 内联图片呈现（`terminal.images` 等价物）；`fullscreenExitOutput=resume-hint` 档。
 8. 双击选词/三击选行、拖到边缘自动滚动（ADR-024 D-41/D-42）。
 9. 中文**按词**切分（现为登记的字符类近似，ADR-024 **D-57**）。
