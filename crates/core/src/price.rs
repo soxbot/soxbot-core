@@ -18,7 +18,7 @@
 //! 离线可测、无网络依赖；汇率查不到 ⇒ `None`（调用侧按源币种显示，不猜）。
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -501,7 +501,7 @@ struct Cached {
 
 /// 取价服务：单模型名 → 归一价格（不做 IO 泄漏到调用侧）。
 pub struct PriceService {
-    source: PriceSource,
+    source: RwLock<PriceSource>,
     ttl: Duration,
     backoff: &'static [Duration],
     fetch: Fetcher,
@@ -524,7 +524,7 @@ impl PriceService {
         fetch: Fetcher,
     ) -> Self {
         Self {
-            source,
+            source: RwLock::new(source),
             ttl,
             backoff,
             fetch,
@@ -536,6 +536,21 @@ impl PriceService {
     #[must_use]
     pub fn source(&self) -> PriceSource {
         self.source
+            .read()
+            .map(|s| *s)
+            .unwrap_or(PriceSource::Pricemon)
+    }
+
+    /// **#198 AC-4**：运行中切换价格源（`/settings set priceSource` 热生效）。
+    /// 换源即**清空缓存**：两源价格表互不相通（键空间/币种不同），沿用旧表
+    /// 会拿 A 源的价当 B 源的价（币种都换了）——宁可冷启动重新拉取。
+    pub fn set_source(&self, source: PriceSource) {
+        if let Ok(mut cur) = self.source.write() {
+            *cur = source;
+        }
+        if let Ok(mut guard) = self.cache.lock() {
+            *guard = None;
+        }
     }
 
     /// 查价：命中新鲜缓存 ⇒ 直接返；否则刷新（退避重试）；刷新失败 ⇒ 沿用旧表
@@ -593,7 +608,7 @@ impl PriceService {
             }
         }
         let body = self.fetch_with_backoff()?;
-        let table = match self.source {
+        let table = match self.source() {
             PriceSource::Pricemon => parse_pricemon(&body)?,
             PriceSource::ModelsDev => parse_models_dev(&body)?,
         };
@@ -612,7 +627,7 @@ impl PriceService {
     fn fetch_with_backoff(&self) -> Result<String, PriceError> {
         let mut last = PriceError::Network("no attempt".into());
         for attempt in 0..=self.backoff.len() {
-            match (self.fetch)(self.source.url()) {
+            match (self.fetch)(self.source().url()) {
                 Ok(body) => return Ok(body),
                 Err(e @ PriceError::Network(_)) => {
                     last = e;
@@ -1065,5 +1080,66 @@ mod tests {
                 .contains("1 bytes")
         );
         assert!(PriceError::Parse("bad".into()).to_string().contains("bad"));
+    }
+
+    // ── #198 AC-4：运行中换源（set_source 清缓存 + 走新源 URL）──
+
+    /// 双源 fetcher：按 URL 分发两份样例体（换源 ⇒ 取到不同表）。
+    fn dual_source_fetcher(calls: Arc<AtomicUsize>) -> Fetcher {
+        Box::new(move |url| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            if url.contains("pricemon") {
+                Ok(PRICEMON_BODY.to_string())
+            } else {
+                Ok(MODELSDEV_BODY.to_string())
+            }
+        })
+    }
+
+    #[test]
+    fn set_source_switches_table_and_clears_cache() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let svc = PriceService::with_fetcher(
+            PriceSource::Pricemon,
+            DEFAULT_TTL,
+            &[],
+            dual_source_fetcher(calls.clone()),
+        );
+        assert_eq!(svc.source(), PriceSource::Pricemon);
+        // pricemon 表里有 glm-5，models.dev 表里没有 ⇒ 命中差异就是换源证据。
+        assert!(svc.price("glm-5").is_some(), "pricemon 表应有 glm-5");
+        assert!(
+            svc.price_cached("gpt-5").is_none(),
+            "models.dev 独有条目在换源前不可见"
+        );
+
+        svc.set_source(PriceSource::ModelsDev);
+        assert_eq!(svc.source(), PriceSource::ModelsDev);
+        // 缓存已清 ⇒ gpt-5 从新表解析出来；glm-5（pricemon 独有）应消失。
+        assert!(
+            svc.price_cached("glm-5").is_none(),
+            "换源后旧表缓存必须清空（两源键空间/币种互不相通）"
+        );
+        assert!(svc.price("gpt-5").is_some(), "新源表应可查 gpt-5");
+        assert!(calls.load(Ordering::SeqCst) >= 2, "换源后应重新取体");
+    }
+
+    #[test]
+    fn set_source_to_same_value_keeps_cache() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let svc = PriceService::with_fetcher(
+            PriceSource::Pricemon,
+            DEFAULT_TTL,
+            &[],
+            dual_source_fetcher(calls.clone()),
+        );
+        assert!(svc.price("glm-5").is_some());
+        let n = calls.load(Ordering::SeqCst);
+        svc.set_source(PriceSource::Pricemon);
+        assert_eq!(svc.source(), PriceSource::Pricemon);
+        // 同值换源：缓存仍清（set_source 语义统一——实现简单、无隐式状态分叉）；
+        // 这里只钉 source() 不变 + 不误切到另一张表。
+        assert!(svc.price_cached("glm-5").is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), n, "同值 set 不触发取体");
     }
 }

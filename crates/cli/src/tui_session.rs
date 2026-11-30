@@ -1427,6 +1427,30 @@ fn sync_bg_into_tree(bg_tasks: &[BgTaskRow], area: &mut soxbot_shell_tui::status
         .retain(|n| n.kind != TaskKind::Background || bg_tasks.iter().any(|t| t.task_id == n.id));
 }
 
+/// **#198 AC-4**：当前会话的取价服务登记槽（弱引用，会话结束自动失效）。
+///
+/// 用模块级槽而非给 `config_set_key` 加参数：该函数有 15 个调用点（含测试），
+/// 加参数会为一条热生效路径污染全部签名；槽只承载「运行中会话是哪一个服务」。
+static ACTIVE_PRICE_SERVICE: std::sync::OnceLock<
+    std::sync::Mutex<Option<std::sync::Weak<soxbot_core::price::PriceService>>>,
+> = std::sync::OnceLock::new();
+
+fn active_price_service() -> Option<std::sync::Arc<soxbot_core::price::PriceService>> {
+    ACTIVE_PRICE_SERVICE
+        .get()?
+        .lock()
+        .ok()?
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade)
+}
+
+fn register_price_service(svc: &std::sync::Arc<soxbot_core::price::PriceService>) {
+    let slot = ACTIVE_PRICE_SERVICE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(std::sync::Arc::downgrade(svc));
+    }
+}
+
 /// **#198 T4**：footer 成本段计算与格式化（cli 侧——shell-tui 依赖白名单只准
 /// protocol，`PriceService` 留在 core/cli 这层消费）。
 ///
@@ -3923,6 +3947,20 @@ fn config_set_key(
                     // Epic #169 T6-1：shell-tui 呈现态同步热切换（`/settings set lang` 立即生效）。
                     soxbot_shell_tui::strs::set_lang(resolved);
                 }
+                // **#198 AC-4**：`priceSource` 热切换——换源即清缓存（两源键空间/币种
+                // 互不相通），下一帧 footer 即按新源价格计价（后台线程续期也走新源）。
+                // 收窄口径同 `lang` 判例：只在这把钥匙上同步，不惊动其他 set。
+                // 会话未登记服务（测试/无 TUI）⇒ 静默跳过，`config` 侧仍是唯一真源。
+                if key == "priceSource"
+                    && let Some(svc) = active_price_service()
+                    && let Some(src) = soxbot_core::price::PriceSource::parse(
+                        config.price_source.as_deref().unwrap_or("pricemon"),
+                    )
+                {
+                    svc.set_source(src);
+                }
+                // `currency` 无需动作：`footer_cost_line` 每帧从 config 读目标币种，
+                // `reload_config` 后下一帧即按新币种换算。
                 soxbot_core::i18n::Key::TuiThemeApplied.render(crate::tui_style::lang(), &[&msg])
             }
             Err(e) => soxbot_core::i18n::Key::TuiThemeHotFail
@@ -4551,6 +4589,7 @@ pub fn run_tui(
         std::sync::Arc::new(soxbot_core::price::PriceService::new(src))
     };
     {
+        register_price_service(&price_svc);
         let svc = price_svc.clone();
         std::thread::Builder::new()
             .name("price-refresh".into())
@@ -17367,6 +17406,66 @@ mod tests {
             soxbot_runtime::config::ApprovalMode::Ask,
             "非法不动内存"
         );
+    }
+
+    /// **#198 AC-4**：`/settings set priceSource models-dev` 热生效端到端——
+    /// 落盘 + `set_source` 换源清缓存（经登记槽；无会话时静默跳过）。
+    #[test]
+    fn t198_apply_setting_pick_switches_price_source_hot() {
+        let _g = crate::tui_style::test_lock_globals();
+        use soxbot_runtime::config_ops;
+        let d = tempfile::tempdir().expect("tmp");
+        let paths = RuntimePaths::from_root(d.path().to_path_buf());
+        std::fs::create_dir_all(d.path()).expect("root");
+        let cfg_json = format!(
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","priceSource":"pricemon","approval":{{"mode":"auto"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
+            d.path().join("sessions").display(),
+            d.path().join("logs").display()
+        );
+        std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
+        let mut c = std::sync::Arc::new(Config::from_json_validated(&cfg_json).expect("cfg"));
+
+        // 造一个 pricemon 表的服务并登记（模拟运行中会话）。
+        let svc = std::sync::Arc::new(soxbot_core::price::PriceService::with_fetcher(
+            soxbot_core::price::PriceSource::Pricemon,
+            soxbot_core::price::DEFAULT_TTL,
+            &[],
+            Box::new(|_url| {
+                Ok("{\"data\":[{\"modelId\":\"glm-5\",\"input\":1,\"output\":2,\"retired\":false}]}".into())
+            }),
+        ));
+        register_price_service(&svc);
+        assert!(svc.price_cached("glm-5").is_none());
+        assert!(svc.price("glm-5").is_some(), "预热 pricemon 表");
+        assert!(svc.price_cached("glm-5").is_some(), "缓存已热");
+
+        // 切换：pricemon → models-dev。
+        let out = apply_setting_pick(&paths, &mut c, "priceSource", "models-dev");
+        assert!(out.contains("✔"), "{out}");
+        assert_eq!(c.price_source.as_deref(), Some("models-dev"));
+        assert_eq!(
+            svc.source(),
+            soxbot_core::price::PriceSource::ModelsDev,
+            "热生效：服务已换源"
+        );
+        assert!(
+            svc.price_cached("glm-5").is_none(),
+            "换源即清缓存（旧表键空间不可沿用）"
+        );
+
+        // 非法值 fail-closed：set 被拒 ⇒ 不换源。
+        let bad = apply_setting_pick(&paths, &mut c, "priceSource", "wat");
+        assert!(bad.starts_with('✘'), "{bad}");
+        assert_eq!(
+            svc.source(),
+            soxbot_core::price::PriceSource::ModelsDev,
+            "失败不动已生效源"
+        );
+
+        // 注销（模拟会话结束）：槽自动弱引用失效——无会话时 set 静默跳过。
+        // （Weak 生命周期由 Arc drop 驱动；这里 drop svc 验证不 panic。）
+        drop(svc);
+        let _ = apply_setting_pick(&paths, &mut c, "priceSource", "pricemon");
     }
 
     /// **TC-I18N-SET-1（回归守卫，实测踩过的假红成因）**：`config_set_key` 只在
