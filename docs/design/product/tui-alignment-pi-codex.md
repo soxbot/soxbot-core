@@ -47,8 +47,8 @@
 | 指针 hover | `updateScrollbarHover`（滚动条可见性/活动态） | 未验证 | P1 起支持 | 对齐（P1） |
 | 选中复制 | `fullscreenCopyOnSelect` 缺省 **true**；释放即复制（OSC 52 / 原生剪贴板） | 未验证 | 同（缺省 true + OSC 52；走渲染线程写出） | 对齐 |
 | 选区反显 / 高亮 | 区间内逐 SGR 重申 `7m` | 未验证 | 同 | 对齐 |
-| 双击选词 / 三击选行 | 有 | 未验证 | **无**（ADR-024 **D-41**） | 缺口（低优先） |
-| 拖到边缘自动滚动 | 有 | 未验证 | **无**（ADR-024 **D-42**） | 缺口（低优先） |
+| 双击选词 / 三击选行 | 有 | 未验证 | 同（500ms 连击窗 + 同词判定 1→2→3→1；`selectionGranularity` 按粒度整段扩展；连击释放保留选区 + copyOnSelect 照常复制） | 对齐（2026-12-04 backlog#8） |
+| 拖到边缘自动滚动 | 有 | 未验证 | 同（50ms 节拍 / 每行，`y≤top⇒−1`、`y≥bottom⇒+1`，滚不动即停；主循环 tick） | 对齐（2026-12-04 backlog#8） |
 | 右键粘贴 | 仅 Windows 且非 VS Code | 未验证 | 无 | 不适用（macOS 为主） |
 
 ## 3. 输入编辑与键位
@@ -57,7 +57,7 @@
 | --- | --- | --- | --- | --- |
 | 键位可重绑定 | `~/.pi/agent/keybindings.json`（命名 action，如 `tui.altScreen.pageUp`）+ `/hotkeys`；1.5.2 全表 **90 项 action**（`docs/keybindings.md`），支持一键多绑（数组）与 `super` 修饰符 | 未验证 | **已实现（第一片）**（**#177 T2**，2026-11-09：`$SOXBOT_HOME/keybindings.json` **覆盖先行 + 默认表兜底**，键串 `ctrl+shift+f` 形态 → camelCase action **20 项**（转录/编辑器/滚动族），fail-closed 逐条定位到键串/动作名；两位一体见 `keymap.rs`/`keybindings.rs` + `docs/schema/config/keybindings-json.md`）；**残余**：① `/hotkeys` 是静态 `TuiHotkeys` 文案，不反映覆盖表；② action 面 20/90（聚焦主链路，其余族随功能扩展）；③ 无一键多绑/`super`；④ action 命名 camelCase（非 pi 点分）= 有意偏离 | **部分对齐（第一片；残余见 §6 backlog #1）** |
 | 光标移动（左右/行首/行尾/上下历史） | `left/right`、`ctrl+b/f`、`ctrl+a/e`、`up/down` | 未验证 | 同（`ctrl+b/f` = 光标左右，pi `tui.editor.cursorLeft/Right` 的 emacs 别名） | 对齐 |
-| 按词移动 | `alt+←/→`、`ctrl+←/→`、`alt+b/f` | 未验证 | **同**（`word_left_offset`/`word_right_offset`；词边界 = 字符类，见 D-57） | 对齐 |
+| 按词移动 | `alt+←/→`、`ctrl+←/→`、`alt+b/f` | 未验证 | **同**（`word_left_offset`/`word_right_offset`；词边界已升级 **UAX#29**（ASCII 面与 pi `Intl.Segmenter` 实测等价；汉字 run 归并成词——词典逐词单列后续 Issue，见 D-57 变更）） | 对齐（2026-12-04 backlog#9） |
 | 删除：前向 / 按词 / 到行首行尾 | `delete`+`ctrl+d` / `ctrl+w`+`alt+backspace` / `alt+d`+`alt+delete` / `ctrl+u` / `ctrl+k` | 未验证 | **同**（`ctrl+u`/`ctrl+k` 是**逻辑行**口径，与 pi 一致；kill 连续按会**累积**进剪贴环） | 对齐 |
 | yank / undo | `ctrl+y`（+`alt+y` 轮换）、`ctrl+-` | 未验证 | **同**（剪贴环上限 20；`yank_pop` 仅在紧接 yank 后生效；撤销栈上限 200，**连续字符输入合并为一个撤销单元**） | 对齐 |
 | 换行 | `shift+enter`、`ctrl+j` | 未验证 | **同**（2026-10-20 backlog#1 收口） | 对齐（另见 §5.5：我们**主动启用**键盘协议以拿到它，pi 只被动解析 CSI-u） |
@@ -158,8 +158,8 @@ pi 的 `pi-tui/dist/keys.js` **解析** CSI-u（含注释「When Kitty protocol 
 5. ~~模型选择/循环键位（`ctrl+l`/`ctrl+p`）、思考档位 `shift+tab`~~（**2026-12-06 已落地**：`ctrl+l`=选择器（/model 同路径）、`ctrl+p`/`ctrl+shift+p`=循环（models.json 字典序稳定 + wrap + 全量校验落盘）、`shift+tab`=思考七档循环；提交 `ed4de30`）。
 6. ~~提问跳转（`ctrl+↑/↓`，ADR-024 D-32）~~（**2026-12-06 已落地**：渲染期 User 块锚点 + 严格前/后最近定位，含 `ctrl+shift+↑/↓` 变体；提交 `ed4de30`）；半页/单行滚动绑定——**动作槽已开**（`halfPageUp/Down`、`lineUp/Down` 四 action 可经 keybindings.json 绑定；pi 缺省同为 None，键位待业主定）。
 7. 内联图片呈现（`terminal.images` 等价物）；`fullscreenExitOutput=resume-hint` 档。
-8. 双击选词/三击选行、拖到边缘自动滚动（ADR-024 D-41/D-42）。
-9. 中文**按词**切分（现为登记的字符类近似，ADR-024 **D-57**）。
+8. ~~双击选词/三击选行、拖到边缘自动滚动（ADR-024 D-41/D-42）~~（**2026-12-04 已落地**：ClickTrack 连击 500ms + 粒度扩展 + 连击释放保留选区/复制 + 50ms 自动滚动；提交 `b992bf2`）。
+9. 中文**按词**切分——**2026-12-04 部分收口**（业主裁定 A）：按词切分升级 **UAX#29**（ASCII 面与 pi 逐字节等价、汉字 run 归并成词；提交 `b992bf2`）；**按词典逐词**（pi `Intl.Segmenter` 的 ICU 词典）单列后续 Issue。
 
 10. ~~**空文档时搜索框画不出来**~~（**2026-10-22 M1 已修复**：窗口不足时尾部补空行至
     `box_lines.len()`，doc 区屏幕高度 ≥3 恒成立 ⇒ 空文档 `ctrl+shift+f` 必见搜索框；守卫
