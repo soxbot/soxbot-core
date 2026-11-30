@@ -3435,6 +3435,95 @@ fn apply_model_pick(paths: &RuntimePaths, config: &mut Arc<Config>, full: &str) 
     out
 }
 
+/// **backlog#5**：模型**循环切换**的候选序列（pi `app.model.cycleForward/Backward`）。
+///
+/// 口径 = 模型选择器同源（`models.json` 全 providers，按 (provider, model) 字典序
+/// 稳定排序——与 [`open_model_picker`] 的排序一致，循环顺序 = 选择器顺序）；当前档
+/// 不在序列里（如 models.json 已删该模型）⇒ 从头算「下一个」。
+fn model_cycle_candidates(paths: &RuntimePaths) -> Result<Vec<String>, String> {
+    let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
+        .map_err(|e| e.to_string())?;
+    let mut rows: Vec<String> = Vec::new();
+    for p in cfg.providers.keys() {
+        for id in cfg.providers[p].models.keys() {
+            rows.push(format!("{p}/{id}"));
+        }
+    }
+    rows.sort();
+    Ok(rows)
+}
+
+/// **backlog#5**：模型循环切换落盘（方向 `forward`：下/上一个；**纯函数**段——
+/// 序列非空时取邻位并走 [`apply_model_pick`] 全量校验落盘）。
+///
+/// 返回回显（成功/失败各态；空序列 ⇒ 诚实回显不可用，不动配置）。
+fn model_cycle(paths: &RuntimePaths, config: &mut Arc<Config>, forward: bool) -> String {
+    let cur = format!("{}/{}", config.default_provider, config.default_model);
+    let rows = match model_cycle_candidates(paths) {
+        Ok(rows) => rows,
+        Err(e) => {
+            return soxbot_core::i18n::Key::TuiModelsLoadFail
+                .render(crate::tui_style::lang(), &[&e]);
+        }
+    };
+    if rows.is_empty() {
+        return soxbot_core::i18n::Key::TuiModelCycleNA
+            .get(crate::tui_style::lang())
+            .to_string();
+    }
+    let pos = rows.iter().position(|r| *r == cur);
+    let next_idx = match pos {
+        Some(i) => {
+            if forward {
+                (i + 1) % rows.len()
+            } else {
+                (i + rows.len() - 1) % rows.len()
+            }
+        }
+        // 当前档不在序列（被删/改名）⇒ forward 取首个、backward 取末个（确定性）。
+        None => {
+            if forward {
+                0
+            } else {
+                rows.len() - 1
+            }
+        }
+    };
+    let target = rows[next_idx].clone();
+    if target == cur {
+        // 单模型序列绕一圈还是自己：诚实回显，不写盘（等价 pi cycle 到自身的 no-op）。
+        return soxbot_core::i18n::Key::TuiModelCycled.render(crate::tui_style::lang(), &[&target]);
+    }
+    let echo = apply_model_pick(paths, config, &target);
+    if echo.contains(
+        soxbot_core::i18n::Key::TuiSwitchReject
+            .get(crate::tui_style::lang())
+            .trim(),
+    ) {
+        return echo;
+    }
+    soxbot_core::i18n::Key::TuiModelCycled.render(crate::tui_style::lang(), &[&target])
+}
+
+/// **backlog#5**：思考档位**循环**（pi `app.thinking.cycle` = `shift+tab`）。
+///
+/// 档位全集 = [`soxbot_core::provider::thinking::THINKING_LEVELS`]（强度递增），
+/// **循环方向**：off→minimal→…→max→off（forward）；backward 反向。
+/// 写盘复用 `/thinking` 同路径 [`config_set_key`]（校验/回显/热更新语义全同）。
+fn thinking_cycle(paths: &RuntimePaths, config: &mut Arc<Config>, forward: bool) -> String {
+    let levels = soxbot_core::provider::thinking::THINKING_LEVELS;
+    let cur = config.default_thinking_level.as_str();
+    let pos = levels.iter().position(|&l| l == cur).unwrap_or(0);
+    let next_idx = if forward {
+        (pos + 1) % levels.len()
+    } else {
+        (pos + levels.len() - 1) % levels.len()
+    };
+    let next = levels[next_idx];
+    let _ = cur;
+    config_set_key(paths, "defaultThinkingLevel", next, config)
+}
+
 /// **#149 P2**：切换会话的**共用**收尾（回显 + 全屏回放 + 会话 id 交还调用方）。
 ///
 /// 返回新会话 id（`None` = 未切换：无匹配/多匹配/失败）。
@@ -5792,10 +5881,50 @@ pub fn run_tui(
                 let _ = line.delete_forward();
                 frame_dirty = true;
             }
+            // **backlog#5**：模型选择/循环 + 思考档位循环（pi `app.model.select` /
+            // `app.model.cycleForward/Backward` / `app.thinking.cycle`）。
+            // 与 `/model`、`/thinking` 共用落盘路径（校验/回显/热更新同一口径）。
+            Key::CtrlL => {
+                // `ctrl+l` = 打开模型选择器（等价 `/model` 无参）。
+                match open_model_picker(&paths, &config.default_provider, &config.default_model) {
+                    Ok(op) => {
+                        let n = op.picker.len();
+                        sb.push(&soxbot_core::i18n::Key::TuiModelList.render(
+                            crate::tui_style::lang(),
+                            &[&(n).to_string(), &(config.default_model).to_string()],
+                        ));
+                        picker = Some(op);
+                    }
+                    Err(e) => sb.push(&e),
+                }
+                frame_dirty = true;
+            }
+            Key::CtrlP => {
+                sb.push(&model_cycle(&paths, &mut config, true));
+                frame_dirty = true;
+            }
+            Key::CtrlShiftP => {
+                sb.push(&model_cycle(&paths, &mut config, false));
+                frame_dirty = true;
+            }
+            Key::ShiftTab => {
+                sb.push(&thinking_cycle(&paths, &mut config, true));
+                frame_dirty = true;
+            }
             // #142 DOC-2（键位照 pi）：`pageUp`/`pageDown` 整页滚动（留 4 行重叠）；
             // `ctrl+home`/`ctrl+end` = 文档顶/底；滚轮（含 Alt ×5）。
+            // **backlog#6**：`ctrl+↑/↓`（含 shift 变体）提问跳转（pi
+            // `tui.altScreen.previousPrompt/nextPrompt`）。
             // **仅全屏**拦截：regular 模式不碰文档（键落 `apply_key` ⇒ 无动作，#141 行为）。
-            Key::PageUp | Key::PageDown | Key::CtrlHome | Key::CtrlEnd | Key::Wheel(_, _)
+            Key::PageUp
+            | Key::PageDown
+            | Key::CtrlHome
+            | Key::CtrlEnd
+            | Key::CtrlUp
+            | Key::CtrlDown
+            | Key::CtrlShiftUp
+            | Key::CtrlShiftDown
+            | Key::Wheel(_, _)
                 if fullscreen =>
             {
                 let (w, _) = backend.size();
@@ -5811,6 +5940,33 @@ pub fn run_tui(
                     Key::PageDown => viewport.scroll(step as i64, total, doc_rows_last),
                     Key::CtrlHome => viewport.to_top(),
                     Key::CtrlEnd => viewport.to_bottom(total, doc_rows_last),
+                    Key::CtrlUp | Key::CtrlShiftUp | Key::CtrlDown | Key::CtrlShiftDown => {
+                        // 提问锚点是渲染期快照：先确保 `rows` 已渲染（上一行已做），
+                        // 再按当前视口顶行定位目标锚点行（pi 语义：视口外最近锚点）。
+                        let cur = viewport.top();
+                        let prev = matches!(key, Key::CtrlUp | Key::CtrlShiftUp);
+                        match doc.prompt_jump(doc.prompt_rows(), cur, prev) {
+                            Some(row) => {
+                                viewport.set_top(row, total, doc_rows_last);
+                                let n = doc
+                                    .prompt_rows()
+                                    .iter()
+                                    .position(|&r| r == row)
+                                    .map(|i| i + 1)
+                                    .unwrap_or(0);
+                                sb.push(&soxbot_core::i18n::Key::TuiPromptJump.render(
+                                    crate::tui_style::lang(),
+                                    &[&n.to_string(), &doc.prompt_rows().len().to_string()],
+                                ));
+                            }
+                            None => {
+                                sb.push(
+                                    soxbot_core::i18n::Key::TuiPromptJumpNone
+                                        .get(crate::tui_style::lang()),
+                                );
+                            }
+                        }
+                    }
                     Key::Wheel(dir, alt) => {
                         let now_ms = loop_start.elapsed().as_secs_f64() * 1000.0;
                         let lines = wheel.next(i32::from(dir), now_ms);
@@ -8756,6 +8912,10 @@ pub fn run_tui(
             | Key::PageDown
             | Key::CtrlHome
             | Key::CtrlEnd
+            | Key::CtrlUp
+            | Key::CtrlDown
+            | Key::CtrlShiftUp
+            | Key::CtrlShiftDown
             | Key::Wheel(_, _)
             | Key::MouseDown(_, _)
             | Key::MouseUp(_, _)
@@ -22186,5 +22346,185 @@ mod tc_tsf_defect_tests {
             }
         }
         assert!(got.is_some(), "启动门开后 Esc 必须能交付");
+    }
+
+    // ===== **backlog#5/#6 测试组**（模型/思考档位键位 + 提问跳转）=====
+
+    /// **backlog#5 AC**：模型循环的**序列稳定 + 邻位正确**（纯函数层，不碰主循环）。
+    /// `deps()` 的 models.json 只有 jingyuan/glm-4.7 + jingyuan/glm-5.3（字典序
+    /// `jingyuan/glm-4.7` < `jingyuan/glm-5.3`）。
+    #[test]
+    fn backlog5_model_cycle_candidates_sorted_and_stable() {
+        let (_config, paths, _ws, _info, _tmp) = deps();
+        let rows = model_cycle_candidates(&paths).expect("models.json 可读");
+        assert_eq!(
+            rows,
+            vec!["jingyuan/glm-4.7", "jingyuan/glm-5.3"],
+            "序列必须按 (provider, model) 字典序稳定"
+        );
+        // 两次调用同序（HashMap 迭代序不得泄漏——open_model_picker 同款纪律）。
+        assert_eq!(model_cycle_candidates(&paths).unwrap(), rows);
+    }
+
+    /// **backlog#5 AC**：`ctrl+p`/`ctrl+shift+p` 循环切换**真落盘**且回显正确。
+    #[test]
+    fn backlog5_model_cycle_switches_and_persists() {
+        let (config, paths, _ws, _info, _tmp) = deps();
+        let mut config = config;
+        assert_eq!(config.default_model, "glm-5.3");
+        // forward：glm-5.3 → 绕回 glm-4.7（字典序在后的 glm-5.3 是末位 ⇒ wrap）。
+        let echo = model_cycle(&paths, &mut config, true);
+        assert!(echo.contains("glm-4.7"), "forward 必须切到 glm-4.7：{echo}");
+        assert_eq!(config.default_model, "glm-4.7", "必须写回内存配置");
+        // 落盘真源（不是只改内存）。
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).unwrap();
+        assert!(
+            on_disk.contains("\"defaultModel\": \"glm-4.7\"") || on_disk.contains("glm-4.7"),
+            "必须落盘：{on_disk}"
+        );
+        // backward：glm-4.7 → glm-5.3。
+        let echo = model_cycle(&paths, &mut config, false);
+        assert!(
+            echo.contains("glm-5.3"),
+            "backward 必须切回 glm-5.3：{echo}"
+        );
+        assert_eq!(config.default_model, "glm-5.3");
+    }
+
+    /// **backlog#5 AC**：`shift+tab` 循环思考档位——七档顺序循环（off→minimal→…→max→off）。
+    #[test]
+    fn backlog5_thinking_cycle_walks_all_seven_levels() {
+        let (config, paths, _ws, _info, _tmp) = deps();
+        let mut config = config;
+        assert_eq!(config.default_thinking_level, "off");
+        let want = [
+            "minimal", "low", "medium", "high", "xhigh", "max", "off", // 绕回
+        ];
+        for level in want {
+            let echo = thinking_cycle(&paths, &mut config, true);
+            assert_eq!(config.default_thinking_level, level, "回显：{echo}");
+        }
+        // backward：off → max（反向绕回）。
+        let _ = thinking_cycle(&paths, &mut config, false);
+        assert_eq!(config.default_thinking_level, "max");
+    }
+
+    /// **backlog#5 端到端**：主循环里 `ctrl+p` 真的切模型（配置 + 回显双证）。
+    #[test]
+    fn backlog5_ctrl_p_cycles_model_in_loop() {
+        let (config, paths, _ws, _info, _tmp) = deps();
+        let mut backend = MockBackend::new(
+            [Key::CtrlP, Key::CtrlShiftP, Key::CtrlC, Key::CtrlC].to_vec(),
+            false, // fullscreen
+        );
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _a, _p, _c, _e, _k| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let _exit = run_tui(
+            &mut backend,
+            config,
+            paths.clone(),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            std::sync::Arc::<std::path::Path>::from(std::path::PathBuf::from("/tmp")),
+            TuiInfo {
+                cwd: "/home/u/soxbot".into(),
+                home: Some("/home/u".into()),
+                thinking: Some("high".into()),
+                session_name: Some("demo".into()),
+                provider_model: "jingyuan/glm-5.3".into(),
+                skill_count: 12,
+                prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
+                advisor_flag: None,
+                approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
+            },
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        // 最终磁盘状态 = CtrlP(→glm-4.7) 后 CtrlShiftP(→glm-5.3)。
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).unwrap();
+        assert!(
+            on_disk.contains("glm-5.3"),
+            "两次循环后应回到 glm-5.3：{on_disk}"
+        );
+        // 回显上屏过（`✔ 模型切换：`）。
+        let dump = backend.dumped().unwrap_or_default().join("\n");
+        assert!(
+            dump.contains("模型切换") || dump.contains("model switched"),
+            "必须回显切换结果；dump 尾部：{:?}",
+            dump.lines().rev().take(10).collect::<Vec<_>>()
+        );
+    }
+
+    /// **backlog#6 AC**：提问锚点记录 + `prompt_jump` 定位语义（纯函数层）。
+    #[test]
+    fn backlog6_prompt_rows_and_jump_semantics() {
+        let mut doc = crate::tui_document::TuiDocument::new();
+        doc.push_user("第一个问题");
+        doc.push_text("回答一\n");
+        doc.push_user("第二个问题");
+        doc.push_text("回答二\n");
+        doc.push_user("第三个问题");
+        let _ = doc.render_lines_cached(40, None);
+        let rows = doc.prompt_rows().to_vec();
+        assert_eq!(rows.len(), 3, "三个 User 块 ⇒ 三个锚点：{rows:?}");
+        assert!(
+            rows.windows(2).all(|w| w[0] < w[1]),
+            "锚点必须升序：{rows:?}"
+        );
+        // 从文档顶（0）往下 ⇒ 最近的锚点是第一条。
+        assert_eq!(doc.prompt_jump(&rows, 0, false), Some(rows[0]));
+        // 从第一条锚点往下 ⇒ 第二条（严格大于）。
+        assert_eq!(doc.prompt_jump(&rows, rows[0], false), Some(rows[1]));
+        // 从第二条往上 ⇒ 第一条（严格小于）。
+        assert_eq!(doc.prompt_jump(&rows, rows[1], true), Some(rows[0]));
+        // 从文档顶往上 ⇒ 无（不动）。
+        assert_eq!(doc.prompt_jump(&rows, 0, true), None);
+        // 从末尾往下 ⇒ 无。
+        let total = doc.render_lines(40, None).len();
+        assert_eq!(doc.prompt_jump(&rows, total, false), None);
+        // 无锚点 ⇒ 恒 None。
+        assert_eq!(
+            crate::tui_document::TuiDocument::new().prompt_jump(&[], 0, true),
+            None
+        );
+    }
+
+    /// **backlog#6 变异验证**：把锚点记录掐掉（`prompt_rows` 恒空）⇒ 本测必红。
+    /// 口径 = 每块渲染后锚点行必须**指向该 User 块的首行**（不是首行以外的行）。
+    #[test]
+    fn backlog6_prompt_anchor_points_at_user_block_first_line() {
+        let mut doc = crate::tui_document::TuiDocument::new();
+        doc.push_text("前置文本\n");
+        doc.push_user("MARKER-问题");
+        let _ = doc.render_lines_cached(40, None);
+        let rows = doc.prompt_rows();
+        assert_eq!(rows.len(), 1, "必须记录唯一 User 块的锚点");
+        let row = rows[0];
+        let all_row = doc.cached_line(row);
+        assert!(
+            all_row.is_some_and(|l| l.contains("MARKER-问题")),
+            "锚点行必须就是 User 块首行（行 {} = {:?}）",
+            row,
+            all_row
+        );
     }
 }

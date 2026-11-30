@@ -192,6 +192,10 @@ pub struct TuiDocument {
     /// 全局版本号（全局态变化时 +1：`set_thinking_hidden`/`set_tools_expanded`/主题）。
     /// 仅用于触发 per-block 缓存的**全局态部分**失效，不再作为 RowCache 的主失效键。
     global_version: u64,
+    /// **backlog#6**：提问锚点——每个 `Block::User` 块渲染后**首行**在扁平行集中的
+    /// 绝对行号（升序；随 `render_lines_cached` 重建同步刷新）。
+    /// 只存**渲染行号**而非块号：提问跳转是「滚到那一行」，与块边界解耦。
+    prompt_rows: Vec<usize>,
 }
 
 impl TuiDocument {
@@ -354,6 +358,38 @@ impl TuiDocument {
     #[must_use]
     pub fn block_count(&self) -> usize {
         self.blocks.len()
+    }
+
+    /// **backlog#6**：提问锚点行号（升序；最近一次 [`Self::render_lines_cached`] 重建的
+    /// 快照——重建前为空，调用方须先渲染再查询，主循环顺序天然满足）。
+    #[must_use]
+    pub fn prompt_rows(&self) -> &[usize] {
+        &self.prompt_rows
+    }
+
+    /// **backlog#6**：锚点行内容快照（**同一缓存代**的行集——测试用；
+    /// 与 `render_lines` 不同源，不受并发全局态（主题/lang）切换影响，保证「锚点行
+    /// 内容断言」与「锚点记录」出自同一次重建，无 flaky 面）。
+    #[cfg(test)]
+    pub(crate) fn cached_line(&self, row: usize) -> Option<&str> {
+        self.cached_all_lines.get(row).map(String::as_str)
+    }
+
+    /// **backlog#6**：提问跳转的**行号定位**（纯函数；`cur` = 当前视口顶行）。
+    ///
+    /// pi `tui.altScreen.previousPrompt/nextPrompt` 语义：跳到**当前视口之前（后）**
+    /// 最近的提问锚点行；无锚点 / 无更早（更晚）锚点 ⇒ `None`（视口不动）。
+    pub fn prompt_jump(&self, rows: &[usize], cur: usize, prev: bool) -> Option<usize> {
+        if rows.is_empty() {
+            return None;
+        }
+        if prev {
+            // 上一条：严格小于 cur 的最大锚点。
+            rows.iter().rev().find(|&&r| r < cur).copied()
+        } else {
+            // 下一条：严格大于 cur 的最小锚点。
+            rows.iter().find(|&&r| r > cur).copied()
+        }
     }
 
     /// 工具块数。
@@ -557,9 +593,11 @@ impl TuiDocument {
 
         let mut rendered_count: usize = 0;
         self.cached_all_lines.clear();
+        self.prompt_rows.clear();
         // **业主诉求①（2026-10-28，方案 A）**：块间「恰好一个空行」——逐块推进：
         // 首块前不垫（无顶部留白，#160 同口径）。
         for i in 0..self.blocks.len() {
+            let block_start = self.cached_all_lines.len();
             let key = BlockCacheKey {
                 version: self.block_versions[i],
                 width,
@@ -624,11 +662,21 @@ impl TuiDocument {
                 };
                 block_lines
             };
+            // **backlog#6**：User 块 ⇒ 记提问锚点——块内**首个有可见内容**的渲染行
+            //（padY 顶垫是「SGR+空格」的着色空行——主题开启时非空但零内容；
+            // 判据 = **剥掉 SGR 序列后**含非空白字符，语义 = 「跳到该提问的可见首行」）。
+            // 注：`block_lines` 随后被 move 进 `cached_all_lines`，故先算出偏移。
+            let anchor_off = matches!(self.blocks[i], Block::User { .. })
+                .then(|| {
+                    block_lines
+                        .iter()
+                        .position(|l| strip_sgr_inline(l).chars().any(|c| !c.is_whitespace()))
+                })
+                .flatten();
             self.cached_all_lines.extend(block_lines);
-            // **业主诉求②（2026-10-30）**：每块后必跟一行**黑色空行**（纯空行，无块背景）——
-            // pi `chatContainer` 每个消息组件后 `Spacer(1)` 的同位形态。此前是「条件垫行」
-            //（前块尾非空才垫），且 user / 工具块的 padY 着色空行被 `tail_blank` 当成
-            // 「已有留白」⇒ 块与块常直接贴死（着色 padY 行视觉上是块的一部分，不是分隔）。
+            if let Some(off) = anchor_off {
+                self.prompt_rows.push(block_start + off);
+            }
             if i + 1 < self.blocks.len() {
                 self.cached_all_lines.push(String::new());
             }
@@ -834,6 +882,41 @@ fn push_thinking_hidden_label(out: &mut Vec<String>, duration_ms: u64) {
         "\u{1b}[{}m {label}\u{1b}[0m",
         italic_thinking_sgr()
     ));
+}
+
+/// **backlog#6**：剥掉 ANSI CSI（SGR 等）序列——供「可见内容」判据（锚点定位、
+/// 空行识别）使用：主题开启时 padY 垫行是「SGR + 空格」，字面上非空但**零内容**。
+/// APC（`ESC _ … BEL`）一并零宽剥除（与 `render::visible_cols` 同口径）。
+fn strip_sgr_inline(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            match chars.peek() {
+                Some('[') => {
+                    chars.next();
+                    // CSI：参数字节 → 终止字节（0x40–0x7E）。
+                    for d in chars.by_ref() {
+                        if ('@'..='~').contains(&d) {
+                            break;
+                        }
+                    }
+                }
+                Some('_') => {
+                    chars.next();
+                    for d in chars.by_ref() {
+                        if d == '\u{7}' {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// **ADR-024 D-58 收口（pi 形态）**：user 块 = pi `UserMessageComponent`——

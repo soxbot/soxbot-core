@@ -116,6 +116,22 @@ pub enum Key {
     CtrlG,
     /// **Ctrl+Shift+G**（backlog#2）：上一个匹配（pi `tui.altScreen.searchPrevious`）。
     CtrlShiftG,
+    /// **Ctrl+L**（backlog#5）：打开**模型选择器**（pi `app.model.select`）。
+    CtrlL,
+    /// **Ctrl+P**（backlog#5）：循环到**下一个**模型（pi `app.model.cycleForward`）。
+    CtrlP,
+    /// **Ctrl+Shift+P**（backlog#5）：循环到**上一个**模型（pi `app.model.cycleBackward`）。
+    CtrlShiftP,
+    /// **Shift+Tab**（backlog#5）：循环**思考档位**（pi `app.thinking.cycle`）。
+    ShiftTab,
+    /// **Ctrl+↑**（backlog#6）：跳到**上一条提问**（pi `tui.altScreen.previousPrompt`）。
+    CtrlUp,
+    /// **Ctrl+↓**（backlog#6）：跳到**下一条提问**（pi `tui.altScreen.nextPrompt`）。
+    CtrlDown,
+    /// **Ctrl+Shift+↑**（backlog#6）：同上（pi 的另一个缺省键；macOS/Linux 主用）。
+    CtrlShiftUp,
+    /// **Ctrl+Shift+↓**（backlog#6）：同上。
+    CtrlShiftDown,
     /// **编辑器动作**（item 3：pi `tui.editor.*` 的非基础动作）。
     ///
     /// 用**单变体携带操作**而不是每动作加一个 `Key` 变体：后者要在所有 `match Key` 站点
@@ -224,6 +240,10 @@ fn translate_event_with(ev: &Event, keymap: Option<&crate::keymap::Keymap>) -> V
                 // `DISAMBIGUATE_ESCAPE_CODES`（见 `enhanced_keys_enabled`）。
                 (KeyCode::Enter, m) if m.contains(KeyModifiers::SHIFT) => Key::CtrlJ,
                 (KeyCode::Enter, _) => Key::Enter,
+                // **backlog#5**：`shift+tab`——两个来源：crossterm 的 `BackTab`（传统终端）
+                // 与 kitty 协议下的 `Tab+SHIFT`（见下臂）；两处都必须**先于**裸 `Tab`，
+                // 否则 shift+tab 会被当补全键吞掉。
+                (KeyCode::Tab, m) if m.contains(KeyModifiers::SHIFT) => Key::ShiftTab,
                 (KeyCode::Tab, _) => Key::Tab,
                 (KeyCode::Backspace, _) => Key::Backspace,
                 (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlC,
@@ -242,6 +262,32 @@ fn translate_event_with(ev: &Event, keymap: Option<&crate::keymap::Keymap>) -> V
                 (KeyCode::Char('g'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlG,
                 (KeyCode::Char('o'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlO,
                 (KeyCode::Char('t'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlT,
+                // **backlog#5**：模型选择/循环 + 思考档位循环（pi `app.model.*`/`app.thinking.cycle`）。
+                // `ctrl+p` 与 `ctrl+shift+p` 必须先于裸键臂判定（带 SHIFT 先判）。
+                (KeyCode::Char('l'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlL,
+                (KeyCode::Char('p'), m)
+                    if m.contains(KeyModifiers::CONTROL) && m.contains(KeyModifiers::SHIFT) =>
+                {
+                    Key::CtrlShiftP
+                }
+                (KeyCode::Char('p'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlP,
+                // **backlog#5**：`shift+tab`——必须在裸 `Tab` 臂**之前**（旧实现
+                // `(KeyCode::Tab, _) => Key::Tab` 会把 shift+tab 当补全键吞掉）。
+                (KeyCode::BackTab, _) => Key::ShiftTab,
+                // **backlog#6**：提问跳转（pi `tui.altScreen.previousPrompt/nextPrompt`）。
+                // 带 SHIFT 的臂先判（`ctrl+shift+up` 不得落进 `ctrl+up`）。
+                (KeyCode::Up, m)
+                    if m.contains(KeyModifiers::CONTROL) && m.contains(KeyModifiers::SHIFT) =>
+                {
+                    Key::CtrlShiftUp
+                }
+                (KeyCode::Down, m)
+                    if m.contains(KeyModifiers::CONTROL) && m.contains(KeyModifiers::SHIFT) =>
+                {
+                    Key::CtrlShiftDown
+                }
+                (KeyCode::Up, m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlUp,
+                (KeyCode::Down, m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlDown,
                 (KeyCode::Char('j'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlJ,
                 (KeyCode::Char('a'), m) if m.contains(KeyModifiers::CONTROL) => Key::Home,
                 (KeyCode::Char('e'), m) if m.contains(KeyModifiers::CONTROL) => Key::End,
@@ -2170,5 +2216,57 @@ mod tests {
         assert_eq!(translate_event(&ev(KeyCode::Char('e'), c)), vec![Key::End]);
         // 裸 alt+← 不再落进 `(Left, _) => Key::Left`。
         assert_ne!(translate_event(&ev(KeyCode::Left, a)), vec![Key::Left]);
+    }
+
+    /// **backlog#5/#6 回归守卫**：模型/思考档位/提问跳转的物理键映射。
+    ///
+    /// pi 1.7.0 `keybindings.md` 缺省（真源）：`app.model.select=ctrl+l`、
+    /// `app.model.cycleForward=ctrl+p`、`app.model.cycleBackward=shift+ctrl+p`、
+    /// `app.thinking.cycle=shift+tab`、`tui.altScreen.previousPrompt=ctrl+shift+up,ctrl+up`、
+    /// `nextPrompt=ctrl+shift+down,ctrl+down`。
+    #[test]
+    fn backlog56_model_thinking_prompt_keys_map_to_actions() {
+        use crossterm::event::KeyEvent as KE;
+        let ev = |code: KeyCode, mods: KeyModifiers| Event::Key(KE::new(code, mods));
+        let c = KeyModifiers::CONTROL;
+        let s = KeyModifiers::SHIFT;
+        let cases = [
+            (KeyCode::Char('l'), c, Key::CtrlL),
+            (KeyCode::Char('p'), c, Key::CtrlP),
+            (KeyCode::Char('p'), c | s, Key::CtrlShiftP),
+            // crossterm 把 shift+tab 解成 BackTab，**不得**落进裸 Tab（补全键）。
+            (KeyCode::BackTab, KeyModifiers::NONE, Key::ShiftTab),
+            (KeyCode::Tab, s, Key::ShiftTab),
+            (KeyCode::Up, c, Key::CtrlUp),
+            (KeyCode::Up, c | s, Key::CtrlShiftUp),
+            (KeyCode::Down, c, Key::CtrlDown),
+            (KeyCode::Down, c | s, Key::CtrlShiftDown),
+        ];
+        for (code, mods, want) in cases {
+            assert_eq!(
+                translate_event(&ev(code, mods)),
+                vec![want],
+                "{code:?}+{mods:?} 映射错误"
+            );
+        }
+        // 不得抢走既有语义：裸 Tab 仍是补全/切作用域、裸 ↑↓ 仍是历史/选择器、
+        // 裸 PageUp/PageDown 仍是整页滚动。
+        assert_eq!(
+            translate_event(&ev(KeyCode::Tab, KeyModifiers::NONE)),
+            vec![Key::Tab]
+        );
+        assert_eq!(
+            translate_event(&ev(KeyCode::Up, KeyModifiers::NONE)),
+            vec![Key::Up]
+        );
+        assert_eq!(
+            translate_event(&ev(KeyCode::PageUp, KeyModifiers::NONE)),
+            vec![Key::PageUp]
+        );
+        // `ctrl+shift+p` 不得落进 `ctrl+p`（带 SHIFT 的臂必须先判）。
+        assert_ne!(
+            translate_event(&ev(KeyCode::Char('p'), c | s)),
+            vec![Key::CtrlP]
+        );
     }
 }

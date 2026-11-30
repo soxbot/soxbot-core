@@ -683,6 +683,15 @@ pub fn apply_key(line: &mut String, key: Key) -> EditOutcome {
         | Key::CtrlShiftF
         | Key::CtrlG
         | Key::CtrlShiftG
+        // **backlog#5/#6**：模型/思考档位/提问跳转键由**会话层**消费（行编辑语义无动作）。
+        | Key::CtrlL
+        | Key::CtrlP
+        | Key::CtrlShiftP
+        | Key::ShiftTab
+        | Key::CtrlUp
+        | Key::CtrlDown
+        | Key::CtrlShiftUp
+        | Key::CtrlShiftDown
         | Key::EditOp(_) => EditOutcome::None,
         // #149 P2/P3：Tab（选择器切作用域 / `/` 命令补全接受）由**会话层**消费——
         // 行编辑语义上无动作（不得把 Tab 字符塞进输入行）。

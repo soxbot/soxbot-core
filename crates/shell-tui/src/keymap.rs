@@ -69,6 +69,26 @@ pub enum BindAction {
     DocTop,
     /// 跳到底（默认 `ctrl+end`）。
     DocBottom,
+    /// 半页上滚（默认**无绑定**；pi `tui.altScreen.halfPageUp` 同为 None——占槽待绑）。
+    HalfPageUp,
+    /// 半页下滚（默认**无绑定**；pi `tui.altScreen.halfPageDown` 同为 None）。
+    HalfPageDown,
+    /// 单行上滚（默认**无绑定**；pi `tui.altScreen.lineUp` 同为 None）。
+    LineUp,
+    /// 单行下滚（默认**无绑定**；pi `tui.altScreen.lineDown` 同为 None）。
+    LineDown,
+    /// 打开模型选择器（默认 `ctrl+l`；pi `app.model.select`）。
+    ModelSelect,
+    /// 循环到下一个模型（默认 `ctrl+p`；pi `app.model.cycleForward`）。
+    ModelNext,
+    /// 循环到上一个模型（默认 `ctrl+shift+p`；pi `app.model.cycleBackward`）。
+    ModelPrev,
+    /// 循环思考档位（默认 `shift+tab`；pi `app.thinking.cycle`）。
+    ThinkingCycle,
+    /// 跳到上一条提问（默认 `ctrl+↑` / `ctrl+shift+↑`；pi `tui.altScreen.previousPrompt`）。
+    PromptPrev,
+    /// 跳到下一条提问（默认 `ctrl+↓` / `ctrl+shift+↓`；pi `tui.altScreen.nextPrompt`）。
+    PromptNext,
     /// 编辑器：词左移（默认 `alt+←` / `alt+b`）。
     WordLeft,
     /// 编辑器：词右移（默认 `alt+→` / `alt+f`）。
@@ -106,6 +126,16 @@ impl BindAction {
             BindAction::PageDown => Key::PageDown,
             BindAction::DocTop => Key::CtrlHome,
             BindAction::DocBottom => Key::CtrlEnd,
+            BindAction::HalfPageUp => Key::Other,
+            BindAction::HalfPageDown => Key::Other,
+            BindAction::LineUp => Key::Other,
+            BindAction::LineDown => Key::Other,
+            BindAction::ModelSelect => Key::CtrlL,
+            BindAction::ModelNext => Key::CtrlP,
+            BindAction::ModelPrev => Key::CtrlShiftP,
+            BindAction::ThinkingCycle => Key::ShiftTab,
+            BindAction::PromptPrev => Key::CtrlUp,
+            BindAction::PromptNext => Key::CtrlDown,
             BindAction::WordLeft => Key::EditOp(EditAction::WordLeft),
             BindAction::WordRight => Key::EditOp(EditAction::WordRight),
             BindAction::DeleteWordBackward => Key::EditOp(EditAction::DeleteWordBackward),
@@ -134,6 +164,16 @@ impl BindAction {
             "pageDown" => Some(Self::PageDown),
             "docTop" => Some(Self::DocTop),
             "docBottom" => Some(Self::DocBottom),
+            "halfPageUp" => Some(Self::HalfPageUp),
+            "halfPageDown" => Some(Self::HalfPageDown),
+            "lineUp" => Some(Self::LineUp),
+            "lineDown" => Some(Self::LineDown),
+            "modelSelect" => Some(Self::ModelSelect),
+            "modelNext" => Some(Self::ModelNext),
+            "modelPrevious" => Some(Self::ModelPrev),
+            "thinkingCycle" => Some(Self::ThinkingCycle),
+            "promptPrevious" => Some(Self::PromptPrev),
+            "promptNext" => Some(Self::PromptNext),
             "wordLeft" => Some(Self::WordLeft),
             "wordRight" => Some(Self::WordRight),
             "deleteWordBackward" => Some(Self::DeleteWordBackward),
@@ -454,6 +494,16 @@ mod tests {
             ("pageDown", BindAction::PageDown, Key::PageDown),
             ("docTop", BindAction::DocTop, Key::CtrlHome),
             ("docBottom", BindAction::DocBottom, Key::CtrlEnd),
+            ("halfPageUp", BindAction::HalfPageUp, Key::Other),
+            ("halfPageDown", BindAction::HalfPageDown, Key::Other),
+            ("lineUp", BindAction::LineUp, Key::Other),
+            ("lineDown", BindAction::LineDown, Key::Other),
+            ("modelSelect", BindAction::ModelSelect, Key::CtrlL),
+            ("modelNext", BindAction::ModelNext, Key::CtrlP),
+            ("modelPrevious", BindAction::ModelPrev, Key::CtrlShiftP),
+            ("thinkingCycle", BindAction::ThinkingCycle, Key::ShiftTab),
+            ("promptPrevious", BindAction::PromptPrev, Key::CtrlUp),
+            ("promptNext", BindAction::PromptNext, Key::CtrlDown),
             (
                 "wordLeft",
                 BindAction::WordLeft,

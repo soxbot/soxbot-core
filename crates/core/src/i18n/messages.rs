@@ -5221,6 +5221,18 @@ catalog! { Key:
     TuiModelListFail = { zh: "✘ 模型列表不可用：{}\n", en: "✘ Model list unavailable: {}\n", ja: "✘ モデル一覧取得不可: {}\n" },
     /// TuiThinkingView。
     TuiThinkingView = { zh: "thinking：{}（修改：/thinking <级别>）\n", en: "thinking: {} (change: /thinking <level>)\n", ja: "thinking: {}（変更: /thinking <レベル>）\n" },
+    /// **backlog#5**：shift+tab 循环思考档位成功（pi `app.thinking.cycle`；{} = 新档位名）。
+    TuiThinkingCycle = { zh: "✔ thinking：{}\n", en: "✔ thinking: {}\n", ja: "✔ 思考: {}\n" },
+    /// **backlog#5**：思考档位循环不可用（模型不支持推理 ⇒ 仅 off，无档可循）。
+    TuiThinkingCycleNA = { zh: "✘ 当前模型不支持思考档位（仅 off）\n", en: "✘ current model does not support thinking levels (off only)\n", ja: "✘ 現在のモデルは思考レベル非対応（off のみ）\n" },
+    /// **backlog#5**：模型循环切换成功（{} = provider/model）。
+    TuiModelCycled = { zh: "✔ 模型切换：{}\n", en: "✔ model switched: {}\n", ja: "✔ モデル切替: {}\n" },
+    /// **backlog#5**：模型循环不可用（无候选：models.json 缺失/当前 provider 无模型）。
+    TuiModelCycleNA = { zh: "✘ 无可循环的模型（检查 models.json）\n", en: "✘ no models to cycle (check models.json)\n", ja: "✘ 循環可能なモデルなし（models.json を確認）\n" },
+    /// **backlog#6**：提问跳转到达（{} = 序号 n/m）。
+    TuiPromptJump = { zh: "ⓘ 跳转 {}/{}\n", en: "ⓘ jump {}/{}\n", ja: "ⓘ ジャンプ {}/{}\n" },
+    /// **backlog#6**：提问跳转无锚点（转录里还没有任何提问）。
+    TuiPromptJumpNone = { zh: "ⓘ 转录中暂无提问\n", en: "ⓘ no prompts in transcript yet\n", ja: "ⓘ 転写に質問なし\n" },
     /// #196 M2：/policy 查看当前档。
     TuiPolicyView = { zh: "policy：{}（修改：/policy <auto-mode|strict|bypass>）\n", en: "policy: {} (change: /policy <auto-mode|strict|bypass>)\n", ja: "policy: {}（変更: /policy <auto-mode|strict|bypass>）\n" },
     /// #196 M2：/policy 设定成功。
