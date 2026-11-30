@@ -160,6 +160,20 @@ pub enum ConfigKind {
         /// 支持的语言。
         supported: String,
     },
+    /// `priceSource` 取值非法（#198 T1，同 `lang` 判例）。
+    PriceSourceInvalid {
+        /// 实际取值。
+        raw: String,
+        /// 支持的价格源。
+        supported: String,
+    },
+    /// `currency` 取值非法（#198 T1，同 `lang` 判例）。
+    CurrencyInvalid {
+        /// 实际取值。
+        raw: String,
+        /// 支持的币种。
+        supported: String,
+    },
     /// `net.timeoutSecs` 为 0。
     NetTimeoutZero,
     /// `net.maxRetries` 超上限。
@@ -505,6 +519,8 @@ impl ConfigKind {
             Self::PerSessionMaxZero => Key::RtCfgPerSessionMaxZero,
             Self::PerSessionExceedsGlobal { .. } => Key::RtCfgPerSessionExceedsGlobal,
             Self::LangInvalid { .. } => Key::RtCfgLangInvalid,
+            Self::PriceSourceInvalid { .. } => Key::RtCfgPriceSourceInvalid,
+            Self::CurrencyInvalid { .. } => Key::RtCfgCurrencyInvalid,
             Self::NetTimeoutZero => Key::RtCfgNetTimeoutZero,
             Self::NetMaxRetries { .. } => Key::RtCfgNetMaxRetries,
             Self::NetDenyDomainInvalid { .. } => Key::RtCfgNetDenyDomainInvalid,
@@ -617,6 +633,8 @@ impl ConfigKind {
                 global,
             } => vec![per_session.to_string(), global.to_string()],
             Self::LangInvalid { raw, supported } => vec![raw.clone(), supported.clone()],
+            Self::PriceSourceInvalid { raw, supported }
+            | Self::CurrencyInvalid { raw, supported } => vec![raw.clone(), supported.clone()],
             Self::ExposureValueUnknown { key, value, domain } => {
                 vec![key.clone(), value.clone(), domain.clone()]
             }
@@ -1201,6 +1219,14 @@ mod t4d_tests {
                 raw: P.into(),
                 supported: P.into(),
             },
+            ConfigKind::PriceSourceInvalid {
+                raw: P.into(),
+                supported: P.into(),
+            },
+            ConfigKind::CurrencyInvalid {
+                raw: P.into(),
+                supported: P.into(),
+            },
             ConfigKind::NetTimeoutZero,
             ConfigKind::NetMaxRetries { got: 9 },
             ConfigKind::NetDenyDomainInvalid { entry: P.into() },
@@ -1322,10 +1348,10 @@ mod t4d_tests {
                 source: P.into(),
             },
         ];
-        // 变体数守卫：`ConfigKind` 有 68 个变体（与文案表 `RtCfg*` 键数一致）。
+        // 变体数守卫：`ConfigKind` 有 70 个变体（与文案表 `RtCfg*` 键数一致）。
         assert_eq!(
             kinds.len(),
-            68,
+            70,
             "ConfigKind 变体数与守卫清单不符（新增变体须补测）"
         );
         for k in &kinds {
@@ -1417,6 +1443,8 @@ mod t4d_tests {
                         | Key::RtCfgPerSessionMaxZero
                         | Key::RtCfgPerSessionExceedsGlobal
                         | Key::RtCfgLangInvalid
+                        | Key::RtCfgPriceSourceInvalid
+                        | Key::RtCfgCurrencyInvalid
                         | Key::RtCfgNetTimeoutZero
                         | Key::RtCfgNetMaxRetries
                         | Key::RtCfgNetDenyDomainInvalid
@@ -1475,8 +1503,8 @@ mod t4d_tests {
             })
             .count();
         assert_eq!(
-            cfg_keys, 68,
-            "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 68"
+            cfg_keys, 70,
+            "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 70"
         );
     }
 

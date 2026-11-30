@@ -79,12 +79,12 @@ flowchart TD
 
 > 主攻理由：daemon 起了却不能跑 Run 是「agent core」故事最明显的断链——protocol `Run*` 消息族当年已预留（含 `RunAsk` 审批回流 + capability 防呆），断链集中在 runtime 装配层（server.rs 只答 `DebugTasks`，Session/Run 全部结构化 UNSUPPORTED）与 CLI attach 客户端。CLI-8 / M7 `/attach` / GUI attach 三条线全等它，且无未决设计问题。
 
-| 波次 | 内容 | 类型 | 依赖 |
-| --- | --- | --- | --- |
-| **R2-1** | **T12a**：`Session*` 面（建/开/恢复/列表）+ `RunStart`/`RunCancel` 执行核接线（复用 `AgentLoop` 管线）+ 事件回流（`RunStateChanged`/agent 事件流）——**daemon 能跑一次 Run** | epic | 无（protocol 已备） |
-| **R2-2** | **CLI-8**：`--runtime <auto\|spawn\|attach>` / `--runtime-url` + attach 客户端（本地 socket / `host:port`） | feature | R2-1 |
-| **R2-3** | **M7 `/attach`**：TUI 跨设备监看接 daemon | feature | R2-2 |
-| **R2-4** | **发布门 0.8.0** + #172 契约文档补 `Run*` 族 | chore | R2-1 主干落地后 |
+| 波次 | 内容 | 类型 | 依赖 | 状态 |
+| --- | --- | --- | --- | --- |
+| **R2-1** | **T12a**：`Session*` 面（建/开/恢复/列表）+ `RunStart`/`RunCancel` 执行核接线（复用 `AgentLoop` 管线）+ 事件回流（`RunStateChanged`/agent 事件流）——**daemon 能跑一次 Run** | epic | 无（protocol 已备） | ✅ 已收官（#193 closed 2026-11-22；T1–T5 全落地，ADR-046/047） |
+| **R2-2** | **CLI-8**：`--runtime <auto\|spawn\|attach>` / `--runtime-url` + attach 客户端（本地 socket / `host:port`） | feature | R2-1 | ✅ 已收官（#194 closed 2026-11-23；ADR-048） |
+| **R2-3** | **M7 `/attach`**：TUI 跨设备监看接 daemon | feature | R2-2 | ✅ 已收官（#195 closed 2026-11-24） |
+| **R2-4** | **发布门 0.8.0** + #172 契约文档补 `Run*` 族 | chore | R2-1 主干落地后 | ✅ 已收官（v0.8.1 已发布并打 tag；#172 契约文档 47/47 锚点对齐） |
 
 **穿插小片（不占波次，随时插）**：#2 spike 方案讨论（唯一 open Issue）；MM-5 `ctrl+v` 粘贴图片（与 #2 渲染路径共用，宜同议）；ADR-020 索引漂移修正（`decisions/README.md` 标 proposed，实为 accepted）；`ctrl+z`/`ctrl+g`（低优）。
 
@@ -121,3 +121,4 @@ flowchart TD
 | 2026-11 | 初版：9 项立案（#171–#179），四波次 + 挂起清单 + 裁定清单 |
 | 2026-11-30 | 第一轮四波次整体收官（#171–#179 + 追加 #182–#186 ADR-043 立案项全部 closed as completed）；三项业主裁定闭环（ADR-033 转 accepted / brew 评估「暂缓」 / 0.5.0 收口）；v0.5.0–v0.7.0 三轮发布门交付；状态行随收口更新 |
 | 2026-11-30 | **第二轮立项**：业主裁定主攻 daemon Run 通道（T12a → CLI-8 → M7 /attach → 发布门 0.8.0），R2-1~R2-4 波次落盘；穿插小片与三个立案设计点登记 |
+| 2026-11-30 | **第二轮整体收官**：R2-1（#193，2026-11-22）/ R2-2（#194，2026-11-23）/ R2-3（#195，2026-11-24）三个 Issue 全 closed as completed；R2-4 发布门以 v0.8.1 交付（tag 在位，#172 契约文档 47/47 锚点对齐 `check-protocol-docs.sh` PASS）。波次表回写 ✅ 状态列。剩余对齐 pi 差距转入 R3 候选（#198 footer 成本 / MM-5 粘贴图片 / TUI backlog 残余） |

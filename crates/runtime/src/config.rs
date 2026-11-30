@@ -113,6 +113,19 @@ pub struct Config {
     ///   写成脏值；手改配置留下脏值时由判定链回落 `en` 并在 `/settings` 显式标注。
     #[serde(default)]
     pub lang: Option<String>,
+    /// **#198 T1**：footer 成本计算的价格源（`pricemon` 缺省 / `models-dev`）。
+    ///
+    /// pricemon.net（CNY 计价）缺省；models.dev（USD 计价）备选。
+    /// ★ 非法值在写入时就 fail-closed（同 `lang` 判例）——不静默写成脏值。
+    #[serde(default)]
+    pub price_source: Option<String>,
+    /// **#198 T1**：footer 成本显示币种（8 选 1；缺省跟随平台 locale，未识别回落 USD）。
+    ///
+    /// ★ 与 `lang` **解耦**（业主裁定 A）：`locale→Currency` 用平台探测的原始串映射
+    /// （不经 `Lang` 三语归一），`en-GB→GBP` 等 8 币种缺省全部可达；
+    /// 非法值在写入时就 fail-closed（同 `lang` 判例）。
+    #[serde(default)]
+    pub currency: Option<String>,
     /// **#174**：工具暴露治理（`tools.exposure` 工具名→档位 + `tools.promptCharsLimit` 阈值）。
     ///
     /// 缺省 = 全 Full + 不设限 ⇒ **零配置零变化**（AC-5）。内建与 MCP 工具统一面
@@ -869,6 +882,26 @@ impl Config {
                     .to_string(),
             }));
         }
+        // #198 T1：priceSource / currency 值域 fail-closed（同 lang 判例）。
+        if let Some(raw) = &self.price_source
+            && !matches!(raw.as_str(), "pricemon" | "models-dev")
+        {
+            return Err(RuntimeError::config(ConfigKind::PriceSourceInvalid {
+                raw: raw.to_string(),
+                supported: "pricemon models-dev".to_string(),
+            }));
+        }
+        if let Some(raw) = &self.currency
+            && !matches!(
+                raw.as_str(),
+                "CNY" | "USD" | "GBP" | "EUR" | "JPY" | "SGD" | "AUD" | "KRW"
+            )
+        {
+            return Err(RuntimeError::config(ConfigKind::CurrencyInvalid {
+                raw: raw.to_string(),
+                supported: "CNY USD GBP EUR JPY SGD AUD KRW".to_string(),
+            }));
+        }
         // #101-T4（AC-3）：net 段 fail-closed 校验（字段路径进错误文案）。
         if self.net.enabled {
             if self.net.timeout_secs == 0 {
@@ -954,6 +987,8 @@ impl Config {
             "sessionDir": {"type":"string"}, "useKeychain": {"type":"boolean"},
             "theme": {"type":"string"}, "advisorModel": {"type":"string"},
             "lang": {"type":"string"},
+            "priceSource": {"type":"string"},
+            "currency": {"type":"string"},
             "timeoutTotalSecs": {"type":"integer"},
             "timeoutFirstByteSecs": {"type":"integer"},
             "retryMaxAttempts": {"type":"integer"},
@@ -1030,6 +1065,8 @@ impl Config {
                 "advisorModel": {"type": "string", "description": sdoc(Key::SchemaDocAdvisorModel)},
                 "classifierModel": {"type": "string", "description": sdoc(Key::SchemaDocClassifierModel)},
                 "lang": {"enum": ["zh", "en", "ja"], "description": sdoc(Key::SchemaDocLang)},
+                "priceSource": {"enum": ["pricemon", "models-dev"], "default": "pricemon", "description": sdoc(Key::SchemaDocPriceSource)},
+                "currency": {"enum": ["CNY", "USD", "GBP", "EUR", "JPY", "SGD", "AUD", "KRW"], "description": sdoc(Key::SchemaDocCurrency)},
                 "jev": {"type": "object", "description": sdoc(Key::SchemaDocJev), "properties": {
                     "provider": {"type": "string", "default": "typesafe"},
                     "apiKeyRef": {"type": "string", "description": sdoc(Key::SchemaDocApiKeyRef)},
@@ -1716,7 +1753,123 @@ mod tests {
         }
     }
 
-    /// #173：`lang` 是**已知键**（不产生「未知顶层键」告警）+ 进 schema。
+    /// **#198 T1**：`priceSource` / `currency` 值域 fail-closed（同 `lang` 判例）。
+    #[test]
+    fn t198_price_source_and_currency_value_domain() {
+        // 缺省（不写两键）⇒ None（footer 层再落缺省 pricemon / locale→Currency）。
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        assert_eq!(c.price_source, None, "缺省 = None（展示层落 pricemon）");
+        assert_eq!(c.currency, None, "缺省 = None（展示层落 locale 映射）");
+
+        // 合法值全放行。
+        for (key, val) in [
+            ("priceSource", "pricemon"),
+            ("priceSource", "models-dev"),
+            ("currency", "CNY"),
+            ("currency", "USD"),
+            ("currency", "GBP"),
+            ("currency", "EUR"),
+            ("currency", "JPY"),
+            ("currency", "SGD"),
+            ("currency", "AUD"),
+            ("currency", "KRW"),
+        ] {
+            let json = GOLDEN.replace(
+                "\"sessionDir\"",
+                &format!("\"{key}\": \"{val}\",\"sessionDir\""),
+            );
+            let (c, warnings) = Config::from_json_with_warnings(&json)
+                .unwrap_or_else(|e| panic!("{key}={val} 应被接受：{e}"));
+            assert!(warnings.is_empty(), "{key}={val} 不应告警：{warnings:?}");
+            let got = if key == "priceSource" {
+                c.price_source.as_deref()
+            } else {
+                c.currency.as_deref()
+            };
+            assert_eq!(got, Some(val), "{key}={val} 应原样落盘");
+        }
+
+        // 非法值 ⇒ fail-closed，文案列出值域。
+        for (key, bad) in [
+            ("priceSource", "x"),
+            ("currency", "cny"),
+            ("currency", "RMB"),
+        ] {
+            let json = GOLDEN.replace(
+                "\"sessionDir\"",
+                &format!("\"{key}\": \"{bad}\",\"sessionDir\""),
+            );
+            let err =
+                Config::from_json_validated(&json).expect_err(&format!("{key}={bad} 必须被拒绝"));
+            let msg = err.to_string();
+            assert!(msg.contains(key), "{msg}");
+        }
+        let json = GOLDEN.replace("\"sessionDir\"", "\"priceSource\": \"x\",\"sessionDir\"");
+        let msg = Config::from_json_validated(&json)
+            .expect_err("priceSource 非法必拒")
+            .to_string();
+        assert!(
+            msg.contains("pricemon") && msg.contains("models-dev"),
+            "{msg}"
+        );
+        let json = GOLDEN.replace("\"sessionDir\"", "\"currency\": \"RMB\",\"sessionDir\"");
+        let msg = Config::from_json_validated(&json)
+            .expect_err("currency 非法必拒")
+            .to_string();
+        assert!(msg.contains("KRW"), "{msg}");
+    }
+
+    /// **#198 T1**：两键是已知键（不告警）+ 进 schema enum。
+    #[test]
+    fn t198_price_source_and_currency_known_keys_and_schema() {
+        assert!(Config::known_keys().contains_key("priceSource"));
+        assert!(Config::known_keys().contains_key("currency"));
+        let schema = Config::json_schema();
+        assert_eq!(
+            schema["properties"]["priceSource"]["enum"],
+            serde_json::json!(["pricemon", "models-dev"])
+        );
+        assert_eq!(
+            schema["properties"]["currency"]["enum"],
+            serde_json::json!(["CNY", "USD", "GBP", "EUR", "JPY", "SGD", "AUD", "KRW"])
+        );
+        let (c, warnings) = Config::from_json_with_warnings(GOLDEN).expect("黄金配置");
+        assert!(warnings.is_empty(), "两键缺省不告警：{warnings:?}");
+        assert_eq!(c.price_source, None);
+        assert_eq!(c.currency, None);
+    }
+
+    /// **#198 T1**：locale→币种映射（业主裁定 A：7 条 + fallback USD；与 `Lang` 解耦）。
+    #[test]
+    fn t198_currency_for_locale_mapping() {
+        for (locale, want) in [
+            ("zh_CN", "CNY"),
+            ("zh", "CNY"),
+            ("ja_JP", "JPY"),
+            ("ja", "JPY"),
+            ("ko-KR", "KRW"),
+            ("ko", "KRW"),
+            ("en_GB", "GBP"),
+            ("en-GB", "GBP"),
+            ("en_AU", "AUD"),
+            ("en-SG", "SGD"),
+            ("de_DE", "EUR"),
+            ("fr", "EUR"),
+            ("es-ES", "EUR"),
+            ("it_IT", "EUR"),
+            ("en_US", "USD"),
+            ("en", "USD"),
+            ("", "USD"),
+            ("xx_YY", "USD"),
+        ] {
+            assert_eq!(
+                soxbot_core::i18n::currency_for_locale(locale),
+                want,
+                "locale {locale}"
+            );
+        }
+    }
+
     #[test]
     fn t173_lang_is_known_key_and_in_schema() {
         assert!(Config::known_keys().contains_key("lang"));

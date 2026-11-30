@@ -2980,6 +2980,18 @@ const SETTINGS_TABLE: &[SettingEntry] = &[
         boolean: false,
     },
     SettingEntry {
+        key: "priceSource",
+        doc: soxbot_core::i18n::Key::SetDocPriceSource,
+        choices: Some(&["pricemon", "models-dev"]),
+        boolean: false,
+    },
+    SettingEntry {
+        key: "currency",
+        doc: soxbot_core::i18n::Key::SetDocCurrency,
+        choices: Some(&["CNY", "USD", "GBP", "EUR", "JPY", "SGD", "AUD", "KRW"]),
+        boolean: false,
+    },
+    SettingEntry {
         key: "approval.mode",
         doc: soxbot_core::i18n::Key::SetDocApprovalMode,
         choices: Some(&["auto", "ask", "deny-bash", "auto-mode", "strict"]),
@@ -3088,6 +3100,8 @@ fn setting_current_value(
         "lang": config.lang,
         "tuiMode": config.tui_mode,
         "fullscreenScrollbar": config.fullscreen_scrollbar,
+        "priceSource": config.price_source,
+        "currency": config.currency,
         "approval": { "mode": approval_mode_wire(config.approval.mode) },
         "concurrency": {
             "max_concurrent_runs": config.concurrency.max_concurrent_runs,

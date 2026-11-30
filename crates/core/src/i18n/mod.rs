@@ -287,6 +287,36 @@ pub fn resolve_lang(config_lang: Option<&str>) -> Resolved {
 /// ★ 指令本身英文书写（prompt 面统一英文）；`Chinese`/`Japanese` 是**语言名**，
 ///   不是把指令翻译成中文——两者不矛盾。
 #[must_use]
+/// **#198 T1**：平台 locale → 缺省币种映射（业主裁定 A）。
+///
+/// ★ 与 `Lang` 三语归一**解耦**（Issue #198 P2 断层）：`Lang` 只有 `Zh|En|Ja` 三值，
+/// `en-GB`/`en-AU` 等 locale 会被 `Lang::parse` 塔缩为 `En`——若按 `Lang` 映射，
+/// 8 币种中 GBP/EUR/AUD/SGD/KRW **永远成不了缺省**（只能 `/settings` 手设）。
+/// 故本函数直接吃 `detect_platform_locale()` / `LC_*` 的**原始串**（`en_GB` / `en-GB`
+/// 两种分隔符都接受），不经 `Lang::parse`。
+///
+/// 覆盖口径（业主批准的 7 条 + fallback）：
+/// `zh→CNY`、`ja→JPY`、`en-GB→GBP`、`en-AU→AUD`、`en-SG→SGD`、`ko→KRW`、
+/// `de/fr/es/it→EUR`、其余（含 `en` 裸值）→ `USD`。
+#[must_use]
+pub fn currency_for_locale(locale: &str) -> &'static str {
+    // 规范化：`_` → `-`，取小写；region 取第二段。
+    let norm = locale.replace('_', "-").to_lowercase();
+    let mut segs = norm.split('-');
+    let lang = segs.next().unwrap_or("");
+    let region = segs.next().unwrap_or("");
+    match (lang, region) {
+        ("zh", _) => "CNY",
+        ("ja", _) => "JPY",
+        ("ko", _) => "KRW",
+        ("en", "gb") => "GBP",
+        ("en", "au") => "AUD",
+        ("en", "sg") => "SGD",
+        ("de", _) | ("fr", _) | ("es", _) | ("it", _) => "EUR",
+        _ => "USD",
+    }
+}
+
 pub fn language_directive(lang: Lang) -> String {
     format!(
         "## Language\n\

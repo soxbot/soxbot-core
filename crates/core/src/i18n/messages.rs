@@ -3092,6 +3092,16 @@ catalog! { Key:
         en: "lang has an invalid value: \"{}\" — supported: {} (leave empty for other languages; falls back to en after locale detection)",
         ja: "lang の値が不正：「{}」——対応：{}（その他の言語は空欄にしてください。locale 判定後に en へフォールバックします）"
     },
+    RtCfgPriceSourceInvalid = {
+        zh: "priceSource 取值非法：「{}」——支持 {}（缺省 pricemon）",
+        en: "priceSource has an invalid value: \"{}\" — supported: {} (default pricemon)",
+        ja: "priceSource の値が不正：「{}」——対応：{}（既定 pricemon）"
+    },
+    RtCfgCurrencyInvalid = {
+        zh: "currency 取值非法：「{}」——支持 {}（缺省跟随平台 locale，未识别回落 USD）",
+        en: "currency has an invalid value: \"{}\" — supported: {} (defaults to the platform locale; unknown locales fall back to USD)",
+        ja: "currency の値が不正：「{}」——対応：{}（既定はプラットフォームのロケールに従い、未検出は USD にフォールバック）"
+    },
     RtCfgNetTimeoutZero = {
         zh: "net.timeoutSecs 必须 ≥ 1（0 会让每次 fetch 立即超时）",
         en: "net.timeoutSecs must be >= 1 (0 makes every fetch time out immediately)",
@@ -3665,6 +3675,18 @@ catalog! { Key:
         en: "#173: language override (highest priority, overrides LC_ALL/LC_MESSAGES/LANG/platform detection); default = no override; anything outside the list falls back to en",
         ja: "#173：言語オーバーライド（最優先。LC_ALL/LC_MESSAGES/LANG/プラットフォーム探知を上書き）；既定 = 上書きなし；リスト外はすべて en にフォールバック"
     },
+    /// #198 T1：价格源选择（footer 成本计算的数据源）。
+    SchemaDocPriceSource = {
+        zh: "#198：价格源（footer 成本计算的数据源）；pricemon（缺省，CNY 计价）或 models-dev（USD 计价）",
+        en: "#198: price source for footer cost; pricemon (default, CNY-priced) or models-dev (USD-priced)",
+        ja: "#198：フッターのコスト計算の価格ソース；pricemon（既定、CNY 建て）または models-dev（USD 建て）"
+    },
+    /// #198 T1：成本显示币种（缺省跟随平台 locale，未识别回落 USD）。
+    SchemaDocCurrency = {
+        zh: "#198：成本显示币种（缺省跟随平台 locale，未识别回落 USD）",
+        en: "#198: cost display currency (defaults to the platform locale; unknown locales fall back to USD)",
+        ja: "#198：コスト表示通貨（既定はプラットフォームのロケールに従い、未検出は USD にフォールバック）"
+    },
     SchemaDocApprovalMode = {
         zh: "审批模式（ADR-027：auto=不逐条审批（缺省，对齐 pi）；ask=交互逐条确认；deny-bash=一律拒绝）",
         en: "approval mode (ADR-027: auto = no per-item approval (default, aligned with pi); ask = interactive per-item confirmation; deny-bash = always reject)",
@@ -3837,6 +3859,18 @@ catalog! { Key:
         zh: "全屏滚动条",
         en: "fullscreen scrollbar",
         ja: "全画面スクロールバー"
+    },
+    /// #198 T1：价格源选择（pricemon.net 缺省 / models.dev）。
+    SetDocPriceSource = {
+        zh: "价格源（footer 成本计算）",
+        en: "price source (footer cost)",
+        ja: "価格ソース（フッターのコスト表示）"
+    },
+    /// #198 T1：成本显示币种（缺省跟随平台 locale；8 选 1）。
+    SetDocCurrency = {
+        zh: "成本显示币种",
+        en: "cost display currency",
+        ja: "コスト表示通貨"
     },
     SetDocApprovalMode = {
         zh: "审批模式",
