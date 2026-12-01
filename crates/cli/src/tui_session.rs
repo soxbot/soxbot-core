@@ -1449,6 +1449,142 @@ fn sync_bg_into_tree(bg_tasks: &[BgTaskRow], area: &mut soxbot_shell_tui::status
         .retain(|n| n.kind != TaskKind::Background || bg_tasks.iter().any(|t| t.task_id == n.id));
 }
 
+/// **TUI-layout M3**：前台 shell 命令（`bash` 工具调用）入状态区树。
+///
+/// 业主 Q1 裁定：「shell 列表显示区域」= 执行的 shell 命令任务——每条 `bash`
+/// 工具调用一行（图标 + 命令首行 + 时长/exit code），与 subagent / `bash_bg`
+/// 同树呈现。id 用 `sh-<自增>`（与 core 无关联，纯呈现层）。
+///
+/// 淡出规则（`LayoutSpec::SHELL_TASK_RETAIN_SECS`）：
+/// - 成功（exit 0）⇒ 终态驻留 30s 后由主循环 `retain_active()` 收走（与 bg 同拍）；
+/// - 失败（exit ≠ 0）⇒ 驻留到**下一次用户发消息**（`note_user_submitted` 收走），
+///   便于回看错误码。
+struct ShellToolTracker {
+    /// 自增 id 序号（`sh-1`、`sh-2`…；每会话重置——呈现层编号，无跨会话语义）。
+    next_id: usize,
+    /// 进行中的 bash 调用（`ToolStarted` 登记，`ToolFinished` 命中）。
+    in_flight: Option<(String, std::time::Instant)>,
+    /// 失败节点 id（下一次用户提交时收走）。
+    failed_pending: Vec<String>,
+}
+
+impl ShellToolTracker {
+    fn new() -> Self {
+        Self {
+            next_id: 1,
+            in_flight: None,
+            failed_pending: Vec::new(),
+        }
+    }
+
+    /// 提取 bash 命令首行（args.command 为空 ⇒ `bash`；换行取首行）。
+    fn command_head(args: &serde_json::Value) -> String {
+        args.get("command")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map_or_else(
+                || "bash".to_string(),
+                |c| {
+                    let head = c.lines().next().unwrap_or(c);
+                    if head.chars().count() > 60 {
+                        let t: String = head.chars().take(60).collect();
+                        format!("{t}…")
+                    } else {
+                        head.to_string()
+                    }
+                },
+            )
+            .replace('\n', " ")
+    }
+
+    /// `ToolStarted(name="bash")`：入树 Running 节点。
+    fn on_started(
+        &mut self,
+        args: &serde_json::Value,
+        area: &mut soxbot_shell_tui::status_area::StatusArea,
+    ) {
+        use soxbot_shell_tui::status_area::{TaskKind, TaskNode, TaskState};
+        let id = format!("sh-{}", self.next_id);
+        self.next_id += 1;
+        let label = Self::command_head(args);
+        self.in_flight = Some((id.clone(), std::time::Instant::now()));
+        let mut node = TaskNode::new(id.clone(), TaskKind::Shell, label);
+        node.state = TaskState::Running;
+        area.nodes.push(node);
+    }
+
+    /// `ToolFinished(name="bash")`：置终态 + detail = 时长/exit。
+    /// 返回 true = 命中本 tracker 登记的调用（否则是别的工具，不动树）。
+    ///
+    /// exit code 来源：`summary`（bash 工具成功时正文 = `exit: N\n--- stdout ---…`，
+    /// 失败时 = `ToolError` 文案）。解析不到 ⇒ 按 `ok` 给 0/101（诚实：不造精确码）。
+    fn on_finished(
+        &mut self,
+        ok: bool,
+        summary: &str,
+        duration_ms: u64,
+        area: &mut soxbot_shell_tui::status_area::StatusArea,
+    ) -> bool {
+        use soxbot_shell_tui::status_area::TaskState;
+        let Some((id, _)) = self.in_flight.take() else {
+            return false;
+        };
+        let detail = format_shell_detail(ok, parse_exit_code(summary), duration_ms);
+        let state = if ok {
+            TaskState::Succeeded
+        } else {
+            TaskState::Failed
+        };
+        if area.set_state(&id, state)
+            && let Some(n) = area.nodes.iter_mut().find(|n| n.id == id)
+        {
+            n.detail = Some(detail);
+        }
+        if ok {
+            self.failed_pending.retain(|e| e != &id);
+        } else {
+            self.failed_pending.push(id);
+        }
+        true
+    }
+
+    /// 用户下一次发消息：收走全部失败节点（回看窗口关闭）。
+    fn note_user_submitted(&mut self, area: &mut soxbot_shell_tui::status_area::StatusArea) {
+        let ids = std::mem::take(&mut self.failed_pending);
+        area.nodes.retain(|n| !ids.iter().any(|i| i == &n.id));
+    }
+
+    /// Run 结束（Finished/Cancelled）：在跑的 bash 调用视为孤儿失败（工具被截断）。
+    fn on_run_ended(&mut self, area: &mut soxbot_shell_tui::status_area::StatusArea) {
+        if let Some((id, _)) = self.in_flight.take() {
+            use soxbot_shell_tui::status_area::TaskState;
+            let _ = area.set_state(&id, TaskState::Failed);
+            self.failed_pending.push(id);
+        }
+    }
+}
+
+/// 从 bash 工具结果正文解析 `exit: N`（成功形态）。
+/// 解析不到（失败 / 信号终止 / 非 bash 输出）⇒ `None`。
+fn parse_exit_code(summary: &str) -> Option<i32> {
+    let idx = summary.find("exit: ")?;
+    let rest = &summary[idx + "exit: ".len()..];
+    let digits: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse().ok()
+}
+
+/// bash detail 文案：`12.3s · exit 0`；失败 `12.3s · exit 101`。
+/// i18n：字形 `exit` 与语言无关（errno 口径），数值/时长机器格式，不入文案表。
+fn format_shell_detail(ok: bool, exit: Option<i32>, duration_ms: u64) -> String {
+    let secs = duration_ms as f64 / 1000.0;
+    let code = exit.unwrap_or(if ok { 0 } else { 101 });
+    format!("{secs:.1}s · exit {code}")
+}
+
 /// **#198 AC-4**：当前会话的取价服务登记槽（弱引用，会话结束自动失效）。
 ///
 /// 用模块级槽而非给 `config_set_key` 加参数：该函数有 15 个调用点（含测试），
@@ -4407,6 +4543,8 @@ pub fn run_tui(
     // 根标签 = 主 agent 身份（树要能回答「谁派的」）——缺省用「主代理」标签。
     let root_label = soxbot_shell_tui::strs::STATUS_ROOT.current().to_string();
     let mut status_area = soxbot_shell_tui::status_area::StatusArea::default();
+    // **TUI-layout M3**：前台 shell 命令（bash 工具调用）入树追踪器。
+    let mut shell_tracker = ShellToolTracker::new();
     // #136 TUI-4：活动区活块 + 折叠开关（pi `app.tools.expand` / `app.thinking.toggle`）。
     let mut live_thinking = String::new();
     let mut live_tool: Option<LiveTool> = None;
@@ -4901,8 +5039,24 @@ pub fn run_tui(
         } else if status_area.total_nodes() > 0 {
             // 全部终态：开始（或继续）驻留计时；到点收走终态节点。
             let since = status_terminal_since.get_or_insert_with(std::time::Instant::now);
-            if since.elapsed() >= STATUS_TERMINAL_DWELL && status_area.retain_active() > 0 {
-                frame_dirty = true;
+            // **TUI-layout M3**：失败 shell 节点不参与「全部终态 ⇒ 统一收走」——
+            // 它们驻留到用户下一次发消息（可回看 exit code）。做法：收走前暂存，
+            // 收走后重插；成功节点照常淡出。
+            let failed_shell: Vec<_> = status_area
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.kind == soxbot_shell_tui::status_area::TaskKind::Shell
+                        && n.state == soxbot_shell_tui::status_area::TaskState::Failed
+                })
+                .cloned()
+                .collect();
+            if since.elapsed() >= STATUS_TERMINAL_DWELL {
+                status_area.retain_active();
+                status_area.nodes.extend(failed_shell);
+                if status_area.running_count() == 0 {
+                    frame_dirty = true;
+                }
             }
             if status_area.is_empty() {
                 status_terminal_since = None;
@@ -5013,6 +5167,12 @@ pub fn run_tui(
                         out: None,
                         started_at: std::time::Instant::now(),
                     });
+                    // **TUI-layout M3**：bash 工具调用入状态区树（`TaskKind::Shell`
+                    // Running 节点；业主 Q1——shell 命令任务要在列表里看得见）。
+                    if name == "bash" {
+                        shell_tracker.on_started(args, &mut status_area);
+                        frame_dirty = true;
+                    }
                 }
                 RunEvent::ToolFinished {
                     name,
@@ -5023,6 +5183,13 @@ pub fn run_tui(
                     current_tool = None;
                     if let Some(t) = live_tool.as_mut().filter(|t| t.name == *name) {
                         t.out = Some((*ok, summary.clone(), *duration_ms));
+                    }
+                    // **TUI-layout M3**：bash 终态入树（✓/✗ + 时长 · exit code）；
+                    // 成功节点驻留 30s（主循环 retain 拍收走），失败驻留到下次用户发消息。
+                    if name == "bash"
+                        && shell_tracker.on_finished(*ok, summary, *duration_ms, &mut status_area)
+                    {
+                        frame_dirty = true;
                     }
                 }
                 // #151 AC-1：顾问行（模型 + 三态徽标 + token 真值；无真值 ⇒ 0 不造数 AC-9）。
@@ -5047,6 +5214,9 @@ pub fn run_tui(
                     ));
                 }
                 RunEvent::Finished(outcome) => {
+                    // **TUI-layout M3**：Run 结束仍标记在跑的 bash 调用 ⇒ 视为被截断
+                    // （终态缺失），置失败态并驻留到下次用户发消息（诚实：不伪造成功）。
+                    shell_tracker.on_run_ended(&mut status_area);
                     // #112-P5b：关闭未闭合的块（助手/思考），确保块有底部留白 +
                     // 后续内容（终态提示/下一轮）与块之间有间距。
                     if producing_open {
@@ -6719,6 +6889,8 @@ pub fn run_tui(
                     if run_queue.len() >= 16 {
                         sb.push(soxbot_core::i18n::Key::TuiQueueFull.get(crate::tui_style::lang()));
                     } else {
+                        // **TUI-layout M3**：用户提交了新一轮 ⇒ 失败 shell 节点回看窗口关闭。
+                        shell_tracker.note_user_submitted(&mut status_area);
                         // #112-P2/P3（F1/F3）：排队输入即回显（User 角色 + 第 N 位内容预览——
                         // 业主实测：排队报位次但提示词不显示）。
                         let queued_text = line.text().to_string();
@@ -8842,6 +9014,8 @@ pub fn run_tui(
                         // #112-P2（F1）：提交即回显——用户消息以 User 角色入对话流
                         // #166-block：走 doc.push_user（块驱动）
                         doc.push_user(&goal);
+                        // **TUI-layout M3**：用户提交新一轮 ⇒ 失败 shell 节点回看窗口关闭。
+                        shell_tracker.note_user_submitted(&mut status_area);
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
                         // #112-P4d：本轮等待计时起算（占位提示窗口）。
                         first_event_at = Some(std::time::Instant::now());
@@ -9225,6 +9399,8 @@ pub fn run_tui(
             // （重复副本恒空队列 = 死路径，ADR-018 不摆死代码）。
             // #99 T5：回 idle 后自动出队（保留原顺序；提交流程与 Text 臂一致）。
             if let Some((next, next_at)) = run_queue.pop_front() {
+                // **TUI-layout M3**：出队即新一轮提交 ⇒ 失败 shell 节点回看窗口关闭。
+                shell_tracker.note_user_submitted(&mut status_area);
                 let _ = m.handle(soxbot_shell_tui::event::TuiEvent::UserSubmitted);
                 // #112-P4d：出队同样起算等待窗口。
                 first_event_at = Some(std::time::Instant::now());
@@ -9907,6 +10083,101 @@ mod tests {
 
     /// 后台任务同步进树：幂等（重复调用不重复建节点）；状态随 bg_tasks 更新；
     /// bg_tasks 已清掉的后台节点被移除（不留幽灵行）；subagent 节点不受影响。
+    /// **TUI-layout M3**：bash 工具调用全生命周期入树——Running → Succeeded
+    /// （detail = 时长 · exit code），成功节点进 30s 淡出面、失败节点驻留到
+    /// 下一次用户提交。
+    #[test]
+    fn m3_shell_tool_lifecycle_into_tree() {
+        use serde_json::json;
+        use soxbot_shell_tui::status_area::{StatusArea, TaskKind, TaskState};
+        let mut area = StatusArea::default();
+        let mut t = ShellToolTracker::new();
+        // 1) Started ⇒ Running 节点 + label 取命令首行
+        t.on_started(
+            &json!({"command": "cargo test --release\n  && echo done"}),
+            &mut area,
+        );
+        assert_eq!(area.nodes.len(), 1, "一个节点：{:?}", area.nodes);
+        assert_eq!(area.nodes[0].kind, TaskKind::Shell);
+        assert_eq!(area.nodes[0].state, TaskState::Running);
+        assert_eq!(area.nodes[0].label, "cargo test --release");
+        assert_eq!(area.nodes[0].id, "sh-1");
+        // 2) Finished ok ⇒ Succeeded + detail 含时长与 exit 0
+        assert!(t.on_finished(true, "exit: 0\n--- stdout ---\nok", 1234, &mut area));
+        assert_eq!(area.nodes[0].state, TaskState::Succeeded);
+        let d = area.nodes[0].detail.clone().unwrap_or_default();
+        assert!(d.contains("1.2s"), "时长：{d}");
+        assert!(d.contains("exit 0"), "exit：{d}");
+        // 3) 失败调用 ⇒ Failed + exit 码从 summary 解析
+        t.on_started(&json!({"command": "false"}), &mut area);
+        assert!(t.on_finished(false, "exit: 3\n--- stdout ---\n", 500, &mut area));
+        let fail = area.nodes.iter().find(|n| n.id == "sh-2").expect("sh-2");
+        assert_eq!(fail.state, TaskState::Failed);
+        assert!(fail.detail.clone().unwrap_or_default().contains("exit 3"));
+        // 4) 用户提交 ⇒ 失败节点收走，成功节点留（由 retain 拍负责）
+        t.note_user_submitted(&mut area);
+        assert!(
+            !area.nodes.iter().any(|n| n.id == "sh-2"),
+            "失败节点已收：{:?}",
+            area.nodes
+        );
+        assert!(area.nodes.iter().any(|n| n.id == "sh-1"), "成功节点仍在");
+    }
+
+    /// **TUI-layout M3**：非 bash 工具不扰动 tracker（返回 false，不建节点）。
+    #[test]
+    fn m3_non_bash_tool_ignored() {
+        use soxbot_shell_tui::status_area::StatusArea;
+        let mut area = StatusArea::default();
+        let mut t = ShellToolTracker::new();
+        // 没有 in-flight bash ⇒ Finished 返回 false
+        assert!(!t.on_finished(true, "exit: 0", 10, &mut area));
+        assert!(area.nodes.is_empty(), "不建节点");
+    }
+
+    /// **TUI-layout M3**：Run 结束仍标记在跑的 bash ⇒ 孤儿化失败（不伪造成功）。
+    #[test]
+    fn m3_run_ended_orphans_inflight_shell() {
+        use serde_json::json;
+        use soxbot_shell_tui::status_area::{StatusArea, TaskState};
+        let mut area = StatusArea::default();
+        let mut t = ShellToolTracker::new();
+        t.on_started(&json!({"command": "sleep 99"}), &mut area);
+        t.on_run_ended(&mut area);
+        assert_eq!(area.nodes[0].state, TaskState::Failed, "置失败");
+        // 之后再来的 Finished 不再命中（in_flight 已清）
+        assert!(!t.on_finished(true, "exit: 0", 10, &mut area));
+        assert_eq!(area.nodes[0].state, TaskState::Failed, "保持失败");
+    }
+
+    /// **TUI-layout M3**：`parse_exit_code` 各形态（成功正文 / 失败 / 无 exit）。
+    #[test]
+    fn m3_parse_exit_code_shapes() {
+        assert_eq!(parse_exit_code("exit: 0\n--- stdout ---\n"), Some(0));
+        assert_eq!(parse_exit_code("exit: 101\n"), Some(101));
+        assert_eq!(parse_exit_code("bash 等待失败：x"), None);
+        assert_eq!(parse_exit_code(""), None);
+    }
+
+    /// **TUI-layout M3**：命令首行提取——长命令截断 60 字符 + 换行折叠。
+    #[test]
+    fn m3_command_head_truncates_and_flattens() {
+        use serde_json::json;
+        assert_eq!(
+            ShellToolTracker::command_head(&json!({"command": "  ls -la  "})),
+            "ls -la"
+        );
+        assert_eq!(ShellToolTracker::command_head(&json!({})), "bash");
+        assert_eq!(
+            ShellToolTracker::command_head(&json!({"command": "   "})),
+            "bash"
+        );
+        let long = "a".repeat(80);
+        let head = ShellToolTracker::command_head(&json!({ "command": long }));
+        assert!(head.ends_with('…'), "截断标记：{head}");
+        assert_eq!(head.chars().count(), 61, "60 + ellipsis：{head}");
+    }
+
     #[test]
     fn sync_bg_into_tree_is_idempotent_and_prunes_stale() {
         use soxbot_shell_tui::status_area::{StatusArea, TaskKind, TaskNode, TaskState};

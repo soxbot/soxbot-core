@@ -35,6 +35,9 @@ pub enum TaskKind {
     Subagent,
     /// 后台任务（`bash_bg` 派生；ADR-031）。
     Background,
+    /// **TUI-layout M3**：前台 shell 命令（`bash` 工具调用；每轮 Run 的
+    /// `ToolStarted(name="bash")` → 节点入树，`ToolFinished` → 终态 + 时长/exit）。
+    Shell,
 }
 
 /// 任务生命周期状态（呈现只需这五态；与 7 态状态机无关——那是**主 Run** 的状态）。
