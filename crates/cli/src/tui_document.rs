@@ -2005,7 +2005,7 @@ mod tests {
                 cursor_pos: Some(1),
                 completion: soxbot_shell_tui::render::CompletionView::default(),
                 colors: soxbot_shell_tui::render::StatusColors::default(),
-                    status_area: None,
+                status_area: None,
                 activity_hint: None,
                 events: &[],
                 width: 100,

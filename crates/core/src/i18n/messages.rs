@@ -5023,10 +5023,6 @@ catalog! { Key:
     TlSkillHeader = { zh: "[技能 {}（{}）]\n\n{}", en: "[skill {} ({})]\n\n{}", ja: "[スキル {}（{}）]\n\n{}" },
     /// tools/error（code/msg）。
     TlToolErrDisplay = { zh: "工具错误 [{}] {}", en: "tool error [{}] {}", ja: "ツールエラー [{}] {}" },
-    TuiBgRunning = { zh: "◐ {} 运行中", en: "◐ {} running", ja: "◐ {} 実行中" },
- TuiBgQueued = { zh: "⏳ {} 排队", en: "⏳ {} queued", ja: "⏳ {} 待機中" },
- TuiBgFinished = { zh: "✓ {} 完成", en: "✓ {} finished", ja: "✓ {} 完了" },
- TuiBgTasks = { zh: "⚙ 后台任务：{}", en: "⚙ Background tasks: {}", ja: "⚙ バックグラウンドタスク: {}" },
  TuiOscCopied = { zh: "ⓘ 已复制 {} 字符到剪贴板\n", en: "ⓘ Copied {} chars to clipboard\n", ja: "ⓘ {} 文字をクリップボードへコピーしました\n" },
  TuiOscFailed = { zh: "ⓘ 复制失败：剪贴板工具缺失或调用失败（可退出全屏后用终端原生选择/复制）\n", en: "ⓘ Copy failed: clipboard tool missing or call failed (exit fullscreen to use native terminal selection/copy)\n", ja: "ⓘ コピー失敗: クリップボードツールが欠落または呼び出し失敗（全画面を解除してネイティブの選択/コピーを利用してください）\n" },
  TuiOscTooBig = { zh: "ⓘ 选区过大（{} 字符；OSC 52 编码上限 {}），未复制\n", en: "ⓘ Selection too large ({} chars; OSC 52 encode limit {}), not copied\n", ja: "ⓘ 選択範囲が大きすぎます（{} 文字；OSC 52 エンコード上限 {}）, コピーしていません\n" },

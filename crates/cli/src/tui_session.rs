@@ -1455,15 +1455,22 @@ fn sync_bg_into_tree(bg_tasks: &[BgTaskRow], area: &mut soxbot_shell_tui::status
 /// 工具调用一行（图标 + 命令首行 + 时长/exit code），与 subagent / `bash_bg`
 /// 同树呈现。id 用 `sh-<自增>`（与 core 无关联，纯呈现层）。
 ///
-/// 淡出规则（`LayoutSpec::SHELL_TASK_RETAIN_SECS`）：
-/// - 成功（exit 0）⇒ 终态驻留 30s 后由主循环 `retain_active()` 收走（与 bg 同拍）；
+/// 淡出规则（`LayoutSpec::SHELL_TASK_RETAIN_SECS`，**真源在本 tracker**）：
+/// - 成功（exit 0）⇒ 完成后驻留 30s，主循环每轮调 `retain_due()` 到点收走；
 /// - 失败（exit ≠ 0）⇒ 驻留到**下一次用户发消息**（`note_user_submitted` 收走），
-///   便于回看错误码。
+///   便于回看错误码——不走 `retain_due` 门。
 struct ShellToolTracker {
     /// 自增 id 序号（`sh-1`、`sh-2`…；每会话重置——呈现层编号，无跨会话语义）。
     next_id: usize,
-    /// 进行中的 bash 调用（`ToolStarted` 登记，`ToolFinished` 命中）。
-    in_flight: Option<(String, std::time::Instant)>,
+    /// 进行中的 bash 调用，**FIFO 队列**（`ToolStarted` 入队，`ToolFinished` 出队首）。
+    /// `RunEvent::ToolFinished` 不带调用 id（events.rs 事件面无 correlation 字段），
+    /// 只能按顺序配对；core 工具循环**串行执行** ⇒ 队首即当前调用，配对精确。
+    /// （评审 m2：原 `Option<(String, _)>` 并发第二个 bash 启动会覆盖前项 ⇒ 永卡 Running。）
+    in_flight: Vec<(String, std::time::Instant)>,
+    /// 成功节点 id + 完成时刻（主循环按 `LayoutSpec::SHELL_TASK_RETAIN_SECS` 收走）。
+    /// 评审 M1：原实现依赖「全部终态 ⇒ STATUS_TERMINAL_DWELL(1.2s) 统一收走」，
+    /// 30s 真源从未生效（规格违背）；现在由 tracker 自己持有完成时钟。
+    succeeded: Vec<(String, std::time::Instant)>,
     /// 失败节点 id（下一次用户提交时收走）。
     failed_pending: Vec<String>,
 }
@@ -1472,7 +1479,8 @@ impl ShellToolTracker {
     fn new() -> Self {
         Self {
             next_id: 1,
-            in_flight: None,
+            in_flight: Vec::new(),
+            succeeded: Vec::new(),
             failed_pending: Vec::new(),
         }
     }
@@ -1508,7 +1516,7 @@ impl ShellToolTracker {
         let id = format!("sh-{}", self.next_id);
         self.next_id += 1;
         let label = Self::command_head(args);
-        self.in_flight = Some((id.clone(), std::time::Instant::now()));
+        self.in_flight.push((id.clone(), std::time::Instant::now()));
         let mut node = TaskNode::new(id.clone(), TaskKind::Shell, label);
         node.state = TaskState::Running;
         area.nodes.push(node);
@@ -1527,9 +1535,13 @@ impl ShellToolTracker {
         area: &mut soxbot_shell_tui::status_area::StatusArea,
     ) -> bool {
         use soxbot_shell_tui::status_area::TaskState;
-        let Some((id, _)) = self.in_flight.take() else {
+        let Some((id, started)) = self.in_flight.first().cloned() else {
             return false;
         };
+        self.in_flight.remove(0);
+        if ok {
+            self.succeeded.push((id.clone(), started));
+        }
         let detail = format_shell_detail(ok, parse_exit_code(summary), duration_ms);
         let state = if ok {
             TaskState::Succeeded
@@ -1555,9 +1567,25 @@ impl ShellToolTracker {
         area.nodes.retain(|n| !ids.iter().any(|i| i == &n.id));
     }
 
+    /// 淡出拍（主循环每轮调用）：成功节点超过
+    /// [`soxbot_shell_tui::layout::LayoutSpec::SHELL_TASK_RETAIN_SECS`] 秒 ⇒ 收走。
+    /// 返回收走数（>0 ⇒ 调用方标 dirty）。失败节点**不走此门**（驻留到用户提交）。
+    fn retain_due(&mut self, area: &mut soxbot_shell_tui::status_area::StatusArea) -> usize {
+        let secs = soxbot_shell_tui::layout::LayoutSpec::SHELL_TASK_RETAIN_SECS;
+        let (due, live): (Vec<_>, Vec<_>) = self
+            .succeeded
+            .drain(..)
+            .partition(|(_, t)| t.elapsed().as_secs() >= secs);
+        self.succeeded = live;
+        let before = area.nodes.len();
+        area.nodes.retain(|n| !due.iter().any(|(i, _)| i == &n.id));
+        before.saturating_sub(area.nodes.len())
+    }
+
     /// Run 结束（Finished/Cancelled）：在跑的 bash 调用视为孤儿失败（工具被截断）。
     fn on_run_ended(&mut self, area: &mut soxbot_shell_tui::status_area::StatusArea) {
-        if let Some((id, _)) = self.in_flight.take() {
+        while let Some((id, _)) = self.in_flight.first().cloned() {
+            self.in_flight.remove(0);
             use soxbot_shell_tui::status_area::TaskState;
             let _ = area.set_state(&id, TaskState::Failed);
             self.failed_pending.push(id);
@@ -5048,11 +5076,12 @@ pub fn run_tui(
                 frame_dirty = true;
             }
         } else if status_area.total_nodes() > 0 {
-            // 全部终态：开始（或继续）驻留计时；到点收走终态节点。
+            // 全部终态：开始（或继续）驻留计时；到点收走终态节点（`retain_active`
+            // 判 is_terminal ⇒ 失败 shell 节点也会被收——评审前做法是暂存再插回，
+            // 造成每拍 remove/append 的 62fps 重绘；评审 B1/M2 修复：失败节点
+            // **不参与**统一收走——收走前摘出、收走后**仅在确实收走时**放回一次，
+            // 而成功 shell 节点的 30s 淡出归 tracker（`retain_due`）自管。
             let since = status_terminal_since.get_or_insert_with(std::time::Instant::now);
-            // **TUI-layout M3**：失败 shell 节点不参与「全部终态 ⇒ 统一收走」——
-            // 它们驻留到用户下一次发消息（可回看 exit code）。做法：收走前暂存，
-            // 收走后重插；成功节点照常淡出。
             let failed_shell: Vec<_> = status_area
                 .nodes
                 .iter()
@@ -5063,10 +5092,10 @@ pub fn run_tui(
                 .cloned()
                 .collect();
             if since.elapsed() >= STATUS_TERMINAL_DWELL {
-                status_area.retain_active();
+                let removed = status_area.retain_active();
                 status_area.nodes.extend(failed_shell);
-                if status_area.running_count() == 0 {
-                    frame_dirty = true;
+                if removed > 0 {
+                    frame_dirty = true; // 真收走了才有行变化；无变化不再整帧重绘
                 }
             }
             if status_area.is_empty() {
@@ -5074,6 +5103,13 @@ pub fn run_tui(
             }
         } else {
             status_terminal_since = None;
+        }
+        // **TUI-layout M3 / 评审 M1/M2 修复**：成功 shell 节点 30s 淡出（真源
+        // `SHELL_TASK_RETAIN_SECS`）每拍判定；收走才标 dirty（此前 1.2s 统一收走
+        // 让 30s 从未生效，且空转期每拍全量重绘）。不进上一分支（全终态驻留拍）：
+        // 有 subagent 等非 shell 终态节点驻留时也要收自己的到点成功节点。
+        if shell_tracker.retain_due(&mut status_area) > 0 {
+            frame_dirty = true;
         }
 
         // backlog#8：自动滚动 tick（拖到视口边缘时 50ms/行，pi 节拍）。
@@ -10219,6 +10255,70 @@ mod tests {
         // 之后再来的 Finished 不再命中（in_flight 已清）
         assert!(!t.on_finished(true, "exit: 0", 10, &mut area));
         assert_eq!(area.nodes[0].state, TaskState::Failed, "保持失败");
+    }
+
+    /// **评审 m2**：并发两个 bash Started ⇒ FIFO 配对不串号（旧 `Option` 覆盖
+    /// 会让先完成的调用永卡 Running）。core 工具循环串行 ⇒ Finished 按序出队。
+    #[test]
+    fn review_m2_concurrent_bash_fifo_pairing() {
+        use serde_json::json;
+        use soxbot_shell_tui::status_area::{StatusArea, TaskState};
+        let mut area = StatusArea::default();
+        let mut t = ShellToolTracker::new();
+        t.on_started(&json!({"command": "a"}), &mut area);
+        t.on_started(&json!({"command": "b"}), &mut area);
+        assert_eq!(area.nodes.len(), 2);
+        // 两个 Started ⇒ 队列里两个 in-flight（旧实现此处已互相覆盖）。
+        assert_eq!(t.in_flight.len(), 2, "FIFO 队列：两个都在飞");
+        // 第一个 Finished ⇒ 命中队首 sh-1（而非 sh-2）。
+        assert!(t.on_finished(true, "exit: 0", 10, &mut area));
+        assert_eq!(area.nodes[0].state, TaskState::Succeeded, "sh-1 收到终态");
+        assert_eq!(area.nodes[1].state, TaskState::Running, "sh-2 未受扰");
+        // 第二个 Finished ⇒ sh-2。
+        assert!(t.on_finished(true, "exit: 0", 10, &mut area));
+        assert_eq!(area.nodes[1].state, TaskState::Succeeded);
+        assert!(t.in_flight.is_empty());
+    }
+
+    /// **评审 M1**：成功节点 30s 淡出真源——未到点不收，到点才收。
+    #[test]
+    fn review_m1_retain_due_respects_spec() {
+        use serde_json::json;
+        use soxbot_shell_tui::status_area::StatusArea;
+        let mut area = StatusArea::default();
+        let mut t = ShellToolTracker::new();
+        t.on_started(&json!({"command": "ok"}), &mut area);
+        assert!(t.on_finished(true, "exit: 0", 10, &mut area));
+        // 刚完成 ⇒ 驻留期内，不收。
+        assert_eq!(t.retain_due(&mut area), 0, "未到点不收");
+        assert_eq!(area.nodes.len(), 1);
+        // 篡改完成时刻到 30s 前 ⇒ 到点收走。
+        t.succeeded[0].1 -= std::time::Duration::from_secs(
+            soxbot_shell_tui::layout::LayoutSpec::SHELL_TASK_RETAIN_SECS + 1,
+        );
+        assert_eq!(t.retain_due(&mut area), 1, "到点收走");
+        assert!(area.nodes.is_empty());
+    }
+
+    /// **评审 B1/M2**：失败节点不走 `retain_due` 门（驻留到用户提交）；
+    /// 成功节点进淡出面。
+    #[test]
+    fn review_b1_failed_node_not_in_retain_due() {
+        use serde_json::json;
+        use soxbot_shell_tui::status_area::{StatusArea, TaskState};
+        let mut area = StatusArea::default();
+        let mut t = ShellToolTracker::new();
+        t.on_started(&json!({"command": "bad"}), &mut area);
+        assert!(t.on_finished(false, "exit: 3", 10, &mut area));
+        t.succeeded.clear(); // 防御性：失败不该进淡出面
+        assert_eq!(t.succeeded.len(), 0, "失败不进淡出面");
+        // 到点判定也不收失败节点。
+        assert_eq!(t.retain_due(&mut area), 0);
+        assert_eq!(area.nodes.len(), 1);
+        assert_eq!(area.nodes[0].state, TaskState::Failed);
+        // 用户提交才收走。
+        t.note_user_submitted(&mut area);
+        assert!(area.nodes.is_empty());
     }
 
     /// **TUI-layout M3**：`parse_exit_code` 各形态（成功正文 / 失败 / 无 exit）。

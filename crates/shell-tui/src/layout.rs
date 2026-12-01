@@ -35,7 +35,8 @@ pub struct FrameBudget {
     pub completions: usize,
     /// 输入框上方固定 spacer 行数。
     pub spacer: usize,
-    /// 后台任务摘要行（0/1）。
+    /// 后台任务摘要行（**M2 起恒 0**——摘要行已退役，槽位保留以维持七项
+    /// 预算面稳定；下边框即视觉分隔）。
     pub bg: usize,
     /// 状态区树绘制行数（含上方分隔空行）。
     pub tree: usize,

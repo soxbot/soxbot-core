@@ -45,11 +45,18 @@ L2 要求的「兼容说明」即本节。
   并非 M1 文中预估的 3——统计行移到下方后与 footer 同属基数。
   下方区三段顺序钉板：`m2_below_input_order_tree_events_stats_footer` 单测。
   **M1 文中「统计行置于输入框上方」系误读业主原话，M2 已按原话更正并在此留痕。**
-- **M3**：`TaskKind::Shell`——bash 工具调用全生命周期入树（含 `bash_bg`），
-  完成态 30 秒淡出（`SHELL_TASK_RETAIN_SECS`）/ 失败态驻留到下次用户输入；
-  接线点 `cli/src/tui_session.rs`（`ToolStarted/ToolFinished` 映射）。
-- **M4**：折叠规则——正文 < `BODY_MIN_LINES` 时状态区折叠单行摘要；
-  小屏（<10 行）只留统计行 + 输入框。
+- **M3**（已落地，2026-11-19）：`TaskKind::Shell`——前台 `bash` 工具调用全
+  生命周期入树（接线点 `cli/src/tui_session.rs`：`ToolStarted/ToolFinished` 映射，
+  `ShellToolTracker` 呈现层 id `sh-N`）。淡出**真源在本 tracker**：成功节点完成
+  后驻留 `SHELL_TASK_RETAIN_SECS`(30s)，主循环每轮 `retain_due()` 判定到点收走
+  （评审更正——原实现依赖 1.2s 统一终态驻留拍，30s 从未生效，规格违背已修）；
+  失败节点驻留到用户下一次发消息（`note_user_submitted`），可回看 exit code。
+  配对口径：`ToolFinished` 不带调用 id ⇒ FIFO 队列配对（core 工具循环串行 ⇒
+  队首即精确配对）。
+- **M4**（已落地，2026-11-19）：折叠规则——正文 < `BODY_MIN_LINES` 时状态区
+  折叠单行摘要（`StatusArea::collapse_summary`）；小屏阈值 **14**（非本表 M1
+  文中预估的 10：`build_frame` 自身把高度 clamp 到 `max(12)`，阈值必须 > 12
+  才有意义——测试抓出后更正并留痕）。
 - **M5**（已落地，2026-11-19）：**Fullscreen 与 Regular 共用同一帧**
   （`paint_document` 复用 `build_frame` 输出、`doc_rows = h − 实测帧行数`），
   M1–M4 的分区在 Fullscreen 下**自动生效**——无需分模式实现（原计划

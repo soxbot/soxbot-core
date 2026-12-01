@@ -807,7 +807,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     let width = ctx.width.max(40);
     let height = ctx.height.max(12);
     // #156：输入行可能含 \n（Ctrl+J 换行）⇒ 多行 ⇒ reserved 随输入行数动态调整。
-    // 基础 = FRAME_BASE_LINES（上边框 + 下边框 + footer 两行）+ 输入行数
+    // 基础 = FRAME_BASE_LINES（上边框 + 下边框 + token 统计行 + footer 1 行）+ 输入行数
     //（单行=1 ⇒ 与旧 reserved=5 逐字节一致）。
     // #112-P7：超宽输入行软折行 ⇒ input_rows 按折行后物理行数计（非逻辑行数）。
     let input_avail = width.saturating_sub(3); // 2 列前缀 + 1 列右留白
@@ -2721,8 +2721,6 @@ mod footer_tests {
             });
         }
         // 高度正好让树（5 行）挤掉正文：base4 + spacer1 + tree5 = 10 ⇒ body=4 恰好；
-        // 再加 1 行 events ⇒ body=3 < 4 ⇒ 折叠触发（tree 5→1）。
-        let events = vec![(String::new(), "ⓘ event".to_string())];
         // 高度 16：base4 + spacer1 + tree5 + events1 = 11 ⇒ body=5 ≥ 4 不折叠；
         // 改 15：body=4 恰好；用 14：body=3 < 4 ⇒ 折叠（但 14 已是小屏！）。
         // 折叠规则覆盖面 = [SMALL_SCREEN_MIN, ...)——用 15 + events 2 行挤：
