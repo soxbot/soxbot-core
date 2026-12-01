@@ -18,6 +18,28 @@ use soxbot_shell_tui::render::StreamBuffer;
 use soxbot_shell_tui::state::StateMachine;
 
 /// 第 `n` 个（0 起）\n 的字节位；不足 ⇒ 文本长。
+/// **#199** 参数归一：把「用户形状」折叠成「匹配形状」。
+///
+/// 三步：① trim（空白边界）；② **全角折叠**（U+FF01..=U+FF5E → 减 0xFEE0；
+/// U+3000 表意空格 → 半角空格）；③ ASCII 小写。
+///
+/// 为何手工折叠而非引入 `unicode-normalization`：只需覆盖 IME 全角 ASCII
+/// 与表意空格这两个真实形状，NFKC 全量折叠会顺带改写连字/兼容字符，
+/// 匹配面收益为零却引入新依赖与不可预测的等价类。
+///
+/// 只用于**参数匹配**；fail-loud 回显必须用原始 args（诚实回显用户输入）。
+fn normalize_plan_arg(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '\u{3000}' => ' ',
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_lowercase()
+}
+
 fn nth_newline_pos(text: &str, n: usize) -> usize {
     text.bytes()
         .enumerate()
@@ -7803,12 +7825,14 @@ pub fn run_tui(
                                 // 围栏与 prompt 段由每轮重放链（runner → RunOverrides.session_mode）
                                 // 在下一回合生效；切换单位 = 会话级。
                                 let next = {
-                                    // **#199**：args 归一（trim + 小写）——真机 PTY 矩阵实锤
-                                    // `/plan ON` 报 `未知模式「ON」`（输入法自动大写/历史回填
-                                    // 变体）；全角空格/Tab/多空格已被 parse 层 trim 消化，
-                                    // 大小写是唯一漏网形状。归一只作用于参数匹配面，
-                                    // fail-loud 回显仍用原始 args（诚实回显用户输入）。
-                                    let norm = args.trim().to_lowercase();
+                                    // **#199**：args 归一（trim + NFKC 形状折叠 + 小写）
+                                    // ——真机 PTY 矩阵实锤 `/plan ON` 报 `未知模式「ON」`
+                                    // （输入法自动大写/历史回填变体）；业主实测再实锤
+                                    // **全角形状**（IME 全角模式下 `on` → `ｏｎ`，
+                                    // `to_lowercase` 不折叠全角 → 仍漏网）。归一只作用于
+                                    // 参数匹配面，fail-loud 回显仍用原始 args（诚实回显
+                                    // 用户输入）。
+                                    let norm = normalize_plan_arg(&args);
                                     if norm.is_empty() || norm == "on" || norm == "plan" {
                                         soxbot_core::session::model::SessionMode::Plan
                                     } else if norm == "off" || norm == "normal" {
@@ -16472,6 +16496,17 @@ mod tests {
                 input: "/plan",
                 want: Some(SessionMode::Plan),
             },
+            // TC-FW：全角形状（IME 全角模式，`on` → `ｏｎ`）——业主实测漏网形状。
+            Case {
+                input: "/plan ｏｎ",
+                want: Some(SessionMode::Plan),
+            },
+            Case {
+                input: "/plan　ｏｆｆ", // 全角表意空格 U+3000 + 全角 off
+                want: Some(SessionMode::Normal),
+            },
+            // 注：全角**命令名**（`/ｐｌａｎ`）不在此矩阵——命令名匹配在
+            // `shell_tui::slash::parse` 层，不在 #199 的 args 归一责任面内。
             // 负例仍 fail-loud。
             Case {
                 input: "/plan yolo",
