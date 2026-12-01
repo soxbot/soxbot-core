@@ -20,6 +20,8 @@ pub mod event;
 pub mod highlight;
 pub mod input;
 pub mod keymap;
+// TUI-layout M1：声明式行数预算表（帧 reserved 求和的唯一真源；M2/M4 调整只动这里）。
+pub mod layout;
 pub mod markdown;
 pub mod render;
 pub mod screen;

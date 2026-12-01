@@ -807,7 +807,8 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     let width = ctx.width.max(40);
     let height = ctx.height.max(12);
     // #156：输入行可能含 \n（Ctrl+J 换行）⇒ 多行 ⇒ reserved 随输入行数动态调整。
-    // 基础 = 4（上边框 + 下边框 + footer 两行）+ 输入行数（单行=1 ⇒ 与旧 reserved=5 逐字节一致）。
+    // 基础 = FRAME_BASE_LINES（上边框 + 下边框 + footer 两行）+ 输入行数
+    //（单行=1 ⇒ 与旧 reserved=5 逐字节一致）。
     // #112-P7：超宽输入行软折行 ⇒ input_rows 按折行后物理行数计（非逻辑行数）。
     let input_avail = width.saturating_sub(3); // 2 列前缀 + 1 列右留白
     let input_rows: usize = ctx
@@ -816,7 +817,8 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         .map(|l| crate::markdown::wrap_ansi(l, input_avail).len().max(1))
         .sum();
     let input_rows = input_rows.max(1);
-    let reserved = 4 + input_rows;
+    // TUI-layout M1：reserved 基数收口到 layout::FRAME_BASE_LINES（数值 4，逐字节等价）。
+    let reserved = crate::layout::FRAME_BASE_LINES + input_rows;
     let sep: String = "─".repeat(width.saturating_sub(1));
     // #97 补全清单 / **#149 P3/P4a**：候选**由调用方给**（`CompletionView::candidates`）
     //——`/` 命令与参数在 cli 侧算，`@path` 文件候选要读目录（会话层有 IO），此处
@@ -872,13 +874,18 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // **业主需求（2026-11-04）**：current events 行（输入框下方，最多 3 行）。
     let events_lines = ctx.events;
     let events_reserved = events_lines.len();
-    let reserved_total = reserved
-        + completions.len()
-        + spacer
-        + bg_reserved
-        + tree_reserved
-        + hint_reserved
-        + events_reserved;
+    // TUI-layout M1：六项 reserved 求和收口到 `layout::FrameBudget`（唯一入口）——
+    // 数值与旧式连加逐字节等价；M2/M4 增删区域只改 FrameBudget 取值与本表对应项。
+    let budget = crate::layout::FrameBudget {
+        base: reserved,
+        completions: completions.len(),
+        spacer,
+        bg: bg_reserved,
+        tree: tree_reserved,
+        hint: hint_reserved,
+        events: events_reserved,
+    };
+    let reserved_total = budget.reserved_total();
     let body_lines = height.saturating_sub(reserved_total).max(1);
     // 未提交流式块（ctx.text = pending，会话层按行水位切分后的尾部）：取尾 body_lines 行。
     // 行数可变（draw 从 height-n 起画 ⇒ 状态区恒钉屏底）；无 pending ⇒ 活动区=状态区。
