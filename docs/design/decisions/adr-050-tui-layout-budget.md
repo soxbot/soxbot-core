@@ -50,4 +50,9 @@ L2 要求的「兼容说明」即本节。
   接线点 `cli/src/tui_session.rs`（`ToolStarted/ToolFinished` 映射）。
 - **M4**：折叠规则——正文 < `BODY_MIN_LINES` 时状态区折叠单行摘要；
   小屏（<10 行）只留统计行 + 输入框。
-- **M5**：Fullscreen（`tui_document.rs`）同步分区（状态区不折叠）。
+- **M5**（已落地，2026-11-19）：**Fullscreen 与 Regular 共用同一帧**
+  （`paint_document` 复用 `build_frame` 输出、`doc_rows = h − 实测帧行数`），
+  M1–M4 的分区在 Fullscreen 下**自动生效**——无需分模式实现（原计划
+  「Fullscreen 同步分区 + 状态区不折叠」被结构事实取代：同一帧不可能分模式
+  出两套）。新增纯函数 `doc_rows_for(height, frame_rows)` 固化「文档区按实测
+  帧行数动态让位」口径（旧注释「frame 固定 5 行」已删），M5 单测 ×2 钉板。

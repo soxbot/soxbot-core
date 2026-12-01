@@ -1715,6 +1715,17 @@ fn expand_spot_gran(
 
 /// **backlog#8**：拖到视口边缘 ⇒ 自动滚动方向（pi：`y <= visibleTop ⇒ −1`、
 /// `y >= visibleBottom ⇒ +1`；节拍 50ms、每 tick 一行、滚不动即停）。
+/// **TUI-layout M5**：全屏文档区可用行数 = 屏高 − 活动区帧行数（下限 1）。
+///
+/// 帧行数**不再是固定 5 行**——M2 起输入框下方有状态区树（0–6 行）+ events（0–3）
+/// + 统计行 + footer，M4 起还会随折叠规则变化。故文档区必须按**实测帧行数**让位
+/// （旧注释「frame 固定 5 行」已失效）：TUI 各区域预算统一由 `layout::LayoutSpec`
+/// 决定，Fullscreen 与 Regular 共用同一帧 ⇒ 分区一致，无需分模式实现。
+#[must_use]
+pub fn doc_rows_for(height: usize, frame_rows: usize) -> usize {
+    height.saturating_sub(frame_rows).max(1)
+}
+
 fn edge_scroll_direction(y: usize, doc_pad: usize, doc_rows: usize, total: usize) -> Option<i32> {
     if doc_rows == 0 || total <= doc_rows {
         return None; // 无滚动余地
@@ -9710,11 +9721,12 @@ pub fn run_tui(
             } else {
                 None
             };
-            // 文档区可用行 = 屏高 - 活动区帧行数（帧固定 5 行；极端窄屏由 backend 兜底）。
+            // 文档区可用行 = 屏高 − 活动区帧行数（**动态**：M2 起下方有状态区树/
+            // events/统计行，M4 起随折叠变化；下限 1 由 `doc_rows_for` 兜底）。
             // **#166-perf**：构帧一次——用于行数计算 + 传给 paint_document（省一次全量构帧）。
             let frame_str = soxbot_shell_tui::render::build_frame(&ctx);
             let frame_rows = frame_str.split("\r\n").count();
-            let doc_rows = h.saturating_sub(frame_rows).max(1);
+            let doc_rows = doc_rows_for(h, frame_rows);
             // #142 DOC-3（AC-3-1）：重排策略**照 pi `updateLayout`**——跟随尾部 ⇒ 钉底
             // （`clamp` 内 `stick_bottom` 分支即钉 `max_top`）；手动上滚（已脱离跟随）⇒
             // **只夹紧**，不做位移补偿（不猜「用户在看第几行」）。宽度/resize/主题/折叠
@@ -9789,7 +9801,7 @@ pub fn run_tui(
                 // **M1/F1（backlog#10；D-60 残余）**：文档不足框高（空会话/刚启动）时
                 // 尾部补空行至 `box_lines.len()`，让搜索框仍能覆盖窗口末 3 行——
                 // 否则整框跳过且查询键被吞 ⇒「按了没反应」。doc 区屏幕高 ≥3 恒成立
-                // （`doc_rows = h - frame_rows`，frame 固定 5 行，极端窄屏 backend 兜底 ≥1）；
+                // （`doc_rows = doc_rows_for(h, frame_rows)`，帧行数动态、下限 1）；
                 // 补的空行只存在于本帧 window，不影响文档与滚动几何（滚动条以 `lines.len()`
                 // 计数，空文档本就无溢出）。关搜索后窗口恢复原文档行数。
                 if window.len() < box_lines.len() {
@@ -10083,6 +10095,65 @@ mod tests {
 
     /// 后台任务同步进树：幂等（重复调用不重复建节点）；状态随 bg_tasks 更新；
     /// bg_tasks 已清掉的后台节点被移除（不留幽灵行）；subagent 节点不受影响。
+    /// **TUI-layout M5**：全屏文档区行数 = 屏高 − 动态帧行数（下限 1）。
+    /// 钉板：M2/M4 后帧行数可变（状态区树 0–6 + events 0–3 + 折叠），文档区
+    /// 必须按实测帧行数让位——旧「frame 固定 5 行」口径已失效。
+    #[test]
+    fn m5_doc_rows_follows_dynamic_frame() {
+        // Regular 常态帧 5 行（spacer+边框×2+统计+footer）
+        assert_eq!(doc_rows_for(24, 5), 19);
+        // 下方状态区 3 行 + events 2 行 ⇒ 帧 10 行
+        assert_eq!(doc_rows_for(24, 10), 14);
+        // 极小屏：帧占满 ⇒ 下限 1（不返 0，避免 0 行窗口）
+        assert_eq!(doc_rows_for(10, 10), 1);
+        assert_eq!(doc_rows_for(5, 12), 1, "帧超屏仍保 1 行");
+    }
+
+    /// **TUI-layout M5**：Fullscreen 与 Regular **共用同一帧**（分区一致）——
+    /// 帧内容含状态区树，文档区在其上方让位，无需分模式实现。
+    #[test]
+    fn m5_fullscreen_shares_frame_with_status_tree() {
+        use soxbot_shell_tui::status_area::{StatusArea, TaskKind, TaskNode};
+        let mut area = StatusArea::default();
+        area.nodes
+            .push(TaskNode::new("sh-1", TaskKind::Shell, "cargo build"));
+        let status = area;
+        let ctx = soxbot_shell_tui::render::FrameCtx {
+            text: "",
+            state: soxbot_shell_tui::state::TuiState::Idle,
+            line: "",
+            queued: None,
+            usage: None,
+            usage_tokens: (0, 0),
+            usage_cache_tokens: (0, 0),
+            usage_cost: None,
+            home: None,
+            git_branch: None,
+            session_name: None,
+            thinking: None,
+            current_tool: None,
+            skill_count: 0,
+            nodes_progress: None,
+            cwd: "~",
+            provider_model: "m",
+            spinner_tick: 0,
+            cursor_pos: None,
+            completion: soxbot_shell_tui::render::CompletionView::default(),
+            colors: soxbot_shell_tui::render::StatusColors::default(),
+            status_area: Some(&status),
+            activity_hint: None,
+            events: &[],
+            width: 80,
+            height: 24,
+        };
+        let frame = soxbot_shell_tui::render::build_frame(&ctx);
+        // 帧里含状态区树行（Shell 任务）⇒ fullscreen 文档区自动让位 1 行。
+        assert!(frame.contains("cargo build"), "帧含状态区树：{frame:?}");
+        let rows = frame.split("\r\n").count();
+        assert_eq!(rows, 7, "base 5 + tree 1 + 正文保底 1 = 7：{frame:?}");
+        assert_eq!(doc_rows_for(24, rows), 17, "文档区让位（24−7）");
+    }
+
     /// **TUI-layout M3**：bash 工具调用全生命周期入树——Running → Succeeded
     /// （detail = 时长 · exit code），成功节点进 30s 淡出面、失败节点驻留到
     /// 下一次用户提交。
