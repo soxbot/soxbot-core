@@ -49,16 +49,9 @@ impl FrameBudget {
     /// reserved 总和（**唯一入口**；`build_frame` 的 `body_lines` 由此推）。
     #[must_use]
     pub const fn reserved_total(&self) -> usize {
-        self.base
-            + self.completions
-            + self.spacer
-            + self.bg
-            + self.tree
-            + self.hint
-            + self.events
+        self.base + self.completions + self.spacer + self.bg + self.tree + self.hint + self.events
     }
 }
-
 
 impl LayoutSpec {
     /// 正文活动区保底可见行数（M4 折叠规则启用；M1 仅登记——不改行为）。
@@ -66,7 +59,13 @@ impl LayoutSpec {
     /// 状态区（subagent / shell 任务树）行数上限口径（**真源** =
     /// [`crate::status_area::MAX_LINES`]，此处登记镜像值供 layout 预算引用）。
     pub const STATUS_MAX_LINES: usize = crate::status_area::MAX_LINES;
-    /// 完成任务淡出阈值（秒）（M3 启用；M1 仅登记）。
+    /// **M4**：小屏阈值——帧高度 < 本值 ⇒ 只留统计行 + 输入框（+footer），
+    /// 状态树 / events / hint 全部让位（正文与输入是底线功能）。
+    ///
+    /// 口径：`build_frame` 自身把高度 clamp 到 `max(12)`（防退化尺寸），故阈值
+    /// 必须 > 12 才有意义——取 14 ⇒ 实际覆盖 12/13 行的极小终端。
+    pub const SMALL_SCREEN_MIN: usize = 14;
+    /// 完成任务淡出阈值（秒）（M3 落地）。
     pub const SHELL_TASK_RETAIN_SECS: u64 = 30;
 }
 
@@ -82,6 +81,7 @@ mod tests {
         // 状态区上限真源在 status_area::MAX_LINES；镜像必须一致。
         assert_eq!(LayoutSpec::STATUS_MAX_LINES, crate::status_area::MAX_LINES);
         assert_eq!(LayoutSpec::SHELL_TASK_RETAIN_SECS, 30);
+        assert_eq!(LayoutSpec::SMALL_SCREEN_MIN, 14);
     }
 
     /// M1 核心：六项求和经 `FrameBudget::reserved_total` 与旧式手写连加**等价**。

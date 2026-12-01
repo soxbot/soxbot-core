@@ -150,6 +150,61 @@ impl StatusArea {
         self.nodes.iter().map(count).sum()
     }
 
+    /// **TUI-layout M4**：折叠单行摘要——正文可见区 < 保底 4 行时，状态区从
+    /// 树形（0–6 行）压缩成一行：「图标 总数 · ◐N 运行 · …」。
+    /// 与旧 `bg_task_line` 摘要行同源信息（树自己就是计数真源），i18n 键复用
+    /// `TuiBgRunning` 等（cli 层组串；本模块只出**字形**行——纯逻辑不带 i18n）。
+    ///
+    /// 返回 `None` = 无任务（调用方照旧不占行）。
+    #[must_use]
+    pub fn collapse_summary(&self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        // 逐态计数（含子节点）。
+        let (mut running, mut queued, mut failed, mut done) = (0usize, 0usize, 0usize, 0usize);
+        fn walk(n: &TaskNode, r: &mut usize, q: &mut usize, f: &mut usize, d: &mut usize) {
+            match n.state {
+                TaskState::Running => *r += 1,
+                TaskState::Queued => *q += 1,
+                TaskState::Failed | TaskState::Orphaned => *f += 1,
+                TaskState::Succeeded => *d += 1,
+            }
+            for c in &n.children {
+                walk(c, r, q, f, d);
+            }
+        }
+        for n in &self.nodes {
+            walk(n, &mut running, &mut queued, &mut failed, &mut done);
+        }
+        let total = running + queued + failed + done;
+        // 图标优先级：运行 > 排队 > 失败 > 完成（一眼看到「活着的东西」）。
+        let icon = if running > 0 {
+            TaskState::Running.icon(self.anim_tick)
+        } else if queued > 0 {
+            TaskState::Queued.icon(0)
+        } else if failed > 0 {
+            TaskState::Failed.icon(0)
+        } else {
+            TaskState::Succeeded.icon(0)
+        };
+        let mut segs = vec![format!("{icon} {total}")];
+        if running > 0 {
+            segs.push(format!("◐{running}"));
+        }
+        if queued > 0 {
+            segs.push(format!("⏳{queued}"));
+        }
+        if failed > 0 {
+            segs.push(format!("✗{failed}"));
+        }
+        if done > 0 && running == 0 && queued == 0 {
+            // 全部完成时才显示完成数（混跑时完成数是噪声）。
+            segs.push(format!("✓{done}"));
+        }
+        Some(segs.join(" · "))
+    }
+
     /// 运行中的任务数（含子节点）。
     #[must_use]
     pub fn running_count(&self) -> usize {

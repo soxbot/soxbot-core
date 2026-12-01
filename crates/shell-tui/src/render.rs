@@ -853,20 +853,64 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // **TUI-layout M2**：绘制位置移到**输入框下方**（业主 Q2 裁定：状态不占正文的
     // 地方，与统计行同属「输入框下面的区域」）；故树上方不再需要分隔空行——
     // 它与输入框下边框紧邻，下边框本身就是视觉分隔。
-    let tree_lines: Vec<String> = match ctx.status_area {
-        Some(area) if !area.is_empty() => area.render(width.saturating_sub(1), &ctx.colors),
+    // **TUI-layout M4**：小屏规则——高度 < 10 行时只留「统计行 + 输入框」（+
+    // footer，共 base 4 行）；状态树/events/hint 全部让位（正文与输入是底线功能）。
+    let small_screen = height < crate::layout::LayoutSpec::SMALL_SCREEN_MIN;
+    let mut tree_lines: Vec<String> = match ctx.status_area {
+        Some(area) if !area.is_empty() && !small_screen => {
+            area.render(width.saturating_sub(1), &ctx.colors)
+        }
         _ => Vec::new(),
     };
-    let tree_reserved = tree_lines.len();
+    let mut tree_reserved = tree_lines.len();
     // **#167 S2**：阶段提示行（有提示时占 1 行；仍留在输入框上方，与树分居两侧）。
-    let hint_line = ctx.activity_hint;
+    let hint_line = if small_screen {
+        None
+    } else {
+        ctx.activity_hint
+    };
     let hint_reserved = if hint_line.is_some() { 1 } else { 0 };
     // current events 行（最多 3 行；TUI-layout M2 移到输入框下方，紧随状态区）。
-    let events_lines = ctx.events;
-    let events_reserved = events_lines.len();
+    let mut events_lines: &[(String, String)] = if small_screen { &[] } else { ctx.events };
+    let mut events_reserved = events_lines.len();
+    // **TUI-layout M4**：正文保底折叠——若 reserved 挤掉正文到 < BODY_MIN_LINES，
+    // 状态区折叠为单行摘要（events/hint 保留——它们各只 1 行且是瞬时信息）。
+    // 折叠后仍不足 ⇒ 再砍 events（保留 hint），再不足 ⇒ 只留输入框区。
+    {
+        let body_min = crate::layout::LayoutSpec::BODY_MIN_LINES;
+        let probe = crate::layout::FrameBudget {
+            base: reserved,
+            completions: completions.len(),
+            spacer,
+            bg: 0,
+            tree: tree_reserved,
+            hint: hint_reserved,
+            events: events_reserved,
+        };
+        let mut body = height.saturating_sub(probe.reserved_total());
+        if body < body_min && tree_reserved > 1 {
+            // 折叠状态区：树形（>1 行）→ 单行摘要。
+            tree_lines = vec![collapsed_summary_line(ctx, width)];
+            tree_reserved = tree_lines.len();
+            body = height.saturating_sub(
+                reserved
+                    + completions.len()
+                    + spacer
+                    + tree_reserved
+                    + hint_reserved
+                    + events_reserved,
+            );
+        }
+        if body < body_min && events_reserved > 0 {
+            events_lines = &[];
+            events_reserved = 0;
+            body = height.saturating_sub(
+                reserved + completions.len() + spacer + tree_reserved + hint_reserved,
+            );
+        }
+        let _ = body; // 最终 body_lines 由下方 budget 统一算
+    }
     // TUI-layout M1/M2：reserved 求和收口到 `layout::FrameBudget`（唯一入口）。
-    // M2 变更：`bg` 项**删除**（摘要行退役）；统计行固定在输入框下方，
-    // 已计入 `base`（见 layout::FRAME_BASE_LINES 口径）。
     let budget = crate::layout::FrameBudget {
         base: reserved,
         completions: completions.len(),
@@ -1097,6 +1141,24 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // ★ raw mode 下终端不做 \n→\r\n 翻译（ONLCR 关闭）——行分隔必须显式 \r\n，
     //   否则每行写完列位置不归零 ⇒ 内容沿列方向堆积成「多列马赛克」（#94 走查实证）。
     lines.join("\r\n")
+}
+
+/// **TUI-layout M4**：折叠状态区单行摘要（正文被挤到 < `BODY_MIN_LINES` 时）。
+///
+/// 由 `StatusArea::collapse_summary` 出字形串（纯逻辑），这里包一层着色 +
+/// 宽度截断——与树行同色系（dim），保证折叠前后视觉连续。
+fn collapsed_summary_line(ctx: &FrameCtx, width: usize) -> String {
+    let Some(area) = ctx.status_area else {
+        return String::new();
+    };
+    let Some(summary) = area.collapse_summary() else {
+        return String::new();
+    };
+    let painted = match &ctx.colors.dim {
+        Some(sgr) if !sgr.is_empty() => format!("\u{1b}[{sgr}m{summary}\u{1b}[0m"),
+        _ => summary,
+    };
+    pad_to_width(&painted, width.saturating_sub(1))
 }
 
 /// 工具块行标记（不可见 SOT）：工具块**整行铺背景**、左缩进已含在块内
@@ -2640,6 +2702,107 @@ mod footer_tests {
         let f = build_frame(&ctx("流", 80, 24));
         assert!(!f.contains("⚙ 后台任务"), "摘要行退役：{f:?}");
         assert!(!f.contains("Background tasks"), "摘要行退役（en）：{f:?}");
+    }
+
+    /// **TUI-layout M4**：正文被挤到 < 保底 4 行 ⇒ 状态区折叠单行摘要
+    ///（字形 = `图标 总数 · ◐N …`），树形多行不出现。
+    #[test]
+    fn m4_body_squeeze_collapses_tree_to_summary() {
+        use crate::status_area::{StatusArea, TaskKind, TaskNode, TaskState};
+        let mut area = StatusArea::default();
+        for i in 0..4 {
+            area.nodes.push(TaskNode {
+                state: if i == 0 {
+                    TaskState::Running
+                } else {
+                    TaskState::Succeeded
+                },
+                ..TaskNode::new(format!("t{i}"), TaskKind::Background, format!("task-{i}"))
+            });
+        }
+        // 高度正好让树（5 行）挤掉正文：base4 + spacer1 + tree5 = 10 ⇒ body=4 恰好；
+        // 再加 1 行 events ⇒ body=3 < 4 ⇒ 折叠触发（tree 5→1）。
+        let events = vec![(String::new(), "ⓘ event".to_string())];
+        // 高度 16：base4 + spacer1 + tree5 + events1 = 11 ⇒ body=5 ≥ 4 不折叠；
+        // 改 15：body=4 恰好；用 14：body=3 < 4 ⇒ 折叠（但 14 已是小屏！）。
+        // 折叠规则覆盖面 = [SMALL_SCREEN_MIN, ...)——用 15 + events 2 行挤：
+        // base4+spacer1+tree5+events2=12 ⇒ body=3 < 4 ⇒ 折叠 tree 5→1 ⇒ body=7。
+        let events = vec![
+            (String::new(), "ⓘ event-a".to_string()),
+            (String::new(), "ⓘ event-b".to_string()),
+        ];
+        let mut c = ctx("", 80, 15);
+        c.status_area = Some(&area);
+        c.events = &events;
+        let f = build_frame(&c);
+        let lines: Vec<&str> = f.split("\r\n").collect();
+        // 折叠后树区只 1 行：含图标 + 总数 4，不含单个 task label。
+        let summary_rows: Vec<&&str> = lines.iter().filter(|l| l.contains("◐1")).collect();
+        assert_eq!(summary_rows.len(), 1, "折叠单行恰一：{lines:?}");
+        assert!(
+            summary_rows[0].contains("4"),
+            "总数在摘要里：{summary_rows:?}"
+        );
+        for i in 0..4 {
+            assert!(
+                !lines.iter().any(|l| l.contains(&format!("task-{i}"))),
+                "树形行不出现：{lines:?}"
+            );
+        }
+    }
+
+    /// **TUI-layout M4**：正文充裕时状态区**保持树形**（折叠不误伤）。
+    #[test]
+    fn m4_body_plenty_keeps_tree() {
+        use crate::status_area::{StatusArea, TaskKind, TaskNode, TaskState};
+        let mut area = StatusArea::default();
+        area.nodes.push(TaskNode {
+            state: TaskState::Running,
+            ..TaskNode::new("t0", TaskKind::Background, "visible-task")
+        });
+        let mut c = ctx("", 80, 24);
+        c.status_area = Some(&area);
+        let f = build_frame(&c);
+        assert!(f.contains("visible-task"), "树形行保留：{f:?}");
+        // 不含折叠摘要（总数行）——树形与摘要不并存。
+        let lines: Vec<&str> = f.split("\r\n").collect();
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("◐1 · ") || l.trim().ends_with("◐1")),
+            "无摘要行：{lines:?}"
+        );
+    }
+
+    /// **TUI-layout M4**：小屏（< 14 行；`build_frame` 自身 clamp ≥12 ⇒ 覆盖
+    /// 12/13 行极小终端）⇒ 状态树/events/hint 全让位，只留统计行 + 输入框
+    /// + footer（+ 正文）。
+    #[test]
+    fn m4_small_screen_drops_aux_areas() {
+        use crate::status_area::{StatusArea, TaskKind, TaskNode};
+        let mut area = StatusArea::default();
+        area.nodes
+            .push(TaskNode::new("t0", TaskKind::Background, "tiny-task"));
+        let events = vec![(String::new(), "ⓘ ev".to_string())];
+        let mut c = ctx("line1", 80, 13);
+        c.status_area = Some(&area);
+        c.events = &events;
+        c.activity_hint = Some("hint-row");
+        let f = build_frame(&c);
+        assert!(!f.contains("tiny-task"), "树让位：{f:?}");
+        assert!(!f.contains("ev"), "events 让位：{f:?}");
+        assert!(!f.contains("hint-row"), "hint 让位：{f:?}");
+        assert!(f.contains("29.1%/1.0k"), "统计行保留：{f:?}");
+        assert!(f.contains("~/soxbot (main)"), "footer 保留：{f:?}");
+        assert!(f.contains("line1"), "正文保留：{f:?}");
+    }
+
+    /// **TUI-layout M4**：空树折叠不出摘要行（collapse_summary None ⇒ 不占行）。
+    #[test]
+    fn m4_collapse_summary_none_when_empty() {
+        use crate::status_area::StatusArea;
+        let area = StatusArea::default();
+        assert!(area.collapse_summary().is_none());
     }
 
     /// **TUI-layout M2**：reserved 基数口径——统计行与 footer 均在输入框下方，
