@@ -15,8 +15,8 @@
 1. **唯一真源**：帧区域行数预算收敛到 `shell-tui::layout`——
    - `FRAME_BASE_LINES`（reserved 基数，现 4 = 输入框边框 2 + footer 2）；
    - `LayoutSpec`（正文保底 `BODY_MIN_LINES=4` / 状态区上限镜像 `STATUS_MAX_LINES`
-     （真源 `status_area::MAX_LINES`）/ 统计行 `STATS_LINES` / 淡出阈值
-     `SHELL_TASK_RETAIN_SECS=30`，M2/M3 启用前登记为 0/30 不改行为）；
+     （真源 `status_area::MAX_LINES`）/ 淡出阈值 `SHELL_TASK_RETAIN_SECS=30`
+     （M3 启用前登记不改行为）；
    - `FrameBudget`（一帧六项实测值的**显式求和器**，`reserved_total()` 为唯一入口）。
 2. `build_frame` 保持纯函数；`FrameCtx` 与帧输出**逐字节不变**（现有帧单测兜底）。
 3. M2–M5 的预算调整**只改本 crate 的 layout 表**与 `build_frame` 对应项，不再新增
@@ -35,8 +35,16 @@ L2 要求的「兼容说明」即本节。
 ## 4. 里程碑（M1–M5）
 
 - **M1**（本提交）：LayoutSpec/FrameBudget 收口，逐字节等价。
-- **M2**：状态区下沉合并——删 `bg_task_line` 与 events 独立区并入状态区；
-  统计行上移到输入框上方（`STATS_LINES=1`、`FRAME_BASE_LINES` 4→3）、footer 瘦身 1 行。
+- **M2**（已落地，2026-11-19）：输入框**下方**区成组（业主 Q2 原话裁定：「状态这些
+  都可以显示在输入框下面的区域，和 PI 一样，例如 TOKEN 的统计数据上面」）——
+  顺序 = 下边框 → 状态区树 → events → token 统计行 → footer（瘦身为 1 行，
+  原 footer 两行中 `cwd (分支) • 会话名` 保留、统计行上移到 footer 之上）。
+  `bg_task_line` 摘要行**删除**（信息全在状态区树；计数能力由
+  `StatusArea::running_count/total_nodes` 承接，M4 折叠摘要复用）。
+  **口径更正**：`FRAME_BASE_LINES` 维持 4（上边框 1 + 下边框 1 + 统计 1 + footer 1），
+  并非 M1 文中预估的 3——统计行移到下方后与 footer 同属基数。
+  下方区三段顺序钉板：`m2_below_input_order_tree_events_stats_footer` 单测。
+  **M1 文中「统计行置于输入框上方」系误读业主原话，M2 已按原话更正并在此留痕。**
 - **M3**：`TaskKind::Shell`——bash 工具调用全生命周期入树（含 `bash_bg`），
   完成态 30 秒淡出（`SHELL_TASK_RETAIN_SECS`）/ 失败态驻留到下次用户输入；
   接线点 `cli/src/tui_session.rs`（`ToolStarted/ToolFinished` 映射）。

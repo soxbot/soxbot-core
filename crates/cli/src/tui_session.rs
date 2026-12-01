@@ -1514,54 +1514,6 @@ fn footer_cost_line(
     Some(price.currency.format_amount(amount))
 }
 
-/// 构建后台任务摘要行（输入框上方显示）。
-/// 列表为空 ⇒ 返回 None（不占行）。
-fn bg_task_summary_line(bg_tasks: &[BgTaskRow]) -> Option<String> {
-    if bg_tasks.is_empty() {
-        return None;
-    }
-    // 分段计数。
-    let running = bg_tasks
-        .iter()
-        .filter(|t| t.status == BgTaskStatus::Running)
-        .count();
-    let queued = bg_tasks
-        .iter()
-        .filter(|t| t.status == BgTaskStatus::Queued)
-        .count();
-    let finished = bg_tasks
-        .iter()
-        .filter(|t| matches!(t.status, BgTaskStatus::Finished { .. }))
-        .count();
-
-    let mut parts: Vec<String> = Vec::new();
-    if running > 0 {
-        parts.push(
-            soxbot_core::i18n::Key::TuiBgRunning
-                .render(crate::tui_style::lang(), &[&running.to_string()]),
-        );
-    }
-    if queued > 0 {
-        parts.push(
-            soxbot_core::i18n::Key::TuiBgQueued
-                .render(crate::tui_style::lang(), &[&queued.to_string()]),
-        );
-    }
-    if finished > 0 {
-        parts.push(
-            soxbot_core::i18n::Key::TuiBgFinished
-                .render(crate::tui_style::lang(), &[&finished.to_string()]),
-        );
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    Some(soxbot_core::i18n::Key::TuiBgTasks.render(
-        crate::tui_style::lang(),
-        &[&(parts.join(" · ")).to_string()],
-    ))
-}
-
 /// 把活动区里的活块（思考块 + 工具块）落盘进 `sb`（#136 TUI-4）。
 ///
 /// `thinking_hidden` ＝ 落盘时刻的思考块可见性（折叠 ⇒ 该块文本**不进历史**）。
@@ -4651,9 +4603,8 @@ pub fn run_tui(
         git_branch: Option<&'a str>,
         // **#149 P3**：`/` 命令补全菜单的呈现态（选中项 + 是否被 Esc 关掉）。
         completion: soxbot_shell_tui::render::CompletionView<'a>,
-        // 后台任务摘要行（None = 无任务）。
-        bg_task_line: Option<&'a str>,
-        // **ADR-033 D1**：subagent / 后台任务树（None = 无任务 ⇒ 不占行）。
+        // **ADR-033 D1**：subagent / 后台任务树（None = 无任务 ⇒ 不占行）；
+        // TUI-layout M2 起状态区画在**输入框下方**，bg 摘要行退役（信息全在树里）。
         status_area: Option<&'a soxbot_shell_tui::status_area::StatusArea>,
         // **#167 S2**：阶段提示行（None = 无提示）。
         activity_hint: Option<&'a str>,
@@ -4704,7 +4655,6 @@ pub fn run_tui(
                 // 业主需求 #167：timeline 色 = pi borderMuted（与块内容不同色）。
                 timeline: Some(crate::tui_theme::timeline_sgr()),
             },
-            bg_task_line,
             status_area,
             activity_hint,
             events,
@@ -4733,7 +4683,6 @@ pub fn run_tui(
             0,
             git_branch.as_deref(),
             soxbot_shell_tui::render::CompletionView::default(), // #149 P3：初始帧菜单态=缺省
-            None,                                                // bg_task_line：初始无任务
             Some(&status_area),                                  // status_area：初始空树（不占行）
             None,                                                // activity_hint：初始无提示
             &[],                                                 // events：初始无事件
@@ -9497,7 +9446,6 @@ pub fn run_tui(
         // **业主实测**：选中条底色（pi `selectedBg`）——`FrameCtx` 借串，先落局部。
         let sel_sgr = crate::tui_theme::selected_sgr();
         let desc_sgr = crate::tui_theme::token_sgr("muted");
-        let bg_line = bg_task_summary_line(&bg_tasks);
         // **#198 T4**：footer 成本段——从后台价格缓存只读查价（零阻塞），
         // 四分项 token 计价、目标币种换算（裁定 A 静态表）、格式化；查不到 ⇒ None 不显示。
         let cost_line = if m.usage_tokens != (0, 0) || m.usage_cache_tokens != (0, 0) {
@@ -9555,7 +9503,6 @@ pub fn run_tui(
                 desc_sgr: &desc_sgr,
                 candidates: &candidates,
             },
-            bg_line.as_deref(),
             Some(&status_area),
             activity_hint.as_deref(),
             &events_view,
@@ -21809,7 +21756,6 @@ mod tc_obs_hint_tests {
             cursor_pos: None,
             completion: soxbot_shell_tui::render::CompletionView::default(),
             colors: soxbot_shell_tui::render::StatusColors::default(),
-            bg_task_line: None,
             status_area: None,
             activity_hint: Some("⏳ 工具执行中 · bash · 已运行 12s"),
             width: 80,

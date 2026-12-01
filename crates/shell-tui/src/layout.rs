@@ -7,16 +7,18 @@
 //! 纪律（与 `render.rs` 一致）：`build_frame` 保持纯函数；本模块**零依赖
 //! 运行时状态**，只承载常量——改帧布局的判据表唯一真源。
 //!
-//! # 数值口径（M1 逐字节等价基准）
+//! # 数值口径（M2 后现行值）
 //!
-//! - reserved 基数 4（[`FRAME_BASE_LINES`]）= 输入框上下边框 2 + footer 2
-//!   （#97 旧值；M2 统计行上移 + footer 瘦身后改 3）；
-//! - 状态区行数 = 树实际绘制行数（含上方分隔空行，见 `build_frame`），由
-//!   [`crate::status_area::MAX_LINES`] 自封顶；本表仅登记上限口径镜像；
-//! - 正文保底 4 行（M4 折叠规则启用；M1 仅登记不改行为）；
-//! - 统计行 / 淡出阈值（M2 / M3 启用；M1 仅登记，预留 0 行不改行为）。
+//! - reserved 基数 4（[`FRAME_BASE_LINES`]）= 输入框上边框 1 + 下边框 1
+//!   + token 统计行 1 + footer 1（M2 起统计行与 footer **都在输入框下方**，
+//!   footer 瘦身为 1 行——业主 Q2 裁定的「输入框下面的区域」）；
+//! - 状态区行数 = 树实际绘制行数（**M2 起不再含上方分隔空行**——树紧贴下边框，
+//!   下边框即视觉分隔），由 [`crate::status_area::MAX_LINES`] 自封顶；
+//!   本表仅登记上限口径镜像；
+//! - 正文保底 4 行（M4 折叠规则启用，暂未生效）；
+//! - 淡出阈值 30s（M3 启用，暂未生效）。
 
-/// reserved 基数（#97 旧值）：输入框上下边框 2 + footer 2。
+/// reserved 基数（M2 现行）：输入框上边框 1 + 下边框 1 + token 统计行 1 + footer 1。
 pub const FRAME_BASE_LINES: usize = 4;
 
 /// **TUI-layout M1**：声明式行数预算表（唯一真源；M2/M4 调整只动这里）。
@@ -64,8 +66,6 @@ impl LayoutSpec {
     /// 状态区（subagent / shell 任务树）行数上限口径（**真源** =
     /// [`crate::status_area::MAX_LINES`]，此处登记镜像值供 layout 预算引用）。
     pub const STATUS_MAX_LINES: usize = crate::status_area::MAX_LINES;
-    /// token/成本统计行数（M2 统计行上移启用；M1 仅登记——预留 0 行不改行为）。
-    pub const STATS_LINES: usize = 0;
     /// 完成任务淡出阈值（秒）（M3 启用；M1 仅登记）。
     pub const SHELL_TASK_RETAIN_SECS: u64 = 30;
 }
@@ -81,8 +81,6 @@ mod tests {
         assert_eq!(LayoutSpec::BODY_MIN_LINES, 4);
         // 状态区上限真源在 status_area::MAX_LINES；镜像必须一致。
         assert_eq!(LayoutSpec::STATUS_MAX_LINES, crate::status_area::MAX_LINES);
-        // M1 仅登记、不改行为：
-        assert_eq!(LayoutSpec::STATS_LINES, 0);
         assert_eq!(LayoutSpec::SHELL_TASK_RETAIN_SECS, 30);
     }
 

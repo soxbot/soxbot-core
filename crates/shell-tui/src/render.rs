@@ -678,21 +678,21 @@ pub struct FrameCtx<'a> {
     /// 状态区着色（#112-P6d：cli 侧由 tui_theme role_sgr 填入 SGR 参数串；
     /// None 段 = 降级裸文本）。字段序对应：状态行/标签/次要值/警示。
     pub colors: StatusColors,
-    /// 后台任务摘要行（None = 无任务，不占行）。
-    pub bg_task_line: Option<&'a str>,
     /// **ADR-033 D1**：subagent / 后台任务的**树形状态区**（None = 无任务 ⇒ 不占行）。
     ///
-    /// 与 `bg_task_line` 并存而非替代：摘要行给「有多少在跑」的一眼结论，
-    /// 树给「是哪些、谁派的、在跑什么」的层级答案。两者都空 ⇒ 状态区不占行。
+    /// TUI-layout M2：旧 `bg_task_line` 摘要行**删除**——「有多少在跑」的一眼结论
+    /// 并入本树（折叠单行摘要见 M4），消除两源并存重复。
     pub status_area: Option<&'a crate::status_area::StatusArea>,
     /// **#167 S2**：运行期阶段提示行（None = 无提示，不占行）。
     ///
     /// **只渲活动区**——不得经 `sb.push` 进会话流：`sb` 是追加式缓冲，一旦入流
     /// 就随块落盘成为 transcript 的永久一部分（Issue #167 E5）。
     pub activity_hint: Option<&'a str>,
-    /// **业主需求（2026-11-04）**：current events 行——输入框**下方**（下边框与
-    /// footer 之间）最多 3 行彩色瞬时事件文本（如 `ⓘ Copied N chars to clipboard`）。
+    /// current events 行（最多 3 行彩色瞬时事件文本，如 `ⓘ Copied N chars`）。
     ///
+    /// TUI-layout M2：渲染位置从「下边框与 footer 之间」**移到输入框上方**
+    /// （上边框之上、紧邻补全菜单区）——业主裁定：瞬时信息与 subagent/任务树
+    /// 同属「输入框下面的区域」（统计行之下），不与正文抢地方。
     /// 与 `activity_hint` 同纪律：**只渲活动区，不入 `sb`**（不进 transcript）。
     /// 每项 = (SGR 参数串, 文本)；SGR 为空 ⇒ 裸文本。空切片 ⇒ 不占行。
     pub events: &'a [(String, String)],
@@ -846,41 +846,32 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // #112-P5b spacer 行无条件插入（业主实测：运行结束后 ctx.text 为空但输入框
     // 横线仍需与上方 scrollback 内容留一空行间隔）。始终占 1 行预留。
     let spacer = 1;
-    // 后台任务摘要行（有任务时占 1 行）。
-    let bg_line = ctx.bg_task_line;
-    let bg_reserved = if bg_line.is_some() { 1 } else { 0 };
-    // ADR-033 D1：状态区树（subagent / 后台任务）——**替代**旧的单行摘要。
+    // ADR-033 D1：状态区树（subagent / 后台任务 / shell 命令任务）——**替代**旧的
+    // 单行摘要（TUI-layout M2 删 `bg_task_line`，信息全在树里）。
     // 行数由树自己封顶（`status_area::MAX_LINES`），故 reserved 必须按它实际画出的
     // 行数算，否则正文可见区会与状态区重叠（钉屏底的块互相挤）。
+    // **TUI-layout M2**：绘制位置移到**输入框下方**（业主 Q2 裁定：状态不占正文的
+    // 地方，与统计行同属「输入框下面的区域」）；故树上方不再需要分隔空行——
+    // 它与输入框下边框紧邻，下边框本身就是视觉分隔。
     let tree_lines: Vec<String> = match ctx.status_area {
-        Some(area) if !area.is_empty() => {
-            let painted = area.render(width.saturating_sub(1), &ctx.colors);
-            // 状态区上方留一行空行（与上方内容/正文分开——否则树紧贴正文看不清层级）。
-            if painted.is_empty() {
-                Vec::new()
-            } else {
-                let mut v = Vec::with_capacity(painted.len() + 1);
-                v.push(String::new());
-                v.extend(painted);
-                v
-            }
-        }
+        Some(area) if !area.is_empty() => area.render(width.saturating_sub(1), &ctx.colors),
         _ => Vec::new(),
     };
     let tree_reserved = tree_lines.len();
-    // **#167 S2**：阶段提示行（有提示时占 1 行；与后台任务行各自独立）。
+    // **#167 S2**：阶段提示行（有提示时占 1 行；仍留在输入框上方，与树分居两侧）。
     let hint_line = ctx.activity_hint;
     let hint_reserved = if hint_line.is_some() { 1 } else { 0 };
-    // **业主需求（2026-11-04）**：current events 行（输入框下方，最多 3 行）。
+    // current events 行（最多 3 行；TUI-layout M2 移到输入框下方，紧随状态区）。
     let events_lines = ctx.events;
     let events_reserved = events_lines.len();
-    // TUI-layout M1：六项 reserved 求和收口到 `layout::FrameBudget`（唯一入口）——
-    // 数值与旧式连加逐字节等价；M2/M4 增删区域只改 FrameBudget 取值与本表对应项。
+    // TUI-layout M1/M2：reserved 求和收口到 `layout::FrameBudget`（唯一入口）。
+    // M2 变更：`bg` 项**删除**（摘要行退役）；统计行固定在输入框下方，
+    // 已计入 `base`（见 layout::FRAME_BASE_LINES 口径）。
     let budget = crate::layout::FrameBudget {
         base: reserved,
         completions: completions.len(),
         spacer,
-        bg: bg_reserved,
+        bg: 0,
         tree: tree_reserved,
         hint: hint_reserved,
         events: events_reserved,
@@ -988,21 +979,6 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         };
         lines.push(pad_to_width(&painted, width.saturating_sub(1)));
     }
-    // 后台任务摘要行（有任务时显示在 spacer 之前——输入框上方）。
-    if let Some(bg) = bg_line {
-        let painted = match &ctx.colors.dim {
-            Some(sgr) if !sgr.is_empty() => {
-                format!("\u{1b}[{sgr}m{bg}\u{1b}[0m")
-            }
-            _ => bg.to_string(),
-        };
-        lines.push(pad_to_width(&painted, width.saturating_sub(1)));
-    }
-    // ADR-033 D1：状态区树（subagent + 后台任务）——画在后台任务摘要行之后、
-    // spacer 之前（同为「输入框上方」区，但树要更靠近输入框，因为它是活状态）。
-    for row in &tree_lines {
-        lines.push(pad_to_width(row, width.saturating_sub(1)));
-    }
     // #112-P5b spacer 行（无条件）：始终在内容区与输入框之间留一空行。
     lines.push(pad_to_width("", width.saturating_sub(1)));
     // #112-P4d/#112-P6d/#136 TUI-3：状态段（转轮 + 7 态标签 + 当前工具 + nodes + skill）
@@ -1080,8 +1056,13 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     }
     // #136 TUI-3：下边框 = pi 编辑器下边框（纯横线；`↑ N more` 属上边框语义）。
     lines.push(c.paint(&c.border, &sep));
-    // **业主需求（2026-11-04）**：current events 行——下边框与 footer 之间，最多 3 行
-    // 彩色瞬时事件（如 `ⓘ Copied N chars`）；色由调用方按事件类型给（token 级 SGR）。
+    // ── TUI-layout M2：输入框**下方**区（业主 Q2 裁定）──
+    // 顺序：状态区树 → current events → token 统计行 → footer（1 行）。
+    // 状态区树（subagent / shell 命令任务）：树行数已被 reserved 精确计入。
+    for row in &tree_lines {
+        lines.push(pad_to_width(row, width.saturating_sub(1)));
+    }
+    // current events：最多 3 行彩色瞬时事件（色由调用方按事件类型给）。
     // 只渲活动区（每帧重画、不进 transcript）；行宽同 footer 口径（右留 1 列）。
     for (sgr, text) in events_lines {
         let painted = if sgr.is_empty() {
@@ -1091,17 +1072,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         };
         lines.push(pad_to_width(&painted, width.saturating_sub(1)));
     }
-    // #136 TUI-2：footer 两行（pi 1:1 布局）——第一行 `cwd (分支) • 会话名`（dim），
-    // 第二行 左=计数+上下文 / 右=`模型 • 档位`（右对齐，dim）。旧的「📁 目录 · 模型」
-    // 行与「上下文 …」行退役（信息全在 footer 两行里，不再重复占屏）。
-    let cwd_home = format_cwd_for_footer(ctx.cwd, ctx.home);
-    lines.push(pad_to_width(
-        &c.paint(
-            &c.dim,
-            &footer_pwd_line(&cwd_home, ctx.git_branch, ctx.session_name),
-        ),
-        width.saturating_sub(1),
-    ));
+    // token 统计行（原 footer 第二行上移）：左=计数+上下文% / 右=`模型 • 档位`。
     lines.push(pad_to_width(
         &footer_stats_line(
             ctx.usage,
@@ -1111,6 +1082,15 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             ctx.usage_cost,
             width.saturating_sub(1),
             c,
+        ),
+        width.saturating_sub(1),
+    ));
+    // footer（瘦身为 1 行，pi `cwd (分支) • 会话名` dim；M2 起最后一行）。
+    let cwd_home = format_cwd_for_footer(ctx.cwd, ctx.home);
+    lines.push(pad_to_width(
+        &c.paint(
+            &c.dim,
+            &footer_pwd_line(&cwd_home, ctx.git_branch, ctx.session_name),
         ),
         width.saturating_sub(1),
     ));
@@ -1959,7 +1939,6 @@ mod frame_tests {
             cursor_pos: None,
             completion: CompletionView::default(),
             colors: Default::default(),
-            bg_task_line: None,
             status_area: None,
             activity_hint: None,
             events: &[],
@@ -2023,15 +2002,16 @@ mod frame_tests {
         assert!(lines[4].starts_with("─"), "上边框");
         assert!(lines[5].starts_with("> "), "输入行");
         assert!(lines[6].starts_with("─"), "下边框");
-        // #136 TUI-2：末两行 = pi 同款 footer——第一行 cwd(分支 • 会话名)、
-        // 第二行 左=计数+上下文 / 右=`模型 • 档位`（旧的「📁 目录 · 模型」「上下文 …」已退役）。
+        // **TUI-layout M2**（业主 Q2 裁定）：末两行顺序反转——
+        // 第一行 = token 统计（计数+上下文 / `模型 • 档位`），第二行 = footer
+        // `cwd (分支) • 会话名`（瘦身为 1 行）。
         assert!(
-            lines[7].contains("~/soxbot (main)"),
-            "footer1 cwd+分支：{lines:?}"
+            lines[7].contains("jingyuan/glm-5.3") && lines[7].contains("29.1%/1.0k"),
+            "统计行 模型 + 上下文用量：{lines:?}"
         );
         assert!(
-            lines[8].contains("jingyuan/glm-5.3") && lines[8].contains("29.1%/1.0k"),
-            "footer2 模型 + 上下文用量：{lines:?}"
+            lines[8].contains("~/soxbot (main)"),
+            "footer cwd+分支：{lines:?}"
         );
         // pending 3 行保头（完整历史行不尾随）；第三行「l3」在帧内。
         assert!(f.contains("l1") && f.contains("l3"), "完整行保头：{f}");
@@ -2410,7 +2390,6 @@ mod footer_tests {
             cursor_pos: None,
             completion: CompletionView::default(),
             colors: Default::default(),
-            bg_task_line: None,
             status_area: None,
             activity_hint: None,
             events: &[],
@@ -2590,13 +2569,89 @@ mod footer_tests {
         let lines: Vec<&str> = f.split("\r\n").collect();
         // #112-P5b spacer 无条件插入：pending 1 + spacer 1 + 状态区 5 = 7 行。
         assert_eq!(lines.len(), 7, "pending 1 + spacer 1 + 状态区 5：{lines:?}");
-        assert!(lines[5].contains("~/soxbot (main)"), "第一行：{lines:?}");
+        // **TUI-layout M2**（业主 Q2 裁定）：统计行在上、footer（cwd）在下。
         assert!(
-            lines[6].contains("jingyuan/glm-5.3 • high"),
-            "第二行：{lines:?}"
+            lines[5].contains("jingyuan/glm-5.3 • high"),
+            "统计行（模型 • 档位）：{lines:?}"
         );
-        assert!(lines[6].contains("29.1%/1.0k"), "上下文段：{lines:?}");
+        assert!(
+            lines[6].contains("~/soxbot (main)"),
+            "footer cwd：{lines:?}"
+        );
+        assert!(
+            lines[5].contains("29.1%/1.0k"),
+            "上下文段（统计行）：{lines:?}"
+        );
         assert!(!f.contains("📁"), "旧目录行退役：{f:?}");
+    }
+
+    /// **TUI-layout M2**（业主 Q2 裁定）：输入框**下方**区三段顺序钉板——
+    /// 下边框 → 状态区树 → events → token 统计行 → footer（最后一行）。
+    #[test]
+    fn m2_below_input_order_tree_events_stats_footer() {
+        use crate::status_area::{StatusArea, TaskKind, TaskNode, TaskState};
+        let area = StatusArea {
+            root_label: None,
+            nodes: vec![TaskNode {
+                state: TaskState::Running,
+                ..TaskNode::new("bash-1", TaskKind::Background, "cargo test")
+            }],
+            anim_tick: 0,
+        };
+        let events = vec![(String::new(), "ⓘ Copied 12 chars to clipboard".to_string())];
+        let mut c = ctx("流", 80, 24);
+        c.status_area = Some(&area);
+        c.events = &events;
+        let f = build_frame(&c);
+        let lines: Vec<&str> = f.split("\r\n").collect();
+        // 定位下边框（第二个纯横线行）
+        let borders: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with('─'))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(borders.len(), 2, "上下边框：{lines:?}");
+        let below = borders[1];
+        // 下边框之后：状态区树 → events → 统计行 → footer
+        assert!(
+            lines[below + 1].contains("cargo test"),
+            "下边框下第一行 = 状态区树：{lines:?}"
+        );
+        assert!(
+            lines[below + 2].contains("Copied 12 chars"),
+            "状态区之后 = events：{lines:?}"
+        );
+        assert!(
+            lines[below + 3].contains("29.1%/1.0k"),
+            "events 之后 = token 统计行：{lines:?}"
+        );
+        assert!(
+            lines[below + 4].contains("~/soxbot (main)"),
+            "最后一行 = footer cwd：{lines:?}"
+        );
+        assert_eq!(lines.len(), below + 5, "下方区恰 5 行：{lines:?}");
+    }
+
+    /// **TUI-layout M2**：`bg_task_line` 摘要行已退役——帧内不再出现
+    /// `⚙ 后台任务：` 摘要文案（信息全在状态区树里）。
+    #[test]
+    fn m2_bg_summary_line_retired() {
+        let f = build_frame(&ctx("流", 80, 24));
+        assert!(!f.contains("⚙ 后台任务"), "摘要行退役：{f:?}");
+        assert!(!f.contains("Background tasks"), "摘要行退役（en）：{f:?}");
+    }
+
+    /// **TUI-layout M2**：reserved 基数口径——统计行与 footer 均在输入框下方，
+    /// 4 行基数（上边框 1 + 下边框 1 + 统计 1 + footer 1）钉死。
+    #[test]
+    fn m2_base_lines_unchanged_at_four() {
+        assert_eq!(crate::layout::FRAME_BASE_LINES, 4);
+        // 无 pending / 无状态区 / 无 events ⇒ spacer 1 + 基数 4 + 1 行
+        //（空内容时 body_lines 保底 1，但无 pending 行可画 ⇒ 实际为
+        // spacer + 上边框 + 输入 + 下边框 + 统计 + footer = 6）。
+        let f = build_frame(&ctx("", 80, 24));
+        assert_eq!(f.split("\r\n").count(), 6, "空内容 6 行：{f:?}");
     }
 }
 
