@@ -21,9 +21,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use soxbot_protocol::v1::envelope::Body;
-use soxbot_protocol::v1::{ApprovalDecision, ApprovalRequested, Envelope, RunStateChanged, RunStatus};
 use prost::Message as _;
+use soxbot_protocol::v1::envelope::Body;
+use soxbot_protocol::v1::{
+    ApprovalDecision, ApprovalRequested, Envelope, RunStateChanged, RunStatus,
+};
 
 use crate::cancel::CancelRegistry;
 use crate::dispatch::EventBus;
@@ -359,6 +361,7 @@ pub fn start_run_task(
                 steer_inbox: driver.steer_inbox.clone(),
                 ..crate::run::RunOverrides::default()
             },
+            None, // role_name：daemon 首版无 role 面（同 role_prompt 诚实降级）
         );
         // 终态回流（AC-2/AC-3）：成功 / 失败 / **取消**（RunStatus::Cancelled——
         // 不冒充 Failed）。
@@ -508,7 +511,10 @@ mod tests {
             Some(soxbot_core::tools::approval::PromptAnswer::Deny)
         );
         // 清扫后表空：再 answer 未知 id ⇒ false（无复活）。
-        assert!(!pending.answer("appr-1", soxbot_core::tools::approval::PromptAnswer::AllowOnce));
+        assert!(!pending.answer(
+            "appr-1",
+            soxbot_core::tools::approval::PromptAnswer::AllowOnce
+        ));
     }
 
     /// T4 钉板③：重复 `ApprovalAnswer`（重放/竞态双击）⇒ 仅首个生效，后续回 false
@@ -517,7 +523,10 @@ mod tests {
     fn duplicate_answer_is_idempotent_single_winner() {
         let pending = ApprovalPending::default();
         let rx = pending.register("appr-3");
-        assert!(pending.answer("appr-3", soxbot_core::tools::approval::PromptAnswer::AllowOnce));
+        assert!(pending.answer(
+            "appr-3",
+            soxbot_core::tools::approval::PromptAnswer::AllowOnce
+        ));
         assert!(!pending.answer("appr-3", soxbot_core::tools::approval::PromptAnswer::Deny));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(1)).ok(),
@@ -532,7 +541,12 @@ mod tests {
         let bus = Arc::new(EventBus::default());
         let pending = Arc::new(ApprovalPending::default());
         let run_id = Arc::new(new_run_id());
-        let hook = rpc_approval_hook(run_id.clone(), bus.clone(), pending, Duration::from_millis(50));
+        let hook = rpc_approval_hook(
+            run_id.clone(),
+            bus.clone(),
+            pending,
+            Duration::from_millis(50),
+        );
         let _ = hook("cargo test --locked");
         // 短超时（50ms）必然到点 ⇒ Deny；期间 ApprovalRequested 已入 bus 历史。
         let hist = bus.replay_since(0).expect("首条存在 ⇒ Some");

@@ -898,6 +898,7 @@ fn cmd_run_print(
             &skill_roots,
             mcp_pool.as_ref(),
             &overrides,
+            role.as_deref(), // #173 M4：can_delegate 门控（续跑面同源）
         ),
         None => soxbot_runtime::run::run_once(
             &config,
@@ -1458,6 +1459,7 @@ fn run_tui_round(
             skill_roots_r,
             mcp_pool_r,
             &overrides,
+            role_name.as_deref(), // #173 M4：can_delegate 门控（续跑面同源）
         ),
         None => soxbot_runtime::run::run_once(
             &config_r,

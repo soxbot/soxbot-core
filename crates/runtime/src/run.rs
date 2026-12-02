@@ -627,7 +627,11 @@ fn execute_delegate_spawn<'scope, 'env>(
     let dcfg = &config.delegate;
     // D5 护栏①②：派生瞬间 acquire（拒绝 = 模型面文本，同同步臂）。
     if let Err(e) = budget.try_acquire(dcfg.max_subagents, dcfg.max_concurrent) {
-        return Err(budget_reject_text(e, dcfg.max_subagents, dcfg.max_concurrent));
+        return Err(budget_reject_text(
+            e,
+            dcfg.max_subagents,
+            dcfg.max_concurrent,
+        ));
     }
     // handle：6 位十六进制短 id（subagent.rs 注册表同款形态）。
     let handle = format!(
@@ -826,16 +830,13 @@ fn drain_late_subagent_wakeups(
     if n == 0 {
         return (String::new(), 0);
     }
-    let mut out = String::from(
-        soxbot_core::i18n::Key::RtRunLateSubagentHeader.render(lang, &[]),
-    );
+    let mut out = String::from(soxbot_core::i18n::Key::RtRunLateSubagentHeader.render(lang, &[]));
     for m in late {
         out.push_str("\n\n");
         out.push_str(&m);
     }
     (out, n)
 }
-
 
 ///
 /// 工作池：`std::thread::scope` 派 `min(maxConcurrent, tasks.len())` 个 worker（并发闸 =
@@ -1583,6 +1584,7 @@ pub fn run_delegate_resume(
                 skills,
                 mcp,
                 &child_overrides,
+                None, // role_name = None ⇒ 无 seam（深度=1 结构性防环）
             ));
             // scope 收线放行（同 `run_delegate_child` 实测教训：不置位则挂满墙钟）。
             child_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1607,6 +1609,7 @@ pub fn run_delegate_resume(
             skills,
             mcp,
             &child_overrides,
+            None, // role_name = None ⇒ 无 seam（深度=1 结构性防环）
         )?
     };
     // 预算超限判定（诚实交付口径与 spawn 一致）。
@@ -2308,11 +2311,7 @@ fn apply_intent_routing(
             confidence: verdict.choice_prob,
         });
     }
-    let chosen = if routed {
-        router.cheap().clone()
-    } else {
-        sel
-    };
+    let chosen = if routed { router.cheap().clone() } else { sel };
     Ok((chosen, Some(trace)))
 }
 
@@ -2770,15 +2769,15 @@ pub fn run_once(
         ),
         String,
     > = std::thread::scope(|scope| {
-    let delegate_spawn_executor: Option<soxbot_core::agent::delegate::DelegateSpawnExecutor<'_>> =
-        if can_delegate && !overrides.no_session {
+        let delegate_spawn_executor: Option<
+            soxbot_core::agent::delegate::DelegateSpawnExecutor<'_>,
+        > = if can_delegate && !overrides.no_session {
             let on_ask_cl = on_ask.clone();
             let slot_ref = &parent_slot;
             let budget_ref = &budget_state;
             let store_slot_ref = &parent_store_slot;
             let inbox = overrides.steer_inbox.clone();
-            Some(&move |goal: &str,
-                        child_role: Option<&str>| {
+            Some(&move |goal: &str, child_role: Option<&str>| {
                 // spawn seam 在主 run 期间被调 ⇒ 此刻必在 scope 内 ⇒ 直取本 scope。
                 // goal/child_role 转 owned（HRTB 短借用不能进 'env——见核签名注释）；
                 // store 句柄克隆 owned Arc（同上——借用锚定不过闭包体）。
@@ -2806,13 +2805,13 @@ pub fn run_once(
         } else {
             None
         };
-    let delegate_executor: Option<soxbot_core::agent::delegate::DelegateExecutor<'_>> =
-        if can_delegate {
-            let on_ask_cl = on_ask.clone();
-            let slot_ref = &parent_slot;
-            let budget_ref = &budget_state;
-            let store_slot_ref = &parent_store_slot;
-            Some(&move |goal: &str,
+        let delegate_executor: Option<soxbot_core::agent::delegate::DelegateExecutor<'_>> =
+            if can_delegate {
+                let on_ask_cl = on_ask.clone();
+                let slot_ref = &parent_slot;
+                let budget_ref = &budget_state;
+                let store_slot_ref = &parent_store_slot;
+                Some(&move |goal: &str,
                         child_role: Option<&str>,
                         on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent)| {
                 execute_delegate_subagent(
@@ -2834,13 +2833,14 @@ pub fn run_once(
                     store_slot_ref.borrow().as_ref(),
                 )
             })
-        } else {
-            None
-        };
-    // ADR-033 M2：批量 seam 同门控（`can_delegate`）+ C4 共享句柄（no-session 路径无
-    // 库 ⇒ None——批量留痕 fail-open 降级为无 store 句柄的留痕跳过，见 batch 核）。
-    let delegate_batch_executor: Option<soxbot_core::agent::delegate::DelegateBatchExecutor<'_>> =
-        if can_delegate {
+            } else {
+                None
+            };
+        // ADR-033 M2：批量 seam 同门控（`can_delegate`）+ C4 共享句柄（no-session 路径无
+        // 库 ⇒ None——批量留痕 fail-open 降级为无 store 句柄的留痕跳过，见 batch 核）。
+        let delegate_batch_executor: Option<
+            soxbot_core::agent::delegate::DelegateBatchExecutor<'_>,
+        > = if can_delegate {
             let on_ask_cl = on_ask.clone();
             let slot_ref = &parent_slot;
             let budget_ref = &budget_state;
@@ -2874,15 +2874,145 @@ pub fn run_once(
         } else {
             None
         };
-    if overrides.no_session {
-        // #132 T4.2/T4.4：附件**前置**为一条用户消息（无会话 ⇒ 不落盘）。
-        let first_hist: Vec<ChatMessage> = assemble_first_message(
-            &PathSandbox::new(workspace).map_err(|e| e.to_string())?,
-            &overrides.first,
+        if overrides.no_session {
+            // #132 T4.2/T4.4：附件**前置**为一条用户消息（无会话 ⇒ 不落盘）。
+            let first_hist: Vec<ChatMessage> = assemble_first_message(
+                &PathSandbox::new(workspace).map_err(|e| e.to_string())?,
+                &overrides.first,
+                sel.caps.image_auto_resize_or(config.images.auto_resize),
+            )?
+            .into_iter()
+            .collect();
+            let outcome = run_once_with_prompt(
+                &overrides.prompt,
+                config,
+                workspace,
+                goal,
+                policy,
+                cancel,
+                &sel,
+                transport.as_ref(),
+                &first_hist, // #132：附件前置（空 ⇒ 与既有行为逐字节一致）
+                on_event,
+                on_ask,
+                role_prompt,
+                role_policy,
+                skills,
+                mcp,
+                paths.root(),
+                advisor.as_ref(),
+                delegate_executor,
+                delegate_batch_executor,
+                delegate_spawn_executor, // P1：no-session ⇒ None（fail-closed）
+                None,                    // P2：no-session 无 inbox ⇒ 不排水
+                None, // no-session 路径：无排水口（会话面才接——无会话即无子代理语境）
+                overrides.session_mode.clone(), // ADR-043 #186：会话模式真值
+                overrides.dangerously_bypass, // #196 M3：沙盒放宽旗（no-session 面同源）
+            );
+            return Ok((
+                RunOnceOutcome {
+                    session_id: String::new(),
+                    ..outcome
+                },
+                None,
+            ));
+        }
+        // **ADR-033 D2（B 批次）**：steer 排水口构造（overrides.steer_inbox Some ⇒ 注入器；
+        // 生命周期 = 本函数内——`run_once_with_prompt` 在返回前排干完；无 inbox ⇒ None 零变化）。
+        let steer_inj = overrides
+            .steer_inbox
+            .as_ref()
+            .map(|q| crate::steer::SteerInjector::Shared(std::sync::Arc::clone(q)));
+        let store = match if overrides.skip_recover {
+            // ADR-033 M2（C4）：派生链打开——跳过 E5 recover（并行 open 时 recover 会
+            // 把仍在运行的兄弟 Run 误标 Interrupted；子 Run 由活着的父进程派生，崩溃
+            // 恢复语义不适用）。
+            soxbot_core::session::SessionStore::open_skip_recover(&sessions_dir, None)
+        } else {
+            soxbot_core::session::SessionStore::open(&sessions_dir, None)
+        } {
+            Ok(s) => s,
+            Err(e) => {
+                return Err(rtzh(
+                    soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed,
+                    &[&e.to_string()],
+                ));
+            }
+        };
+        let title: String = overrides.session_title.clone().unwrap_or_else(|| {
+            goal.lines()
+                .next()
+                .unwrap_or(goal)
+                .chars()
+                .take(40)
+                .collect()
+        });
+        // #149 P1：会话归属本工作区（作用域键 = canonicalize(cwd)）；`/resume`/`-c` 据此过滤。
+        let scope = soxbot_core::session::scope_key(workspace);
+        let meta = match store.create_session_in(&title, Some(&scope)) {
+            Ok(m) => m,
+            Err(e) => {
+                return Err(rtzh(
+                    soxbot_core::i18n::Key::RtRunSessionCreateFailed,
+                    &[&e.to_string()],
+                ));
+            }
+        };
+        let store = std::sync::Arc::new(store);
+        // #173 M4（AC-5）：parent id 回填（delegate 执行核落 `delegate.spawned` 用）；
+        // C4：库句柄同点回填（delegate/batch seam 经 Arc::clone 取走）。
+        *parent_slot.borrow_mut() = meta.id.clone();
+        *parent_store_slot.borrow_mut() = Some(std::sync::Arc::clone(&store));
+        // #132 T4.2/T4.4：附件消息先落盘 + 本次前置（顺序 = stdin → @file → goal，§4.2）。
+        let first_msg = match first_message_for_session(
+            &store,
+            &meta.id,
+            workspace,
+            overrides,
             sel.caps.image_auto_resize_or(config.images.auto_resize),
-        )?
-        .into_iter()
-        .collect();
+        ) {
+            Ok(m) => m,
+            Err(e) => return Err(e),
+        };
+        if let Err(e) =
+            store.append_message(&meta.id, soxbot_core::session::model::Role::User, goal)
+        {
+            return Err(rtzh(
+                soxbot_core::i18n::Key::RtRunUserMsgPersistFailed,
+                &[&e.to_string()],
+            ));
+        }
+        // #197 T4（AC-2/AC-7）：路由判定留痕（每 run 至多一条；**存结构不存渲染句**——
+        // journal 持久层不焊死语种；`journal` 字段是诊断正文，恒 zh 机器面）。
+        // 写失败不静默（同 sink 的 dropped 计数语义——诊断面非正确性面）。
+        if let Some(t) = route_trace.as_ref()
+            && store
+                .append_event(
+                    &meta.id,
+                    "intent-route",
+                    serde_json::json!({
+                        "routed": t.routed,
+                        "status": t.status.as_str(),
+                        "confidence": t.confidence,
+                        "from": t.from,
+                        "to": t.to,
+                        "detail": t.journal,
+                    }),
+                )
+                .is_err()
+        {
+            warn_line(
+                soxbot_core::i18n::Key::RtRunJournalWriteFailed,
+                lang,
+                &["1", &meta.id],
+            );
+        }
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut sink = make_journal_sink(store.clone(), meta.id.clone(), dropped.clone());
+        let mut on_event_journal = |ev: &soxbot_core::agent::RunEvent| {
+            sink(ev);
+            on_event(ev); // 原回调透传（TUI/计数面不受影响）
+        };
         let outcome = run_once_with_prompt(
             &overrides.prompt,
             config,
@@ -2892,8 +3022,8 @@ pub fn run_once(
             cancel,
             &sel,
             transport.as_ref(),
-            &first_hist, // #132：附件前置（空 ⇒ 与既有行为逐字节一致）
-            on_event,
+            &first_msg.clone().into_iter().collect::<Vec<_>>(), // #132：附件前置
+            &mut on_event_journal,
             on_ask,
             role_prompt,
             role_policy,
@@ -2903,155 +3033,33 @@ pub fn run_once(
             advisor.as_ref(),
             delegate_executor,
             delegate_batch_executor,
-            delegate_spawn_executor, // P1：no-session ⇒ None（fail-closed）
-            None,                    // P2：no-session 无 inbox ⇒ 不排水
-            None, // no-session 路径：无排水口（会话面才接——无会话即无子代理语境）
+            delegate_spawn_executor, // P1：异步派生 seam（scope 内借用构造）
+            wakeup_inbox.as_ref(),   // P2：run 收尾兜底排水（迟到的 worker 结果落契约）
+            // **ADR-033 D2（B 批次）**：steer 排水口（overrides.steer_inbox Some ⇒ 注入；
+            // 生命周期 = 本函数内——`run_once_with_prompt` 返回前排干完）。
+            steer_inj.as_ref(),
             overrides.session_mode.clone(), // ADR-043 #186：会话模式真值
-            overrides.dangerously_bypass, // #196 M3：沙盒放宽旗（no-session 面同源）
+            overrides.dangerously_bypass,   // #196 M3：沙盒放宽旗（主面同源）
         );
-        return Ok((RunOnceOutcome {
-            session_id: String::new(),
-            ..outcome
-        }, None));
-    }
-    // **ADR-033 D2（B 批次）**：steer 排水口构造（overrides.steer_inbox Some ⇒ 注入器；
-    // 生命周期 = 本函数内——`run_once_with_prompt` 在返回前排干完；无 inbox ⇒ None 零变化）。
-    let steer_inj = overrides
-        .steer_inbox
-        .as_ref()
-        .map(|q| crate::steer::SteerInjector::Shared(std::sync::Arc::clone(q)));
-    let store = match if overrides.skip_recover {
-        // ADR-033 M2（C4）：派生链打开——跳过 E5 recover（并行 open 时 recover 会
-        // 把仍在运行的兄弟 Run 误标 Interrupted；子 Run 由活着的父进程派生，崩溃
-        // 恢复语义不适用）。
-        soxbot_core::session::SessionStore::open_skip_recover(&sessions_dir, None)
-    } else {
-        soxbot_core::session::SessionStore::open(&sessions_dir, None)
-    } {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(rtzh(
-                soxbot_core::i18n::Key::RtRunSessionIndexOpenFailed,
-                &[&e.to_string()],
-            ));
+        {
+            let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
+            if n > 0 {
+                warn_line(
+                    Key::RtRunJournalWriteFailed,
+                    lang,
+                    &[&n.to_string(), &meta.id],
+                );
+            }
         }
-    };
-    let title: String = overrides.session_title.clone().unwrap_or_else(|| {
-        goal.lines()
-            .next()
-            .unwrap_or(goal)
-            .chars()
-            .take(40)
-            .collect()
-    });
-    // #149 P1：会话归属本工作区（作用域键 = canonicalize(cwd)）；`/resume`/`-c` 据此过滤。
-    let scope = soxbot_core::session::scope_key(workspace);
-    let meta = match store.create_session_in(&title, Some(&scope)) {
-        Ok(m) => m,
-        Err(e) => {
-            return Err(rtzh(
-                soxbot_core::i18n::Key::RtRunSessionCreateFailed,
-                &[&e.to_string()],
-            ));
-        }
-    };
-    let store = std::sync::Arc::new(store);
-    // #173 M4（AC-5）：parent id 回填（delegate 执行核落 `delegate.spawned` 用）；
-    // C4：库句柄同点回填（delegate/batch seam 经 Arc::clone 取走）。
-    *parent_slot.borrow_mut() = meta.id.clone();
-    *parent_store_slot.borrow_mut() = Some(std::sync::Arc::clone(&store));
-    // #132 T4.2/T4.4：附件消息先落盘 + 本次前置（顺序 = stdin → @file → goal，§4.2）。
-    let first_msg = match first_message_for_session(
-        &store,
-        &meta.id,
-        workspace,
-        overrides,
-        sel.caps.image_auto_resize_or(config.images.auto_resize),
-    ) {
-        Ok(m) => m,
-        Err(e) => return Err(e),
-    };
-    if let Err(e) = store.append_message(&meta.id, soxbot_core::session::model::Role::User, goal) {
-        return Err(rtzh(
-            soxbot_core::i18n::Key::RtRunUserMsgPersistFailed,
-            &[&e.to_string()],
-        ));
-    }
-    // #197 T4（AC-2/AC-7）：路由判定留痕（每 run 至多一条；**存结构不存渲染句**——
-    // journal 持久层不焊死语种；`journal` 字段是诊断正文，恒 zh 机器面）。
-    // 写失败不静默（同 sink 的 dropped 计数语义——诊断面非正确性面）。
-    if let Some(t) = route_trace.as_ref()
-        && store
-            .append_event(
-                &meta.id,
-                "intent-route",
-                serde_json::json!({
-                    "routed": t.routed,
-                    "status": t.status.as_str(),
-                    "confidence": t.confidence,
-                    "from": t.from,
-                    "to": t.to,
-                    "detail": t.journal,
-                }),
-            )
-            .is_err()
-    {
-        warn_line(
-            soxbot_core::i18n::Key::RtRunJournalWriteFailed,
-            lang,
-            &["1", &meta.id],
-        );
-    }
-    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut sink = make_journal_sink(store.clone(), meta.id.clone(), dropped.clone());
-    let mut on_event_journal = |ev: &soxbot_core::agent::RunEvent| {
-        sink(ev);
-        on_event(ev); // 原回调透传（TUI/计数面不受影响）
-    };
-    let outcome = run_once_with_prompt(
-        &overrides.prompt,
-        config,
-        workspace,
-        goal,
-        policy,
-        cancel,
-        &sel,
-        transport.as_ref(),
-        &first_msg.clone().into_iter().collect::<Vec<_>>(), // #132：附件前置
-        &mut on_event_journal,
-        on_ask,
-        role_prompt,
-        role_policy,
-        skills,
-        mcp,
-        paths.root(),
-        advisor.as_ref(),
-        delegate_executor,
-        delegate_batch_executor,
-        delegate_spawn_executor, // P1：异步派生 seam（scope 内借用构造）
-        wakeup_inbox.as_ref(), // P2：run 收尾兜底排水（迟到的 worker 结果落契约）
-        // **ADR-033 D2（B 批次）**：steer 排水口（overrides.steer_inbox Some ⇒ 注入；
-        // 生命周期 = 本函数内——`run_once_with_prompt` 返回前排干完）。
-        steer_inj.as_ref(),
-        overrides.session_mode.clone(), // ADR-043 #186：会话模式真值
-        overrides.dangerously_bypass, // #196 M3：沙盒放宽旗（主面同源）
-    );
-    {
-        let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
-        if n > 0 {
-            warn_line(
-                Key::RtRunJournalWriteFailed,
-                lang,
-                &[&n.to_string(), &meta.id],
-            );
-        }
-    }
-    // 助手侧落盘（#128a）：**模型原文**进会话记忆；契约只在 stdout 展示。
-    persist_turn(&store, &meta.id, &outcome);
-    Ok((RunOnceOutcome {
-        session_id: meta.id,
-        ..outcome
-    }, Some(store)))
+        // 助手侧落盘（#128a）：**模型原文**进会话记忆；契约只在 stdout 展示。
+        persist_turn(&store, &meta.id, &outcome);
+        Ok((
+            RunOnceOutcome {
+                session_id: meta.id,
+                ..outcome
+            },
+            Some(store),
+        ))
     }); // scope 至此已 join 全部后台 worker（P1：scope 结束 = 强制 join，裁决 A）
     // —— join 完成后才可能收齐「主 run 最后一轮之后才完成的 worker」的迟到唤醒；
     // 此前版本排水在 scope 闭包内部（join 前），race 下必漏。定向排干落契约尾巴，
@@ -3106,6 +3114,9 @@ pub fn run_once_in_session(
     mcp: Option<&std::sync::Arc<McpPool>>,
     // CLI 面本次调用覆盖（#124 CLI-3；同 run_once）。
     overrides: &RunOverrides,
+    // #173 M4（AC-5）：主会话角色名（`can_delegate` 门控用；None = 无角色 ⇒ 跟随
+    // 全局 `delegate.enabled`）。与 `run_once` 同款末参——fresh 轮与续跑轮门控同源。
+    role_name: Option<&str>,
 ) -> Result<RunOnceOutcome, String> {
     // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
@@ -3370,32 +3381,155 @@ pub fn run_once_in_session(
         .steer_inbox
         .as_ref()
         .map(|q| crate::steer::SteerInjector::Shared(std::sync::Arc::clone(q)));
-    let outcome = run_once_with_prompt(
-        &overrides.prompt,
-        config,
-        workspace,
-        goal,
-        policy,
-        cancel,
-        &sel,
-        transport.as_ref(),
-        &hist,
-        &mut on_event_journal,
-        on_ask,
-        role_prompt,
-        role_policy,
-        skills,
-        mcp,
+    // **ADR-033 #176-T4（本改动）**：续跑轮三 seam 补接线——fresh 轮（`run_once`）
+    // 已构造 delegate/batch/spawn 三 seam，续跑轮此前硬编码 `None`（代码注释自认
+    // 「待后续接线」），导致 TUI/-p/-c 从第二轮起模型工具表里没有 `delegate` 工具
+    // （journal 实证：续跑会话 delegate 调用恒 0）。门控与 fresh 轮同源
+    // （`role_or_global_can_delegate`）；续跑轮 store/session_id 均已就绪 ⇒ 闭包
+    // 直取（无需 fresh 路径的 RefCell late-fill）。P2 唤醒/收尾排水与 fresh 轮同口径。
+    let can_delegate = soxbot_core::prompt::role_or_global_can_delegate(
         paths.root(),
-        advisor.as_ref(),
-        None,               // delegate seam（续跑面待后续接线——B 批 resume 设计）
-        None,               // 批量 seam 同上（续跑面待后续接线）
-        None,               // P1 异步派生 seam（续跑面待后续接线——同上）
-        None,               // P2 收尾排水（续跑面无 worker）
-        steer_inj.as_ref(), // **ADR-033 D2**：子代理 resume 的插话排水口（None = 现状）
-        overrides.session_mode.clone(), // ADR-043 #186：resume 链模式真值（调用方从 journal last_mode 恢复）
-        overrides.dangerously_bypass, // #196 M3：沙盒放宽旗（resume 面同源）
-    );
+        role_name,
+        config.delegate.enabled,
+    )
+    .map_err(|e| e.message(lang))?;
+    if can_delegate && (config.delegate.max_subagents == 0 || config.delegate.timeout_secs == 0) {
+        warn_line(
+            Key::RtRunDelegateBudgetDisabled,
+            lang,
+            &[if config.delegate.max_subagents == 0 {
+                "maxSubagents"
+            } else {
+                "timeoutSecs"
+            }],
+        );
+    }
+    let budget_state = DelegateBudgetState {
+        used: std::sync::Mutex::new(0),
+        running: std::sync::Mutex::new(0),
+    };
+    let wakeup_inbox = overrides.steer_inbox.clone();
+    // P1 异步派生在父 scope 上 spawn（fresh 轮同款）——续跑轮同样需要 thread::scope
+    // 包住主 run（scope 结束 = 强制 join 后台 worker）。
+    // 闭包借用面（fresh 轮同判例）：move 闭包只捕获 Copy 引用/克隆——
+    // 预算与库句柄取引用，审批钩子逐 seam 预克隆（Arc 不 Copy）。
+    let budget_ref = &budget_state;
+    let store_ref = &store;
+    let on_ask_spawn = on_ask.clone();
+    let on_ask_exec = on_ask.clone();
+    let on_ask_batch = on_ask.clone();
+    let scope_result: Result<RunOnceOutcome, String> = std::thread::scope(|scope| {
+        let delegate_spawn_executor: Option<
+            soxbot_core::agent::delegate::DelegateSpawnExecutor<'_>,
+        > = if can_delegate && overrides.steer_inbox.is_some() {
+            let inbox = overrides.steer_inbox.clone();
+            Some(&move |goal: &str, child_role: Option<&str>| {
+                execute_delegate_spawn(
+                    config,
+                    paths,
+                    workspace,
+                    goal.to_string(),
+                    child_role.map(str::to_string),
+                    policy,
+                    cancel,
+                    on_ask_spawn.clone(),
+                    skills,
+                    mcp,
+                    overrides,
+                    budget_ref,
+                    Some(std::sync::Arc::clone(store_ref)),
+                    SpawnWakeup {
+                        inbox: inbox.clone(),
+                        parent_session_id: session_id.to_string(),
+                    },
+                    scope,
+                )
+            })
+        } else {
+            None
+        };
+        let delegate_executor: Option<soxbot_core::agent::delegate::DelegateExecutor<'_>> =
+            if can_delegate {
+                Some(&move |goal: &str,
+                        child_role: Option<&str>,
+                        on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent)| {
+                execute_delegate_subagent(
+                    config,
+                    paths,
+                    workspace,
+                    goal,
+                    policy,
+                    cancel,
+                    on_ask_exec.clone(),
+                    skills,
+                    mcp,
+                    overrides,
+                    child_role,
+                    session_id,
+                    on_event,
+                    budget_ref,
+                    Some(store_ref),
+                )
+            })
+            } else {
+                None
+            };
+        let delegate_batch_executor: Option<
+            soxbot_core::agent::delegate::DelegateBatchExecutor<'_>,
+        > = if can_delegate {
+            Some(&move |tasks: &[soxbot_core::agent::delegate::DelegateTask],
+                        probe_ids: &[String],
+                        on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent)| {
+                execute_delegate_batch(
+                    config,
+                    paths,
+                    workspace,
+                    tasks,
+                    probe_ids,
+                    policy,
+                    cancel,
+                    on_ask_batch.clone(),
+                    skills,
+                    mcp,
+                    overrides,
+                    session_id,
+                    on_event,
+                    budget_ref,
+                    store_ref,
+                )
+            })
+        } else {
+            None
+        };
+        let outcome = run_once_with_prompt(
+            &overrides.prompt,
+            config,
+            workspace,
+            goal,
+            policy,
+            cancel,
+            &sel,
+            transport.as_ref(),
+            &hist,
+            &mut on_event_journal,
+            on_ask,
+            role_prompt,
+            role_policy,
+            skills,
+            mcp,
+            paths.root(),
+            advisor.as_ref(),
+            delegate_executor,
+            delegate_batch_executor,
+            delegate_spawn_executor, // P1：无 inbox ⇒ None（fail-closed，fresh 轮同口径）
+            wakeup_inbox.as_ref(),   // P2：run 收尾兜底排水（迟到的 worker 结果落契约）
+            steer_inj.as_ref(),      // **ADR-033 D2**：子代理 resume 的插话排水口（None = 现状）
+            overrides.session_mode.clone(), // ADR-043 #186：resume 链模式真值（调用方从 journal last_mode 恢复）
+            overrides.dangerously_bypass,   // #196 M3：沙盒放宽旗（resume 面同源）
+        );
+        Ok(outcome)
+    }); // scope 至此已 join 全部后台 worker（P1：scope 结束 = 强制 join，裁决 A）
+    let outcome = scope_result?;
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
         if n > 0 {
@@ -3791,7 +3925,8 @@ pub fn system_prompt_view(
     lang: Option<soxbot_core::i18n::Lang>,
     // #174 T3：暴露治理配置（`config.tools`；缺省空 = 全 Full + 不设限）。
     tools_cfg: &crate::config::ToolsExposureConfig,
-) -> Result<String, String> {    system_prompt_view_with(
+) -> Result<String, String> {
+    system_prompt_view_with(
         &PromptOverrides::default(),
         paths,
         workspace,
@@ -4340,12 +4475,7 @@ pub fn run_once_with_prompt(
     }
     // #115：可用集唯一函数（角色策略一并生效；#118 接入角色 sidecar）。
     let tool_defs =
-        soxbot_core::tools::registry::active_tool_defs(
-            all_defs,
-            &config.net,
-            role_policy,
-            None,
-        );
+        soxbot_core::tools::registry::active_tool_defs(all_defs, &config.net, role_policy, None);
     // #174 T3（AC-4）：工具段阈值守卫——`tools.promptCharsLimit > 0` 且组装后工具段
     // 超限 ⇒ **前置失败交付契约**（fail-closed：宁可拒绝启动，不悄悄发超预算 prompt）。
     // 度量口径 = `tools_section_bytes`（与实发同源——量到的就是发出去的）。
@@ -4467,12 +4597,10 @@ pub fn run_once_with_prompt(
         // （AgentLoop::new 的 stack.gate()）不变 ⇒ 顶层交互语义零扰动；
         // PendingGate 内层持 `Arc<ApprovalStack>` 委托 ⇒ 台账/契约面同源同实例。
         let deadline_cell = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let pending_gate = std::sync::Arc::new(
-            soxbot_core::tools::approval::PendingGate::wrap(
-                std::sync::Arc::new(std::sync::Arc::clone(&stack)),
-                std::sync::Arc::clone(&deadline_cell),
-            ),
-        );
+        let pending_gate = std::sync::Arc::new(soxbot_core::tools::approval::PendingGate::wrap(
+            std::sync::Arc::new(std::sync::Arc::clone(&stack)),
+            std::sync::Arc::clone(&deadline_cell),
+        ));
         // registry move 进 Arc 共享：AgentLoop 继续用 &Registry（从 Arc deref），
         // seam 闭包持 Arc（'static）——**同一实例**，非复制。
         let registry_for_code = std::sync::Arc::clone(&registry);
@@ -4481,8 +4609,8 @@ pub fn run_once_with_prompt(
         let bash_for_code = bash_config;
         let net_for_code = config.net.clone();
         let role_for_code = role_policy.cloned();
-        let executor: soxbot_core::tools::codemode::Executor = std::sync::Arc::new(
-            move |name: &str, nested_args: &serde_json::Value| {
+        let executor: soxbot_core::tools::codemode::Executor =
+            std::sync::Arc::new(move |name: &str, nested_args: &serde_json::Value| {
                 let ctx = soxbot_core::tools::registry::ToolContext::new(
                     &sandbox_for_code,
                     &*pending_for_code,
@@ -4491,15 +4619,13 @@ pub fn run_once_with_prompt(
                 )
                 .with_role_policy(role_for_code.as_ref());
                 registry_for_code.execute(name, nested_args, &ctx)
-            },
-        );
+            });
         loop_.code_tool = Some(soxbot_core::tools::codemode::CodeSeam::new(
             code_node.to_core(),
             executor,
         ));
         // seam 与 PendingGate 共享**同一** deadline 槽（execute 每次写入）。
-        loop_.code_tool.as_mut().expect("just set").deadline_ms =
-            deadline_cell;
+        loop_.code_tool.as_mut().expect("just set").deadline_ms = deadline_cell;
     }
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);
@@ -6783,6 +6909,215 @@ data: [DONE]\n\n"
         std::fs::remove_dir_all(&ws).ok();
     }
 
+    /// **续跑面 delegate seam（本改动）**：`run_once_in_session` 补齐三 seam 后，
+    /// **续跑轮**（TUI/-c/-p 多轮/子代理 resume 的必经路）同样注入 `delegate` 工具。
+    ///
+    /// 变异面（真实缺口）：改动前三 seam 硬编码 `None` ⇒ 模型工具表无 `delegate`
+    /// ⇒ mock 首轮回的 `delegate` 工具调用落到 registry「未知工具」fail-loud ⇒
+    /// 主线拿不到「主线完成」⇒ **本测试必红**。这正是 TUI 会话 journal 里
+    /// `delegate` 调用恒 0 的根因（B 批 resume 设计遗留的待接线注释）。
+    ///
+    /// 轮次序（mock 串行 accept）：0=续跑轮首轮(delegate 调用) 1=子 run 2=续跑轮收尾。
+    #[test]
+    fn delegate_seam_wired_in_resume_run_end_to_end() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse_for = |call_seq: usize| -> String {
+            if call_seq == 1 {
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"续跑面子任务完成\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            if call_seq == 0 {
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_rs1\",\"function\":{\"name\":\"delegate\",\"arguments\":\"{\\\"goal\\\":\\\"续跑面调研\\\"}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"续跑轮完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+data: [DONE]\n\n"
+            )
+        };
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).expect("非阻塞");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut calls = 0usize;
+            loop {
+                if std::time::Instant::now() > deadline {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut header_end = 0usize;
+                        let mut body_len = 0usize;
+                        loop {
+                            let n = sock.read(&mut tmp).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end == 0
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = pos + 4;
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                body_len = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())?
+                                    })
+                                    .unwrap_or(0);
+                            }
+                            if header_end > 0 && buf.len() >= header_end + body_len {
+                                break;
+                            }
+                        }
+                        let seq = calls;
+                        calls += 1;
+                        let _ = sock.write_all(sse_for(seq).as_bytes());
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if calls >= 3 {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        // 临时 HOME：单模型 m1；不建 roles/（全局开关形态）。
+        let root =
+            std::env::temp_dir().join(format!("soxbot-resume-delegate-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg_json = r#"{
+  "schema_version": 1,
+  "defaultProvider": "mock",
+  "defaultModel": "m1",
+  "defaultThinkingLevel": "off",
+  "sessionDir": "~/.soxbot/sessions",
+  "approval": { "mode": "auto" },
+  "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+  "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+  "delegate": { "enabled": true }
+}"#;
+        let cfg = Config::from_json_validated(cfg_json).expect("enabled=true 配置");
+        assert!(cfg.delegate.enabled, "前置：开关已开");
+        let ws = std::env::temp_dir().join("soxbot-resume-delegate-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+
+        // 预置一个**已存在的会话**（续跑面前提：run_once_in_session 要装载历史）。
+        let sessions_dir = root.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("建 sessions");
+        let store = soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库");
+        let meta = store.create_session("续跑面 delegate").expect("建会话");
+        store
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::User,
+                "背景：这是续跑会话",
+            )
+            .expect("写历史");
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        // 事件面：SubagentStarted（派生即刻通知）经父回调——TUI 状态区树的真源。
+        let events: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = std::sync::Arc::default();
+        let ev_sink = std::sync::Arc::clone(&events);
+        let mut on_event = move |ev: &RunEvent| {
+            ev_sink.lock().expect("ev 锁").push(ev.clone());
+        };
+        let out = run_once_in_session(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "续跑面做个子任务",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &meta.id,
+            &mut on_event,
+            None,
+            None, // 无角色提示词
+            None, // 无角色策略
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None, // role_name = None：enabled=true ⇒ 续跑面同样注入 seam
+        )
+        .expect("续跑成功");
+        assert!(out.ok, "续跑成功：{}", out.contract);
+        assert_eq!(out.session_id, meta.id, "续跑必须同会话");
+        assert!(
+            out.model_text.contains("续跑轮完成"),
+            "续跑轮收尾（首轮 delegate 调用被执行 ⇒ 才有二轮）：{}",
+            out.model_text
+        );
+        // ★ 核心断言：续跑面产生了子代理观测事件（seam 注入的直接证据）。
+        let evs = events.lock().expect("ev 锁").clone();
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, RunEvent::SubagentStarted { .. })),
+            "续跑面 SubagentStarted（seam 已注入 + 子 run 已派生）：{evs:?}"
+        );
+        // 派生链留痕：父 journal delegate.finished + 子 journal delegate.spawned。
+        let parent_raw = std::fs::read_to_string(sessions_dir.join(format!("{}.jsonl", meta.id)))
+            .expect("父 journal");
+        assert!(
+            parent_raw.contains("delegate.finished"),
+            "父 journal 留痕：{parent_raw}"
+        );
+        let child_id = parent_raw
+            .lines()
+            .find_map(|l| {
+                l.contains("delegate.finished").then(|| {
+                    l.split("\"childSessionId\":\"")
+                        .nth(1)?
+                        .split('"')
+                        .next()
+                        .map(str::to_string)
+                })
+            })
+            .flatten()
+            .expect("childSessionId 在父 journal");
+        let child_raw = std::fs::read_to_string(sessions_dir.join(format!("{child_id}.jsonl")))
+            .expect("子 journal");
+        assert!(
+            child_raw.contains("delegate.spawned"),
+            "子 journal 留痕（子 run 走的是 run_once_in_session）：{child_raw}"
+        );
+        assert!(
+            child_raw.contains("续跑面调研"),
+            "子 goal 落盘：{child_raw}"
+        );
+        assert!(
+            parent_raw.contains("续跑面子任务完成"),
+            "子 run 结果回传主模型：{parent_raw}"
+        );
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&ws).ok();
+    }
+
     /// 缺省零变化钉板：`delegate` 段缺省（`enabled=false`）+ 无角色 ⇒ `can_delegate`
     /// 判定走 false 臂（config 侧可观察面 = 缺省值断言；seam 构造的行为面由上方
     /// e2e 反证——同一调用形态在 enabled=true 时真派生，缺省时不派生即零变化）。
@@ -7164,12 +7499,16 @@ data: [DONE]\n\n"
         );
         let out = r.expect("主 run 应成功");
         assert!(out.ok, "主 run 成功：{}", out.contract);
-        assert!(out.model_text.contains("主线完成"), "主线收尾：{}", out.model_text);
+        assert!(
+            out.model_text.contains("主线完成"),
+            "主线收尾：{}",
+            out.model_text
+        );
         // P2 收尾排水实证：worker 已完成（m2_served）⇒ 唤醒消息被排水进契约尾巴。
         let (_m1, m2_served) = server.join().expect("mock 线程");
         assert!(m2_served, "后台 worker 真跑了子会话（m2 被服务）");
         // P1 异步臂铁证（回执进 tool_result 而非契约——契约只含主线收尾）：
-        // 父 journal 的 `delegate.spawn_started` 留痕（**只有异步臂写这条**）+ 
+        // 父 journal 的 `delegate.spawn_started` 留痕（**只有异步臂写这条**）+
         // `delegate.finished` 带 `async:true`（worker 完成线程写）。
         let sessions = root.join("sessions");
         let parent_raw =
@@ -7193,7 +7532,9 @@ data: [DONE]\n\n"
             "P2 唤醒（注入或收尾排水）落会话记忆：{parent_raw}"
         );
         // (b) 路径的额外铁证：契约尾巴（仅当迟到排水命中时存在）。
-        if out.contract.contains("== Background subagent result") || out.contract.contains("== 后台子代理结果") {
+        if out.contract.contains("== Background subagent result")
+            || out.contract.contains("== 后台子代理结果")
+        {
             assert!(
                 out.contract.contains("[subagent done]"),
                 "收尾排水路径须带唤醒正文：{}",
@@ -7230,12 +7571,15 @@ data: [DONE]\n\n"
         let lang = soxbot_core::i18n::Lang::Zh;
         let (late, n) = drain_late_subagent_wakeups(Some(&q), lang);
         assert_eq!(n, 2, "只排 subagent 前缀消息");
-        assert!(late.contains("[subagent done]"), "done 消息在排水面：{late}");
-        assert!(late.contains("[subagent failed]"), "failed 消息在排水面：{late}");
         assert!(
-            !late.contains("intercom"),
-            "非本批消息不被带走：{late}"
+            late.contains("[subagent done]"),
+            "done 消息在排水面：{late}"
         );
+        assert!(
+            late.contains("[subagent failed]"),
+            "failed 消息在排水面：{late}"
+        );
+        assert!(!late.contains("intercom"), "非本批消息不被带走：{late}");
         // 非本批消息已放回。
         let rest = q.lock().expect("锁").pop_next();
         assert_eq!(
@@ -8726,6 +9070,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // role_name（门控；测试无角色）
         )
         .expect("续跑成功");
         assert!(out.ok, "{}", out.contract);
@@ -8844,6 +9189,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // role_name（门控；测试无角色）
         )
         .unwrap_or_else(|e| panic!("续跑失败：{e}"));
         // 压缩应被触发（Compacted 事件在事件流中）。
@@ -8994,6 +9340,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // role_name（门控；测试无角色）
         )
         .unwrap_or_else(|e| panic!("续跑失败：{e}"));
         assert!(out.ok, "运行失败：{}", out.contract);
@@ -9289,6 +9636,7 @@ data: [DONE]\n\n";
             &SkillRoots::default(),
             None,
             &RunOverrides::default(),
+            None, // role_name（门控；测试无角色）
         )
         .expect("续跑成功");
         assert!(out.ok, "{}", out.contract);
@@ -9439,7 +9787,7 @@ data: [DONE]\n\n";
             Some(&advisor),
             soxbot_core::i18n::Lang::En,
             &crate::config::ToolsExposureConfig::default(),
-                soxbot_core::session::model::SessionMode::Normal,
+            soxbot_core::session::model::SessionMode::Normal,
         )
         .expect("view");
         assert!(
@@ -9467,7 +9815,7 @@ data: [DONE]\n\n";
             Some(&advisor),
             soxbot_core::i18n::Lang::En,
             &crate::config::ToolsExposureConfig::default(),
-                soxbot_core::session::model::SessionMode::Normal,
+            soxbot_core::session::model::SessionMode::Normal,
         )
         .expect("view2");
         assert!(
@@ -11262,6 +11610,7 @@ mod t5e_attach_err_tests {
             &SkillRoots::from_layout(paths.root(), tmp.path()),
             None,
             &ov,
+            None, // role_name（门控；测试无角色）
         )
         .expect_err("互斥必须 fail-loud");
         assert_eq!(err, "--no-session 与既有会话续跑互斥");
@@ -11303,9 +11652,8 @@ mod t197_intent_routing_tests {
         let first = format!(
             r#"{{"answers":{{"decision":{{"type":"choice","choice":"{choice}","confidence":{conf}}}}}}}"#
         );
-        let second = format!(
-            r#"{{"answers":{{"relevance":{{"type":"noul","noul":{relevance}}}}}}}"#
-        );
+        let second =
+            format!(r#"{{"answers":{{"relevance":{{"type":"noul","noul":{relevance}}}}}}}"#);
         format!("{first}\n{second}")
     }
 
@@ -11408,9 +11756,7 @@ data: [DONE]\n\n";
                     "haiku-class":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096,"supportsTools":{}}}
                 }}}}
             }}}}"#,
-            primary,
-            cheap,
-            cheap_supports_tools
+            primary, cheap, cheap_supports_tools
         )
     }
 
@@ -11438,7 +11784,11 @@ data: [DONE]\n\n";
         .expect("jev 配置")
     }
 
-    fn run_with(cfg: &Config, root: &std::path::Path, goal: &str) -> Result<RunOnceOutcome, String> {
+    fn run_with(
+        cfg: &Config,
+        root: &std::path::Path,
+        goal: &str,
+    ) -> Result<RunOnceOutcome, String> {
         let paths = RuntimePaths::from_root(root);
         let ws = root.join("ws");
         std::fs::create_dir_all(&ws).expect("ws");
@@ -11473,16 +11823,32 @@ data: [DONE]\n\n";
     fn t197_run_hit_routes_to_cheap() {
         let s = stubs(jev_body("trivial", 0.93, 0.95));
         let root = temp_root("hit");
-        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
-        let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "这个函数什么意思");
-        assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "run: {:?}", out.err());
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, true),
+        )
+        .expect("models");
+        let out = run_with(
+            &jev_cfg(s.jev_port, "cheap/haiku-class"),
+            &root,
+            "这个函数什么意思",
+        );
+        assert!(
+            out.as_ref().map(|o| o.ok).unwrap_or(false),
+            "run: {:?}",
+            out.err()
+        );
         let req = String::from_utf8_lossy(
-            &s.cheap_reqs.recv_timeout(std::time::Duration::from_secs(5)).expect("cheap 收到请求"),
+            &s.cheap_reqs
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("cheap 收到请求"),
         )
         .to_string();
         assert!(req.contains("这个函数什么意思"), "goal 进 cheap 请求体");
         assert!(
-            s.llm_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            s.llm_reqs
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
             "主力端口不得收到请求"
         );
     }
@@ -11497,16 +11863,32 @@ data: [DONE]\n\n";
         ] {
             let s = stubs(jb);
             let root = temp_root(tag);
-            std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
-            let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "把 #151 的 council 语义改成三态");
-            assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "[{tag}] run: {:?}", out.err());
+            std::fs::write(
+                root.join("models.json"),
+                models_cfg(s.primary_port, s.cheap_port, true),
+            )
+            .expect("models");
+            let out = run_with(
+                &jev_cfg(s.jev_port, "cheap/haiku-class"),
+                &root,
+                "把 #151 的 council 语义改成三态",
+            );
+            assert!(
+                out.as_ref().map(|o| o.ok).unwrap_or(false),
+                "[{tag}] run: {:?}",
+                out.err()
+            );
             let req = String::from_utf8_lossy(
-                &s.llm_reqs.recv_timeout(std::time::Duration::from_secs(5)).expect("主力收到请求"),
+                &s.llm_reqs
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("主力收到请求"),
             )
             .to_string();
             assert!(req.contains("把 #151"), "[{tag}] goal 进主力请求体");
             assert!(
-                s.cheap_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+                s.cheap_reqs
+                    .recv_timeout(std::time::Duration::from_millis(200))
+                    .is_err(),
                 "[{tag}] cheap 端口不得收到请求"
             );
         }
@@ -11517,7 +11899,11 @@ data: [DONE]\n\n";
     fn t197_run_no_config_zero_change() {
         let s = stubs(jev_body("trivial", 0.93, 0.95)); // 应答不会被读——无 Jev 调用
         let root = temp_root("noconf");
-        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, true),
+        )
+        .expect("models");
         let cfg = Config::from_json_validated(
             r#"{
                 "schema_version": 1,
@@ -11532,14 +11918,22 @@ data: [DONE]\n\n";
         )
         .expect("无 jev 配置");
         let out = run_with(&cfg, &root, "任意消息");
-        assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "run: {:?}", out.err());
+        assert!(
+            out.as_ref().map(|o| o.ok).unwrap_or(false),
+            "run: {:?}",
+            out.err()
+        );
         let req = String::from_utf8_lossy(
-            &s.llm_reqs.recv_timeout(std::time::Duration::from_secs(5)).expect("主力收到请求"),
+            &s.llm_reqs
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("主力收到请求"),
         )
         .to_string();
         assert!(req.contains("任意消息"));
         assert!(
-            s.cheap_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            s.cheap_reqs
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
             "cheap 端口不得收到请求"
         );
     }
@@ -11552,11 +11946,21 @@ data: [DONE]\n\n";
         drop(dead);
         let s = stubs(jev_body("trivial", 0.93, 0.95));
         let root = temp_root("down");
-        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, true),
+        )
+        .expect("models");
         let out = run_with(&jev_cfg(dead_port, "cheap/haiku-class"), &root, "判断一下");
-        assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "run: {:?}", out.err());
+        assert!(
+            out.as_ref().map(|o| o.ok).unwrap_or(false),
+            "run: {:?}",
+            out.err()
+        );
         let req = String::from_utf8_lossy(
-            &s.llm_reqs.recv_timeout(std::time::Duration::from_secs(5)).expect("主力收到请求"),
+            &s.llm_reqs
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("主力收到请求"),
         )
         .to_string();
         assert!(req.contains("判断一下"), "fail-open ⇒ goal 走主力");
@@ -11567,7 +11971,11 @@ data: [DONE]\n\n";
     fn t197_run_cheap_no_tools_fails_loud() {
         let s = stubs(jev_body("trivial", 0.93, 0.95));
         let root = temp_root("notools");
-        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, false)).expect("models");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, false),
+        )
+        .expect("models");
         let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "任意");
         let err = out.expect_err("必须 fail-loud");
         assert!(err.contains("haiku-class"), "错误指认 cheap 模型：{err}");
@@ -11578,7 +11986,11 @@ data: [DONE]\n\n";
     fn t197_run_derived_chain_skips_routing() {
         let s = stubs(jev_body("trivial", 0.93, 0.95));
         let root = temp_root("derived");
-        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, true),
+        )
+        .expect("models");
         let paths = RuntimePaths::from_root(&root);
         let ws = root.join("ws");
         std::fs::create_dir_all(&ws).expect("ws");
@@ -11604,14 +12016,25 @@ data: [DONE]\n\n";
             &ov,
             None,
         );
-        assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "run: {:?}", out.err());
+        assert!(
+            out.as_ref().map(|o| o.ok).unwrap_or(false),
+            "run: {:?}",
+            out.err()
+        );
         let req = String::from_utf8_lossy(
-            &s.llm_reqs.recv_timeout(std::time::Duration::from_secs(5)).expect("主力收到请求"),
+            &s.llm_reqs
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("主力收到请求"),
         )
         .to_string();
-        assert!(req.contains("这个函数什么意思"), "派生链 ⇒ goal 走主力（不路由）");
         assert!(
-            s.cheap_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            req.contains("这个函数什么意思"),
+            "派生链 ⇒ goal 走主力（不路由）"
+        );
+        assert!(
+            s.cheap_reqs
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
             "cheap 端口不得收到请求"
         );
     }
@@ -11622,10 +12045,21 @@ data: [DONE]\n\n";
     fn t197_journal_line_on_route_hit() {
         let s = stubs(jev_body("trivial", 0.93, 0.95));
         let root = temp_root("journal-hit");
-        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
-        let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "这个函数什么意思").expect("run");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, true),
+        )
+        .expect("models");
+        let out = run_with(
+            &jev_cfg(s.jev_port, "cheap/haiku-class"),
+            &root,
+            "这个函数什么意思",
+        )
+        .expect("run");
         assert!(out.ok && !out.session_id.is_empty());
-        let path = root.join("sessions").join(format!("{}.jsonl", out.session_id));
+        let path = root
+            .join("sessions")
+            .join(format!("{}.jsonl", out.session_id));
         let text = std::fs::read_to_string(&path).expect("journal 文件");
         let lines: Vec<&str> = text
             .lines()
@@ -11637,9 +12071,17 @@ data: [DONE]\n\n";
         let p = &payload["payload"];
         assert_eq!(p["routed"], serde_json::json!(true), "routed=true: {p}");
         // `status.as_str()` 是机器面小写形态（ClassifyStatus 既有序列化，不为此改契约）。
-        assert_eq!(p["status"], serde_json::json!("classified"), "三态诊断: {p}");
+        assert_eq!(
+            p["status"],
+            serde_json::json!("classified"),
+            "三态诊断: {p}"
+        );
         assert_eq!(p["from"], serde_json::json!("mock/m1"), "判定前主力: {p}");
-        assert_eq!(p["to"], serde_json::json!("cheap/haiku-class"), "路由目标: {p}");
+        assert_eq!(
+            p["to"],
+            serde_json::json!("cheap/haiku-class"),
+            "路由目标: {p}"
+        );
         assert!(
             p["confidence"].as_f64().expect("confidence 数值") >= 0.7,
             "choice 置信度透传: {p}"
@@ -11651,10 +12093,21 @@ data: [DONE]\n\n";
     fn t197_journal_line_on_fail_open() {
         let s = stubs(jev_body("work", 0.99, 0.99));
         let root = temp_root("journal-miss");
-        std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true)).expect("models");
-        let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "改三态语义").expect("run");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, true),
+        )
+        .expect("models");
+        let out = run_with(
+            &jev_cfg(s.jev_port, "cheap/haiku-class"),
+            &root,
+            "改三态语义",
+        )
+        .expect("run");
         assert!(out.ok);
-        let path = root.join("sessions").join(format!("{}.jsonl", out.session_id));
+        let path = root
+            .join("sessions")
+            .join(format!("{}.jsonl", out.session_id));
         let text = std::fs::read_to_string(&path).expect("journal 文件");
         let line = text
             .lines()
@@ -11662,7 +12115,11 @@ data: [DONE]\n\n";
             .expect("fail-open 仍留痕");
         let payload: serde_json::Value = serde_json::from_str(line).expect("合法 JSON");
         assert_eq!(payload["payload"]["routed"], serde_json::json!(false));
-        assert_eq!(payload["payload"]["to"], serde_json::json!("mock/m1"), "未命中 ⇒ to=主力");
+        assert_eq!(
+            payload["payload"]["to"],
+            serde_json::json!("mock/m1"),
+            "未命中 ⇒ to=主力"
+        );
     }
 
     /// AC-9 事件闸门：`showInTui=true` ⇒ on_event 收到 IntentRouted；
@@ -11672,8 +12129,11 @@ data: [DONE]\n\n";
         for (tag, show) in [("show", true), ("hide", false)] {
             let s = stubs(jev_body("trivial", 0.93, 0.95));
             let root = temp_root(&format!("tui-{tag}"));
-            std::fs::write(root.join("models.json"), models_cfg(s.primary_port, s.cheap_port, true))
-                .expect("models");
+            std::fs::write(
+                root.join("models.json"),
+                models_cfg(s.primary_port, s.cheap_port, true),
+            )
+            .expect("models");
             let cfg_json = format!(
                 r#"{{
                     "schema_version": 1,
@@ -11724,7 +12184,11 @@ data: [DONE]\n\n";
                 &RunOverrides::default(),
                 None,
             );
-            assert!(out.as_ref().map(|o| o.ok).unwrap_or(false), "[{tag}] run: {:?}", out.err());
+            assert!(
+                out.as_ref().map(|o| o.ok).unwrap_or(false),
+                "[{tag}] run: {:?}",
+                out.err()
+            );
             let got = events.lock().expect("lock").len();
             if show {
                 assert_eq!(got, 1, "[{tag}] showInTui=true ⇒ 恰一次 IntentRouted");
