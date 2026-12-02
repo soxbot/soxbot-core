@@ -28,6 +28,13 @@ use crate::strs;
 /// 状态区硬行数上界（正文可见区优先；超出的任务以 `… +N` 显式提示）。
 pub const MAX_LINES: usize = 6;
 
+/// **彩色任务态（业主需求）**：临近超时阈值（已用时长占超时预算的百分比）。
+///
+/// 到这一档即转**橙**（`StatusColors::hot`），给业主「快挂了」的提前量。
+/// 取 80%：`timeout 15 ping` 一类命令在第 12 秒变色，仍有 3 秒干预窗口；
+/// 太早（50%）= 一直橙，太晚（95%）= 看到即超时，两个极端都失去信号价值。
+pub const URGENT_PCT: u64 = 80;
+
 /// 任务种类（决定图标与标签归组）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskKind {
@@ -93,6 +100,18 @@ pub struct TaskNode {
     /// 补充细节（子代理 = 角色名；后台任务 = 无）。None = 不显示。
     pub detail: Option<String>,
     pub state: TaskState,
+    /// **彩色任务态（业主需求）**：已运行秒数（消费方每拍写入；纯逻辑模块无时钟）。
+    ///
+    /// 只在 [`TaskKind::Shell`] 的 Running 节点上有意义；其余态/种类恒 0。
+    pub elapsed_secs: u64,
+    /// **彩色任务态（业主需求）**：超时预算秒数（bash 工具有效 timeout；None = 未知）。
+    ///
+    /// 与 [`Self::elapsed_secs`] 一起构成橙色告警的判据：
+    /// `elapsed_secs * 100 >= budget_secs * URGENT_PCT` ⇒ 橙。
+    /// 预算来源 = `ToolStarted` 的 `args.timeout`，缺省取 bash 工具默认 120s
+    /// （`soxbot_core::tools::bash_tool::DEFAULT_TIMEOUT` 的呈现层冗余值，
+    /// 不跨 crate 依赖——数值漂移由单测锚定）。
+    pub budget_secs: Option<u64>,
     /// 子节点（当前为空；fanout / 深度 > 1 时启用）。
     pub children: Vec<TaskNode>,
 }
@@ -107,6 +126,8 @@ impl TaskNode {
             label: label.into(),
             detail: None,
             state: TaskState::Running,
+            elapsed_secs: 0,
+            budget_secs: None,
             children: Vec::new(),
         }
     }
@@ -404,11 +425,22 @@ fn render_node_line(
         body.push_str(strs::STATUS_DETAIL_SEP.current());
         body.push_str(d);
     }
-    // 状态着色：失败/孤儿用 err，成功用 value，运行/排队用 label（muted）。
-    let color = match node.state {
-        TaskState::Failed | TaskState::Orphaned => c.err.clone(),
-        TaskState::Succeeded => c.value.clone(),
-        TaskState::Running | TaskState::Queued => c.label.clone(),
+    // 彩色任务态（业主需求）：橙（临近超时）> 红（失败/孤儿）> 绿（成功）>
+    // 蓝（运行中）> 灰（排队/未知）。优先级：告警类 > 终态 > 活动态——
+    // 橙只可能出现在 Running 节点上（终态即出结果），与红绿天然互斥。
+    let is_urgent = node.state == TaskState::Running
+        && node
+            .budget_secs
+            .is_some_and(|b| b > 0 && node.elapsed_secs * 100 >= b * URGENT_PCT);
+    let color = if is_urgent {
+        c.hot.clone()
+    } else {
+        match node.state {
+            TaskState::Failed | TaskState::Orphaned => c.err.clone(),
+            TaskState::Succeeded => c.ok.clone(),
+            TaskState::Running => c.info.clone(),
+            TaskState::Queued => c.label.clone(),
+        }
     };
     crate::render::truncate_cols(&format!("{lead}{}", c.paint(&color, &body)), width)
 }
@@ -419,6 +451,80 @@ mod tests {
 
     fn colors() -> StatusColors {
         StatusColors::default()
+    }
+
+    /// **彩色任务态（业主需求）**：四态配色矩阵——运行蓝 / 成功绿 / 失败红 /
+    /// 排队灰，各态 SGR 参数串直通无混淆。
+    #[test]
+    fn colored_task_states_matrix() {
+        let c = StatusColors {
+            info: Some("34".to_string()), // 蓝（运行）
+            ok: Some("32".to_string()),   // 绿（成功）
+            err: Some("31".to_string()),  // 红（失败）
+            label: Some("2".to_string()), // 灰（排队）
+            ..StatusColors::default()
+        };
+        let mk = |id: &str, state: TaskState| {
+            let mut a = StatusArea::default();
+            let mut n = TaskNode::new(id, TaskKind::Shell, "cmd");
+            n.state = state;
+            a.nodes.push(n);
+            a.render(80, &c).remove(0)
+        };
+        // 运行（取 spinner 中间帧避开首帧字符不确定性，只看 SGR）。
+        assert!(
+            mk("r", TaskState::Running).contains("\u{1b}[34m"),
+            "运行=蓝"
+        );
+        assert!(
+            mk("s", TaskState::Succeeded).contains("\u{1b}[32m"),
+            "成功=绿"
+        );
+        assert!(mk("f", TaskState::Failed).contains("\u{1b}[31m"), "失败=红");
+        assert!(mk("q", TaskState::Queued).contains("\u{1b}[2m"), "排队=灰");
+    }
+
+    /// **彩色任务态（业主需求）**：临近超时橙色——`elapsed/budget ≥ URGENT_PCT%`
+    /// 才转橙；未到阈值保持蓝；终态（即使数值超阈）不橙。
+    #[test]
+    fn urgent_threshold_colors_hot() {
+        let c = StatusColors {
+            info: Some("34".to_string()),
+            hot: Some("38;5;208".to_string()),
+            ..StatusColors::default()
+        };
+        let mk = |elapsed: u64, budget: Option<u64>, state: TaskState| {
+            let mut a = StatusArea::default();
+            let mut n = TaskNode::new("sh-1", TaskKind::Shell, "cmd");
+            n.state = state;
+            n.elapsed_secs = elapsed;
+            n.budget_secs = budget;
+            a.nodes.push(n);
+            a.render(80, &c).remove(0)
+        };
+        // 80% 边界内：95/120 = 79.2% ⇒ 蓝。
+        assert!(mk(95, Some(120), TaskState::Running).contains("\u{1b}[34m"));
+        // 96/120 = 恰好 80% ⇒ 橙。
+        assert!(mk(96, Some(120), TaskState::Running).contains("\u{1b}[38;5;208m"));
+        // 超预算（elapsed > budget，如 timeout 参数被 core 收紧）⇒ 橙。
+        assert!(mk(130, Some(120), TaskState::Running).contains("\u{1b}[38;5;208m"));
+        // 无预算（budget=None）⇒ 永不橙。
+        assert!(mk(999, None, TaskState::Running).contains("\u{1b}[34m"));
+        // budget=0（防御）⇒ 永不橙。
+        assert!(mk(1, Some(0), TaskState::Running).contains("\u{1b}[34m"));
+        // 终态不橙（失败仍红——错误信息比超时告警更重要）。
+        let c2 = StatusColors {
+            err: Some("31".to_string()),
+            hot: Some("38;5;208".to_string()),
+            ..StatusColors::default()
+        };
+        let mut a = StatusArea::default();
+        let mut n = TaskNode::new("sh-2", TaskKind::Shell, "cmd");
+        n.state = TaskState::Failed;
+        n.elapsed_secs = 200;
+        n.budget_secs = Some(120);
+        a.nodes.push(n);
+        assert!(a.render(80, &c2).remove(0).contains("\u{1b}[31m"));
     }
 
     /// 空状态区不占行。
@@ -765,12 +871,16 @@ mod tests {
         assert_eq!(short.len(), 2, "根 + 单任务 ⇒ 2 行: {short:?}");
     }
 
-    /// render：带 detail 与各终态着色路径（err/value/label）都能画出且含标签。
+    /// render：带 detail 与各终态着色路径（err/ok/info/label）都能画出且含标签。
+    ///
+    /// **彩色任务态（业主需求）**更新锚点：成功从 value 改走 **ok 通道**（绿）、
+    /// 运行从 label 改走 **info 通道**（蓝）；排队保持 label 灰。
     #[test]
     fn render_colors_each_terminal_state_path() {
         let c = StatusColors {
             err: Some("31".into()),
-            value: Some("32".into()),
+            ok: Some("32".into()),
+            info: Some("34".into()),
             label: Some("90".into()),
             ..StatusColors::default()
         };
@@ -794,11 +904,15 @@ mod tests {
         );
         assert!(
             lines.iter().any(|l| l.contains("\u{1b}[32m")),
-            "成功应着 value 色"
+            "成功应着 ok 色（绿）"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("\u{1b}[34m")),
+            "运行应着 info 色（蓝）"
         );
         assert!(
             lines.iter().any(|l| l.contains("\u{1b}[90m")),
-            "运行/排队应着 label 色"
+            "排队应着 label 色"
         );
     }
 

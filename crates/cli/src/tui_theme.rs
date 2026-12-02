@@ -552,6 +552,37 @@ pub fn token_sgr(token: &str) -> String {
     }
 }
 
+/// **彩色任务态（业主需求）**：临近超时的**橙色** SGR。
+///
+/// theme 的 56 token 表**没有橙**（pi 里最接近的是 `warning` 黄）——业主明确要求
+/// 「时间即将超时 = 橙色」，故这里现算一档橙，并**完整走降级链**（不绕过
+/// `tui_style::enabled()` / `NO_COLOR` / 非 TTY 的红线）：
+/// - TrueColor ⇒ `38;2;224;138;58`（琥珀橙）。
+/// - Ansi256 ⇒ 最近调色板项（208 号，纯橙）。
+/// - Ansi16 ⇒ `1;33`（黄，绝大多数终端把 33 当琥珀/橙）。
+/// - 关闭着色 ⇒ 空串（降级裸文本，语义仍在文案 `…/…` 进度里）。
+///
+/// 与 `token_sgr` 同纪律：本函数只**取色**，什么时候用（阈值判定）归
+/// `status_area`/消费方——渲染层不做时间判定（纯函数无时钟）。
+#[must_use]
+pub fn urgency_sgr() -> String {
+    if !crate::tui_style::enabled() {
+        return String::new();
+    }
+    match mode() {
+        ColorMode::TrueColor => {
+            const ORANGE: Srgb = Srgb {
+                r: 224,
+                g: 138,
+                b: 58,
+            };
+            fg_sgr(&ORANGE, ColorMode::TrueColor)
+        }
+        ColorMode::Ansi256 => "38;5;208".to_string(),
+        ColorMode::Ansi16 => "1;33".to_string(),
+    }
+}
+
 // ── system 主题（#112-P5c）：pi system-theme.js 子集移植 ─────────────────
 // 色相家族逐值照抄 pi 源码（FAMILIES）；soxbot 9 token 的家族归属取 TOKEN_FAMILIES
 // 子集。对比度等级裁剪为 text/readable/subtle/panel 四族（系数照抄，未用项不移植）。

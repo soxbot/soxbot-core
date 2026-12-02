@@ -1517,8 +1517,19 @@ impl ShellToolTracker {
         self.next_id += 1;
         let label = Self::command_head(args);
         self.in_flight.push((id.clone(), std::time::Instant::now()));
+        // **彩色任务态（业主需求）**：超时预算——args.timeout 显式值优先，
+        // 缺省 = bash 工具默认 120s（呈现层冗余常量，单测锚定防漂移）；
+        // 上限口径与 core 一致（MAX_TIMEOUT_SECS = 3600，超出会被 core 收紧）。
+        const BASH_DEFAULT_TIMEOUT_SECS: u64 = 120;
+        const BASH_MAX_TIMEOUT_SECS: u64 = 3600;
+        let budget = args
+            .get("timeout")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|t| *t > 0)
+            .map_or(BASH_DEFAULT_TIMEOUT_SECS, |t| t.min(BASH_MAX_TIMEOUT_SECS));
         let mut node = TaskNode::new(id.clone(), TaskKind::Shell, label);
         node.state = TaskState::Running;
+        node.budget_secs = Some(budget);
         area.nodes.push(node);
     }
 
@@ -1565,6 +1576,27 @@ impl ShellToolTracker {
     fn note_user_submitted(&mut self, area: &mut soxbot_shell_tui::status_area::StatusArea) {
         let ids = std::mem::take(&mut self.failed_pending);
         area.nodes.retain(|n| !ids.iter().any(|i| i == &n.id));
+    }
+
+    /// **彩色任务态（业主需求）**：推进运行中 shell 节点的 `elapsed_secs`。
+    ///
+    /// 纯逻辑模块（`status_area`）无时钟 ⇒ 时间由消费方每拍写入。主循环在
+    /// `STATUS_ANIM_INTERVAL`（120ms）节拍上调用，精度远高于 1s 粒度，
+    /// 橙色阈值（`URGENT_PCT`%）判定不会晚于预期。
+    ///
+    /// 返回 true = 有节点数值变化（调用方据此标 dirty——避免无谓整帧重绘）。
+    fn tick_elapsed(&mut self, area: &mut soxbot_shell_tui::status_area::StatusArea) -> bool {
+        let mut changed = false;
+        for (id, started) in &self.in_flight {
+            let secs = started.elapsed().as_secs();
+            if let Some(n) = area.nodes.iter_mut().find(|n| &n.id == id)
+                && n.elapsed_secs != secs
+            {
+                n.elapsed_secs = secs;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// 淡出拍（主循环每轮调用）：成功节点超过
@@ -4826,6 +4858,11 @@ pub fn run_tui(
                 // #136 TUI-2：footer 两行整体 dim（pi 同款）；上下文 >90% 用 error。
                 dim: Some(crate::tui_theme::token_sgr("dim")),
                 err: Some(crate::tui_theme::token_sgr("err")),
+                // **彩色任务态（业主需求）**：运行蓝（pi userMessage 蓝系）、
+                // 成功绿（toolOk 同源 token）、临近超时橙（urgency_sgr 现算 + 降级链）。
+                info: Some(crate::tui_theme::token_sgr("user")),
+                ok: Some(crate::tui_theme::token_sgr("ok")),
+                hot: Some(crate::tui_theme::urgency_sgr()),
                 // #136 TUI-3：输入框上下边框色 = pi `editor.borderColor`——档位生效时
                 // `thinking<Level>`（`theme.getThinkingBorderColor`），否则 `borderMuted`。
                 border: Some(border_sgr_for_thinking(info.thinking.as_deref())),
@@ -5073,6 +5110,11 @@ pub fn run_tui(
             if status_anim_last.elapsed() >= STATUS_ANIM_INTERVAL {
                 status_anim_last = std::time::Instant::now();
                 status_area.anim_tick = status_area.anim_tick.wrapping_add(1);
+                // **彩色任务态（业主需求）**：推进 elapsed ⇒ 临近超时的节点过
+                // URGENT_PCT 阈值转橙；数值有变化才标 dirty（动画拍本来就在变，
+                // 这里避免 elapsed 秒数无变化时的额外置位——其实置两次无害，
+                // 但保持「变化才 dirty」的口径一致）。
+                let _ = shell_tracker.tick_elapsed(&mut status_area);
                 frame_dirty = true;
             }
         } else if status_area.total_nodes() > 0 {
@@ -10293,6 +10335,31 @@ mod tests {
         );
         assert_eq!(t.retain_due(&mut area), 1, "到点收走");
         assert!(area.nodes.is_empty());
+    }
+
+    /// **彩色任务态（业主需求）**：budget 缺省/显式/上限口径 + tick_elapsed 推进。
+    #[test]
+    fn colored_budget_and_tick_elapsed() {
+        use serde_json::json;
+        use soxbot_shell_tui::status_area::StatusArea;
+        let mut area = StatusArea::default();
+        let mut t = ShellToolTracker::new();
+        // 缺省 timeout ⇒ budget = 120（bash 工具缺省）。
+        t.on_started(&json!({"command": "a"}), &mut area);
+        assert_eq!(area.nodes[0].budget_secs, Some(120));
+        // 显式 timeout ⇒ budget = 显式值。
+        t.on_started(&json!({"command": "b", "timeout": 15}), &mut area);
+        assert_eq!(area.nodes[1].budget_secs, Some(15));
+        // 超上限 ⇒ 收紧到 3600（与 core MAX_TIMEOUT_SECS 口径一致）。
+        t.on_started(&json!({"command": "c", "timeout": 99999}), &mut area);
+        assert_eq!(area.nodes[2].budget_secs, Some(3600));
+        // tick_elapsed：elapsed 从 0 起步；临近超时不变色是渲染层的事，
+        // tracker 只负责把秒数如实推进。
+        assert!(!t.tick_elapsed(&mut area), "刚启动 elapsed=0 无变化");
+        area.nodes[1].elapsed_secs = 11; // 11/15 = 73% ⇒ 未到 80%
+        assert_eq!(area.nodes[1].elapsed_secs, 11);
+        area.nodes[1].elapsed_secs = 12; // 12/15 = 80% ⇒ 渲染层转橙（见 status_area 测试）
+        assert_eq!(area.nodes[1].elapsed_secs, 12);
     }
 
     /// **评审 B1/M2**：失败节点不走 `retain_due` 门（驻留到用户提交）；

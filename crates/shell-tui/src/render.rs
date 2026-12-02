@@ -721,6 +721,18 @@ pub struct StatusColors {
     /// Timeline 竖线/分隔线颜色（业主需求 #167：与块内容不同色）。
     /// 取 pi `borderMuted`；空串/None = 降级纯文本。
     pub timeline: Option<String>,
+    /// **彩色任务态（业主需求）**：运行中 = 蓝（pi `userMessage` 蓝系）。
+    /// 空/None = 降级纯文本。
+    pub info: Option<String>,
+    /// **彩色任务态（业主需求）**：成功 = 绿（pi `success`/`toolSuccessBg`）。
+    ///
+    /// 与 [`Self::state`] 的分工：`state` 是**主 Run 状态行**用色，`ok` 是
+    /// **状态区任务节点**用色——两者语义不同（主 Run Done ≠ 某任务 Succeeded）。
+    pub ok: Option<String>,
+    /// **彩色任务态（业主需求）**：临近超时 = 橙（任务已用时长 ≥ 预算的
+    /// [`crate::status_area::URGENT_PCT`]%）。theme 无橙 token ⇒ 由 cli 侧
+    /// 现算（`tui_theme::urgency_sgr`，walk 降级链），空/None = 降级纯文本。
+    pub hot: Option<String>,
 }
 
 impl StatusColors {
@@ -2831,6 +2843,9 @@ mod tui3_border_tests {
             dim: None,
             err: None,
             timeline: None,
+            info: None,
+            ok: None,
+            hot: None,
         }
     }
 
