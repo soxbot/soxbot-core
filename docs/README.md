@@ -12,6 +12,7 @@
 | [principles/](principles/) | 设计原则、红线与禁止事项、编码规范、评审准则 | 部分建立 |
 | [schema/](schema/) | 数据模型、数据库/消息/配置 Schema 与迁移说明 | 待填充 |
 | [deploy/](deploy/) | 部署架构、环境说明、运维手册、可观测性与回滚预案（现含 [platform-matrix.md](deploy/platform-matrix.md) 三平台产物矩阵） |
+| [research/](research/README.md) | **竞品研究**：外部产品深研 + soxbot 差距分析与引入决议（首份：[deepseek-harness-subagent.md](research/deepseek-harness-subagent.md) / [deepseek-harness-agent-loop.md](research/deepseek-harness-agent-loop.md) / [deepseek-harness-orchestration-planes.md](research/deepseek-harness-orchestration-planes.md)，Issue #200） |
 | [tasks/](tasks/) | 每个 Issue 一份任务追踪文档 `issue-{ID}.md` | 已建立 |
 
 仓库级模板（**非 GitHub Actions**）：`../.github/ISSUE_TEMPLATE/`（epic / feature / bug）、`../.github/pull_request_template.md`。

@@ -109,6 +109,7 @@ email  : liangbo@onedotnet.com
 | 红线与禁止事项 | [docs/principles/red-lines.md](docs/principles/red-lines.md) |
 | 标准自身的真源与同步 | [docs/agents/templates/standard-sync.md](docs/agents/templates/standard-sync.md) |
 | 设计 / ADR / 数据 / 部署 | [docs/design/](docs/design/README.md)、[docs/design/decisions/](docs/design/decisions/README.md)、[docs/schema/](docs/schema/README.md)、[docs/deploy/](docs/deploy/README.md) |
+| 竞品研究（DeepSeek Harness / socratic-plan 外部参照） | [docs/research/](docs/research/README.md)（Issue #200 起） |
 | 任务追踪文件 | [docs/tasks/](docs/tasks/README.md) |
 | Issue / PR 模板（**非 Actions**） | [.github/](.github/ISSUE_TEMPLATE/) |
 | 全局框架与元规则（所有项目生效） | `$PI_AGENT_DIR/AGENTS.md`（默认 `~/.pi/agent/AGENTS.md`；**源** `docs/agents/AGENTS.global.md`，一致性判据 `scripts/check-standard-drift.sh` / `scripts/gate.sh standard`，**drift-check 为准入判据**） |
