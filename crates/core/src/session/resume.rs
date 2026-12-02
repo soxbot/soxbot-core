@@ -112,6 +112,8 @@ const KNOWN_KINDS: &[&str] = &[
     "tool.call.started",
     "tool.call.finished",
     "advising.finished",
+    // #201 S2：终局语义化原因（journal 由 runtime 写入——白名单同步，#151 遗漏判例）。
+    "run.stop_reason",
     "queued",
     "ask_user",
     "waiting_input",
@@ -195,6 +197,13 @@ pub fn replay(events: &[EventRecord]) -> Result<ResumeState, ResumeError> {
                     },
                 );
             }
+            // #201 S2：确认可读（记账归既有路径——白名单只保证「读得懂」）。
+            //
+            // ★ 本臂修的是一个**既有缺陷**（非 #201 引入）：`tool.call.finished` /
+            //   `advising.finished` 早已登记进 `KNOWN_KINDS`（#151 补登），却从未在
+            //   本 match 中出现 ⇒ 一旦回放到这两类事件就落 `other =>` 的
+            //   `unreachable!()` **panic**。此处一并归入「确认可读」臂。
+            "run.stop_reason" | "advising.finished" | "tool.call.finished" => {}
             "run.queued" | "run.queue" | "tool.call.started" | "queued" | "ask_user"
             | "waiting_input" => {
                 // M1a 词汇：重放器只确认可读，记账归既有 store.resume 消息回放路径。
@@ -288,6 +297,26 @@ mod tests {
         );
         // 空流 = M1a 形态空快照（合法）。
         assert_eq!(replay(&[]).expect("空流合法").mode, ReplayMode::SingleNode);
+    }
+
+    /// **#201 S2**：`run.stop_reason` 在 KNOWN_KINDS 内 ⇒ 回放可达（不 fail-closed）；
+    /// 并回归 `tool.call.finished` / `advising.finished`——两者 #151 已入白名单但
+    /// 未在任何 match 臂中出现（回放会落 `unreachable!()` panic），本片一并修复。
+    #[test]
+    fn s2_stop_reason_and_prior_whitelisted_kinds_replay_without_panic() {
+        let events = vec![
+            ev(1, "run.queued", json!({"run_id": "r1"})),
+            ev(2, "tool.call.finished", json!({"name": "bash", "ok": true})),
+            ev(
+                3,
+                "advising.finished",
+                json!({"model": "m", "status": "reviewed"}),
+            ),
+            ev(4, "run.stop_reason", json!({"reason": "max_tokens"})),
+        ];
+        let state = replay(&events).expect("白名单内事件全可读（不 panic 不 fail-closed）");
+        assert_eq!(state.events_consumed, 4, "四条全部计入");
+        assert_eq!(state.last_run_state, Some(RunState::Queued));
     }
 
     /// TC-B6-1（AC-6）：M1a 旧会话（无 node.* 事件）重放 = 单节点 Run，不炸不误判。

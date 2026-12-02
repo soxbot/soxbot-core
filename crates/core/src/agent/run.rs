@@ -71,8 +71,7 @@ pub struct AgentLoop<'a> {
     pub delegate_executor: Option<crate::agent::delegate::DelegateExecutor<'a>>,
     /// **P1（异步派生）**：`wait:false` 即时派生 seam（None ⇒ 异步请求 fail-closed
     /// 回退同步等待或拒——按单/批形态分派；接线后单任务 `wait:false` 走这里）。
-    pub delegate_spawn_executor:
-        Option<crate::agent::delegate::DelegateSpawnExecutor<'a>>,
+    pub delegate_spawn_executor: Option<crate::agent::delegate::DelegateSpawnExecutor<'a>>,
     /// **ADR-033 M2（fanout 路线甲）**：批量执行 seam（`tasks` 数组命中 ⇒ 走这里）。
     /// `None` + 模型仍发 `tasks` ⇒ fail-closed 错误文本（seam 未升级的调用方零假设）。
     pub delegate_batch_executor: Option<crate::agent::delegate::DelegateBatchExecutor<'a>>,
@@ -596,6 +595,7 @@ impl<'a> AgentLoop<'a> {
             Err(e) => {
                 return self.finish(
                     RunOutcome::Failed(e.to_string()),
+                    crate::agent::report::StopReason::Error,
                     &mut final_text,
                     String::new(),
                     rounds,
@@ -638,6 +638,10 @@ impl<'a> AgentLoop<'a> {
         // 仅在**非重试轮**重置：重试属于同一逻辑请求（rounds 不递增），
         // 新工具轮（新请求）才重新计 3 次。
         let mut attempt: u32 = 0;
+        // #201 S2（4.6/4.2）：终局语义化原因（run 级局部——轮循环各结局点赋值，
+        // finish 收口；默认 Error = "失败也要交付"口径下非 Completed/Aborted/MaxTokens
+        // 的轮次上限与协议错误全归 Error）。
+        let mut stop = crate::agent::report::StopReason::Error;
         // #201 S1（4.5）：模型可见工具名集合的**上一轮快照**（run 级局部——
         // `run(&self)` 是不可变借用，且 diff 只需在单次 run 内跨轮保持）。
         // 首轮为 `None` ⇒ 只记录不通知（历史起点没有「变化」语义）。
@@ -646,6 +650,7 @@ impl<'a> AgentLoop<'a> {
             // 取消检查点（裁定 #4：每轮开始）。
             if cancel.load(Ordering::SeqCst) {
                 outcome = RunOutcome::Cancelled;
+                stop = crate::agent::report::StopReason::Aborted;
                 break;
             }
             // 顶部一次性消费（本轮是否为重试重发）。
@@ -835,8 +840,7 @@ impl<'a> AgentLoop<'a> {
                                 // T5 台账：③ 必写最终重试次数与末次原因（§6.5）。
                                 retry_total += 1;
                                 last_retry_reason = Some(e.to_string());
-                                retry_elapsed_ms +=
-                                    sleep_backoff_interruptible(cancel, delay);
+                                retry_elapsed_ms += sleep_backoff_interruptible(cancel, delay);
                                 // 退避中的取消检查点（已取消 ⇒ 不可重试，直接 Cancelled）。
                                 if cancel.load(Ordering::SeqCst) {
                                     break Err(e);
@@ -870,7 +874,11 @@ impl<'a> AgentLoop<'a> {
                     }
                     // ADR-041 Amended：400/413 诊断交付（不重发 ⇒ 诊断行进 ③ 风险注记，
                     // 给可行动建议——「检查请求体」靠诊断实现，不靠重发）。
-                    if let ProviderError::Api { status, body_excerpt, .. } = &e
+                    if let ProviderError::Api {
+                        status,
+                        body_excerpt,
+                        ..
+                    } = &e
                         && (*status == 400 || *status == 413)
                         && let Some(diag) = crate::provider::retry::diagnose_request_error(
                             crate::i18n::Lang::Zh,
@@ -879,11 +887,12 @@ impl<'a> AgentLoop<'a> {
                     {
                         risk_notes.push(diag);
                     }
-                    outcome = if cancel.load(Ordering::SeqCst) {
-                        RunOutcome::Cancelled
+                    if cancel.load(Ordering::SeqCst) {
+                        outcome = RunOutcome::Cancelled;
+                        stop = crate::agent::report::StopReason::Aborted;
                     } else {
-                        RunOutcome::Failed(e.to_string())
-                    };
+                        outcome = RunOutcome::Failed(e.to_string());
+                    }
                     break;
                 }
             };
@@ -1043,7 +1052,11 @@ impl<'a> AgentLoop<'a> {
                     ));
                 }
                 // ADR-041 Amended：400/413 诊断（流中途极少见——渠道把错误塞进流时）。
-                if let ProviderError::Api { status, body_excerpt, .. } = &e
+                if let ProviderError::Api {
+                    status,
+                    body_excerpt,
+                    ..
+                } = &e
                     && (*status == 400 || *status == 413)
                     && let Some(diag) = crate::provider::retry::diagnose_request_error(
                         crate::i18n::Lang::Zh,
@@ -1101,10 +1114,17 @@ impl<'a> AgentLoop<'a> {
                             }
                         }
                     }
-                    Some("length") => RunOutcome::Failed(
-                        Key::AgMaxTokensTrunc.get(crate::i18n::Lang::Zh).to_string(),
-                    ),
-                    _ => RunOutcome::Succeeded,
+                    // #201 S2：粘性——length 结局保留 max-tokens 语义（不降级泛化失败）。
+                    Some("length") => {
+                        stop = crate::agent::report::StopReason::MaxTokens;
+                        RunOutcome::Failed(
+                            Key::AgMaxTokensTrunc.get(crate::i18n::Lang::Zh).to_string(),
+                        )
+                    }
+                    _ => {
+                        stop = crate::agent::report::StopReason::Completed;
+                        RunOutcome::Succeeded
+                    }
                 };
                 break;
             }
@@ -1270,9 +1290,7 @@ impl<'a> AgentLoop<'a> {
                                             on_event(&RunEvent::SubagentFinished {
                                                 id: probe_id,
                                                 ok: false,
-                                                duration_ms: started_at
-                                                    .elapsed()
-                                                    .as_millis()
+                                                duration_ms: started_at.elapsed().as_millis()
                                                     as u64,
                                             });
                                             (e, false)
@@ -1282,13 +1300,7 @@ impl<'a> AgentLoop<'a> {
                             } else {
                                 // 同步臂（#173 M4 原逻辑 + M2 批量；字节级不变）。
                                 Self::run_delegate_sync(
-                                    self,
-                                    goal,
-                                    role,
-                                    tasks,
-                                    executed,
-                                    started_at,
-                                    on_event,
+                                    self, goal, role, tasks, executed, started_at, on_event,
                                 )
                             }
                         }
@@ -1376,11 +1388,13 @@ impl<'a> AgentLoop<'a> {
             }
             if cancelled_mid {
                 outcome = RunOutcome::Cancelled;
+                stop = crate::agent::report::StopReason::Aborted;
                 break;
             }
         }
         self.finish(
             outcome,
+            stop,
             &mut final_text,
             final_answer,
             rounds,
@@ -1632,6 +1646,8 @@ impl<'a> AgentLoop<'a> {
     fn finish(
         &self,
         outcome: RunOutcome,
+        // #201 S2：终局语义化原因（粘性载体——五态随 RunReport 贯通结算链）。
+        stop: crate::agent::report::StopReason,
         final_text: &mut String,
         final_answer: String,
         rounds: usize,
@@ -1688,6 +1704,9 @@ impl<'a> AgentLoop<'a> {
             }
             bg.kill_all();
         }
+        // #201 S2：粘性原因先于 Finished 恰派发一次（子执行核经此把 max_tokens
+        // 语义带出主环；模型-visible 必 logged——事件经 on_event 链落 journal）。
+        on_event(&RunEvent::StopReason { reason: stop });
         on_event(&RunEvent::Finished(outcome.clone()));
         let failure = match &outcome {
             RunOutcome::Failed(reason) => Some(reason.clone()),
@@ -1707,6 +1726,7 @@ impl<'a> AgentLoop<'a> {
             artifacts,
             tool_calls_executed: executed,
             failure,
+            stop_reason: stop,
             retry_count: retry_total,
             last_retry_reason,
             retry_elapsed_ms,
@@ -2834,6 +2854,131 @@ mod tests {
         let report = loop_.run("超长任务", &cancel, &mut on_event);
         assert!(matches!(report.outcome, RunOutcome::Failed(_)));
         assert!(report.failure.expect("原因").contains("截断"));
+        // #201 S2（TC-4 core 侧）：length 结局粘性保留 max-tokens 语义（不降级泛化失败）。
+        assert_eq!(
+            report.stop_reason,
+            crate::agent::report::StopReason::MaxTokens,
+            "length ⇒ StopReason::MaxTokens（粘性载体）"
+        );
+    }
+
+    /// **#201 S2（TC-4 core 侧）**：正常完成 ⇒ `StopReason::Completed` + 恰派一次
+    /// `RunEvent::StopReason`（先于 `Finished`——子执行核按序捕获）。
+    #[test]
+    fn s2_completed_stop_reason_event_once_before_finished() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("完成"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("干活", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(
+            report.stop_reason,
+            crate::agent::report::StopReason::Completed
+        );
+        let ev = ev_iter(&collector);
+        let reasons: Vec<_> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::StopReason { reason } => Some(*reason),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![crate::agent::report::StopReason::Completed],
+            "恰派一次 StopReason（不重复不静默）"
+        );
+        // 序：StopReason 必须在 Finished 之前（子核按序捕获才拿得到）。
+        let stop_idx = ev
+            .iter()
+            .position(|e| matches!(e, RunEvent::StopReason { .. }))
+            .expect("有 StopReason");
+        let fin_idx = ev
+            .iter()
+            .position(|e| matches!(e, RunEvent::Finished(_)))
+            .expect("有 Finished");
+        assert!(stop_idx < fin_idx, "StopReason 先于 Finished 派发");
+    }
+
+    /// **#201 S2（TC-4 core 侧）**：取消 ⇒ `StopReason::Aborted`（唯一取消通道语义）。
+    #[test]
+    fn s2_cancelled_stop_reason_aborted() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(true); // 轮首即取消
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("取消", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Cancelled);
+        assert_eq!(
+            report.stop_reason,
+            crate::agent::report::StopReason::Aborted
+        );
+    }
+
+    /// **#201 S2**：轮次上限 ⇒ `StopReason::Error`（默认档——非 Completed/
+    /// Aborted/MaxTokens 的失败全归 Error；取轮次上限路径——瞬时，不走
+    /// provider 重试退避链）。
+    #[test]
+    fn s2_round_limit_stop_reason_error() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        // 恒回工具调用 ⇒ 打满轮次上限（AgToolLoopGuard 路径）。
+        let args = serde_json::json!({"path": "a.txt", "content": "x"});
+        let tool_round = format!(
+            "{}{}",
+            sse_tool_call(0, Some("c"), Some("fs_write"), &args.to_string()),
+            sse_done("tool_calls")
+        );
+        let transport = ScriptedTransport::new(vec![tool_round; 5]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.max_tool_rounds = 2;
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("打满轮次", &cancel, &mut on_event);
+        assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        assert_eq!(report.stop_reason, crate::agent::report::StopReason::Error);
     }
 
     /// 能力阻断经循环生效（TC-AC4-4/5 贯通）：contextWindow 不足 ⇒ Failed。
@@ -4231,18 +4376,16 @@ mod tests {
         // seam：owned registry/sandbox/闸门（AllowAllGate 测试面；与顶层同一实例语义）。
         let registry_arc = std::sync::Arc::new(registry);
         let reg_for_code = std::sync::Arc::clone(&registry_arc);
-        let sandbox_for_code =
-            crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
-        let executor: crate::tools::codemode::Executor = std::sync::Arc::new(
-            move |name: &str, args: &serde_json::Value| {
+        let sandbox_for_code = crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
+        let executor: crate::tools::codemode::Executor =
+            std::sync::Arc::new(move |name: &str, args: &serde_json::Value| {
                 let bash_cfg = crate::tools::bash_tool::BashConfig::default();
                 let ctx = crate::tools::registry::ToolContext::with_default_gate(
                     &sandbox_for_code,
                     &bash_cfg,
                 );
                 reg_for_code.execute(name, args, &ctx)
-            },
-        );
+            });
         let mut loop_ = AgentLoop::new(
             "系统",
             &model,
@@ -4328,8 +4471,7 @@ mod tests {
         let cfg = BashConfig::default();
         let registry_arc = std::sync::Arc::new(registry);
         let reg_for_code = std::sync::Arc::clone(&registry_arc);
-        let sandbox_for_code =
-            crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
+        let sandbox_for_code = crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
         // 台账闸门（owned）+ 脚本化闭包恒拒——seam 与顶层共享**同一实例**。
         // ★ 无外层 Mutex：LedgerGate 内部 denials 自带 Mutex；外层再包会让
         //   「顶层借用期间持锁 + executor 再 lock」死锁（首版踩坑，已修）。
@@ -4341,8 +4483,8 @@ mod tests {
         let gate_for_code = std::sync::Arc::clone(&gate);
         let bash_cfg = BashConfig::default();
         let net_cfg = &crate::tools::net_tools::NET_OFF;
-        let executor: crate::tools::codemode::Executor = std::sync::Arc::new(
-            move |name: &str, args: &serde_json::Value| {
+        let executor: crate::tools::codemode::Executor =
+            std::sync::Arc::new(move |name: &str, args: &serde_json::Value| {
                 let ctx = crate::tools::registry::ToolContext::new(
                     &sandbox_for_code,
                     &*gate_for_code,
@@ -4350,8 +4492,7 @@ mod tests {
                     net_cfg,
                 );
                 reg_for_code.execute(name, args, &ctx)
-            },
-        );
+            });
         let mut loop_ = AgentLoop::new(
             "系统",
             &model,
@@ -4371,17 +4512,18 @@ mod tests {
         assert_eq!(report.outcome, RunOutcome::Succeeded);
         // 顶层 gate 与嵌套 gate 同实例 ⇒ 台账只此一条（非两条）。
         let denials = gate.denials();
-        assert_eq!(denials.len(), 1, "嵌套 bash 经同一闸门被拒一次，got: {denials:?}");
+        assert_eq!(
+            denials.len(),
+            1,
+            "嵌套 bash 经同一闸门被拒一次，got: {denials:?}"
+        );
         // 脚本捕获后继续（返回 caught）。
         assert!(
             report.final_text.contains("完成"),
             "脚本捕获 deny 后正常收口"
         );
         // 命令未执行（deny 生效）。
-        assert!(
-            !d.path().join("out.txt").exists(),
-            "被拒命令不得执行"
-        );
+        assert!(!d.path().join("out.txt").exists(), "被拒命令不得执行");
     }
 
     /// TC-CT5（AC-3 超时臂）：脚本内调 bash 触发 ask 挂起（InteractiveGate 桥式
@@ -4411,8 +4553,7 @@ mod tests {
         let cfg = BashConfig::default();
         let registry_arc = std::sync::Arc::new(registry);
         let reg_for_code = std::sync::Arc::clone(&registry_arc);
-        let sandbox_for_code =
-            crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
+        let sandbox_for_code = crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
         // ask 档桥式 hook：**永不应答**（阻塞等 UI——模拟 UI 侧无响应）。
         let gate = std::sync::Arc::new(crate::tools::approval::LedgerGate::wrap(Box::new(
             crate::tools::approval::InteractiveGate::new(|_cmd: &str| {
@@ -4423,13 +4564,14 @@ mod tests {
         // 嵌套 ctx 用 PendingGate 包装（共享 seam 的 deadline 槽——生产同构接线）。
         let deadline_cell = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let pending = std::sync::Arc::new(crate::tools::approval::PendingGate::wrap(
-            std::sync::Arc::clone(&gate) as std::sync::Arc<dyn crate::tools::approval::ApprovalGate>,
+            std::sync::Arc::clone(&gate)
+                as std::sync::Arc<dyn crate::tools::approval::ApprovalGate>,
             std::sync::Arc::clone(&deadline_cell),
         ));
         let bash_cfg = BashConfig::default();
         let net_cfg = &crate::tools::net_tools::NET_OFF;
-        let executor: crate::tools::codemode::Executor = std::sync::Arc::new(
-            move |name: &str, args: &serde_json::Value| {
+        let executor: crate::tools::codemode::Executor =
+            std::sync::Arc::new(move |name: &str, args: &serde_json::Value| {
                 let ctx = crate::tools::registry::ToolContext::new(
                     &sandbox_for_code,
                     &*pending,
@@ -4437,8 +4579,7 @@ mod tests {
                     net_cfg,
                 );
                 reg_for_code.execute(name, args, &ctx)
-            },
-        );
+            });
         let mut loop_ = AgentLoop::new(
             "系统",
             &model,
@@ -6116,6 +6257,7 @@ mod tests {
                     child_session_id: "child-single".into(),
                     text: "单任务结果".into(),
                     ok: true,
+                    stop_reason: crate::agent::report::StopReason::Completed,
                 })
             };
         loop_.delegate_executor = Some(&single_exec);
@@ -6141,11 +6283,13 @@ mod tests {
                             child_session_id: "child-a".into(),
                             text: "A 完成".into(),
                             ok: true,
+                            stop_reason: crate::agent::report::StopReason::Completed,
                         },
                         crate::agent::delegate::ChildResult {
                             child_session_id: "child-b".into(),
                             text: "B 失败".into(),
                             ok: false,
+                            stop_reason: crate::agent::report::StopReason::Error,
                         },
                     ],
                     ok: false,
@@ -6274,6 +6418,7 @@ mod tests {
                     child_session_id: String::new(),
                     text: "不该被调".into(),
                     ok: true,
+                    stop_reason: crate::agent::report::StopReason::Completed,
                 })
             };
         loop_.delegate_executor = Some(&single_exec);
@@ -6377,21 +6522,19 @@ mod tests {
         );
         let spawned = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let spawned_cl = spawned.clone();
-        let spawn_exec =
-            |goal: &str, role: Option<&str>| -> Result<
-                crate::agent::delegate::DelegateSpawn,
-                String,
-            > {
-                spawned_cl
-                    .lock()
-                    .expect("锁")
-                    .push(format!("{goal}|{}", role.unwrap_or("-")));
-                Ok(crate::agent::delegate::DelegateSpawn {
-                    handle: "sub-abc123".into(),
-                    child_session_id: "child-bg".into(),
-                    text: "delegate: 子代理 sub-abc123 已在后台启动（完成后结果自动送达）".into(),
-                })
-            };
+        let spawn_exec = |goal: &str,
+                          role: Option<&str>|
+         -> Result<crate::agent::delegate::DelegateSpawn, String> {
+            spawned_cl
+                .lock()
+                .expect("锁")
+                .push(format!("{goal}|{}", role.unwrap_or("-")));
+            Ok(crate::agent::delegate::DelegateSpawn {
+                handle: "sub-abc123".into(),
+                child_session_id: "child-bg".into(),
+                text: "delegate: 子代理 sub-abc123 已在后台启动（完成后结果自动送达）".into(),
+            })
+        };
         // 同步 seam 也必须接线（门控注入点以它为准）——此处只验证不会被调用。
         let sync_called = std::sync::Arc::new(std::sync::Mutex::new(0usize));
         let sync_called_cl = sync_called.clone();
@@ -6404,6 +6547,7 @@ mod tests {
                 child_session_id: "should-not-run".into(),
                 text: "同步臂不该被调".into(),
                 ok: true,
+                stop_reason: crate::agent::report::StopReason::Completed,
             })
         };
         loop_.delegate_executor = Some(&single_exec);
@@ -6419,19 +6563,17 @@ mod tests {
             &["异步任务|-".to_string()],
             "spawn seam 收到 goal|role"
         );
-        assert_eq!(
-            *sync_called.lock().expect("锁"),
-            0,
-            "异步臂不碰同步 seam"
-        );
+        assert_eq!(*sync_called.lock().expect("锁"), 0, "异步臂不碰同步 seam");
         let ev = ev_iter(&collector);
         // Started 已派（观测面）；Finished 由 runtime 完成钩子负责 ⇒ 拦截臂不派 Finished。
         assert!(
-            ev.iter().any(|e| matches!(e, RunEvent::SubagentStarted { .. })),
+            ev.iter()
+                .any(|e| matches!(e, RunEvent::SubagentStarted { .. })),
             "异步臂仍派 Started（观测面）"
         );
         assert!(
-            !ev.iter().any(|e| matches!(e, RunEvent::SubagentFinished { .. })),
+            !ev.iter()
+                .any(|e| matches!(e, RunEvent::SubagentFinished { .. })),
             "异步臂不派 Finished（完成钩子负责）"
         );
     }
@@ -6476,6 +6618,7 @@ mod tests {
                 child_session_id: "x".into(),
                 text: "不该走到这".into(),
                 ok: true,
+                stop_reason: crate::agent::report::StopReason::Completed,
             })
         };
         loop_.delegate_executor = Some(&single_exec);
@@ -6502,7 +6645,8 @@ mod tests {
         );
         // Started + Finished(ok=false)——状态区树不悬挂。
         assert!(
-            ev.iter().any(|e| matches!(e, RunEvent::SubagentFinished { ok: false, .. })),
+            ev.iter()
+                .any(|e| matches!(e, RunEvent::SubagentFinished { ok: false, .. })),
             "fail-closed 落 Finished(ok=false)"
         );
     }

@@ -323,6 +323,13 @@ fn make_journal_sink(
                     }),
                 ))
             }
+            // #201 S2：终局语义化原因留痕（回放可见；存结构不存渲染句——#169 T4-C 判例）。
+            // 与 `run.finished`/`run.failed`/`run.cancelled` 并存：前者机器面枚举，
+            // 后者是终态三态（回放消费者各取所需）。
+            E::StopReason { reason } => Some((
+                "run.stop_reason",
+                serde_json::json!({ "reason": reason.as_str() }),
+            )),
             E::Finished(outcome) => match outcome {
                 soxbot_core::agent::RunOutcome::Succeeded => {
                     Some(("run.finished", serde_json::json!({})))
@@ -570,6 +577,15 @@ fn execute_delegate_subagent(
         child_session_id: child.session_id,
         text: out_text,
         ok: out_ok,
+        // #201 S2：预算超限 ⇒ 结算降为 Aborted（护栏拦停语义，与 D5 口径一致——
+        // 未超限 ⇒ 透传子 Run 真实粘性原因）。
+        stop_reason: if let Some(guard) = &child.budget_guard_info
+            && guard.exceeded()
+        {
+            soxbot_core::agent::StopReason::Aborted
+        } else {
+            child.stop_reason
+        },
     })
 }
 
@@ -918,6 +934,7 @@ fn execute_delegate_batch(
                             child_session_id: String::new(),
                             text: budget_reject_text(e, dcfg.max_subagents, dcfg.max_concurrent),
                             ok: false,
+                            stop_reason: soxbot_core::agent::StopReason::Aborted,
                         },
                         Ok(()) => {
                             // RAII：本子任务任何路径退出都必须释放并发计数。
@@ -944,6 +961,7 @@ fn execute_delegate_batch(
                                         child_session_id: String::new(),
                                         text: role_err,
                                         ok: false,
+                                        stop_reason: soxbot_core::agent::StopReason::Error,
                                     }
                                 }
                                 Ok(child) => {
@@ -954,10 +972,13 @@ fn execute_delegate_batch(
                                         child.contract
                                     };
                                     let mut ok = child.ok;
+                                    // #201 S2：预算超限 ⇒ Aborted（同单任务结算口径）。
+                                    let mut stop = child.stop_reason;
                                     if let Some(info) = &child.budget_guard_info
                                         && info.exceeded()
                                     {
                                         ok = false;
+                                        stop = soxbot_core::agent::StopReason::Aborted;
                                         if !text.is_empty() {
                                             text.push_str("\n\n");
                                         }
@@ -967,6 +988,7 @@ fn execute_delegate_batch(
                                         child_session_id: child.session_id,
                                         text,
                                         ok,
+                                        stop_reason: stop,
                                     }
                                 }
                             }
@@ -1842,6 +1864,9 @@ pub struct ChainOutcome {
 /// `run_delegate_child` 的子 Run 结果（内部面：比 `RunOnceOutcome` 多护栏信息）。
 struct ChildRunResult {
     ok: bool,
+    /// #201 S2：子 Run 终局语义化原因（从 `RunEvent::StopReason` 事件捕获——
+    /// 粘性贯通：委派结算据此保留 max-tokens 语义）。
+    stop_reason: soxbot_core::agent::StopReason,
     model_text: String,
     contract: String,
     session_id: String,
@@ -1943,9 +1968,21 @@ fn run_delegate_child(
     let token_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     // 子 Run 事件透传（D1 观测面）+ token 聚合（D5）。
     let counter = std::sync::Arc::clone(&token_counter);
-    let mut child_on_event = |ev: &soxbot_core::agent::RunEvent| {
+    // #201 S2：StopReason 粘性捕获（子主环收尾恰派一次；unwrap_or 默认 = 兜底 Error，
+    // 不猜——子 Run 若异常路径未派事件，结算仍诚实标注 Error 而非 Completed）。
+    let stop_reason = std::sync::Arc::new(std::sync::Mutex::new(
+        Option::<soxbot_core::agent::StopReason>::None,
+    ));
+    let stop_capture = std::sync::Arc::clone(&stop_reason);
+    let mut child_on_event = move |ev: &soxbot_core::agent::RunEvent| {
         if let soxbot_core::agent::RunEvent::Usage { input, output, .. } = ev {
             counter.fetch_add(input + output, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let soxbot_core::agent::RunEvent::StopReason { reason } = ev {
+            stop_capture
+                .lock()
+                .expect("stop reason capture lock")
+                .replace(*reason);
         }
         if let soxbot_core::agent::RunEvent::ToolStarted { .. } = ev {
             sink.emit(0, ev.clone());
@@ -2065,6 +2102,10 @@ fn run_delegate_child(
     // 本函数不知 parent id，直写只会产出空串 payload 的脏行（实测 journal 污染）。
     Ok(ChildRunResult {
         ok: child.ok,
+        stop_reason: stop_reason
+            .lock()
+            .expect("stop reason capture lock")
+            .unwrap_or(soxbot_core::agent::StopReason::Error),
         model_text: child.model_text,
         contract: child.contract,
         session_id: child.session_id,
@@ -4252,7 +4293,10 @@ impl RpcProjector {
             // #201 S1：工具集变化通知是**进程内呈现事件**（同 Retrying 组——
             // TUI 提示行 + journal 留痕；wire 不上：toolset 全量清单已随下一请求
             // `request.tools` 自然可见，RPC 消费方无需重复载全清单）。
-            | RunEvent::ToolsetChanged { .. } => return None,
+            | RunEvent::ToolsetChanged { .. }
+            // #201 S2：粘性原因不上 wire（journal `run.stop_reason` 是 RPC 消费方
+            // 观测面；wire 契约未定版前不上——同 ToolsetChanged 判例）。
+            | RunEvent::StopReason { .. } => return None,
         })
     }
 }
@@ -4662,6 +4706,7 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
         tool_calls_executed: 0,
         bash_denials: Vec::new(),
         failure: Some(reason.to_string()),
+        stop_reason: soxbot_core::agent::StopReason::Error,
         retry_count: 0,
         last_retry_reason: None,
         retry_elapsed_ms: 0,
@@ -6017,6 +6062,37 @@ mod tests {
     }
 
     /// #99-T2：run_once_with_selected 失败路径——沙箱不可用 ⇒ 失败契约（不失约）。
+    /// #201 S2：`run.stop_reason` 落 journal（结构不存渲染句；ADR-018 不静默）。
+    ///
+    /// ★ 变异验证：把 `E::StopReason` 臂删掉（落 `_ => None`）⇒ 本条红。
+    #[test]
+    fn journal_sink_stop_reason_lands_on_disk_as_structure() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let store = soxbot_core::session::SessionStore::open(root.path().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("t-s2").expect("建会话");
+        let dropped = std::sync::Arc::new(AtomicUsize::new(0));
+        let journal_path = store.journal_path(&meta.id);
+        let mut sink =
+            make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
+        sink(&RunEvent::StopReason {
+            reason: soxbot_core::agent::StopReason::MaxTokens,
+        });
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "零丢弃"
+        );
+        let events = soxbot_core::session::journal::SessionJournal::open(journal_path)
+            .expect("开 journal")
+            .events();
+        let hit = events
+            .iter()
+            .find(|e| e.kind == "run.stop_reason")
+            .expect("run.stop_reason 必须落盘");
+        assert_eq!(hit.payload["reason"], "max_tokens", "存 wire 稳定串");
+    }
+
     #[test]
     fn sandbox_failure_yields_failure_contract() {
         let cfg = config();
