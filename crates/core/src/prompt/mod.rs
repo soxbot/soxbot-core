@@ -82,10 +82,10 @@ mod tests {
         assert_eq!(SKILL_FILE, "SKILL.md");
         assert_eq!(SKILLS_DIR_REL, ".soxbot/skills");
         let scan = discover_skills(&SkillRoots::default());
-        assert_eq!(scan.skills.len(), 6, "#162 内置 6 项");
+        assert_eq!(scan.skills.len(), 7, "#162 内置 7 项");
         assert!(scan.errors.is_empty());
         let lib = SkillLibrary::discover(&SkillRoots::default());
-        assert_eq!(lib.count(), 6, "#162 内置 6 项");
+        assert_eq!(lib.count(), 7, "#162 内置 7 项");
         let _report = ReloadReport::default();
         let _src: SkillSource = SkillSource::User;
         let skill =

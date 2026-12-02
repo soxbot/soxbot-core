@@ -17085,7 +17085,7 @@ mod tests {
         let empty = skills_ledger(&soxbot_core::prompt::SkillLibrary::discover(
             &soxbot_core::prompt::SkillRoots::default(),
         ));
-        assert!(empty.contains("共 6 个"), "#162 内置 6 项：{empty}");
+        assert!(empty.contains("共 7 个"), "#162 内置 7 项：{empty}");
         let dir = std::env::temp_dir().join(format!(
             "soxbot-t5-ledger-{}-{}",
             std::process::id(),
@@ -17105,8 +17105,8 @@ mod tests {
         let lib = soxbot_core::prompt::SkillLibrary::discover(&roots);
         let ledger = skills_ledger(&lib);
         assert!(
-            ledger.contains("共 7 个"),
-            "#162 6 内置 + 1 extra：{ledger}"
+            ledger.contains("共 8 个"),
+            "#162 7 内置 + 1 extra：{ledger}"
         );
         assert!(ledger.contains("extra/deploy"), "{ledger}");
         assert!(ledger.contains("发布说明怎么写"), "{ledger}");

@@ -733,15 +733,16 @@ mod tests {
                 "builtin/git-skillset",
                 "builtin/systematic-debug",
                 "builtin/subagent-orchestration",
+                "builtin/to-backlog",
                 "user/askill",
                 "user/zskill",
                 "workspace/mskill",
             ],
             "内置在前 + 用户级在前 + 同级字典序：{ids:?}"
         );
-        // #162：内置 6 项在最前，user/workspace 从 index 6 起。
-        assert_eq!(scan.skills[6].source, SkillSource::User);
-        assert_eq!(scan.skills[8].source, SkillSource::Workspace);
+        // #162：内置 7 项在最前，user/workspace 从 index 7 起。
+        assert_eq!(scan.skills[7].source, SkillSource::User);
+        assert_eq!(scan.skills[9].source, SkillSource::Workspace);
         assert!(scan.skills[2].path.ends_with(SKILL_FILE));
     }
 
@@ -749,9 +750,9 @@ mod tests {
     #[test]
     fn missing_dirs_are_zero_skills_and_legal() {
         let scan = discover(&SkillRoots::default());
-        // #162：内置层始终存在（6 项）；只检查无 user/workspace/extra 技能。
+        // #162：内置层始终存在（7 项）；只检查无 user/workspace/extra 技能。
         assert!(scan.skills.iter().all(|s| s.source == SkillSource::Builtin));
-        assert_eq!(scan.skills.len(), 6, "内置 6 项");
+        assert_eq!(scan.skills.len(), 7, "内置 7 项");
         assert!(
             scan.errors.is_empty(),
             "缺失不得进错误清单：{:?}",
@@ -808,9 +809,9 @@ mod tests {
             workspace: None,
             extra: Vec::new(),
         });
-        // #162：6 内置 + 1 好技能 = 7。
-        assert_eq!(scan.skills.len(), 7, "好技能不受影响 + 6 内置");
-        assert_eq!(scan.skills[6].id, "good");
+        // #162：7 内置 + 1 好技能 = 8。
+        assert_eq!(scan.skills.len(), 8, "好技能不受影响 + 7 内置");
+        assert_eq!(scan.skills[7].id, "good");
         assert_eq!(scan.errors.len(), 1);
         assert!(
             scan.errors[0].contains("不是目录，已跳过") && scan.errors[0].contains("stray.md"),
@@ -840,11 +841,11 @@ mod tests {
         });
         assert_eq!(
             scan.skills.len(),
-            7,
-            "只收合法技能 + 6 内置：{:?}",
+            8,
+            "只收合法技能 + 7 内置：{:?}",
             scan.skills
         );
-        assert_eq!(scan.skills[6].id, "good");
+        assert_eq!(scan.skills[7].id, "good");
         assert_eq!(scan.errors.len(), 3, "{:?}", scan.errors);
         assert!(
             scan.errors
@@ -883,11 +884,11 @@ mod tests {
         });
         assert_eq!(
             scan.skills.len(),
-            7,
-            "同径只扫一次 + 6 内置：{:?}",
+            8,
+            "同径只扫一次 + 7 内置：{:?}",
             scan.skills
         );
-        assert_eq!(scan.skills[6].source, SkillSource::User);
+        assert_eq!(scan.skills[7].source, SkillSource::User);
     }
 
     /// TC-A6-1：reload diff——新增/删除/修改三类逐项判定（按 SKILL.md 路径为键）。
@@ -904,7 +905,7 @@ mod tests {
             extra: Vec::new(),
         };
         let mut lib = SkillLibrary::discover(&roots);
-        assert_eq!(lib.count(), 9); // #162: 3 用户 + 6 内置
+        assert_eq!(lib.count(), 10); // #162: 3 用户 + 7 内置
 
         // 循环中变更：修改 edit、删 gone、增 fresh。
         fs::write(root.join("edit").join(SKILL_FILE), "新内容\n").expect("修改");
@@ -912,7 +913,7 @@ mod tests {
         make_skill(&root, "fresh", "新技能\n");
         let report = lib.reload(&roots);
 
-        assert_eq!(report.count, 9, "重载后 9 个：keep/edit/fresh + 6 内置");
+        assert_eq!(report.count, 10, "重载后 10 个：keep/edit/fresh + 7 内置");
         assert_eq!(report.added, vec!["user/fresh".to_string()]);
         assert_eq!(report.removed, vec!["user/gone".to_string()]);
         assert_eq!(report.modified, vec!["user/edit".to_string()]);
@@ -930,7 +931,7 @@ mod tests {
         // 摘要含三类与逐条目。
         let s = report.summary(crate::i18n::Lang::Zh);
         assert!(
-            s.contains("⟳ 技能热重载：新增 1、删除 1、修改 1（共 9 个）"),
+            s.contains("⟳ 技能热重载：新增 1、删除 1、修改 1（共 10 个）"),
             "{s}"
         );
         assert!(s.contains("+ user/fresh"), "{s}");
@@ -951,14 +952,14 @@ mod tests {
             extra: Vec::new(),
         };
         let mut lib = SkillLibrary::discover(&roots);
-        assert_eq!(lib.count(), 7); // #162: 1 用户 + 6 内置
+        assert_eq!(lib.count(), 8); // #162: 1 用户 + 7 内置
         assert_eq!(lib.errors().len(), 1, "初扫错误：{:?}", lib.errors());
 
         // 无变化重载：diff 空、错误清单原样保留。
         let report = lib.reload(&roots);
         assert_eq!(
             report.summary(crate::i18n::Lang::Zh),
-            format!("⟳ 技能热重载：无变化（共 7 个）\n  ⚠ {}", lib.errors()[0]),
+            format!("⟳ 技能热重载：无变化（共 8 个）\n  ⚠ {}", lib.errors()[0]),
             "无变化行 + 错误回显：{}",
             report.summary(crate::i18n::Lang::Zh)
         );
@@ -991,8 +992,8 @@ mod tests {
         let mut lib = SkillLibrary::discover(&roots);
         assert_eq!(
             lib.count(),
-            8,
-            "同 id 双层并存 + 6 内置：{:?}",
+            9,
+            "同 id 双层并存 + 7 内置：{:?}",
             lib.skills()
         );
         let labels: Vec<String> = lib.skills().iter().map(Skill::label).collect();
@@ -1005,6 +1006,7 @@ mod tests {
                 "builtin/git-skillset",
                 "builtin/systematic-debug",
                 "builtin/subagent-orchestration",
+                "builtin/to-backlog",
                 "user/dup",
                 "workspace/dup",
             ]
@@ -1329,13 +1331,13 @@ mod tests {
         });
         assert_eq!(
             scan.skills.len(),
-            7,
+            8,
             "{:?} / {:?}",
             scan.skills,
             scan.errors
         );
-        // #162：内置 6 项在前，bad- 在 index 6。
-        assert_eq!(scan.skills[6].id, "bad-\u{fffd}-id", "lossy 替换无效字节");
+        // #162：内置 7 项在前，bad- 在 index 7。
+        assert_eq!(scan.skills[7].id, "bad-\u{fffd}-id", "lossy 替换无效字节");
         assert!(scan.errors.is_empty(), "{:?}", scan.errors);
     }
 

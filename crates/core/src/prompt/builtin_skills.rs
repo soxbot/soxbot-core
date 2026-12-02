@@ -1,7 +1,8 @@
 //! #162 内置只读技能层（随版本嵌入，不可改）。
 //!
-//! 6 项默认技能通过 `include_str!` 编入二进制：
-//! - `socratic-plan`：苏格拉底提问式规划
+//! 7 项默认技能通过 `include_str!` 编入二进制：
+//! - `socratic-plan`：苏格拉底提问式规划（访谈制：决策树前沿轮次 + 事实/决策二分）
+//! - `to-backlog`：确认后的方案 → 纵切片任务台账（backlog-<slug>.md）
 //! - `code-review`：代码评审
 //! - `pr-review`：PR 评审
 //! - `git-skillset`：Git 技能集
@@ -38,6 +39,10 @@ pub fn builtin_skills() -> Vec<(&'static str, &'static str)> {
             "subagent-orchestration",
             include_str!("../../skills/subagent-orchestration/SKILL.md"),
         ),
+        (
+            "to-backlog",
+            include_str!("../../skills/to-backlog/SKILL.md"),
+        ),
     ]
 }
 
@@ -61,7 +66,7 @@ mod tests {
     #[test]
     fn builtin_skills_count_and_ids() {
         let skills = builtin_skills();
-        assert_eq!(skills.len(), 6, "内置技能应 6 项");
+        assert_eq!(skills.len(), 7, "内置技能应 7 项");
         let ids: Vec<_> = skills.iter().map(|(id, _)| *id).collect();
         assert!(ids.contains(&"socratic-plan"));
         assert!(ids.contains(&"code-review"));
@@ -69,6 +74,7 @@ mod tests {
         assert!(ids.contains(&"git-skillset"));
         assert!(ids.contains(&"systematic-debug"));
         assert!(ids.contains(&"subagent-orchestration"));
+        assert!(ids.contains(&"to-backlog"));
     }
 
     #[test]
@@ -83,7 +89,7 @@ mod tests {
     fn inject_adds_builtin_first() {
         let mut scan = Scan::default();
         inject(&mut scan);
-        assert_eq!(scan.skills.len(), 6);
+        assert_eq!(scan.skills.len(), 7);
         assert_eq!(scan.skills[0].source, SkillSource::Builtin);
         assert_eq!(scan.skills[0].id, "socratic-plan");
         assert_eq!(scan.skills[0].label(), "builtin/socratic-plan");

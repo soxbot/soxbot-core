@@ -40,6 +40,7 @@
 - Issue 立案规范（仅发布门 / 大设计讨论）：[issue-guide.md](docs/agents/templates/issue-guide.md)
 - 任务追踪（流水账 / Release Note）：[task-tracking.md](docs/agents/templates/task-tracking.md)
 - 测试门禁与验收口径：[testing-gates.md](docs/agents/templates/testing-gates.md)
+- **方案访谈与任务拆解**：新需求/模糊需求先 `socratic-plan`（访谈制：决策树前沿轮次 + 事实/决策二分，产出 `docs/tasks/plan-<slug>.md` 确认稿），业主确认后 `to-backlog` 拆纵切片任务台账（`docs/tasks/backlog-<slug>.md`，模板 [docs/agents/templates/backlog-template.md](docs/agents/templates/backlog-template.md)）；台账条目即轻轨工作单元，做完打勾 + fastlane 记账（R4 免 Issue 不受影响）
 - **教训与事故记录（按需读取）**：[appendix/lessons.md](docs/agents/templates/appendix/lessons.md)
 - **子代理预算与编排（按需读取）**：[appendix/tuning.md](docs/agents/templates/appendix/tuning.md)
 - 本项目自己的门禁判据表（唯一真相源）：[docs/principles/](docs/principles/README.md) 与 `scripts/gate.sh`
@@ -103,6 +104,7 @@ email  : liangbo@onedotnet.com
 | Issue 立案规范与模板 | [docs/agents/templates/issue-guide.md](docs/agents/templates/issue-guide.md) |
 | 测试门禁与验收评分 | [docs/agents/templates/testing-gates.md](docs/agents/templates/testing-gates.md) |
 | 任务追踪（`docs/tasks/`） | [docs/agents/templates/task-tracking.md](docs/agents/templates/task-tracking.md) |
+| 方案访谈（socratic-plan）与任务拆解（to-backlog）模板 | [docs/agents/templates/plan-template.md](docs/agents/templates/plan-template.md)、[docs/agents/templates/backlog-template.md](docs/agents/templates/backlog-template.md) |
 | Git / Commit / PR / 版本号 | [docs/agents/templates/git-conventions.md](docs/agents/templates/git-conventions.md) |
 | 红线与禁止事项 | [docs/principles/red-lines.md](docs/principles/red-lines.md) |
 | 标准自身的真源与同步 | [docs/agents/templates/standard-sync.md](docs/agents/templates/standard-sync.md) |

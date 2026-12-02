@@ -36,6 +36,8 @@ flowchart TD
 
 ### 2.2 步骤
 
+> **前置（仅新需求 / 模糊需求）**：先走**方案访谈**——`socratic-plan`（决策树前沿轮次 + 事实/决策二分 + 确认门）产出 `docs/tasks/plan-<slug>.md`，业主确认后 `to-backlog` 拆纵切片台账 `docs/tasks/backlog-<slug>.md`。台账条目即下面的轻轨工作单元；清晰小改无需访谈，直接进步骤 1。
+
 1. 改动代码 / 文档。
 2. `bash scripts/classify-change.sh` → 得 `track` / `contract_check` / `gates`。
 3. 跑 `gates` 给出的门禁集合（**逐条**，不得挑选）。

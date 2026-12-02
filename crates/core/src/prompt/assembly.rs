@@ -1074,9 +1074,9 @@ Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /re
             extra: Vec::new(),
         };
         let mut lib = crate::prompt::skills::SkillLibrary::discover(&roots);
-        assert_eq!(lib.count(), 7); // #162: 1 用户 + 6 内置
+        assert_eq!(lib.count(), 8); // #162: 1 用户 + 7 内置
         let report = lib.reload(&roots); // 无变化重载：库仍可用
-        assert_eq!(report.count, 7);
+        assert_eq!(report.count, 8);
         let (_d2, root) = fixture(&[]);
         let caps = Capabilities::default();
         let cfg = AssemblyConfig {
