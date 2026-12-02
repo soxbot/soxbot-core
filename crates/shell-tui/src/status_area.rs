@@ -256,11 +256,28 @@ impl StatusArea {
     ///
     /// 返回被移除的节点数（调用方据此判断「这一帧有没有变化」）。
     pub fn retain_active(&mut self) -> usize {
-        fn prune(nodes: &mut Vec<TaskNode>) -> usize {
+        self.retain_active_except(None)
+    }
+
+    /// 同 [`Self::retain_active`]，但**豁免**指定 kind 的节点（及其子树原样保留）。
+    ///
+    /// **TUI-layout M3 评审补丁**：shell 命令任务的终态收走归 `ShellToolTracker`
+    /// 自管（Failed 驻留到下次用户提交、Succeeded 30s 淡出）。若让统一驻留拍
+    /// （`STATUS_TERMINAL_DWELL` = 1.2s）也收 shell 节点，则 30s 真源永远不生效；
+    /// 而“摘出再放回”的旧写法会造成每拍 remove/append 的顺序 churn（评审 B1 复发）。
+    /// 故在 prune 内部跳过，天然无重排、无虚假 dirty。
+    ///
+    /// 返回被移除的节点数（豁免节点不计入）。
+    pub fn retain_active_except(&mut self, exempt: Option<crate::status_area::TaskKind>) -> usize {
+        fn prune(nodes: &mut Vec<TaskNode>, exempt: Option<crate::status_area::TaskKind>) -> usize {
             let before = nodes.len();
             let mut removed = 0;
             nodes.retain_mut(|n| {
-                removed += prune(&mut n.children);
+                // 豁免节点：整棵子树原样保留（连其子节点也不 prune）。
+                if exempt == Some(n.kind) {
+                    return true;
+                }
+                removed += prune(&mut n.children, exempt);
                 // 自身终态 **且** 无存活子节点 ⇒ 整棵移除。
                 let keep = !n.state.is_terminal() || !n.children.is_empty();
                 if !keep {
@@ -272,7 +289,7 @@ impl StatusArea {
             // 这里再兜一次「空壳父节点」）。
             removed.max(before.saturating_sub(nodes.len()))
         }
-        prune(&mut self.nodes)
+        prune(&mut self.nodes, exempt)
     }
 
     /// 渲染成行（含 SGR；**已按 [`MAX_LINES`] 截断**并附溢出标记）。
@@ -605,6 +622,51 @@ mod tests {
         assert_eq!(removed, 1, "应移除 1 个终态节点");
         assert_eq!(a.nodes.len(), 1);
         assert_eq!(a.nodes[0].id, "live");
+    }
+
+    /// **TUI-layout M3 评审补丁**：`retain_active_except(Shell)` 豁免 shell 终态
+    /// 节点（收走归 tracker：Failed→下次提交、Succeeded→30s），其他 kind 照收；
+    /// 豁免节点不计入 removed（无虚假 dirty，B1 不复发）。
+    #[test]
+    fn retain_active_except_shell_keeps_shell_terminal_nodes() {
+        let mut a = StatusArea::default();
+        // shell 成功 + shell 失败：都应豁免
+        let mut sh_ok = TaskNode::new("sh-1", TaskKind::Shell, "ping");
+        sh_ok.state = TaskState::Succeeded;
+        let mut sh_fail = TaskNode::new("sh-2", TaskKind::Shell, "make");
+        sh_fail.state = TaskState::Failed;
+        // 非 shell 终态：应被收走
+        let mut bg = TaskNode::new("bg-1", TaskKind::Background, "index");
+        bg.state = TaskState::Succeeded;
+        a.nodes.push(sh_ok);
+        a.nodes.push(sh_fail);
+        a.nodes.push(bg);
+        let removed = a.retain_active_except(Some(TaskKind::Shell));
+        assert_eq!(removed, 1, "只收走非 shell 的 1 个终态节点");
+        assert_eq!(
+            a.nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            vec!["sh-1", "sh-2"],
+            "shell 成功/失败都保留（顺序不变），bg 被收走"
+        );
+        // 豁免节点的子树原样保留：parent 终态但含 shell 子节点 —— 整树保留
+        let mut parent = TaskNode::new("sub-1", TaskKind::Subagent, "sub");
+        parent.state = TaskState::Succeeded;
+        let mut inner = TaskNode::new("sh-3", TaskKind::Shell, "inner");
+        inner.state = TaskState::Succeeded;
+        parent.children.push(inner);
+        a.nodes.push(parent);
+        let removed2 = a.retain_active_except(Some(TaskKind::Shell));
+        assert_eq!(
+            removed2, 0,
+            "终态 parent 因存活的 shell 子节点而保留（整树不收）"
+        );
+        assert!(
+            a.nodes
+                .iter()
+                .flat_map(|n| std::iter::once(n).chain(n.children.iter()))
+                .any(|n| n.id == "sh-3"),
+            "终态 parent 的 shell 子节点随父保留"
+        );
     }
 
     /// 运行中计数含子节点。

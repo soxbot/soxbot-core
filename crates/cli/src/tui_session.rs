@@ -5082,18 +5082,13 @@ pub fn run_tui(
             // **不参与**统一收走——收走前摘出、收走后**仅在确实收走时**放回一次，
             // 而成功 shell 节点的 30s 淡出归 tracker（`retain_due`）自管。
             let since = status_terminal_since.get_or_insert_with(std::time::Instant::now);
-            let failed_shell: Vec<_> = status_area
-                .nodes
-                .iter()
-                .filter(|n| {
-                    n.kind == soxbot_shell_tui::status_area::TaskKind::Shell
-                        && n.state == soxbot_shell_tui::status_area::TaskState::Failed
-                })
-                .cloned()
-                .collect();
             if since.elapsed() >= STATUS_TERMINAL_DWELL {
-                let removed = status_area.retain_active();
-                status_area.nodes.extend(failed_shell);
+                // shell 节点**全部豁免**（终态收走归 tracker：Failed 驻留到下次用户
+                // 提交、Succeeded 30s 淡出）。评审 M1 首次修复只豁免了 Failed，
+                // Succeeded 仍在 1.2s 被收走 ⇒ 30s 淡出从未生效；本次改为树侧豁免
+                // （`retain_active_except`），无「摘出再放回」的顺序 churn（B1 不复发）。
+                let removed = status_area
+                    .retain_active_except(Some(soxbot_shell_tui::status_area::TaskKind::Shell));
                 if removed > 0 {
                     frame_dirty = true; // 真收走了才有行变化；无变化不再整帧重绘
                 }
