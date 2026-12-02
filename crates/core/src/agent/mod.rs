@@ -28,7 +28,7 @@ pub mod run;
 
 pub use contract::{build_contract, format_contract};
 pub use events::{RunEvent, RunOutcome};
-pub use report::RunReport;
+pub use report::{RunReport, StopReason};
 pub use run::{AgentLoop, MAX_TOOL_ROUNDS, RETRY_BACKOFF, run_council};
 
 #[cfg(test)]

@@ -23,6 +23,11 @@ pub struct DelegateOutcome {
     pub text: String,
     /// 子 Run 是否成功（false ⇒ 错误文本已入 text，模型可换方案）。
     pub ok: bool,
+    /// **终局语义化原因**（#201 S2：五态粘性——委派结算不降级为泛化失败；
+    /// 模型/调用方可据此区分「截断 ⇒ 缩短输出」「取消 ⇒ 别重派」换方案）。
+    /// 与 `ok` 并存（D2 决议）：约定 `ok == true ⇔ stop_reason == Completed`，
+    /// 一致性由单元测试钉死（#201 S3）。
+    pub stop_reason: crate::agent::report::StopReason,
 }
 
 /// **ADR-033 M2（fanout，路线甲）**：单个子任务入参（`tasks[i]` 项）。
@@ -52,6 +57,8 @@ pub struct ChildResult {
     pub text: String,
     /// 该子任务是否成功。
     pub ok: bool,
+    /// 终局语义化原因（语义同 [`DelegateOutcome::stop_reason`]；批量逐槽交付）。
+    pub stop_reason: crate::agent::report::StopReason,
 }
 
 /// **P1（异步派生）**：`wait: false` 的即时回执。
@@ -79,10 +86,8 @@ pub struct DelegateSpawn {
 /// 事件契约：`SubagentStarted` 仍由 core 臂在派生**前**派发（与同步臂同款观测面）；
 /// 异步臂无法在派生瞬间给出真子会话 id ⇒ 用句柄占位，`SubagentFinished` 由完成
 /// 钩子派发（`id` = 子会话 id 或句柄）。
-pub type DelegateSpawnExecutor<'a> = &'a dyn Fn(
-    &str,
-    Option<&str>,
-) -> Result<DelegateSpawn, String>;
+pub type DelegateSpawnExecutor<'a> =
+    &'a dyn Fn(&str, Option<&str>) -> Result<DelegateSpawn, String>;
 
 /// 委派执行 seam（**闭包解耦**——core 不依赖 runtime，与 steer_source 判例同款）。
 ///

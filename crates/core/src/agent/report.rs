@@ -8,6 +8,41 @@ use std::path::PathBuf;
 
 use super::events::RunOutcome;
 
+/// Run 终局的语义化原因（#201 S2 采纳 DSH 4.2/4.6 五态：completed/aborted/max_tokens/refusal/error）。
+///
+/// **粘性载体**：`finish_reason="length"` 结算为 [`Self::MaxTokens`]，沿
+/// `RunReport → RunEvent::StopReason → ChildRunResult → DelegateOutcome/ChildResult`
+/// 贯通委派结算链，**不降级**为泛化失败（模型可据此缩短输出换方案——ADR-018 不静默）。
+/// 与 `ok: bool` 并存（D2 决议）：`ok` 是既有消费面的兼容真相，一致性由测试钉死
+/// （`ok == true ⇒ StopReason::Completed`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// 正常完成（finish_reason=stop 或等价）。
+    Completed,
+    /// 用户取消 / 父取消镜像 / 预算护栏拦停（唯一取消通道语义，不开第二套）。
+    Aborted,
+    /// 输出被 max_tokens 截断（`finish_reason="length"` 的粘性结局）。
+    MaxTokens,
+    /// 模型拒绝（**预留态**：当前无生产者——refusal 识别另案，不猜）。
+    Refusal,
+    /// 其余失败（provider 错误 / 轮次上限 / 协议错误）。
+    Error,
+}
+
+impl StopReason {
+    /// wire/journal 面稳定字符串（snake_case；持久层存结构不存渲染句——#169 T4-C 判例）。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Aborted => "aborted",
+            Self::MaxTokens => "max_tokens",
+            Self::Refusal => "refusal",
+            Self::Error => "error",
+        }
+    }
+}
+
 /// 一次 Run 的完整报告。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunReport {
@@ -30,6 +65,9 @@ pub struct RunReport {
     pub bash_denials: Vec<String>,
     /// 循环级失败原因（provider/轮次上限/截断/协议）。
     pub failure: Option<String>,
+    /// **终局语义化原因**（#201 S2：五态粘性——委派结算据此保留 max-tokens 语义）。
+    /// 与 [`Self::failure`] 分列：`failure` 是人类面文本，`stop_reason` 是机器面枚举。
+    pub stop_reason: StopReason,
     /// **最终重试次数**（#152 §6.5：③ 必写最终重试次数与末次原因；0 = 未重试）。
     pub retry_count: u32,
     /// **末次重试原因**（`Retrying` 事件的 reason 原文；仅在 `retry_count > 0` 时有值）。
@@ -61,6 +99,7 @@ mod tests {
             tool_calls_executed: 3,
             bash_denials: vec!["拒绝".into()],
             failure: None,
+            stop_reason: StopReason::Completed,
             retry_count: 0,
             last_retry_reason: None,
             retry_elapsed_ms: 0,

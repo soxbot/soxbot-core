@@ -74,6 +74,12 @@ pub enum RunEvent {
     /// 定位与 `SteerInjected` 同组：进程内呈现事件 + journal 既有链留痕；
     /// wire 不上（toolset 全量清单已在后续请求 `request.tools` 自然可见，无需 wire）。
     ToolsetChanged { text: String },
+    /// #201 S2（4.2/4.6）：Run 终局的语义化原因（粘性载体）。恰在
+    /// [`RunEvent::Finished`] 之前派发一次；委派链的子执行核经此把
+    /// `max_tokens` 语义带出主环（`RunOnceOutcome` 不承载，S3 贯通）。
+    StopReason {
+        reason: crate::agent::report::StopReason,
+    },
     /// 用量上报（AC-12 数据源）。
     ///
     /// - `used`：累计用量（**provider 真值优先**，无真值 ⇒ 轮首估算诚实回落，见 `run.rs`）。

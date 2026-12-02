@@ -574,6 +574,7 @@ fn t5d_contract_face_is_always_zh() {
         tool_calls_executed: 0,
         bash_denials: Vec::new(),
         failure: None,
+        stop_reason: crate::agent::StopReason::Error,
         retry_count: 0,
         last_retry_reason: None,
         retry_elapsed_ms: 0,
