@@ -624,3 +624,4 @@
 | 2025-12-02 | `111a547` | feat: 状态区任务四态彩色（运行蓝/成功绿/失败红/临近超时橙 `URGENT_PCT=80`）+ budget 口径（args.timeout 缺省 120s 上限 3600s）+ 橙色完整降级链 | light | unit,coverage,ci-check,i18n |
 
 - 2025-12-06 `1e1e65a` runtime: 续跑面 delegate 三 seam 补接线——run_once_in_session 三 seam 硬编码 None（B 批遗留待接线注释）⇒ TUI/-c/-p 第二轮起模型工具表无 delegate 工具（journal 实证调用恒 0）。签名补 role_name 末参；e2e 钉板 1 个；gate unit/coverage/ci-check/standard 全绿，contract-compat L1+L4。
+| 2026-12-02 | 950efdc | feat(plan): `socratic-plan` 升级为访谈制（决策树前沿轮次 + 事实/决策二分 + 确认门）+ 新增内置技能 `to-backlog`（纵切片 DAG + blocked_by + 台账）→ `docs/tasks/plan-<slug>.md` / `backlog-<slug>.md`；AGENTS.md §1/§6、workflow §2.2、task-tracking §1 登记；内置技能 6→7（钉板测试 12 处同步） | unit,coverage,standard,ci-check,i18n |
