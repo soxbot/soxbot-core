@@ -2141,6 +2141,20 @@ catalog! { Key:
         en: "↪ steer injected into next round: {}",
         ja: "↪ ステアを次ラウンドに注入しました：{}"
     },
+    /// #201 S1（4.5）：模型可见工具集变化提示行（`tui_bridge`）。
+    /// `payload` = 变化摘要（如「+2 / -1」「tool_search 新增」）。
+    TuiToolsetChanged = {
+        zh: "⇄ 本轮工具集有变（{}）",
+        en: "⇄ toolset changed this round ({})",
+        ja: "⇄ 本ラウンドでツールセットが変化（{}）"
+    },
+    /// #201 S1（4.5）：工具集变化——注入史中的模型面通知正文（run.rs 组装点）。
+    /// `added`/`removed` = 变化清单（逗号串；空则省略该段语义由调用侧裁剪）。
+    AgToolsetChanged = {
+        zh: "[工具面] 本轮可用工具有变化：新增 {}，移除 {}——请按当前工具集调用，勿调用已移除工具",
+        en: "[Toolset] available tools changed: added {}, removed {} — call only tools currently listed, do not call removed tools",
+        ja: "[ツール面] 本ラウンドで利用可能ツールが変化: 追加 {}、削除 {} — 現在のツールセットに従って呼び出し、削除済みツールは呼ばないこと"
+    },
     /// 异步压缩完成行（`tui_session`）：`✔ 上下文已压缩（…，耗时 {} token）`。
     CompactDoneDetailed = {
         zh: "✔ 上下文已压缩（{} → {} token，保留 {} 条消息，耗时 {} token）\n",

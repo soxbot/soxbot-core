@@ -470,6 +470,56 @@ impl<'a> AgentLoop<'a> {
         self
     }
 
+    /// Issue #201 S1（4.5）：本环**单源组装**本轮模型可见工具定义集。
+    ///
+    /// 组装规则与请求组装点逐字节同源（原先内联在 `run_with_history` 的
+    /// `tools:` 块——抽取不改变产物：`Registry::defs()` 字典序 + 条件 push +
+    /// `active_tool_defs` 同序过滤）。单源化的目的：
+    ///
+    /// ① diff 注入（S1）要知道「本轮有效集」而组装点在请求构造闭包内，
+    ///    轮首注入需要提前算一次——两处调用**同一函数**才不会漂移；
+    /// ② 后续 S2（StopReason）等结算面要复用同一概念。
+    ///
+    /// ★ 变化来源：`tool_search` promote（`Registry` 内部可变）与 advisor /
+    ///   council / delegate / code 条件注入（构造期固定）。前者是运行期
+    ///   唯一动态源；后者构造后不变 ⇒ 运行期相邻轮 diff 只会因 promote 触发，
+    ///   但 diff 不做来源特判（通用：任何变化都通知，语义最诚实）。
+    fn effective_toolset(&self) -> Vec<ToolDef> {
+        // #151 T2：advisor 注入（D5 工具选择层；未配置 ⇒ 不 push ⇒ AC-11 逐字节不变）。
+        let mut defs: Vec<ToolDef> = self.registry.defs().into_iter().collect();
+        // #174：deferred 存在 ⇒ tool_search 入工具段（治理入口；无 deferred 不注入
+        // ——零配置零变化，AC-5）。
+        if !self.registry.deferred_index().is_empty() {
+            defs.push(Registry::tool_search_def());
+        }
+        if self.advisor.is_some() {
+            defs.push(crate::agent::advisor::tool_def());
+        }
+        // ADR-033 M4 slice 1：council 注入（advisor 已配置 + members≥1
+        // ⇒ council 与 advisor 同门控（rank 校验在 runtime 挂载点）。
+        if self.advisor.is_some() && self.council_members.is_some_and(|n| n >= 1) {
+            defs.push(crate::agent::council::tool_def());
+        }
+        // #173 M4（AC-5）：delegate 注入（D5 同款工具选择层；seam 未接线 ⇒
+        // 不 push ⇒ 零配置逐字节不变）。角色裁减/`-xt delegate` 经下方
+        // active_tool_defs 同一过滤生效。
+        if self.delegate_executor.is_some() {
+            defs.push(crate::agent::delegate::tool_def());
+        }
+        // #192 codemode：`code` 注入（`tools.codeTool` 已配置才 push ⇒
+        // 零配置逐字节不变，AC-1）。角色裁减/`-xt code`/plan 请求面裁减
+        // 经 active_tool_defs 同一过滤生效。
+        if self.code_tool.is_some() {
+            defs.push(crate::tools::codemode::code_tool_def());
+        }
+        crate::tools::registry::active_tool_defs(
+            defs,
+            &self.net_config,
+            self.role_policy.as_ref(),
+            Some(&self.session_mode()),
+        )
+    }
+
     /// 执行一次 Run（含失败/取消——返回 RunReport，不返回 Result）。
     pub fn run(
         &self,
@@ -588,6 +638,10 @@ impl<'a> AgentLoop<'a> {
         // 仅在**非重试轮**重置：重试属于同一逻辑请求（rounds 不递增），
         // 新工具轮（新请求）才重新计 3 次。
         let mut attempt: u32 = 0;
+        // #201 S1（4.5）：模型可见工具名集合的**上一轮快照**（run 级局部——
+        // `run(&self)` 是不可变借用，且 diff 只需在单次 run 内跨轮保持）。
+        // 首轮为 `None` ⇒ 只记录不通知（历史起点没有「变化」语义）。
+        let mut prev_toolset: Option<std::collections::BTreeSet<String>> = None;
         loop {
             // 取消检查点（裁定 #4：每轮开始）。
             if cancel.load(Ordering::SeqCst) {
@@ -651,6 +705,49 @@ impl<'a> AgentLoop<'a> {
                     messages.push(ChatMessage::new(Role::User, text));
                 }
             }
+            // #201 S1（4.5 采纳）：模型可见工具集 diff 通知——组装点单源化的轮首消费。
+            //
+            // 与 steer/bg 注入同位（非重试轮、请求组装之前）：
+            // · 计算本轮 `effective_toolset()`（与下方 `tools:` 同一函数——单源）；
+            // · 首轮（`prev` 空）只记录不通知——历史起点本身没有「变化」语义
+            //   （首轮若也通知，every run 必带一条通知 = 噪声）；
+            // · 相邻轮不同 ⇒ 史中恰注入一条 `Role::User` 通知（is_tool_output=false，
+            //   同 `SteerInjected` 判例 D3），并派发 `ToolsetChanged` 事件
+            //   （TUI 提示行 + journal 既有链留痕；wire 不上——toolset 全量清单
+            //   已随本轮 `request.tools` 自然可见，wire 面无需重复）。
+            // · 不变 ⇒ 零注入零事件（字节级不变路径）。
+            //
+            // ★ 重试重发跳过：重试属同一逻辑请求（#152 判例），工具集也未变
+            //   （promote 只在工具执行时发生，重试轮不执行工具）。
+            if !is_retry_pass {
+                // ★ owned `String`：`defs_now` 是局部值，`&str` 会悬垂（探针实证）；
+                //   每轮一次分配 = 工具数量的短串，可忽略。
+                let names_now: std::collections::BTreeSet<String> = self
+                    .effective_toolset()
+                    .into_iter()
+                    .map(|d| d.name)
+                    .collect();
+                // 首轮：局部 None ⇒ replace 返回 None ⇒ 只记录不通知（历史起点没有
+                // 「变化」语义；every run 必带一条通知 = 噪声）。
+                if let Some(prev) = prev_toolset.replace(names_now.clone())
+                    && prev != names_now
+                {
+                    let added: Vec<&str> =
+                        names_now.difference(&prev).map(String::as_str).collect();
+                    let removed: Vec<&str> =
+                        prev.difference(&names_now).map(String::as_str).collect();
+                    let body = Key::AgToolsetChanged.render(
+                        self.lang,
+                        &[
+                            &crate::i18n::join_or_none(&added, self.lang),
+                            &crate::i18n::join_or_none(&removed, self.lang),
+                        ],
+                    );
+                    // 史注入在事件派发之前（事件载荷与史中同串——呈现面一致）。
+                    messages.push(ChatMessage::new(Role::User, body.clone()));
+                    on_event(&RunEvent::ToolsetChanged { text: body });
+                }
+            }
             // #152 T3：重试重发不重复上报 Usage（不算新轮）。
             let input_est =
                 estimate_tokens(&messages.iter().map(|m| m.text_ref()).collect::<Vec<_>>());
@@ -684,41 +781,10 @@ impl<'a> AgentLoop<'a> {
                 messages: messages.clone(),
                 // #115：可用集唯一函数——prompt 工具段与 request.tools 同源
                 //（禁用/角色裁减一处生效，杜绝「看得见调不动」）。
-                tools: {
-                    // #151 T2：advisor 注入（D5 工具选择层；未配置 ⇒ 不 push ⇒ AC-11 逐字节不变）。
-                    let mut defs: Vec<ToolDef> = self.registry.defs().into_iter().collect();
-                    // #174：deferred 存在 ⇒ tool_search 入工具段（治理入口；无 deferred 不注入
-                    // ——零配置零变化，AC-5）。
-                    if !self.registry.deferred_index().is_empty() {
-                        defs.push(Registry::tool_search_def());
-                    }
-                    if self.advisor.is_some() {
-                        defs.push(crate::agent::advisor::tool_def());
-                    }
-                    // ADR-033 M4 slice 1：council 注入（advisor 已配置 + members≥1
-                    // ⇒ council 与 advisor 同门控（rank 校验在 runtime 挂载点）。
-                    if self.advisor.is_some() && self.council_members.is_some_and(|n| n >= 1) {
-                        defs.push(crate::agent::council::tool_def());
-                    }
-                    // #173 M4（AC-5）：delegate 注入（D5 同款工具选择层；seam 未接线 ⇒
-                    // 不 push ⇒ 零配置逐字节不变）。角色裁减/`-xt delegate` 经下方
-                    // active_tool_defs 同一过滤生效。
-                    if self.delegate_executor.is_some() {
-                        defs.push(crate::agent::delegate::tool_def());
-                    }
-                    // #192 codemode：`code` 注入（`tools.codeTool` 已配置才 push ⇒
-                    // 零配置逐字节不变，AC-1）。角色裁减/`-xt code`/plan 请求面裁减
-                    // 经 active_tool_defs 同一过滤生效。
-                    if self.code_tool.is_some() {
-                        defs.push(crate::tools::codemode::code_tool_def());
-                    }
-                    crate::tools::registry::active_tool_defs(
-                        defs,
-                        &self.net_config,
-                        self.role_policy.as_ref(),
-                        Some(&self.session_mode()),
-                    )
-                },
+                // #201 S1（4.5）：单源化——与轮首 diff 注入同一个 [`Self::effective_toolset`]
+                //（原先内联于此的组装块已整体上移；产物逐字节同源：defs 字典序 +
+                // 条件 push + active_tool_defs 同序过滤）。
+                tools: self.effective_toolset(),
                 max_output_tokens: self.model.caps.max_tokens,
                 // #126：档位落请求（plan 已按模型能力降级 ⇒ 不支持时这里为 Off）。
                 // B3：取**运行时当前值** `thinking_now`（仅推理截断降档后重发 ⇒ 降后档位生效）。
@@ -1830,6 +1896,153 @@ mod tests {
         assert_eq!(
             *ev.last().expect("末事件"),
             RunEvent::Finished(RunOutcome::Succeeded)
+        );
+    }
+
+    /// Issue #201 S1 TC-1：首轮（历史起点）**只记录不通知**——`prev_toolset` 为
+    /// None ⇒ 零注入零事件；请求 tools 面与单源化前逐字节同源（工具清单正常随
+    /// 请求走）。
+    #[test]
+    fn s1_toolset_first_round_no_notice() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("好的"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统前缀",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("hi", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        // 无 ToolsetChanged 事件（首轮无「变化」语义）。
+        assert!(
+            !ev_iter(&collector)
+                .iter()
+                .any(|e| matches!(e, RunEvent::ToolsetChanged { .. })),
+            "首轮不得派发 ToolsetChanged"
+        );
+        // 请求面仍携带工具清单（通知机制不得吃掉 tools 面）。
+        let seen = transport.seen.lock().expect("seen");
+        assert!(
+            seen[0].tools.iter().any(|d| d.name == "bash"),
+            "首轮 request.tools 应含 bash"
+        );
+    }
+
+    /// Issue #201 S1 TC-2：deferred promote 引发相邻轮工具集变化 ⇒
+    /// 恰注入一条 `Role::User` 通知 + 恰派发一次 `ToolsetChanged`；
+    /// 通知文本含新增名与（空的）移除段取词；下一请求 tools 面含 promoted 工具。
+    #[test]
+    fn s1_toolset_promote_notifies_exactly_once() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        // 轮 1：模型调 tool_search（命中 fetch ⇒ promote）；轮 2：文本收尾。
+        // tool_search 走真实 registry 路径（active_tool_defs 含 tool_search——
+        // deferred 非空 ⇒ 注入）。
+        let search_args = serde_json::json!({"query": "FETCH"}).to_string();
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("call_1"), Some("tool_search"), &search_args),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("已加载 fetch"), sse_done("stop")),
+        ]);
+        let exp = crate::exposure::ExposureConfig::from_json(&serde_json::json!({
+            "fetch": "deferred"
+        }))
+        .expect("合法配置");
+        let registry = Registry::build_with_exposure(&exp);
+        assert!(
+            !registry.deferred_index().is_empty(),
+            "前置：fetch 为 deferred"
+        );
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统前缀",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("帮我用 fetch", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        // 恰一次 ToolsetChanged 事件。
+        let events = ev_iter(&collector);
+        let changed: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, RunEvent::ToolsetChanged { .. }))
+            .collect();
+        assert_eq!(changed.len(), 1, "promote 只应派发一次 ToolsetChanged");
+        // 文本含新增名；移除段 = 「（无）」（RolNone）。
+        let RunEvent::ToolsetChanged { text } = changed[0] else {
+            unreachable!()
+        };
+        assert!(text.contains("fetch"), "通知应含新增工具名：{text}");
+        // ★ promote 后 deferred_index 清空 ⇒ tool_search 自注入面移除——
+        // 「移除 tool_search」是**正确语义**（模型面确实不再可见该工具），
+        // 本断言同时钉死这条链路（deferred 治理闭环：检索入口用完即撤）。
+        assert!(
+            text.contains("tool_search"),
+            "移除段应含 tool_search（deferred 清空后入口撤下）：{text}"
+        );
+        // 下一请求（轮 2）tools 面含 fetch（promote 生效）。
+        let seen = transport.seen.lock().expect("seen");
+        assert!(
+            seen[1].tools.iter().any(|d| d.name == "fetch"),
+            "轮 2 request.tools 应含 promoted fetch"
+        );
+    }
+
+    /// Issue #201 S1 TC-3：纯文本多轮（无 promote / 无配置变化）⇒ 相邻轮集合
+    /// 相同 ⇒ 零注入零事件（字节级不变路径）。
+    #[test]
+    fn s1_toolset_unchanged_no_notice() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![
+            format!("{}{}", sse_content("第一轮"), sse_done("stop")),
+            format!("{}{}", sse_content("第二轮"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统前缀",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("hi", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert!(
+            !ev_iter(&collector)
+                .iter()
+                .any(|e| matches!(e, RunEvent::ToolsetChanged { .. })),
+            "无变化不得派发 ToolsetChanged"
         );
     }
 

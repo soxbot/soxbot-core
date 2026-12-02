@@ -67,6 +67,13 @@ pub enum RunEvent {
     /// #171 T1（AC-1）：steer 插话注入（运行中收到 RPC steer ⇒ 下一模型请求前）。
     /// `text` = 插话正文；journal 由 on_event 链落盘（provenance 留痕——ADR-030 面）。
     SteerInjected { text: String },
+    /// Issue #201 S1（4.5 采纳）：模型可见工具集在相邻轮发生变化（deferred 激活 /
+    /// advisor/council/delegate/code/tool_search 条件注入）⇒ 恰派发一次本事件。
+    /// `text` = 已渲染的注入文本（与史中 `Role::User` 消息同串——不静默，ADR-018）。
+    ///
+    /// 定位与 `SteerInjected` 同组：进程内呈现事件 + journal 既有链留痕；
+    /// wire 不上（toolset 全量清单已在后续请求 `request.tools` 自然可见，无需 wire）。
+    ToolsetChanged { text: String },
     /// 用量上报（AC-12 数据源）。
     ///
     /// - `used`：累计用量（**provider 真值优先**，无真值 ⇒ 轮首估算诚实回落，见 `run.rs`）。

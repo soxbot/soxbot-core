@@ -330,6 +330,20 @@ pub fn language_directive(lang: Lang) -> String {
     )
 }
 
+/// Issue #201 S1（4.5）：把「名清单」渲染为**可读串**，空清单 ⇒ `Key::RolNone` 取词。
+///
+/// 用途：工具集变化通知（`run.rs` 组装点）里「新增 {}，移除 {}」两处占位符。
+/// 三语分隔符统一用 `, `（ASCII 逗号 + 空格）——工具名是标识符，不本地化标点，
+/// 与 wire / 日志里的清单形态一致（避免同一清单在模型面与日志面呈现不同）。
+#[must_use]
+pub fn join_or_none(names: &[&str], lang: Lang) -> String {
+    if names.is_empty() {
+        Key::RolNone.render(lang, &[])
+    } else {
+        names.join(", ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
