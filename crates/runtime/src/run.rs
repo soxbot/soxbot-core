@@ -4248,7 +4248,11 @@ impl RpcProjector {
             // #197 T4：意图路由判定是**进程内呈现事件**（同 SubagentStarted 组——
             // journal `intent-route` 行是 RPC 消费方的观测面；判定载荷含置信度等
             // 诊断面，wire 契约未定版前不上）。
-            | RunEvent::IntentRouted { .. } => return None,
+            | RunEvent::IntentRouted { .. }
+            // #201 S1：工具集变化通知是**进程内呈现事件**（同 Retrying 组——
+            // TUI 提示行 + journal 留痕；wire 不上：toolset 全量清单已随下一请求
+            // `request.tools` 自然可见，RPC 消费方无需重复载全清单）。
+            | RunEvent::ToolsetChanged { .. } => return None,
         })
     }
 }

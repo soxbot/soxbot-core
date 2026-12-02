@@ -2004,6 +2004,15 @@ pub(crate) fn push_event_line_raw(
         RunEvent::ThinkingDegraded { note, .. } => Some(note.clone()),
         // #197 T4（AC-9）：路由判定瞬时行（不迁 7 态、不入 scrollback；
         // 派发侧已按 `showInTui` 闸门过滤——此处恒显示，双闸冗余但语义各管一头）。
+        // #201 S1（AC-TUI）：工具集变化瞬时行（不迁 7 态、不入 scrollback；
+        // 同 IntentRouted 判例——过程信息，不是正文）。正文 = 事件载荷
+        // （与史中注入串同源，不再二次取词）。
+        RunEvent::ToolsetChanged { text } => {
+            use soxbot_core::i18n::Key;
+            let msg = Key::TuiToolsetChanged.render(lang, &[text]);
+            push_event_line(events, EV_OK, msg);
+            return;
+        }
         RunEvent::IntentRouted {
             routed,
             to,

@@ -133,6 +133,9 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // ② `push_event_line_raw` 的瞬时限时行（footer 上方，3 条上限，自动过期）。
         // 与 `Retrying`/`ThinkingDegraded` 同组：判定是过程信息，不是正文。
         RunEvent::IntentRouted { .. } => UiAction::Ignored,
+        // #201 S1：工具集变化——瞬时行走 `push_event_line_raw`（同 IntentRouted：
+        // 不迁 7 态、不入 scrollback，呈现由 tui_session 瞬时行通道负责）。
+        RunEvent::ToolsetChanged { .. } => UiAction::Ignored,
         // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。
         RunEvent::NodeStarted { done, total, .. } | RunEvent::NodeFinished { done, total, .. } => {
             UiAction::Transition(TuiEvent::NodeProgress {
