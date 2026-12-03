@@ -323,6 +323,13 @@ fn make_journal_sink(
                     }),
                 ))
             }
+            // #201 S4：pre-step 准入拒绝留痕（回放可见；ADR-018 不静默）。
+            // 存**结构**（hook + 原始 reason）而非只存渲染句——回放消费者可重建
+            // 语义；`text` 渲染句也留（模型可见面同串，对账用）。
+            E::PreStepRejected { hook, reason, text } => Some((
+                "prestep.rejected",
+                serde_json::json!({ "hook": hook, "reason": reason, "text": text }),
+            )),
             // #201 S2：终局语义化原因留痕（回放可见；存结构不存渲染句——#169 T4-C 判例）。
             // 与 `run.finished`/`run.failed`/`run.cancelled` 并存：前者机器面枚举，
             // 后者是终态三态（回放消费者各取所需）。
@@ -4327,7 +4334,10 @@ impl RpcProjector {
             | RunEvent::ToolsetChanged { .. }
             // #201 S2：粘性原因不上 wire（journal `run.stop_reason` 是 RPC 消费方
             // 观测面；wire 契约未定版前不上——同 ToolsetChanged 判例）。
-            | RunEvent::StopReason { .. } => return None,
+            | RunEvent::StopReason { .. }
+            // #201 S4：准入拒绝不上 wire（终局 `RunOutcome::Failed` 已随
+            // `RunStateChanged.detail` 上 wire；journal `prestep.rejected` 是观测面）。
+            | RunEvent::PreStepRejected { .. } => return None,
         })
     }
 }

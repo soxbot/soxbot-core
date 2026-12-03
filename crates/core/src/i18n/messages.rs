@@ -2148,6 +2148,11 @@ catalog! { Key:
         en: "⇄ toolset changed this round ({})",
         ja: "⇄ 本ラウンドでツールセットが変化（{}）"
     },
+    /// #201 S4（4.3）：pre-step 准入拒绝——结算文本（`{}` = 钩子名，`{}` = 原因）。
+    /// 同 `AgToolLoopGuard` 判例：结算面恒 zh（机器面取词）。
+    AgPreStepRejected = { zh: "本轮请求被准入钩子 {} 拦截：{}", en: "this round was rejected by pre-step hook {}: {}", ja: "本ラウンドは事前ステップフック {} により拒否されました：{}" },
+    /// #201 S4（4.3）：TUI 瞬时行（`tui_session`）——`{}` = 钩子名，`{}` = 原因。
+    TuiPreStepRejected = { zh: "⛔ 本轮被准入钩子 {} 拦截：{}", en: "⛔ round rejected by pre-step hook {}: {}", ja: "⛔ 本ラウンドは事前ステップフック {} により拒否：{}" },
     /// #201 S1（4.5）：工具集变化——注入史中的模型面通知正文（run.rs 组装点）。
     /// `added`/`removed` = 变化清单（逗号串；空则省略该段语义由调用侧裁剪）。
     AgToolsetChanged = {

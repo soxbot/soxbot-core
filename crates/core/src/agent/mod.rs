@@ -13,6 +13,8 @@
 /// 模块名（Issue #4 §4.1 的目录约定）。
 pub const NAME: &str = "agent";
 
+/// #201 S4（4.3）：pre-step 准入 waterfall（钩子面 registry + 双词决策）。
+pub mod admission;
 pub mod advisor;
 pub mod bg_registry;
 pub mod classifier;
@@ -26,6 +28,7 @@ pub mod events;
 pub mod report;
 pub mod run;
 
+pub use admission::{GateDecision, PreStepHook, PreStepRegistry};
 pub use contract::{build_contract, format_contract};
 pub use events::{RunEvent, RunOutcome};
 pub use report::{RunReport, StopReason};

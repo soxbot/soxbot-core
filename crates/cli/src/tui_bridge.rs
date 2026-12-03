@@ -139,6 +139,8 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // #201 S2：粘性原因——过程信息（结算面而非正文），暂不上屏（journal
         // `run.stop_reason` 是消费面；TUI 呈现待后续需要时再接）。
         RunEvent::StopReason { .. } => UiAction::Ignored,
+        // #201 S4：准入拒绝走 tui_session 瞬时行通道（同 ToolsetChanged 判例）。
+        RunEvent::PreStepRejected { .. } => UiAction::Ignored,
         // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。
         RunEvent::NodeStarted { done, total, .. } | RunEvent::NodeFinished { done, total, .. } => {
             UiAction::Transition(TuiEvent::NodeProgress {
