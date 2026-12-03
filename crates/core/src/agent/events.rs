@@ -74,6 +74,20 @@ pub enum RunEvent {
     /// 定位与 `SteerInjected` 同组：进程内呈现事件 + journal 既有链留痕；
     /// wire 不上（toolset 全量清单已在后续请求 `request.tools` 自然可见，无需 wire）。
     ToolsetChanged { text: String },
+    /// Issue #201 S4（4.3 采纳）：pre-step 准入钩子拒绝了本轮请求
+    ///（**开轮不开步**：零模型调用、零史写入）。
+    ///
+    /// `hook` = 拦截的钩子名（D6 命名形态的价值兑现——留痕可定位是哪道门禁拦的）；
+    /// `reason` = 钩子给出的原因（原始文本，未渲染）；`text` = 结算文本
+    ///（已按 zh 取词，与 `RunOutcome::Failed` / 模型可见面同串）。
+    ///
+    /// 定位与 `ToolsetChanged` 同组：进程内呈现事件 + journal 既有链留痕；
+    /// wire 不上（终局 `RunOutcome::Failed` 已随 `RunStateChanged.detail` 上 wire）。
+    PreStepRejected {
+        hook: String,
+        reason: String,
+        text: String,
+    },
     /// #201 S2（4.2/4.6）：Run 终局的语义化原因（粘性载体）。恰在
     /// [`RunEvent::Finished`] 之前派发一次；委派链的子执行核经此把
     /// `max_tokens` 语义带出主环（`RunOnceOutcome` 不承载，S3 贯通）。

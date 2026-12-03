@@ -95,6 +95,12 @@ pub struct AgentLoop<'a> {
     /// 不是工具输出，wire 不包 provenance 边界），并逐条派发 [`RunEvent::SteerInjected`]。
     /// `None` = 未配置 = 现状（字节级不变）。
     pub steer_source: Option<&'a dyn Fn() -> Vec<String>>,
+    /// Issue #201 S4（4.3，D6~D9）：pre-step 准入 waterfall registry。
+    ///
+    /// **D9 构建期冻结**：仅经 [`Self::with_pre_step_hooks`] 一次性注入；
+    /// 进入 run loop 后不可增删（类型层面无 mutation API）。缺省空 registry =
+    /// 直通 = 零配置字节级不变（TC-2 判据）。
+    pub pre_step: crate::agent::admission::PreStepRegistry,
     /// #169 T4-E（AC-7）：本轮**生效语言**——工具错误回传模型时按它取词。
     ///
     /// 缺省 [`crate::i18n::Lang::Zh`]（`new` 不传 ⇒ 与迁移前逐字节一致）；生产路径经
@@ -426,6 +432,7 @@ impl<'a> AgentLoop<'a> {
             bg_registry: None,
             skills: None,
             steer_source: None,
+            pre_step: crate::agent::admission::PreStepRegistry::empty(),
             lang: crate::i18n::Lang::Zh,
             mode: crate::session::model::SessionMode::Normal,
             code_tool: None,
@@ -466,6 +473,18 @@ impl<'a> AgentLoop<'a> {
     #[must_use]
     pub fn with_mode(mut self, mode: crate::session::model::SessionMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Issue #201 S4（4.3，D9）：构建期注入 pre-step 准入钩子（一次性；
+    /// run loop 内冻结——无增删 API，准入规则轮中途变化是难调试来源）。
+    /// 注入即按 `order` 排序冻结；空 vec = 保持直通缺省。
+    #[must_use]
+    pub fn with_pre_step_hooks(
+        mut self,
+        hooks: Vec<Box<dyn crate::agent::admission::PreStepHook>>,
+    ) -> Self {
+        self.pre_step = crate::agent::admission::PreStepRegistry::new(hooks);
         self
     }
 
@@ -674,6 +693,28 @@ impl<'a> AgentLoop<'a> {
                 break;
             }
             on_event(&RunEvent::RoundStarted(rounds));
+            // Issue #201 S4（4.3 采纳，D6~D9）：pre-step 准入 waterfall——
+            // **准入先于任何 durable 写入**（DSH 判据：挂点在 bg/steer 注入与
+            // 请求组装之前；拒绝 ⇒ 开轮不开步：零模型调用、零史写入）。
+            //
+            // · 仅非重试轮执行（DSH「重试不重做准入门」：重试属同一逻辑请求，
+            //   准入判定在首个请求轮已定，重试重发不重复门禁）；
+            // · 执行序（D7）：registry 序数序 + 首个 Reject 短路（admission 模块内）；
+            // · 拒绝结算（D8）：`RunOutcome::Failed(reason)` + `StopReason::Error`
+            //   + `PreStepRejected` 事件（不静默，ADR-018）——结算文本与事件载荷
+            //   同串（zh 判据：结算面恒 zh）。
+            if !is_retry_pass && let Some(rejection) = self.pre_step.run() {
+                // 结算文本与事件载荷同串（呈现面与模型面一致，一次取词）。
+                let text = rejection.text();
+                on_event(&RunEvent::PreStepRejected {
+                    hook: rejection.hook.clone(),
+                    reason: rejection.reason.clone(),
+                    text: text.clone(),
+                });
+                outcome = RunOutcome::Failed(text);
+                stop = crate::agent::report::StopReason::Error;
+                break;
+            }
             // ADR-031 D2：后台任务完成注入（非重试轮；Role::User + is_tool_output=true）。
             // 重试轮跳过（重试属于同一逻辑请求，不注入新 task.finished）。
             if !is_retry_pass && let Some(bg) = self.bg_registry {
@@ -2063,6 +2104,206 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, RunEvent::ToolsetChanged { .. })),
             "无变化不得派发 ToolsetChanged"
+        );
+    }
+
+    // ────────────────── Issue #201 S4：pre-step waterfall（4.3 采纳） ──────────────────
+
+    /// 测试钩子：拒绝首轮（reason 可控）。
+    #[derive(Debug)]
+    struct RejectHook {
+        reason: &'static str,
+    }
+    impl crate::agent::admission::PreStepHook for RejectHook {
+        fn name(&self) -> &str {
+            "test-gate"
+        }
+        fn order(&self) -> u32 {
+            10
+        }
+        fn pre_step(&self) -> crate::agent::admission::GateDecision {
+            crate::agent::admission::GateDecision::Reject {
+                reason: self.reason.into(),
+            }
+        }
+    }
+
+    /// TC-1（AC-1）：钩子拒绝 ⇒ **开轮不开步**——零模型请求（transport 未被调）、
+    /// 零史写入（transport 端 seen 的请求 messages 不含本轮注入）；终局
+    /// `Failed(结算文本)` + `StopReason::Error` + `PreStepRejected` 事件（不静默）。
+    #[test]
+    fn s4_rejection_opens_round_without_step() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        // 若请求穿透准入，脚本会返回成功——测试靠 transport.seen 空（零请求）判定。
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}",
+            sse_content("不应到达"),
+            sse_done("stop")
+        )]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统前缀",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        )
+        .with_pre_step_hooks(vec![Box::new(RejectHook {
+            reason: "测试门禁拦截",
+        })]);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("hi", &cancel, &mut on_event);
+
+        // 终局：Failed + 结算文本（zh 判据）+ Error 档。
+        assert_eq!(
+            report.outcome,
+            RunOutcome::Failed("本轮请求被准入钩子 test-gate 拦截：测试门禁拦截".into())
+        );
+        assert_eq!(report.stop_reason, crate::agent::report::StopReason::Error);
+        assert_eq!(report.rounds, 1, "开轮（rounds 已计）");
+        assert_eq!(report.tool_calls_executed, 0);
+
+        // 零模型调用：transport 从未收到请求。
+        assert!(
+            transport.seen.lock().expect("seen").is_empty(),
+            "拒绝后不得发出任何模型请求（开轮不开步）"
+        );
+
+        // 事件面：RoundStarted + PreStepRejected + StopReason + Finished（不静默）。
+        let ev = collector.events();
+        assert_eq!(ev[0], RunEvent::RoundStarted(1));
+        let Some(RunEvent::PreStepRejected { hook, reason, text }) = ev
+            .iter()
+            .find(|e| matches!(e, RunEvent::PreStepRejected { .. }))
+        else {
+            panic!("必须派发 PreStepRejected 事件：{ev:?}");
+        };
+        assert_eq!(hook, "test-gate", "事件载荷含钩子名（D6 命名形态）");
+        assert_eq!(reason, "测试门禁拦截");
+        assert_eq!(text, "本轮请求被准入钩子 test-gate 拦截：测试门禁拦截");
+        // 事件序：StopReason 先于 Finished（S2 判据延续）。
+        let stop_idx = ev
+            .iter()
+            .position(|e| matches!(e, RunEvent::StopReason { .. }));
+        let fin_idx = ev.iter().position(|e| matches!(e, RunEvent::Finished(_)));
+        assert!(stop_idx < fin_idx, "StopReason 必须先于 Finished");
+        assert!(
+            matches!(
+                &ev[fin_idx.expect("有 Finished")],
+                RunEvent::Finished(RunOutcome::Failed(_))
+            ),
+            "终态 Failed"
+        );
+    }
+
+    /// TC-1b（AC-1 拒绝序语义）：拒绝发生在 bg/steer 注入**之前**——
+    /// 拒绝轮不得执行 bg 注入（零史写入）。bg_registry 缺省 None 时该语义
+    /// 由挂点位置保证（waterfall 在 bg 注入块之前）；本测试钉住 round 计数
+    /// 与结算文本，注入顺序由源码挂点（waterfall 位于 bg 块之前）+ TC-1 零史联合保证。
+    #[test]
+    fn s4_rejection_reports_rejecting_hook() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        // 两个钩子：order 小者拒（短路 ⇒ order 大者不执行——admission 单测已钉）。
+        // 此处验证 run 集成面返回**首个**拦截者的名字。
+        #[derive(Debug)]
+        struct LateGate;
+        impl crate::agent::admission::PreStepHook for LateGate {
+            fn name(&self) -> &str {
+                "late-gate"
+            }
+            fn order(&self) -> u32 {
+                20
+            }
+            fn pre_step(&self) -> crate::agent::admission::GateDecision {
+                crate::agent::admission::GateDecision::Allow
+            }
+        }
+        let loop_ = AgentLoop::new(
+            "系统前缀",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        )
+        .with_pre_step_hooks(vec![
+            Box::new(LateGate),
+            Box::new(RejectHook { reason: "早拦" }),
+        ]);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("hi", &cancel, &mut on_event);
+        let events = collector.events();
+        let Some(RunEvent::PreStepRejected { hook, .. }) = events
+            .iter()
+            .find(|e| matches!(e, RunEvent::PreStepRejected { .. }))
+        else {
+            panic!("必须派发 PreStepRejected");
+        };
+        assert_eq!(hook, "test-gate", "序数小者先执行（order=10 < 20）");
+        let RunOutcome::Failed(f) = &report.outcome else {
+            panic!("终局应为 Failed：{:?}", report.outcome);
+        };
+        assert!(f.contains("早拦"), "结算文本含原因：{f}");
+    }
+
+    /// TC-2（AC-1）：零配置（缺省空 registry）⇒ 直通——与既有行为字节级一致
+    ///（正常成功路径 + 事件序不变）。该测试与 S1 前的既有基线形态同构：
+    /// 纯文本首轮成功 + 事件序 RoundStarted → Usage → … → Finished。
+    #[test]
+    fn s4_zero_config_byte_identical_passthrough() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("你好"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        // 不调 with_pre_step_hooks（缺省直通）。
+        let loop_ = AgentLoop::new(
+            "系统前缀",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("打招呼", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.final_text, "你好");
+        assert_eq!(report.rounds, 1);
+        // 事件面无 PreStepRejected（零配置零拒绝）。
+        assert!(
+            !ev_iter(&collector)
+                .iter()
+                .any(|e| matches!(e, RunEvent::PreStepRejected { .. })),
+            "零配置不得派发 PreStepRejected"
+        );
+        // 事件序与 pure_text_first_round_succeeds 基线一致（前两个事件同形态）。
+        let ev = collector.events();
+        assert_eq!(ev[0], RunEvent::RoundStarted(1));
+        assert!(matches!(ev[1], RunEvent::Usage { limit: 100_000, .. }));
+        assert_eq!(
+            *ev.last().expect("末事件"),
+            RunEvent::Finished(RunOutcome::Succeeded)
         );
     }
 

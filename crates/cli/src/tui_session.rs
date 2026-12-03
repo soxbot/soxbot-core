@@ -2013,6 +2013,14 @@ pub(crate) fn push_event_line_raw(
             push_event_line(events, EV_OK, msg);
             return;
         }
+        // #201 S4：准入拒绝瞬时行（不迁 7 态、不入 scrollback——过程信息；
+        // 同 ToolsetChanged 判例。正文 = 结算文本，与史中 Failed 同串）。
+        RunEvent::PreStepRejected { text, .. } => {
+            use soxbot_core::i18n::Key;
+            let msg = Key::TuiPreStepRejected.render(lang, &[text]);
+            push_event_line(events, EV_OK, msg);
+            return;
+        }
         RunEvent::IntentRouted {
             routed,
             to,
