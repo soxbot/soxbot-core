@@ -30,6 +30,13 @@ struct Config {
     var cropW = 600
     var cropH = 200
     var downscale = 2
+    // #2-T6 音频隔离实验：window = desktopIndependentWindow（视频窗口级）
+    // display = display 与窗口同屏（SCContentFilter(display:excludingWindows:)）
+    var filter: Filter = .window
+
+    enum Filter: String {
+        case window, display
+    }
 
     static func parse() -> Config {
         var c = Config()
@@ -44,6 +51,9 @@ struct Config {
             case "--crop-w": c.cropW = Int(args[i + 1]) ?? c.cropW; i += 2
             case "--crop-h": c.cropH = Int(args[i + 1]) ?? c.cropH; i += 2
             case "--downscale": c.downscale = Int(args[i + 1]) ?? c.downscale; i += 2
+            case "--filter":
+                guard let f = Config.Filter(rawValue: args[i + 1]) else { die("--filter 必须为 window|display") }
+                c.filter = f; i += 2
             default: die("未知参数 \(args[i])")
             }
         }
@@ -74,6 +84,11 @@ final class Sink: @unchecked Sendable {
     var anchorLocked = false
     var anchorX0 = 0, anchorY0 = 0
     var dumpPNG = ProcessInfo.processInfo.environment["M2CAP_DUMP_PNG"] == "1"
+    var audioEntries = 0
+    var audioDropDataBuf = 0
+    var audioDropSize = 0
+    var audioDropAbl = 0
+    var audioDropNoData = 0
 
     init(cfg: Config) {
         self.cfg = cfg
@@ -258,32 +273,34 @@ final class Sink: @unchecked Sendable {
     }
 
     func addAudio(_ sb: CMSampleBuffer) {
+        audioEntries += 1
         let pts = CMSampleBufferGetPresentationTimeStamp(sb).seconds
-        guard CMSampleBufferGetDataBuffer(sb) != nil else { return }
-        var sizeNeeded = 0
-        CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sb, bufferListSizeNeededOut: &sizeNeeded, bufferListOut: nil, bufferListSize: 0,
-            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil, flags: 0, blockBufferOut: nil)
-        if sizeNeeded == 0 { return }
-        let raw = UnsafeMutableRawPointer.allocate(byteCount: sizeNeeded, alignment: 16)
-        defer { raw.deallocate() }
-        let ablPtr = raw.assumingMemoryBound(to: AudioBufferList.self)
-        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sb, bufferListSizeNeededOut: nil, bufferListOut: ablPtr, bufferListSize: sizeNeeded,
-            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil, flags: 0,
-            blockBufferOut: nil) == noErr else { return }
-        let abl = ablPtr.pointee
-        let b0 = abl.mBuffers
-        guard let mData = b0.mData else { return }
-        let frames = Int(b0.mDataByteSize) / 4   // float32 单通道字节数 → 帧数（交错立体声已含在 mDataByteSize）
-        guard frames > 0 else { return }
-        let fp = mData.assumingMemoryBound(to: Float.self)
+        guard CMSampleBufferGetDataBuffer(sb) != nil else { audioDropDataBuf += 1; return }
+        // 修正（本轮两次实证）：① ABL 二次调用 100% 非 noErr（entries=307 全弃）；② DataBuffer
+        // 是 float32 **非交错（planar）**双平面 [L..L][R..R]，按交错直读会把两平面串接，
+        // 脉冲数翻倍、周期全乱（实测 8.33ms 中位 vs 素材 16.67ms）。正确做法：按平面取
+        // L/R，交织后写 WAV。
+        guard let dataBuf = CMSampleBufferGetDataBuffer(sb) else { audioDropDataBuf += 1; return }
+        var totalLen = 0
+        var bufPtr: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(dataBuf, atOffset: 0, lengthAtOffsetOut: nil,
+                                          totalLengthOut: &totalLen, dataPointerOut: &bufPtr) == noErr,
+              let bp = bufPtr, totalLen >= 8 else { audioDropNoData += 1; return }
+        let planeLen = totalLen / 2          // 每平面字节数（float32 单声道 × N 帧）
+        let frames = planeLen / 4
+        guard frames > 0 else { audioDropSize += 1; return }
+        if audioEntries == 1 {
+            err("[m2cap] audio-diag#1: entries=\(audioEntries) bytes=\(totalLen) planeFrames=\(frames) pts=\(pts)")
+        }
+        let fp = UnsafeRawPointer(bp).assumingMemoryBound(to: Float.self)
         lk.lock()
         if audioFirstPTS < 0 { audioFirstPTS = pts }
-        audioSamples.reserveCapacity(audioSamples.count + frames)
+        audioSamples.reserveCapacity(audioSamples.count + frames * 2)
         for i in 0..<frames {
-            let v = max(-1.0, min(1.0, fp[i]))
-            audioSamples.append(Int16(v * 32767.0))
+            let l = max(-1.0, min(1.0, fp[i]))
+            let r = max(-1.0, min(1.0, fp[planeLen / 4 + i]))
+            audioSamples.append(Int16(l * 32767.0))
+            audioSamples.append(Int16(r * 32767.0))
         }
         lk.unlock()
     }
@@ -362,7 +379,20 @@ func run(_ cfg: Config) async -> Never {
 
         let sink = Sink(cfg: cfg)
         let output = Output(sink)
-        let filter = SCContentFilter(desktopIndependentWindow: win)
+        let filter: SCContentFilter
+        switch cfg.filter {
+        case .window:
+            filter = SCContentFilter(desktopIndependentWindow: win)
+        case .display:
+            // 同屏 display 过滤：排除其它窗口仅保留目标窗口，音频源为整屏
+            guard let disp = content.displays.first(where: { d in
+                let f = CGRect(x: CGFloat(d.frame.origin.x), y: CGFloat(d.frame.origin.y),
+                               width: CGFloat(d.width), height: CGFloat(d.height))
+                return f.intersects(win.frame)
+            }) else { die("未找到窗口所在 display") }
+            err("[m2cap] display filter: id=\(disp.displayID) frame=\(disp.frame)")
+            filter = SCContentFilter(display: disp, excludingWindows: content.windows.filter { $0.windowID != win.windowID })
+        }
         let stream = SCStream(filter: filter, configuration: scfg, delegate: nil)
         try stream.addStreamOutput(output, type: .screen,
                                    sampleHandlerQueue: DispatchQueue(label: "m2.screen", qos: .userInteractive))
@@ -379,6 +409,7 @@ func run(_ cfg: Config) async -> Never {
         let pass = fps >= cfg.minFps && n > 0
         let meta: [String: Any] = [
             "window_title": win.title ?? "",
+            "filter": cfg.filter.rawValue,
             "window_frame": ["x": win.frame.origin.x, "y": win.frame.origin.y,
                              "w": win.frame.width, "h": win.frame.height],
             "capture_px": ["w": capW, "h": capH],
@@ -398,6 +429,7 @@ func run(_ cfg: Config) async -> Never {
         let jd = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         try jd.write(to: URL(fileURLWithPath: cfg.outDir + "/meta.json"))
         print("M2CAP frames=\(n) fps=\(String(format: "%.1f", fps)) gap_p50=\(String(format: "%.2f", p50))ms gap_p95=\(String(format: "%.2f", p95))ms audio=\(audioCount) samples")
+        err("[m2cap] audio-diag-final: entries=\(sink.audioEntries) drop{dataBuf=\(sink.audioDropDataBuf) size=\(sink.audioDropSize) abl=\(sink.audioDropAbl) noData=\(sink.audioDropNoData)}")
         print(pass ? "M2CAP_FPS_PASS" : "M2CAP_FPS_FAIL(\(String(format: "%.1f", fps)) < \(String(format: "%.0f", cfg.minFps)))")
         print(p95 <= 8.33 ? "M2CAP_QUANT_PASS" : "M2CAP_QUANT_FAIL(p95=\(String(format: "%.2f", p95))ms)")
         exit(pass ? 0 : 3)
