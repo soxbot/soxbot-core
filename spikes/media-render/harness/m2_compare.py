@@ -335,30 +335,137 @@ def main():
 
     # 脉冲提取
     starts, sr, audio = extract_pulses(d / "audio.wav")
+
+    # host 时基锚定：audio.wav 的样本 0 对应 SCK host 时基 audio_first_pts_ns（meta.json）。
+    # 视频帧 pts_ns 与音频脉冲时刻同钟，可直接相减（m2_capture 设计要点）。
+    meta_p = d / "meta.json"
+    audio_anchor_s = 0.0
+    if meta_p.exists():
+        audio_anchor_s = json.loads(meta_p.read_text()).get("audio_first_pts_ns", 0) / 1e9
     if len(starts) < 10:
         die(f"脉冲数过少（{len(starts)}）——检查素材/系统音频路由")
 
-    # 配对：以帧号绝对索引为基准（帧号烧录的意义所在）——丢帧后序数配对会错位。
-    # 帧号 0..599 循环：识别序列出现回绕（n < n_prev）即 loop+1；
-    # 绝对呈现索引 = loop*600 + n，第 abs 个呈现帧的脉冲 = starts[abs]。
-    pairs = []
-    loop = 0
-    prev_n = None
+    # 配对模型（本轮真机实证后重写）：
+    # 旧模型「第 n 个识别帧 ↔ starts[n]」从 0 起算，真机上采集起点已在素材第 n0 帧
+    # （warmup+启动延迟），系统性偏移 n0 帧（实测 n0=300 → 误差 5428ms ≈ 325 帧）。
+    # 正解：采集起点对应的烧录帧号 n0 即「脉冲索引原点」——脉冲与帧号同周期同步推进，
+    # 故 abs_idx = (n - n0)，并按帧号回绕补 600。**不使用 PTS 估 F0**：PTS 含待测漂移，
+    # 用其反推 F0 会把漂移当偏移（合成域 T2 实证：+10ms 被吃成 -6.67ms）。
+    # 另：SCK 交付率 > 屏刷新率，同一屏帧多次交付（帧号重复），按帧号去重取首个 PTS
+    # （= 该呈现帧上屏的最早观测时刻，正是 M2 要测的量）。
+    period = 1.0 / 60.0    # 素材帧率（MR-1.13 固定 60fps；scenarios.json video.fps）
+
+    # 单调清洗：识别偶有错位（实测 305→303 类），只允许前进或 ≤2 帧回退
+    clean = []
     for fno, vpts_ns in identified:
-        if prev_n is not None and fno < prev_n - 12:
-            loop += 1
-        prev_n = fno
-        abs_idx = loop * 600 + fno
-        if abs_idx >= len(starts):
-            break
+        if clean and fno < clean[-1][0] - 2:
+            continue
+        clean.append((fno, vpts_ns))
+    if len(clean) < 2:
+        die(f"可信识别帧过少（{len(clean)}）——帧号识别失败或采集过短")
+
+    # 按帧号去重（同帧多次交付只留首个 PTS）
+    dedup = {}
+    for fno, vpts_ns in clean:
+        if fno not in dedup:
+            dedup[fno] = vpts_ns
+    clean = sorted(dedup.items())
+
+    n0 = clean[0][0]        # 采集起点烧录帧号
+    # 脉冲索引原点 j* 相位锁定（自洽性判据，非最近邻）：
+    #   漂移是待测量且阈值内最大 ±半帧余量都存在，首帧最近邻会错锁（合成域 T2：+10ms
+    #   被锁到下一脉冲 → 全序列错 1 帧）。正解：S1 稳态播放下**漂移恒定**，故遍历首帧
+    #   最近邻 ±2 个候选 j，取「全帧漂移序列最自洽（p95-p10 最窄）」者；平手取 |p50| 小。
+    #   恒定性由物理保证（稳态播放），比单点最近邻或 PTS 回归（把漂移当偏移）都稳。
+    times = audio_anchor_s + np.asarray(starts) / sr
+    tv0 = clean[0][1] / 1e9
+    j0 = int(np.argmin(np.abs(times - tv0)))
+    best = None
+    for jc in range(max(0, j0 - 2), min(len(times) - 1, j0 + 2) + 1):
+        # 硬约束 A = n0 - jc ≥ 0：音频起点对应的素材帧号不能为负
+        # （音频流最早也只能从素材帧 0 的脉冲开始——合成域 T2/T3 实证：
+        #   无此约束时 |med| 最小化会锁到 A=-1 的非法候选）。
+        if n0 - jc < 0:
+            continue
+        ds = []
+        add = 0
+        prev_fno = None
+        for fno, vpts_ns in clean:
+            if prev_fno is not None and fno < prev_fno - 60:
+                add += 600
+            prev_fno = fno
+            j = fno - n0 + add + jc
+            if 0 <= j < len(times):
+                ds.append(vpts_ns / 1e9 - times[j])
+        if len(ds) < 2:
+            continue
+        ds = np.asarray(ds) * 1000.0
+        # 锁定判据 = **最大簇**（真机实证）：漂移呈离散阶梯（识别错位把部分对推到
+        # ±30/±45 帧的整数倍簇），真实漂移是点数最多的那一簇。用 5ms 栅格聚簇，
+        # 取最大簇的 [p10,p90] 作为主体带宽、簇中位数为候选漂移。
+        if len(ds) >= 3:
+            order = np.argsort(ds)
+            dsort = ds[order]
+            # 单链聚类：相邻差 > 5ms 即断开
+            groups = [[dsort[0]]]
+            for v in dsort[1:]:
+                if v - groups[-1][-1] > 5.0:
+                    groups.append([v])
+                else:
+                    groups[-1].append(v)
+            main = max(groups, key=len)
+        else:
+            main = list(ds)
+        main = np.asarray(main)
+        ptp = float(np.percentile(main, 90) - np.percentile(main, 10)) if len(main) > 1 else 0.0
+        med = float(np.median(main))
+        support = len(main)
+        # 分档比较：带宽显著更窄（>2ms）者优先（错识别外点鲁棒）；平手（差 ≤2ms）
+        # 保持离最近邻 j0 更近的候选（物理先验：待测漂移 |d|<1 帧；超半帧时数值
+        # 精度受损 ±1 帧但 fail 判定不变，报告披露该原理性限制）。
+        if best is None:
+            best = (ptp, -support, abs(med), med, jc)
+        elif ptp < best[0] - 2.0:
+            best = (ptp, -support, abs(med), med, jc)
+        elif abs(ptp - best[0]) <= 2.0 and -support < best[1]:
+            best = (ptp, -support, abs(med), med, jc)   # 平手：支持度高的赢
+        elif abs(ptp - best[0]) <= 2.0 and support == -best[1] and abs(jc - j0) < abs(best[4] - j0):
+            best = (ptp, -support, abs(med), med, jc)
+    if best is None or best[0] > period * 500.0:
+        die(f"相位锁定失败（主体漂移带宽 {best[0] if best else -1:.1f}ms > 半帧）"
+            f"——脉冲轨与视频不同源，拒绝采信")
+    j_star = best[4]
+    F0 = n0 - j_star        # abs_idx = fno + 600*loop - F0
+    pairs = []
+    add = 0
+    prev_fno = None
+    for fno, vpts_ns in clean:
+        if prev_fno is not None and fno < prev_fno - 60:
+            add += 600           # 帧号回绕（0..599 循环）
+        prev_fno = fno
+        abs_idx = fno - F0 + add
+        if abs_idx < 0 or abs_idx >= len(starts):
+            continue
         pstart = starts[abs_idx]
-        ptime_s = pstart / sr
+        ptime_s = audio_anchor_s + pstart / sr
         vtime_s = vpts_ns / 1e9
         drift_ms = (vtime_s - ptime_s) * 1000.0
         pairs.append({"k": len(pairs), "frame_no": fno, "abs_idx": abs_idx,
                       "video_pts_ns": vpts_ns,
                       "pulse_sample": int(pstart), "pulse_time_s": round(ptime_s, 6),
                       "drift_ms": round(drift_ms, 3)})
+
+    # 稳健外点剔除（真机实证定标）：识别错位漂移 ≥ 3 帧整数（±495ms 簇 = 29.7 帧）；
+    # 真实呈现抖动为非整数偏移（实测 40/54ms 簇 ≈ 2.4/3.2 帧）——**不能**用整数帧
+    # 倍数过滤。判据：距主体簇中位 > 3 帧（50ms）剔除（保守；3 帧内漂移保留上报）。
+    if pairs:
+        ds_all = np.array([p["drift_ms"] for p in pairs])
+        med_all = float(np.median(ds_all))
+        keep = np.abs(ds_all - med_all) <= 3 * period * 1000.0
+        dropped = int(len(pairs) - keep.sum())
+        pairs = [p for p, k in zip(pairs, keep) if k]
+    else:
+        dropped = 0
 
     # 判定窗口（相对采集首帧 PTS，秒）
     first_pts_s = identified[0][1] / 1e9
@@ -385,6 +492,8 @@ def main():
         "drift_ms_absmax": round(abs(drift_max), 3),
         "drift_p50_ms": round(float(np.median(drifts)), 3) if drifts else 0.0,
         "drift_p95_abs_ms": round(float(np.percentile(np.abs(drifts), 95)), 3) if drifts else 0.0,
+        "frame_origin_F0": F0,
+        "dropped_outliers": dropped,
         "threshold_ms": M2_MAX_DRIFT_MS,
         "pass": passed,
     }
