@@ -4933,6 +4933,9 @@ catalog! { Key:
     AgMaxTokensTrunc = { zh: "输出达到 max_tokens 上限被截断——请缩小目标或调大模型 maxTokens", en: "output truncated at max_tokens — narrow the goal or raise model maxTokens", ja: "出力が max_tokens 上限で切断 — 目的を絞るか maxTokens を増加を" },
     /// agent。
     AgToolCallUnparseable = { zh: "模型声明工具调用但未产出可解析的调用（协议错误）", en: "model declared a tool call but produced no parseable call (protocol error)", ja: "モデルがツール呼び出しを宣言したが解析可能な呼び出しがない（プロトコルエラー）" },
+    // #201 S5（4.7）：中断补记——取消时未执行的工具调用以合成错误结果入史
+    //（tool_use/tool_result 配对不变量：DSH ToolCallRecovery 同款；fail-closed 口径）。
+    AgToolCallSynthResult = { zh: "（取消）此工具调用因运行被取消而未执行", en: "(cancelled) this tool call was not executed because the run was cancelled", ja: "（キャンセル）実行がキャンセルされたため、このツール呼び出しは実行されませんでした" },
     /// agent（e）。
     AgAdvisorCancelReason = { zh: "Advisor unavailable（取消：{})", en: "Advisor unavailable (cancelled: {})", ja: "Advisor 利用不可（キャンセル：{})" },
     /// agent。

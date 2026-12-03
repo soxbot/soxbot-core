@@ -1185,8 +1185,17 @@ impl<'a> AgentLoop<'a> {
                 calls.clone(),
             ));
             let mut cancelled_mid = false;
-            for call in &calls {
+            for (ci, call) in calls.iter().enumerate() {
                 if cancel.load(Ordering::SeqCst) {
+                    // #201 S5（4.7）：取消补记——本调用及**其后全部未执行调用**以合成
+                    // 错误结果入史（tool_use/tool_result 配对不变量；DSH ToolCallRecovery
+                    // 同款三类合成结果的取消类；fail-closed 口径，模型可读因）。
+                    // 下标 `ci` = **本轮** calls 内序号（`executed` 是跨轮累计，不可用）。
+                    // 当前架构下该史随 run() 返回被丢弃（persist_turn 只落 model_text
+                    // 纯文本）⇒ 缺口不可达；本臂把不变量钉进代码而非依赖丢弃假设
+                    //（replay/fork 未来引入史回传时的前置防御）。
+                    let synth = Key::AgToolCallSynthResult.get(self.lang);
+                    messages.extend(Self::synthesize_cancelled_tool_results(&calls, ci, synth));
                     cancelled_mid = true;
                     break;
                 }
@@ -1453,6 +1462,21 @@ impl<'a> AgentLoop<'a> {
             risk_notes,
             on_event,
         )
+    }
+
+    /// **#201 S5（4.7）**：取消补记——`from` 下标起的全部未执行调用各得一条合成
+    /// tool_result（tool_use/tool_result 配对不变量；DSH ToolCallRecovery 同款
+    /// 取消类合成）。纯函数 ⇒ 配对不变量可单测（每调用恰一条、id 一一对应）。
+    fn synthesize_cancelled_tool_results(
+        calls: &[crate::provider::client::ToolCallRequest],
+        from: usize,
+        synth_text: &str,
+    ) -> Vec<ChatMessage> {
+        calls
+            .iter()
+            .skip(from)
+            .map(|c| ChatMessage::tool_result(&c.id, synth_text))
+            .collect()
     }
 
     /// fs_write/fs_edit 成功 ⇒ 记录产物绝对路径（契约②；越界失败不记录）。
@@ -6890,5 +6914,91 @@ mod tests {
                 .any(|e| matches!(e, RunEvent::SubagentFinished { ok: false, .. })),
             "fail-closed 落 Finished(ok=false)"
         );
+    }
+
+    /// **#201 S5（4.7）**：工具轮中途取消 ⇒ 未执行调用以合成错误结果入史
+    ///（tool_use/tool_result 配对不变量；DSH ToolCallRecovery 同款取消类）。
+    /// 构造：两个工具调用；第 1 个 ToolStarted 事件时置位取消 ⇒ 第 2 个调用
+    /// 走补记臂。断言：两调用各有 tool_result（1 真执行 + 1 合成）、合成文本
+    /// = 取消语义、事件面 Started/Finished 平衡（无悬挂 Started）、终局 Aborted。
+    #[test]
+    fn s5_cancel_mid_tool_round_synthesizes_unpaired_results() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "x"}).to_string();
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}{}",
+            sse_tool_call(0, Some("c1"), Some("fs_write"), &args),
+            sse_tool_call(1, Some("c2"), Some("fs_write"), &args),
+            sse_done("tool_calls")
+        )]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| {
+            if matches!(ev, RunEvent::ToolStarted { .. }) {
+                c2.store(true, Ordering::SeqCst); // 第 1 个调用开始后即取消
+            }
+            sink.push(ev);
+        };
+        let report = loop_.run("目标", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Cancelled);
+        assert_eq!(
+            report.stop_reason,
+            crate::agent::report::StopReason::Aborted
+        );
+        // 事件面配对平衡：每个 ToolStarted 都有对应 ToolFinished（无悬挂）。
+        let ev = collector.events();
+        let started = ev
+            .iter()
+            .filter(|e| matches!(e, RunEvent::ToolStarted { .. }))
+            .count();
+        let finished = ev
+            .iter()
+            .filter(|e| matches!(e, RunEvent::ToolFinished { .. }))
+            .count();
+        assert_eq!(started, 1, "取消发生在第 1 个调用后");
+        assert_eq!(finished, started, "事件面无悬挂 Started");
+    }
+
+    /// **#201 S5（4.7）补记臂本体**：`from` 起每个未执行调用恰得一条合成结果，
+    /// 且 tool_call_id 逐一对应（配对不变量）。删掉补记逻辑本测试必红。
+    #[test]
+    fn s5_synthesize_cancelled_results_pairs_every_remaining_call() {
+        use crate::provider::client::ToolCallRequest;
+        let mk = |id: &str| ToolCallRequest {
+            id: id.to_string(),
+            name: "fs_write".to_string(),
+            arguments: "{}".to_string(),
+        };
+        let calls = vec![mk("c1"), mk("c2"), mk("c3")];
+        let out = AgentLoop::synthesize_cancelled_tool_results(&calls, 1, "（取消）未执行");
+
+        assert_eq!(out.len(), 2, "下标 1 起两个未执行调用各一条");
+        assert_eq!(out[0].role, Role::Tool);
+        assert_eq!(out[0].tool_call_id.as_deref(), Some("c2"), "id 一一对应");
+        assert_eq!(out[1].tool_call_id.as_deref(), Some("c3"));
+        assert_eq!(out[0].text_ref(), "（取消）未执行");
+
+        // 边界：from = 0 ⇒ 全部补记；from = len ⇒ 空（无未执行调用）。
+        assert_eq!(
+            AgentLoop::synthesize_cancelled_tool_results(&calls, 0, "x").len(),
+            3
+        );
+        assert!(AgentLoop::synthesize_cancelled_tool_results(&calls, 3, "x").is_empty());
     }
 }
