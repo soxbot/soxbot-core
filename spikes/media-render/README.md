@@ -50,6 +50,13 @@ CSV schema：`scenario,label,sample,metric,value,unit`（`sample` 形如 `sample
 - **M3** = 注入 → 首帧更新（墙钟，10ms 轮询量化误差 ≤10ms 声明）
 - **M4** = Δcputime/Δwall（**pgid 进程树聚合**代理口径，含同组子进程；**cputime 单调包络**：成员中途退出不回吐已耗 CPU——sh 包裹层瞬态成员曾致负核数，launch 已改 `bash -c "exec …"` 双保险；RSS 取窗口内树和峰值）——若 T4 采用独立 Rust 进程 + 原生宿主，采样时必须并入同组（MR-1.16/M4：否则系统性低估）
 - **M2**（T6 交付）：MR-1.16 手段 = 每帧烧录帧号 + 音频脉冲轨 + ≥120fps 采集 + 离线比对；量化误差 ≤8.3ms 声明
+  - **M2 管线现状（W3-T6 进行中，`harness/m2_capture.swift` + `m2_compare.py`）**：
+    - ✅ 采集器（SCK 窗口级 `desktopIndependentWindow`，帧号区裁剪 + **自适应锚点**——AppKit 可能把 1920×1080 基线钳制到 1440pt 显示区（T5-F3 实证复现），固定右下裁剪会全落黑区）；产物 `frames.bin`/`frames.idx.jsonl`/`audio.wav`/`meta.json`
+    - ✅ 比对器（逐位识别 + 素材原件模板库 + 绝对帧号索引配对）；**合成域自校验 4/4 全过**（`m2_compare.test.py`：零漂移/+10ms/-20ms/5%丢帧+噪声，测回真值误差 ≤0.01ms）
+    - ⏳ **真机缺口 1（采集帧率）**：窗口级 SCK 交付率受窗口所在显示器刷新率约束——60Hz 外接屏实测 81.8/101.2/104.9/108.5fps 波动，**MR-1.16 的 ≥120fps 在 60Hz 呈现屏上不可达**；120Hz 内置屏窗口级实测 165-189fps 达标，但 MR-1.12 基线 1920×1080 在内置屏 visibleFrame（1728×1084）内放不下 → **两约束互斥，须业主重登记口径**（候选：窗口级采集+120Hz 屏+缩减基线 / 60Hz 屏+量化误差如实声明 ~10ms）
+    - ⏳ **真机缺口 2（音频采集）**：SCK `desktopIndependentWindow` filter + `capturesAudio=true` 实测 **0 音频样本**（窗口级 filter 不采集音频；MR-1.16 需屏幕级 filter 或独立音频面）——音频侧脉冲轨提取未在真机验证
+    - ✅ 已实证可工作部分：锚点定位、字形识别（逐位，识别率 70% 真机样本）、投影切位、素材模板库构建
+    - 缺口收口方案登记于 issue-2.md T6 行；**不重登记不采数**（MR-1.9：采数前重登记）
 
 ## 现状（W1 收口时点）
 
