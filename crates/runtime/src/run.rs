@@ -513,22 +513,8 @@ fn execute_delegate_subagent(
     )?;
     // ── D5 护栏收尾：预算超限诚实交付（ADR-018 不静默）。判定所需信息由
     // `run_delegate_child` 经 `ChildRunGuard` 带回（墙钟起算点 + token 计数）。
-    let mut out_text = if child.ok {
-        child.model_text.clone()
-    } else {
-        child.contract.clone()
-    };
-    let mut out_ok = child.ok;
-    if let Some(guard) = &child.budget_guard_info
-        && guard.exceeded()
-    {
-        let reason = guard.reason_text();
-        out_ok = false;
-        if !out_text.is_empty() {
-            out_text.push_str("\n\n");
-        }
-        out_text.push_str(&reason);
-    }
+    // #201 S3：结算语义单一真源 `settle_child`（避免四臂重复 + 漏降级）。
+    let settled = settle_child(&child);
     // 派生链留痕（AC-5）：子会话 `delegate.spawned` + 父会话 `delegate.finished`。
     // fail-open（journal 写失败只告警——派生链留痕是可观测面，不是正确性面）。
     // C4：store 句柄在 ⇒ 复用父 Run 的库连接（不二次 open）；不在（旧直调路径）⇒
@@ -565,7 +551,9 @@ fn execute_delegate_subagent(
                     serde_json::json!({
                         "childSessionId": child.session_id,
                         "role": child_role,
-                        "ok": child.ok,
+                        "ok": settled.ok,
+                        // #201 S3：结算原因留痕（wire 稳定串；排障可不看文本判结局）。
+                        "stopReason": settled.stop_reason.as_str(),
                     }),
                 )
                 .is_err()
@@ -575,17 +563,9 @@ fn execute_delegate_subagent(
     }
     Ok(soxbot_core::agent::delegate::DelegateOutcome {
         child_session_id: child.session_id,
-        text: out_text,
-        ok: out_ok,
-        // #201 S2：预算超限 ⇒ 结算降为 Aborted（护栏拦停语义，与 D5 口径一致——
-        // 未超限 ⇒ 透传子 Run 真实粘性原因）。
-        stop_reason: if let Some(guard) = &child.budget_guard_info
-            && guard.exceeded()
-        {
-            soxbot_core::agent::StopReason::Aborted
-        } else {
-            child.stop_reason
-        },
+        text: settled.text,
+        ok: settled.ok,
+        stop_reason: settled.stop_reason,
     })
 }
 
@@ -712,25 +692,17 @@ fn execute_delegate_spawn<'scope, 'env>(
             None,
             ChildEventSink::Direct(&mut no_op),
         );
-        let (child_ok, child_text, child_session_id) = match child {
-            Err(role_err) => (false, role_err, String::new()),
+        let (child_ok, child_text, child_session_id, child_stop) = match child {
+            Err(role_err) => (
+                false,
+                role_err,
+                String::new(),
+                soxbot_core::agent::StopReason::Error,
+            ),
             Ok(c) => {
-                let mut text = if c.ok {
-                    c.model_text.clone()
-                } else {
-                    c.contract.clone()
-                };
-                let mut ok = c.ok;
-                if let Some(info) = &c.budget_guard_info
-                    && info.exceeded()
-                {
-                    ok = false;
-                    if !text.is_empty() {
-                        text.push_str("\n\n");
-                    }
-                    text.push_str(&info.reason_text());
-                }
-                (ok, text, c.session_id)
+                // #201 S3：结算单一真源（原臂漏了超限的 stop 降级——Aborted 丢失）。
+                let s = settle_child(&c);
+                (s.ok, s.text, c.session_id, s.stop_reason)
             }
         };
         // 完成留痕（fail-open）：子会话 spawned + 父会话 finished（均带 async:true）。
@@ -754,6 +726,7 @@ fn execute_delegate_spawn<'scope, 'env>(
                         "childSessionId": child_session_id,
                         "role": child_role,
                         "ok": child_ok,
+                        "stopReason": child_stop.as_str(),
                         "async": true,
                         "handle": handle,
                     }),
@@ -965,30 +938,13 @@ fn execute_delegate_batch(
                                     }
                                 }
                                 Ok(child) => {
-                                    // 预算超限判定（诚实交付口径与单任务一致）。
-                                    let mut text = if child.ok {
-                                        child.model_text
-                                    } else {
-                                        child.contract
-                                    };
-                                    let mut ok = child.ok;
-                                    // #201 S2：预算超限 ⇒ Aborted（同单任务结算口径）。
-                                    let mut stop = child.stop_reason;
-                                    if let Some(info) = &child.budget_guard_info
-                                        && info.exceeded()
-                                    {
-                                        ok = false;
-                                        stop = soxbot_core::agent::StopReason::Aborted;
-                                        if !text.is_empty() {
-                                            text.push_str("\n\n");
-                                        }
-                                        text.push_str(&info.reason_text());
-                                    }
+                                    // #201 S3：结算单一真源（同单任务/唤醒臂口径）。
+                                    let s = settle_child(&child);
                                     soxbot_core::agent::delegate::ChildResult {
                                         child_session_id: child.session_id,
-                                        text,
-                                        ok,
-                                        stop_reason: stop,
+                                        text: s.text,
+                                        ok: s.ok,
+                                        stop_reason: s.stop_reason,
                                     }
                                 }
                             }
@@ -1049,6 +1005,7 @@ fn execute_delegate_batch(
                         "childSessionId": cr.child_session_id,
                         "role": tasks[idx].role,
                         "ok": cr.ok,
+                        "stopReason": cr.stop_reason.as_str(),
                         "fanoutIndex": idx,
                     }),
                 )
@@ -1635,25 +1592,20 @@ pub fn run_delegate_resume(
         )?
     };
     // 预算超限判定（诚实交付口径与 spawn 一致）。
-    let mut text = if outcome.ok {
-        outcome.model_text.clone()
-    } else {
-        outcome.contract.clone()
-    };
-    let mut ok = outcome.ok;
+    // #201 S3：结算单一真源 `settle_parts`（文本 + ok；resume 面无 stop 载体——
+    // RunOnceOutcome 不带 stop_reason，超限语义体现在 ok=false + 原因文本）。
     let guard = ChildRunInfo {
         deadline,
         tokens_cap,
         token_counter,
         timeout_secs: dcfg.timeout_secs,
     };
-    if guard.exceeded() {
-        ok = false;
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        text.push_str(&guard.reason_text());
-    }
+    let (text, ok) = settle_parts(
+        outcome.ok,
+        &outcome.model_text,
+        &outcome.contract,
+        Some(&guard),
+    );
     // 留痕（fail-open）：子会话 `delegate.resumed`。
     let sessions_dir = overrides
         .sessions_dir
@@ -2102,10 +2054,18 @@ fn run_delegate_child(
     // 本函数不知 parent id，直写只会产出空串 payload 的脏行（实测 journal 污染）。
     Ok(ChildRunResult {
         ok: child.ok,
+        // #201 S3：事件缺失兜底与 `child.ok` **同源**——不变量 `ok ⇔ Completed`
+        // 在任何异常路径（事件丢失/异常退出）下都成立：ok=true ⇒ 事件理应已派
+        // （core finish() 收口在 Finished 前恰派一次），丢失则按 ok 推 Completed；
+        // ok=false ⇒ 诚实 Error（不猜具体原因）。
         stop_reason: stop_reason
             .lock()
             .expect("stop reason capture lock")
-            .unwrap_or(soxbot_core::agent::StopReason::Error),
+            .unwrap_or(if child.ok {
+                soxbot_core::agent::StopReason::Completed
+            } else {
+                soxbot_core::agent::StopReason::Error
+            }),
         model_text: child.model_text,
         contract: child.contract,
         session_id: child.session_id,
@@ -2201,6 +2161,77 @@ fn budget_reason_text(tokens_cap: u64, tokens_used: u64, timeout_secs: u64) -> S
             &[&timeout_secs.to_string()],
         )
     }
+}
+
+/// #201 S3：子 Run 结算**单一真源**（文本 / ok / stop 三元组）。
+///
+/// 四处结算臂（单任务 / 批量 worker / 唤醒 worker / resume）原先逐字重复，
+/// 且唤醒臂漏了预算超限的 stop 降级——本函数收口：
+/// - `text`   = ok ⇒ model_text；否则 contract（+ 超限原因追加）；
+/// - `ok`     = child.ok && !超限（超限 ⇒ 拦停语义，ok=false）；
+/// - `stop`   = 超限 ⇒ Aborted（护栏拦停，D5 口径）；否则透传 child.stop_reason。
+///
+/// 不变量（D2/Q3A，测试钉死）：`ok == true ⇔ stop == Completed`。
+/// `stop` 来自 core 主环与 outcome 同源推导（`Succeeded ⇔ Completed`、
+/// `Failed(length) ⇒ MaxTokens`、`Cancelled ⇒ Aborted`），本函数不改写
+/// 非 Aborted 的透传值；`ChildRunResult` 侧兜底 Error 只在 `ok=false` 时出现
+/// （构造点见 `run_delegate_child`——事件缺失时 `child.ok` 必为 false）。
+struct ChildSettled {
+    text: String,
+    ok: bool,
+    stop_reason: soxbot_core::agent::StopReason,
+}
+
+fn settle_child(child: &ChildRunResult) -> ChildSettled {
+    let (text, ok) = settle_parts(
+        child.ok,
+        &child.model_text,
+        &child.contract,
+        child.budget_guard_info.as_ref(),
+    );
+    // 预算超限判定（诚实交付口径各处一致；护栏拦停 ⇒ Aborted）。
+    // 未超限 ⇒ 透传子 Run 真实粘性原因（max_tokens 不降级——#201 S2 语义保持）。
+    let stop = if child
+        .budget_guard_info
+        .as_ref()
+        .is_some_and(ChildRunInfo::exceeded)
+    {
+        soxbot_core::agent::StopReason::Aborted
+    } else {
+        child.stop_reason
+    };
+    ChildSettled {
+        text,
+        ok,
+        stop_reason: stop,
+    }
+}
+
+/// 文本 + ok 的结算（`settle_child` 与 resume 臂共用——两处输入形状不同：
+/// `ChildRunResult` vs `RunOnceOutcome`，但「ok ⇒ model_text / 否 ⇒ contract」+
+/// 「超限 ⇒ ok=false + 原因追加」完全同构）。
+fn settle_parts(
+    ok: bool,
+    model_text: &str,
+    contract: &str,
+    guard: Option<&ChildRunInfo>,
+) -> (String, bool) {
+    let mut text = if ok {
+        model_text.to_string()
+    } else {
+        contract.to_string()
+    };
+    let mut ok = ok;
+    if let Some(info) = guard
+        && info.exceeded()
+    {
+        ok = false;
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&info.reason_text());
+    }
+    (text, ok)
 }
 
 fn resolve_advisor(
@@ -11356,6 +11387,254 @@ data: [DONE]\n\n";
         assert!(received, "handover.received 留痕必达");
         std::fs::remove_dir_all(&root).ok();
     }
+
+    /// **#201 S3 TC-4d**：`settle_child` 结算单一真源的三条主路径。
+    ///
+    /// 不变量 `ok == true ⇔ stop_reason == Completed`：
+    /// ① 成功 ⇒ ok=true + 透传 Completed；② 子 Run length（MaxTokens）⇒ ok=false +
+    /// **透传 MaxTokens**（不降级，S2 语义保持）；③ 预算超限 ⇒ ok=false + Aborted。
+    #[test]
+    fn s3_settle_child_single_source_of_truth() {
+        let info_ok = ChildRunInfo {
+            deadline: None,
+            tokens_cap: 0,
+            token_counter: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            timeout_secs: 0,
+        };
+        // ① 成功：model_text 胜出，stop 透传 Completed。
+        let ok_child = ChildRunResult {
+            ok: true,
+            stop_reason: soxbot_core::agent::StopReason::Completed,
+            model_text: "子正文".into(),
+            contract: "契约".into(),
+            session_id: "s1".into(),
+            budget_guard_info: None,
+        };
+        let s = settle_child(&ok_child);
+        assert_eq!(s.text, "子正文");
+        assert!(s.ok, "成功臂 ok=true");
+        assert_eq!(
+            s.stop_reason,
+            soxbot_core::agent::StopReason::Completed,
+            "不变量正向：ok=true ⇒ Completed"
+        );
+        // ② 子 Run 被 max_tokens 截断：contract 胜出 + MaxTokens **不降级**。
+        let trunc = ChildRunResult {
+            ok: false,
+            stop_reason: soxbot_core::agent::StopReason::MaxTokens,
+            model_text: "半截输出".into(),
+            contract: "截断契约文本".into(),
+            session_id: "s2".into(),
+            budget_guard_info: None,
+        };
+        let s = settle_child(&trunc);
+        assert_eq!(s.text, "截断契约文本");
+        assert!(!s.ok);
+        assert_eq!(
+            s.stop_reason,
+            soxbot_core::agent::StopReason::MaxTokens,
+            "S2 粘性：max_tokens 不被降级为 Error"
+        );
+        // ③ 预算超限：ok 被压 false + stop 降为 Aborted（护栏拦停语义）。
+        let over = ChildRunResult {
+            ok: true,
+            stop_reason: soxbot_core::agent::StopReason::Completed,
+            model_text: "本该成功".into(),
+            contract: String::new(),
+            session_id: "s3".into(),
+            budget_guard_info: Some(ChildRunInfo {
+                deadline: Some(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+                tokens_cap: 0,
+                token_counter: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                timeout_secs: 1,
+            }),
+        };
+        let s = settle_child(&over);
+        assert!(!s.ok, "超限 ⇒ ok=false（拦停）");
+        assert_eq!(
+            s.stop_reason,
+            soxbot_core::agent::StopReason::Aborted,
+            "超限 ⇒ Aborted（不变量反向：ok=false 时 stop 非 Completed）"
+        );
+        assert!(s.text.starts_with("本该成功"), "原文保留：{}", s.text);
+        assert!(s.text.len() > "本该成功".len(), "超限原因已追加");
+        // 未超限的 guard（墙钟未到）不应触发降级。
+        let not_over = ChildRunResult {
+            ok: true,
+            stop_reason: soxbot_core::agent::StopReason::Completed,
+            model_text: "正常".into(),
+            contract: String::new(),
+            session_id: "s4".into(),
+            budget_guard_info: Some(info_ok),
+        };
+        let s = settle_child(&not_over);
+        assert!(s.ok, "未超限 ⇒ ok 保持");
+        assert_eq!(s.stop_reason, soxbot_core::agent::StopReason::Completed);
+    }
+
+    /// **#201 S3 TC-4b**：`finish_reason="length"` 子 Run ⇒ `DelegateOutcome`
+    /// 结算保留 `MaxTokens`（E2E 贯通；S2 只钉到 core 事件层，本测试补结算链尾）。
+    ///
+    /// 变异面：若结算臂把 stop 折叠为 Error 或 Completed ⇒ 本条红。
+    #[test]
+    fn s3_delegate_length_settles_max_tokens_end_to_end() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        // 调用序：0=主首轮(delegate) 1=子 run（**length 收尾**）2=主收尾。
+        let sse_for = |call_seq: usize| -> String {
+            if call_seq == 1 {
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"半截输出\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            if call_seq == 0 {
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_l1\",\"function\":{\"name\":\"delegate\",\"arguments\":\"{\\\"goal\\\":\\\"截断场景\\\"}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"主线完成\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n"
+                .to_string()
+        };
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).expect("非阻塞");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut calls = 0usize;
+            loop {
+                if std::time::Instant::now() > deadline {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut header_end = 0usize;
+                        let mut body_len = 0usize;
+                        loop {
+                            let n = sock.read(&mut tmp).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end == 0
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = pos + 4;
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                body_len = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())?
+                                    })
+                                    .unwrap_or(0);
+                            }
+                            if header_end > 0 && buf.len() >= header_end + body_len {
+                                break;
+                            }
+                        }
+                        let seq = calls;
+                        calls += 1;
+                        let _ = sock.write_all(sse_for(seq).as_bytes());
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if calls >= 3 {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-s3-length-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg_json = r#"{
+  "schema_version": 1,
+  "defaultProvider": "mock",
+  "defaultModel": "m1",
+  "defaultThinkingLevel": "off",
+  "sessionDir": "~/.soxbot/sessions",
+  "approval": { "mode": "auto" },
+  "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+  "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+  "delegate": { "enabled": true }
+}"#;
+        let cfg = Config::from_json_validated(cfg_json).expect("配置");
+        let ws = std::env::temp_dir().join("soxbot-s3-length-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        // 捕获面：DelegateOutcome 经 tool_result 回主模型 —— 用子 journal 的
+        // run.stop_reason + 父 journal 的 delegate.finished.stopReason 双向钉死。
+        let mut on_event = |_: &RunEvent| {};
+        let out = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "做个子任务",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None,
+        )
+        .expect("主 run 应成功");
+        assert!(out.ok, "主 run 成功：{}", out.contract);
+        let sessions = root.join("sessions");
+        let parent_raw =
+            std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
+                .expect("父 journal 在盘");
+        // ① 父 journal：delegate.finished 带 stopReason=max_tokens（S3 新增留痕）。
+        assert!(
+            parent_raw.contains("\"stopReason\":\"max_tokens\""),
+            "结算留痕必须保留 max_tokens（不降级）：{parent_raw}"
+        );
+        // ② 子 journal：run.stop_reason 同为 max_tokens（S2 事件落盘贯通）。
+        let child_id = parent_raw
+            .lines()
+            .find_map(|l| {
+                l.contains("delegate.finished").then(|| {
+                    l.split("\"childSessionId\":\"")
+                        .nth(1)?
+                        .split('"')
+                        .next()
+                        .map(str::to_string)
+                })
+            })
+            .flatten()
+            .expect("childSessionId 在父 journal");
+        let child_raw = std::fs::read_to_string(sessions.join(format!("{child_id}.jsonl")))
+            .expect("子 journal");
+        assert!(
+            child_raw.contains("\"reason\":\"max_tokens\""),
+            "子 run 粘性原因落盘：{child_raw}"
+        );
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+    }
 }
 
 // ═══ #165：journal sink 后台任务双行落盘测试 ═══
@@ -11724,7 +12003,7 @@ mod t5e_attach_err_tests {
 #[cfg(test)]
 mod t197_intent_routing_tests {
     use super::*;
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
 
     /// Jev System One 应答体（T5 裁定：两次独立请求——choice 一发 + 相关性
     /// Noul 一发，两份 JSON 以换行连接，stub 按序回放）。

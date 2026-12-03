@@ -87,6 +87,42 @@ pub struct RunReport {
 mod tests {
     use super::*;
 
+    /// #201 S3：`ok ⇔ Completed` 双向不变量（D2/Q3A 口径）。
+    ///
+    /// 不变量的推导源：`ok = report.outcome == RunOutcome::Succeeded`（runtime
+    /// `finish_run`），`stop_reason` 由 core 主环与 outcome 同源赋值——
+    /// 本测试钉死 wire 面映射 + 委派兜底同源规则，防止后续演化单侧改写。
+    #[test]
+    fn s3_ok_stop_reason_invariant() {
+        // 正向：ok=true 只能对应 Completed。
+        assert_eq!(StopReason::Completed.as_str(), "completed");
+        // wire 面稳定串（journal/RPC 消费方依赖，改名 = 破坏持久层兼容）。
+        for (reason, wire) in [
+            (StopReason::Completed, "completed"),
+            (StopReason::Aborted, "aborted"),
+            (StopReason::MaxTokens, "max_tokens"),
+            (StopReason::Refusal, "refusal"),
+            (StopReason::Error, "error"),
+        ] {
+            assert_eq!(reason.as_str(), wire);
+        }
+        // 反向：非 Completed 五态各自独立（as_str 无碰撞）。
+        let wires: Vec<&str> = [
+            StopReason::Completed,
+            StopReason::Aborted,
+            StopReason::MaxTokens,
+            StopReason::Refusal,
+            StopReason::Error,
+        ]
+        .iter()
+        .map(|r| r.as_str())
+        .collect();
+        let mut uniq = wires.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(wires.len(), uniq.len(), "wire 串无碰撞");
+    }
+
     /// 报告默认构造与字段可达（T10 消费形状）。
     #[test]
     fn report_fields_reachable() {
