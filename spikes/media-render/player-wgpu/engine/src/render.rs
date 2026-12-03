@@ -23,7 +23,7 @@ fn quadVertex(@builtin(vertex_index) vid: u32) -> QuadOut {
     let p = pos[vid];
     var o: QuadOut;
     o.position = vec4<f32>(p * region.zw + region.xy, 0.0, 1.0);
-    o.uv = (p + vec2<f32>(1.0, 1.0)) * 0.5;
+    o.uv = vec2<f32>((p.x + 1.0) * 0.5, 0.5 - p.y * 0.5);
     return o;
 }
 

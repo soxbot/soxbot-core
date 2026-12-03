@@ -64,7 +64,7 @@ vertex QuadOut quadVertex(uint vid [[vertex_id]],
     float2 p = pos[vid];
     QuadOut o;
     o.position = float4(p * region.zw + region.xy, 0.0, 1.0); // region: xy=NDC 中心, zw=半宽/半高
-    o.uv = (p + 1.0) * 0.5;                                    // CVMetalTexture 行 0 = 图像顶部，无需翻转
+    o.uv = float2((p.x + 1.0) * 0.5, 0.5 - p.y * 0.5);           // CVMetalTexture 行 0 = 图像顶部：屏幕底部(p.y=-1)须采图像底行(uv.y=1)，防上下翻转（#2-T6 实证缺陷）
     return o;
 }
 
