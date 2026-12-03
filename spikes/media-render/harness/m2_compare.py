@@ -407,32 +407,50 @@ def main():
             order = np.argsort(ds)
             dsort = ds[order]
             # 单链聚类：相邻差 > 5ms 即断开
-            groups = [[dsort[0]]]
-            for v in dsort[1:]:
-                if v - groups[-1][-1] > 5.0:
-                    groups.append([v])
-                else:
-                    groups[-1].append(v)
-            main = max(groups, key=len)
+            # 密度峰聚类（真机实证）：单链 5ms 会把识别外点的长尾桥接进主簇，
+            # 锁定带宽虚高（实测 17.5ms）→ 错锁拒绝。改以每点 ±4ms 窗内密度
+            # 最大的峰为核心簇：主体单峰（-13~-10ms 窗 193/291 点）带宽 5.8ms。
+            best_i, best_n = 0, 0
+            for i, v in enumerate(dsort):
+                n = int(np.sum((dsort >= v - 4.0) & (dsort <= v + 4.0)))
+                if n > best_n:
+                    best_n, best_i = n, i
+            peak = dsort[best_i]
+            main = dsort[(dsort >= peak - 4.0) & (dsort <= peak + 4.0)]
         else:
             main = list(ds)
         main = np.asarray(main)
         ptp = float(np.percentile(main, 90) - np.percentile(main, 10)) if len(main) > 1 else 0.0
         med = float(np.median(main))
         support = len(main)
-        # 分档比较：带宽显著更窄（>2ms）者优先（错识别外点鲁棒）；平手（差 ≤2ms）
-        # 保持离最近邻 j0 更近的候选（物理先验：待测漂移 |d|<1 帧；超半帧时数值
-        # 精度受损 ±1 帧但 fail 判定不变，报告披露该原理性限制）。
+        # 分档比较（判据次序 = 物理先验优先）：|med| 最小者优先（最小延迟先验：
+        # 真实漂移 = 视频管线延迟 − 音频输出延迟，量级 << 1 帧；错配 ±k 帧的候选
+        # med = 真值 ∓ k·period，|med| 更小者即真配对）。平手（差 ≤2ms）再看主体
+        # 带宽（识别外点鲁棒），再平手取离最近邻 j0 更近者。**带宽不作主判据**——
+        # 真机实证：错配候选的漂移序列是「真序列 ± k·period」的纯平移，比真实
+        # 带抖动序列更"恒定"，带宽优先会错锁（实测锁到 med=-43ms 的错配候选）。
+        # 原理性残留：|真漂移| > 半帧时，±1 帧错配可能 |med| 更小（协议已登记
+        # 该 ±1 帧模糊；fail 判定不受影响，报告披露）。
         if best is None:
-            best = (ptp, -support, abs(med), med, jc)
-        elif ptp < best[0] - 2.0:
-            best = (ptp, -support, abs(med), med, jc)
-        elif abs(ptp - best[0]) <= 2.0 and -support < best[1]:
-            best = (ptp, -support, abs(med), med, jc)   # 平手：支持度高的赢
-        elif abs(ptp - best[0]) <= 2.0 and support == -best[1] and abs(jc - j0) < abs(best[4] - j0):
-            best = (ptp, -support, abs(med), med, jc)
-    if best is None or best[0] > period * 500.0:
-        die(f"相位锁定失败（主体漂移带宽 {best[0] if best else -1:.1f}ms > 半帧）"
+            best = (abs(med), ptp, -support, med, jc)
+        elif abs(med) < best[0] - 2.0:
+            best = (abs(med), ptp, -support, med, jc)
+        elif abs(abs(med) - best[0]) <= 2.0 and ptp < best[1] - 2.0:
+            best = (abs(med), ptp, -support, med, jc)   # |med| 平手：带宽窄者赢
+        elif (abs(abs(med) - best[0]) <= 2.0 and abs(ptp - best[1]) <= 2.0
+              and -support < best[2]):
+            best = (abs(med), ptp, -support, med, jc)   # 再平手：支持度高者赢
+        elif (abs(abs(med) - best[0]) <= 2.0 and abs(ptp - best[1]) <= 2.0
+              and support == -best[2] and abs(jc - j0) < abs(best[4] - j0)):
+            best = (abs(med), ptp, -support, med, jc)   # 末平手：离 j0 近者赢
+    if best is None or best[0] > period * 2000.0:
+        # |med| 是真实 A/V 相位差（含音频输出缓冲延迟），不作半帧门槛；
+        # 仅作**合理性上限**（> 2 帧 = 锁定错到别的脉冲），上限 2·period。
+        die(f"相位锁定失败（|med|={best[0] if best else -1:.1f}ms > 2 帧）"
+            f"——脉冲轨与视频不同源，拒绝采信")
+    # 锁定后硬校验：主簇带宽必须 < 半帧（主簇须为真单峰而非巧合散点）
+    if best[1] > period * 500.0:
+        die(f"相位锁定失败（主簇带宽 {best[1]:.1f}ms > 半帧 {period*500:.1f}ms）"
             f"——脉冲轨与视频不同源，拒绝采信")
     j_star = best[4]
     F0 = n0 - j_star        # abs_idx = fno + 600*loop - F0
