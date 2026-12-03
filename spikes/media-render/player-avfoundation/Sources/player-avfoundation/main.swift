@@ -109,6 +109,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let fit = NSScreen.screens.first(where: { $0.visibleFrame.width >= 1920 && $0.visibleFrame.height >= 1080 }) {
             let vf = fit.visibleFrame
             window.setFrameOrigin(NSPoint(x: vf.midX - 960, y: vf.midY - 540))
+            // T5-F3 修复（#2-T6 实证）：window.center() 在基线容不下的屏会触发 constrainFrameRect 按比例缩窗
+            //（实测 1920×1080 → 1728×998，SCK/CGWindowList 与 AppKit 自报不一致），setFrameOrigin 只搬位不还原——强制恢复基线尺寸
+            let fixed = NSRect(origin: NSPoint(x: vf.midX - 960, y: vf.midY - 540),
+                               size: NSSize(width: 1920, height: 1127)) // 1080 内容 + 47 标题栏（titled）
+            window.setFrame(fixed, display: false)
+            FileHandle.standardError.write(String(format: "[window-fix] restored content 1920×1080, frame=%.0f×%.0f\n", window.frame.width, window.frame.height).data(using: .utf8)!)
         }
         videoView = SpikeVideoView(frame: NSRect(x: 0, y: 0, width: 1920, height: 1080))
         let layer = videoView.metalLayer

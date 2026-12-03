@@ -216,6 +216,11 @@ final class AppBootstrap {
         if let fit = NSScreen.screens.first(where: { $0.visibleFrame.width >= 1920 && $0.visibleFrame.height >= 1080 }) {
             let vf = fit.visibleFrame
             window.setFrameOrigin(NSPoint(x: vf.midX - 960, y: vf.midY - 540))
+            // T5-F3 修复（#2-T6 实证）：居中在基线容不下的屏会触发 constrainFrameRect 按比例缩窗（1920→1728），
+            // setFrameOrigin 只搬位不还原——强制恢复基线（(i) 同款修复，跨路径几何一致性 MR-1.17）
+            window.setFrame(NSRect(origin: NSPoint(x: vf.midX - 960, y: vf.midY - 540),
+                                   size: NSSize(width: 1920, height: 1127)), display: false)
+            FileHandle.standardError.write(String(format: "[window-fix] restored content 1920×1080, frame=%.0f×%.0f\n", window.frame.width, window.frame.height).data(using: .utf8)!)
         } else {
             window.center()
             FileHandle.standardError.write("⚠︎ 无可见区 ≥1920×1080 的屏幕，回退居中（window.json 会被注入器拒收）\n".data(using: .utf8)!)
