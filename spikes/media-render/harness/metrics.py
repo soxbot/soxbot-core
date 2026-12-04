@@ -124,9 +124,14 @@ def cmd_validate(a: argparse.Namespace) -> int:
                             slopes = [ (media[k]/60 - media[k-600]/60) / (ts[k]-ts[k-600])
                                        for k in range(600, len(ts), 300) if ts[k]-ts[k-600] > 0.1 ]
                             med = statistics.median(slopes) if slopes else 0.0
-                            if not (0.9 <= med <= 1.1):
+                            # #2-T6 判据修订（正式采集实证）：[0.9,1.1] 对称窗会误伤环境节拍噪声——
+                            # WindowServer 抢占拖慢 CVDisplayLink tick（9-10ms，120Hz 名义 8.33ms），
+                            # slot 斜率随之 0.82-0.88x（媒体推进率=1000/tickAvg/2，实证模型比率 std 0.06）。
+                            # oneVsync 竞态的指纹是 >1.5x 抢跑；节拍噪声只会 <1.0x。上限保留 1.1，
+                            # 下限放宽 0.75（tick≤11.1ms；再慢即负载失控仍 fail-loud）。
+                            if not (0.75 <= med <= 1.1):
                                 problems.append(
-                                    f"{sname}/{label}/{d}: slot 斜率 {med:.3f}x 超出 [0.9,1.1]（oneVsync 竞态/呈现异常）")
+                                    f"{sname}/{label}/{d}: slot 斜率 {med:.3f}x 超出 [0.75,1.1]（竞态抢跑/负载失控）")
                     except (OSError, ValueError, IndexError):
                         problems.append(f"{sname}/{label}/{d}: frames.csv 缺失或坏行")
             for sid in csv_ids:
