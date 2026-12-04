@@ -16,7 +16,7 @@ import QuartzCore
 /// CLOCK_REALTIME 墙钟（ns）——与路径 (ii) 及 harness 口径同源
 func nowNs() -> UInt64 { clock_gettime_nsec_np(CLOCK_REALTIME) }
 
-private let oneVsync = 1.0 / 60.0   // MR-1.13：环境固定 60Hz（harness 快照核验；偏离即样本作废）
+private var oneVsync = 1.0 / 60.0   // MR-1.13（R2 修订）：按窗口屏实测刷新率在 startDisplayLink() 重写（内置 120Hz ⇒ 8.33ms）
 
 private var machTimebase: (numer: UInt32, denom: UInt32) = {
     var tb = mach_timebase_info_data_t()
@@ -268,6 +268,10 @@ final class Path1Renderer: NSObject {
             t.start()
         }
         let period2 = CVDisplayLinkGetActualOutputVideoRefreshPeriod(link)
+        if period2 > 0 {
+            oneVsync = period2 // MR-1.13（R2 修订）：vsync 排队节拍 = 窗口屏实测刷新周期（120Hz ⇒ 8.33ms）
+            diag("[path1] oneVsync updated to \(String(format: "%.2f", period2 * 1000))ms")
+        }
         var rate = 0.0
         if let screen = view.window?.screen,
            let did = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32,
