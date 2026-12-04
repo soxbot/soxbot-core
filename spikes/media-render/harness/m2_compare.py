@@ -216,12 +216,17 @@ def ncc_digit(a: np.ndarray, b: np.ndarray) -> float:
     d = np.linalg.norm(a2) * np.linalg.norm(b2)
     return float(np.dot(a2.ravel(), b2.ravel()) / d) if d > 0 else 0.0
 
-def build_asset_digit_lib(track: Path, sample_frames: int = 200) -> dict:
+def build_asset_digit_lib(track: Path, sample_frames: int = 200,
+                          target_glyph_h: int | None = None) -> dict:
     """从素材原件构建逐位模板库（真机路径用）。
 
     素材 seg{n}.mov 每帧右下角烧录帧号——解码 sample_frames 帧，按帧号字符串
     把每位字形归入 digit_lib[digit]，供 identify_by_digits 使用。
     这样模板与被采集对象出自同一条渲染/编码管线，消除重渲染差异。
+
+    target_glyph_h：采集端实测字形高（ds 后）。基线缩放（MR-1.12 R2）后窗口
+    内容缩放比不再恒定（S1 轨 0.9 / S2 全窗 1.43），模板库须按实测高度对齐，
+    否则尺度失配 ⇒ 识别率 0%（#2-T6 实证）。
     """
     import subprocess
     import tempfile
@@ -235,13 +240,23 @@ def build_asset_digit_lib(track: Path, sample_frames: int = 200) -> dict:
         files = sorted(tmpdir.glob("*.png"))
         for idx, f in enumerate(files):
             a = np.asarray(Image.open(f))[:, :, 0]
+            a = a[::DS_FOR_LIB, ::DS_FOR_LIB]   # 与采集端 downscale 对齐
+            if target_glyph_h is not None:
+                ys, _ = (a >= GLYPH_THRESHOLD).nonzero()
+                if len(ys) == 0:
+                    continue
+                gh = ys.max() - ys.min() + 1
+                scale = target_glyph_h / gh
+                if abs(scale - 1.0) > 0.03:   # 尺度失配（>3%）→ 重采样对齐
+                    h2 = max(1, int(round(a.shape[0] * scale)))
+                    w2 = max(1, int(round(a.shape[1] * scale)))
+                    a = np.asarray(Image.fromarray(a).resize((w2, h2), Image.LANCZOS))
             cells = split_digit_cells(a)
             if cells is None:
                 continue
             label = f"{idx:06d}"
             for pos, ch in enumerate(label):
-                # 与采集端 downscale 对齐（素材是原生 2x 内容，采集裁格是 ds 后）
-                lib.setdefault(ch, []).append(cells[pos][::DS_FOR_LIB, ::DS_FOR_LIB])
+                lib.setdefault(ch, []).append(cells[pos])
         return lib
     finally:
         import shutil
@@ -313,7 +328,24 @@ def main():
         if not track.exists():
             die(f"--template-source asset 但素材不存在：{track}")
         err(f"[m2cmp] 从素材建逐位模板库：{track}（解码 {args.lib_samples} 帧）")
-        digit_lib = build_asset_digit_lib(track, args.lib_samples)
+        # 尺度对齐：采样采集端字形高（首帧），模板库按实测高度重采样
+        # （MR-1.12 R2 基线缩放后窗口内容缩放比随场景变化：S1 轨 0.9 / S2 全窗 1.43）
+        crop0 = meta["crop"]
+        idx_all = [json.loads(l) for l in idx.read_text().splitlines() if l.strip()]
+        raw_all = fbin.read_bytes()
+        cw0, ch0 = crop0["crop_w"] // crop0["downscale"], crop0["crop_h"] // crop0["downscale"]
+        # 多帧采样字形高取中位（首帧可能无字形/被截断；场景间缩放比不同——MR-1.12 R2）
+        hs = []
+        for rec in idx_all[: min(40, len(idx_all))]:
+            off = rec["offset"]
+            c = np.frombuffer(raw_all[off:off + cw0 * ch0], dtype=np.uint8).reshape(ch0, cw0)
+            ys, _ = (c >= GLYPH_THRESHOLD).nonzero()
+            if len(ys):
+                hs.append(int(ys.max() - ys.min() + 1))
+        target_h = int(np.median(hs)) if hs else None
+        if target_h:
+            err(f"[m2cmp] 采集端字形高中位 {target_h}px（{len(hs)} 帧采样，模板库按此对齐）")
+        digit_lib = build_asset_digit_lib(track, args.lib_samples, target_glyph_h=target_h)
         if not digit_lib:
             die("素材模板库构建失败（字幕解码/字形切分失败）")
         # DS_FOR_LIB 需与采集端 downscale 一致：调用方应通过 meta 的 crop.downscale 对齐
@@ -322,7 +354,7 @@ def main():
         if ds_meta != DS_FOR_LIB:
             err(f"[m2cmp] 采集 downscale={ds_meta} ≠ 模板库 DS={DS_FOR_LIB}——按采集端重建库")
             DS_FOR_LIB = ds_meta
-            digit_lib = build_asset_digit_lib(track, args.lib_samples)
+            digit_lib = build_asset_digit_lib(track, args.lib_samples, target_glyph_h=target_h)
 
     # 门禁 2：帧号识别率
     crop = meta["crop"]

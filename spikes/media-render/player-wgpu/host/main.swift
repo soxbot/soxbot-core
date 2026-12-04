@@ -206,43 +206,47 @@ final class AppBootstrap {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1920, height: 1080),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1728, height: 972),
                               styleMask: [.titled, .closable, .resizable],
                               backing: .buffered, defer: false)
         window.title = "sox.spike — path(ii) Rust+wgpu"
         // T6 修正：窗口随活动空间（实证：非活动桌面时 wgpu surface 报 Occluded 零呈现，M1 假掉帧）
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        // T5-F3：MR-1.12 基线 1920×1080 必须实际成立——选可见区容纳基线的屏幕居中（防 AppKit 缩到 1440×1080 畸变）
-        if let fit = NSScreen.screens.first(where: { $0.visibleFrame.width >= 1920 && $0.visibleFrame.height >= 1080 }) {
+        // MR-1.12（R2 修订，MR-1.9 重登记）：选最高刷新率且可见区容纳 1728×972 基线的屏幕（MR-1.13 修订：固定 120Hz）
+        if let fit = NSScreen.screens.first(where: { $0.visibleFrame.width >= 1728 && $0.visibleFrame.height >= 972 }) {
             let vf = fit.visibleFrame
-            window.setFrameOrigin(NSPoint(x: vf.midX - 960, y: vf.midY - 540))
+            window.setFrameOrigin(NSPoint(x: vf.midX - 864, y: vf.midY - 486))
             // T5-F3 修复（#2-T6 实证）：居中在基线容不下的屏会触发 constrainFrameRect 按比例缩窗（1920→1728），
             // setFrameOrigin 只搬位不还原——强制恢复基线（(i) 同款修复，跨路径几何一致性 MR-1.17）
-            window.setFrame(NSRect(origin: NSPoint(x: vf.midX - 960, y: vf.midY - 540),
-                                   size: NSSize(width: 1920, height: 1127)), display: false)
-            FileHandle.standardError.write(String(format: "[window-fix] restored content 1920×1080, frame=%.0f×%.0f\n", window.frame.width, window.frame.height).data(using: .utf8)!)
+            window.setFrame(NSRect(origin: NSPoint(x: vf.midX - 864, y: vf.midY - 486),
+                                   size: NSSize(width: 1728, height: 1019)), display: false)
+            FileHandle.standardError.write(String(format: "[window-fix] restored content 1728×972, frame=%.0f×%.0f\n", window.frame.width, window.frame.height).data(using: .utf8)!)
         } else {
             window.center()
-            FileHandle.standardError.write("⚠︎ 无可见区 ≥1920×1080 的屏幕，回退居中（window.json 会被注入器拒收）\n".data(using: .utf8)!)
+            FileHandle.standardError.write("⚠︎ 无可见区 ≥1728×972 的屏幕，回退居中（window.json 会被注入器拒收）\n".data(using: .utf8)!)
         }
 
         // 引擎（唯一视图实例：同层既接引擎又被窗口展示）
-        let v = SpikeVideoView(frame: NSRect(x: 0, y: 0, width: 1920, height: 1080))
+        let v = SpikeVideoView(frame: NSRect(x: 0, y: 0, width: 1728, height: 972))
         let layer = v.metalLayer
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
         layer.maximumDrawableCount = 3
         layer.isOpaque = true
         layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB) // T5-F5：显式 sRGB（MR-1.17 记录不调整）
-        layer.drawableSize = CGSize(width: 1920, height: 1080)
+        layer.drawableSize = CGSize(width: 1728, height: 972)
         v.wantsLayer = true
 
         let cfg: [String: Any] = [
             "scenario": scenario, "name": name, "sample_dir": sample,
             "assets_dir": assets, "s2_inj": s2, "s3_inj": s3,
+            "refresh_hz": window.screen.flatMap {
+                ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID)
+                    .flatMap { CGDisplayCopyDisplayMode($0)?.refreshRate }
+            } ?? 60.0, // MR-1.13（R2 修订）：窗口屏实测刷新率（引擎半帧容差用）
             "layer": UInt64(UInt(bitPattern: Unmanaged.passUnretained(layer).toOpaque())),
             "surface": ["surface_colorspace": "kCGColorSpaceSRGB",
-                        "drawable_w": 1920, "drawable_h": 1080, "backing_scale": 1.0],
+                        "drawable_w": 1728, "drawable_h": 972, "backing_scale": 1.0],
         ]
         let cfgJSON = String(data: try! JSONSerialization.data(withJSONObject: cfg), encoding: .utf8)!
         let engine = cfgJSON.withCString { p in engine_new(p) }

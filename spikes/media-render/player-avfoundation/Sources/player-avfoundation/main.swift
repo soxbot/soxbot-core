@@ -98,25 +98,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             throw CLIError.badValue("无可用 Metal 设备")
         }
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1920, height: 1080), // MR-1.12 基线窗口（内容）
+            // MR-1.12（R2 修订，MR-1.9 重登记）：基线窗口内容 1728×972（0.9 等比缩放呈现 1080p 素材）。
+            // 依据：60Hz 屏上 SCK 量化误差恒 ≈1 帧（17.3ms ≥ 16.67ms），M2「采集分辨率 < 1 帧」物理不可满足；
+            // 唯一 120Hz 屏（内置）visibleFrame=1728×1084，容纳 1920×1080 不可行 ⇒ 基线降档为 1728×972。
+            contentRect: NSRect(x: 0, y: 0, width: 1728, height: 972),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered, defer: false)
         window.title = "sox.spike — path(i) AVFoundation+Metal"
         // T6 修正：窗口随活动空间（与(ii)同口径；非活动桌面时 wgpu 遮挡敏感但 (i) 也需同受控口径）
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.center()
-        // T5-F3：MR-1.12 基线 1920×1080 必须实际成立——选可见区容纳基线的屏幕居中
-        if let fit = NSScreen.screens.first(where: { $0.visibleFrame.width >= 1920 && $0.visibleFrame.height >= 1080 }) {
+        // MR-1.12（R2 修订）：选最高刷新率且可见区容纳 1728×972 基线的屏幕（当前 = 内置 120Hz 屏，MR-1.13 修订：固定 120Hz）
+        if let fit = NSScreen.screens.first(where: { $0.visibleFrame.width >= 1728 && $0.visibleFrame.height >= 972 }) {
             let vf = fit.visibleFrame
-            window.setFrameOrigin(NSPoint(x: vf.midX - 960, y: vf.midY - 540))
+            window.setFrameOrigin(NSPoint(x: vf.midX - 864, y: vf.midY - 486))
             // T5-F3 修复（#2-T6 实证）：window.center() 在基线容不下的屏会触发 constrainFrameRect 按比例缩窗
             //（实测 1920×1080 → 1728×998，SCK/CGWindowList 与 AppKit 自报不一致），setFrameOrigin 只搬位不还原——强制恢复基线尺寸
-            let fixed = NSRect(origin: NSPoint(x: vf.midX - 960, y: vf.midY - 540),
-                               size: NSSize(width: 1920, height: 1127)) // 1080 内容 + 47 标题栏（titled）
+            let fixed = NSRect(origin: NSPoint(x: vf.midX - 864, y: vf.midY - 486),
+                               size: NSSize(width: 1728, height: 1019)) // 972 内容 + 47 标题栏（titled）
             window.setFrame(fixed, display: false)
-            FileHandle.standardError.write(String(format: "[window-fix] restored content 1920×1080, frame=%.0f×%.0f\n", window.frame.width, window.frame.height).data(using: .utf8)!)
+            FileHandle.standardError.write(String(format: "[window-fix] restored content 1728×972, frame=%.0f×%.0f\n", window.frame.width, window.frame.height).data(using: .utf8)!)
         }
-        videoView = SpikeVideoView(frame: NSRect(x: 0, y: 0, width: 1920, height: 1080))
+        videoView = SpikeVideoView(frame: NSRect(x: 0, y: 0, width: 1728, height: 972))
         let layer = videoView.metalLayer
         layer.device = device
         layer.pixelFormat = .bgra8Unorm

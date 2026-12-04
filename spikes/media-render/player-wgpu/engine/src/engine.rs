@@ -15,7 +15,7 @@ use crate::scenario::{self, ScenarioDoc};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-const ONE_VSYNC: f64 = 1.0 / 60.0; // MR-1.13：环境固定 60Hz
+const ONE_VSYNC: f64 = 1.0 / 60.0; // MR-1.13 兜底（refresh_hz 未知时 60Hz）；实际值由 cfg.refresh_hz 决定
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Phase {
@@ -33,6 +33,8 @@ pub struct Config {
     pub s2_injection: String,
     pub s3_injection: String,
     pub layer: *mut std::os::raw::c_void,
+    /// MR-1.13（R2 修订）：宿主透传窗口屏实测刷新率（120Hz ⇒ 半帧容差 8.33ms）
+    pub refresh_hz: f64,
     /// 宿主透传的 surface 证据字段（T5-F5：层色彩空间/drawable/backing_scale，MR-1.17 记录用）
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -185,7 +187,7 @@ impl Engine {
             .find(|f| **f == wgpu::TextureFormat::Bgra8Unorm)
             .copied()
             .unwrap_or(caps.formats[0]);
-        let (w, h) = (1920u32, 1080u32); // host 层保证 layer drawable = 1920×1080
+        let (w, h) = (1728u32, 972u32); // MR-1.12（R2 修订）：host 层保证 layer drawable = 1728×972
         surface.configure(
             &device,
             &wgpu::SurfaceConfiguration {
@@ -497,8 +499,9 @@ impl Engine {
         };
         let clock = shared.audio.now();
         let is_s1 = self.cfg.scenario_name == "S1";
+        let one_vsync = if self.cfg.refresh_hz > 0.0 { 1.0 / self.cfg.refresh_hz } else { ONE_VSYNC };
 
-        let until = clock + ONE_VSYNC / 2.0;
+        let until = clock + one_vsync / 2.0;
         let visible: Vec<usize> = if is_s1 { vec![0, 1, 2] } else { vec![st_active] };
         let mut frames: Vec<Option<std::sync::Arc<crate::decoder::DecodedFrame>>> =
             vec![None; visible.len()];
@@ -523,7 +526,7 @@ impl Engine {
         let mut confirm_now = false;
         if armed {
             if let Some(p) = &pending {
-                if main_frame.pts >= p.target - ONE_VSYNC / 2.0 {
+                if main_frame.pts >= p.target - one_vsync / 2.0 {
                     confirm_now = true;
                 }
             }

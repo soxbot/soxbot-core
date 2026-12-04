@@ -29,6 +29,7 @@ pub extern "C" fn engine_new(cfg_json: *const c_char) -> *mut Engine {
         s2_injection: get("s2_inj"),
         s3_injection: get("s3_inj"),
         layer: v["layer"].as_u64().unwrap_or(0) as *mut c_void,
+        refresh_hz: v["refresh_hz"].as_f64().unwrap_or(60.0),
         extra: v["surface"].as_object().cloned().unwrap_or_default(),
     };
     match Engine::new(cfg) {
