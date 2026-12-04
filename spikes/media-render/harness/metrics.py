@@ -103,6 +103,32 @@ def cmd_validate(a: argparse.Namespace) -> int:
                 lack = REQUIRED[sname] - csv_ids.get(d, set())
                 if lack:
                     problems.append(f"{sname}/{label}/{d}: 缺指标 {sorted(lack)}")
+                # #2-T6 机械判据：S1 slot 斜率（logical_id 媒体推进 / 墙钟）须 ≈1.0x。
+                # oneVsync 竞态（CVDisplayLinkGetActualOutputVideoRefreshPeriod 返回 0）会让
+                # slot 以 2× 推进 → m1_drop 负值；此处以帧推进中位斜率 fail-loud 拦截坏样本。
+                if sname == "S1":
+                    import statistics
+                    fr = Path(label_dir) / d / "frames.csv"
+                    try:
+                        frs = [ln.split(",") for ln in
+                               fr.read_text(encoding="utf-8").splitlines()[1:] if ln.strip()]
+                        if len(frs) >= 700:
+                            ts = [int(r[0]) / 1e9 for r in frs]
+                            ids = [int(r[1].split("f")[1]) for r in frs]
+                            seg, media, prev = 0, [], -1
+                            for idx in ids:
+                                if idx < prev:
+                                    seg += 1
+                                prev = idx
+                                media.append(seg * 600 + idx)
+                            slopes = [ (media[k]/60 - media[k-600]/60) / (ts[k]-ts[k-600])
+                                       for k in range(600, len(ts), 300) if ts[k]-ts[k-600] > 0.1 ]
+                            med = statistics.median(slopes) if slopes else 0.0
+                            if not (0.9 <= med <= 1.1):
+                                problems.append(
+                                    f"{sname}/{label}/{d}: slot 斜率 {med:.3f}x 超出 [0.9,1.1]（oneVsync 竞态/呈现异常）")
+                    except (OSError, ValueError, IndexError):
+                        problems.append(f"{sname}/{label}/{d}: frames.csv 缺失或坏行")
             for sid in csv_ids:
                 if sid not in dirs:
                     problems.append(f"{sname}/{label}/{sid}: CSV 有行但样本目录缺失（双向一致被破坏）")
