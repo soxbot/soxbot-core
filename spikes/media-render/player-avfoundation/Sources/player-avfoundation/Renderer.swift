@@ -544,7 +544,9 @@ final class Path1Renderer: NSObject {
         lock.unlock()
 
         // 呈现回调（MR-1.14 (i)：真实上屏后触发；行/ready/latency 全在上屏墙钟落值）
-        let isFirstContent = (ph == .preroll) && planes[0].y != nil && !firstContentMarked
+        // #2-T6 修复：原判据 (ph == .preroll) 在此处恒 false——phase 已在渲染线程先切 .running（L484），
+        // 导致 S1 的 ready.json 永不落盘（sample_cpu.py 等首帧时间戳超时）。改用一次性标记（与 preroll 无关）。
+        let isFirstContent = planes[0].y != nil && !firstContentMarked
         if isFirstContent { firstContentMarked = true }
         let capturedRow = rowLogical
         let capturedBoundary = rowBoundary

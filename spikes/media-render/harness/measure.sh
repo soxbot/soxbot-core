@@ -67,6 +67,30 @@ while [ "$i" -le "$total" ]; do
   pid=$!
   cpu_pid=""
   inj_pid=""
+  # 遮挡门禁（#2-T6 实证补丁：内置屏全屏窗口遮挡 → occl 丢 visible → Metal presented handler
+  # 不触发 → frames.csv 零行；且 window.json 自报 on_screen=true 不可信，须以 occlusion_check 双重核验）
+  # 播放器起播后 window.json 才落盘（2s 周期重写）——轮询等待，15s 窗口内 occlusion_check 必须 PASS；
+  # mock 播放器（measure.test.sh 自校验用）无窗口体系 → 跳过（occlusion 门禁只对真实播放器生效）
+  occ_ok=""
+  case "$bin" in
+    *mock_player*) occ_ok=1 ;;
+    *)
+      for _ in 1 2 3 4 5; do
+        if [ -f "$sd/window.json" ]; then
+          if "$ROOT/bin/occlusion_check" --sample-dir "$sd" > "$sd/occlusion.log" 2>&1; then
+            occ_ok=1
+          fi
+          break
+        fi
+        sleep 3
+      done
+      ;;
+  esac
+  if [ -z "$occ_ok" ]; then
+    echo "✘ 遮挡门禁未过（$sd/occlusion.log）——窗口被遮挡/不可见，样本作废" >&2
+    kill -- -"$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+    exit 1
+  fi
   # 注入器独立进程组（python os.setsid+execv 自替换，macOS 无 setsid）启动：
   # 不进播放器 pgid（M4 不受污染）；S1 无注入。注入器自身等 window.json/ready.json（内部 fail-loud 超时退出 2）
   if [ "$injection" = "cgevent" ] && [ "$sname" != "S1" ]; then

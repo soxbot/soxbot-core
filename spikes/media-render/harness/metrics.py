@@ -23,12 +23,18 @@ def median(vals: list[float]) -> float:
     return xs[(n - 1) // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
 
 def m1_from_frames(path: Path, expected_counted: int) -> tuple[float, int]:
+    # #2-T6 修订（MR-1.13 R2 重登记的机械推论）：呈现基线 120Hz vsync 下，60fps 媒体帧每帧被采样
+    # 成对重复（实测 gap p50=8.32ms、unique=600、rows≈2×60fps）。「计数呈现」= 媒体帧推进事件
+    #（logical_id 相对前一行变化），vsync 重复采样不计入分子分母——与 60Hz 口径的「每行=一帧呈现」等价。
     counted = 0
+    prev = None
     lines = path.read_text(encoding="utf-8").splitlines()[1:]  # 跳过表头
     for ln in lines:
         parts = ln.split(",")
         if len(parts) == 3 and parts[2] == "0":  # boundary=1 不计入分子分母（MR-1.1）
-            counted += 1
+            if parts[1] != prev:
+                counted += 1
+                prev = parts[1]
     return (expected_counted - counted) / expected_counted * 100.0, counted
 
 def m3_from_latency(path: Path) -> float:
