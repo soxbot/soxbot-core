@@ -14,7 +14,7 @@ if [ "${1:-}" = "validate" ]; then
 fi
 
 bin="" scenario="" sname="" label="" results="" injection="self"
-samples=20 warmup=2
+samples=20 warmup=2 start_sample=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --bin) bin="$2"; shift 2 ;;
@@ -25,6 +25,7 @@ while [ $# -gt 0 ]; do
     --samples) samples="$2"; shift 2 ;;
     --warmup) warmup="$2"; shift 2 ;;
     --injection) injection="$2"; shift 2 ;;
+    --start-sample) start_sample="$2"; shift 2 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
@@ -34,16 +35,22 @@ for v in "$bin" "$scenario" "$sname" "$label" "$results"; do
 done
 if [ ! -f "$scenario" ]; then echo "场景文件不存在：$scenario" >&2; exit 2; fi
 
-total=$((warmup + samples))
+total=$((warmup + samples + start_sample - 1))
 i=1
 while [ "$i" -le "$total" ]; do
   if [ "$i" -le "$warmup" ]; then
     kind="warmup"; idx=$i
+  elif [ "$i" -le $((warmup + start_sample - 1)) ]; then
+    i=$((i + 1)); continue   # --start-sample：跳过已采序号（与已落盘样本零碰撞）
   else
     kind="sample"; idx=$((i - warmup))
   fi
   sid="$(printf '%02d' "$idx")"
   sd="$results/$sname/$label/${kind}-${sid}"
+  # #2-T6 实证补丁：必须清空复用目录。mkdir -p 会保留上一轮产物（尤其陈旧 ready.json），
+  # 导致 sample_cpu.py 读到旧 first_presented_ns → 采样窗口落在过去 → 0 采样点 fail-loud
+  #（bg-2/bg-3 两次整批中断的根因）。逐样本目录是本轮专用，删除不损失已完成样本的数据。
+  rm -rf "$sd"
   mkdir -p "$sd"
   # 环境快照（TC-AC2-4：逐样本自动落盘并与样本同目录关联；system_profiler 全量太慢→节选关键行）
   {
