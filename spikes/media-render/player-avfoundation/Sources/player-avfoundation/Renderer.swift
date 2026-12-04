@@ -267,16 +267,23 @@ final class Path1Renderer: NSObject {
             t.stackSize = 1 << 20
             t.start()
         }
-        let period2 = CVDisplayLinkGetActualOutputVideoRefreshPeriod(link)
-        if period2 > 0 {
-            oneVsync = period2 // MR-1.13（R2 修订）：vsync 排队节拍 = 窗口屏实测刷新周期（120Hz ⇒ 8.33ms）
-            diag("[path1] oneVsync updated to \(String(format: "%.2f", period2 * 1000))ms")
-        }
+        // #2-T6 修复：CVDisplayLinkGetActualOutputVideoRefreshPeriod 在 Start 后立即读有竞态
+        // （实测同批 sample-03/05 返回 0 → oneVsync 残留 60Hz 默认 16.67ms → 120Hz 下 slot 斜率 2×，
+        //  m1_drop=-95%）。改以窗口屏 CGDisplayMode.refreshRate 为权威源（恒可得），
+        //  CVDisplayLink 实测周期仅作交叉校验（偏差 >5% 时告警不覆盖）。
         var rate = 0.0
         if let screen = view.window?.screen,
            let did = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32,
            let mode = CGDisplayCopyDisplayMode(CGDirectDisplayID(did)) {
             rate = mode.refreshRate
+        }
+        if rate > 0 {
+            oneVsync = 1.0 / rate
+            diag("[path1] oneVsync = \(String(format: "%.2f", oneVsync * 1000))ms (modeRate=\(rate)Hz)")
+        }
+        let period2 = CVDisplayLinkGetActualOutputVideoRefreshPeriod(link)
+        if period2 > 0 && rate > 0 && abs(period2 - 1.0 / rate) > 0.05 / rate {
+            diag("[path1] ⚠︎ CVDisplayLink 实测周期 \(String(format: "%.2f", period2 * 1000))ms 与 modeRate \(rate)Hz 偏差 >5%（以 modeRate 为准）")
         }
         FileHandle.standardError.write(
             ("[path1] display link started refresh=\(period2 > 0 ? String(format: "%.3f", 1.0 / period2) : "?") Hz "
