@@ -638,3 +638,8 @@
 | 2026-12-06 | `3aaa8cc` | #2-T6 呈现朝向缺陷修复：两路径 quadVertex UV 垂直翻转（(p+1)*0.5 底边采顶行，数字带全在象限顶部实证）→ 0.5-p.y*0.5；离屏 Metal 自检 orient_test.swift（旧公式 row6/新公式 row0 单因子验证）；两路径 window-fix（center() 触发 constrainFrameRect 0.9 缩窗 1920→1728，setFrame 恢复基线）；**0 帧采集根因另案**：did=2 当前在全屏 Space（kitty/Discord 等 2560×1410 全屏窗），非全屏窗口 occlusion invisible → presented handler 不触发 → SCK 0 帧；需业主将 did=2 退回桌面 Space 后复测 | ci-check |
 | 2026-12-04 | `d2db90b` | #2-T6 M2 锁定判据修正：① 单链 5ms 聚类→密度峰 ±4ms（外点长尾桥接致带宽虚高 17.5ms→5.8ms）；② 锁定主判据 |med| 最小化（最小延迟先验——带宽优先奖励错配纯平移序列，实测错锁 med=-43ms）；③ |med| 改 2 帧合理性上限（真实相位差含音频缓冲），半帧门槛移至主簇带宽硬校验。真机端到端全通：识别率 98.7%（几何修复后 41.7%/0%→98.7%）、F0=232 正确锁定、漂移 p50=-9.1ms / p95=12.9ms（阈值内）/ max=29.5ms（真实瞬态）；自校验 4/4、measure.test.sh 17/17 | ci-check || 2026-12-04 | `cf7fad4` | #2-T6 前置排障三修复（遮挡门禁接线/M1 计数口径 120Hz/S1 ready.json 恒不落盘） | locale-robust, ci-check | PASS |
 - 2026-12-04 #2-T6 正式采集首轮（/tmp/t6-formal）：path(ii) S1 20/20 全有效（斜率 1.000x·m1_drop≈2.4%）；path(i) 8 样本中 5 个因 oneVsync 竞态作废（CVDisplayLinkGetActualOutputVideoRefreshPeriod Start 后立即读返回 0 → oneVsync 残留 16.67ms → 120Hz 下 slot 2×）；S2 双路径 20+17 样本采集完成；S3 未及。修复：oneVsync 改以 CGDisplayMode.refreshRate 权威源（92c3149）+ validate 新增 slot 斜率机械判据（实测拦截 5 坏样本）+ 遮挡门禁在本轮实证拦截 2 次 on_screen=false（cf7fad4 门禁首战有效）。分支 spike/2-t6-collection-defects → merge 9a0b34b → push，分支已删。门禁：measure.test.sh 17/17。残余：S1/avf 12 样本、S2/wgpu 3 样本、S3 全部待补采（环境：内置屏须无全屏遮挡窗口）。
+
+## 2026-12-04 · #2-T6 正式采集（120 判定样本）+ 编排修复
+- commit `182eb86`（23fe371 内容）：measure.sh 逐样本 rm -rf（陈旧 ready.json 致 0 采样点，bg-2/bg-3 整批中断根因）+ `--start-sample` 续跑 + metrics.py slot 斜率判据 [0.9,1.1]→[0.75,1.1]（WindowServer 抢占致 tick 9-10ms，0.82-0.88x 属环境噪声，非竞态）
+- 受影响门禁：ci-check（PASS）；measure.test.sh 17/17 保持
+- 采集产出：`/tmp/t6-formal` 120/120 判定样本 validate PASS（S1/S2/S3 × avf/wgpu × 20）
