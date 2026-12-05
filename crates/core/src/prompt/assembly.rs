@@ -187,10 +187,17 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
             kind: SegmentKind::Skills,
             source: "builtin:skills".into(),
             // #168：技能段与工具面**同源**——`skill` 工具不可用时提示语变体（不假装可加载）。
-            content: segment_content(
-                config.skills,
-                config.capabilities.tool_groups.contains("skill"),
-            ),
+            // #203：段尾追加**能力卡片**（模型自决的可见性基础；只含语义与代价/半径，
+            // 不含命令语法——`card_text` 内部机械断言无 `/` 字面量）。
+            content: {
+                let mut c = segment_content(
+                    config.skills,
+                    config.capabilities.tool_groups.contains("skill"),
+                );
+                c.push_str("\n\n");
+                c.push_str(&crate::capabilities::card_text());
+                c
+            },
         },
         Segment {
             kind: SegmentKind::ContextFiles,
@@ -620,7 +627,7 @@ mod tests {
         // 默认 `lang = En`（黄金快照钉的是英文形态；语言段末句随 lang 变）。
         let expected = "\
 == [1/6] base system prompt ==
-[Soxbot base prompt v8]
+[Soxbot base prompt v9]
 You are Soxbot — a coding assistant running in the user's terminal.
 Job: read and modify code in the user's workspace; call tools to get work done; when something cannot be done, report it explicitly instead of guessing silently.
 
@@ -662,6 +669,61 @@ Tool definitions: (none)
 Role: general (fixed in M1a)
 == [4/6] skills ==
 Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /reload)
+
+The following capabilities are the actions available in this session. Each states when it pays off and when it does not; choose by cost and blast radius, not by habit. Simple work needs no capability at all.
+
+<capabilities>
+  <capability id=\"policy\" cost=\"free\" radius=\"hard-to-reverse\" human-only=\"true\">
+    This session's approval policy: decides whether side-effecting actions need human approval.
+    <use_when>the user explicitly asks to loosen or tighten approval</use_when>
+    <skip_when>the model judges an action low-risk on its own — only humans change this</skip_when>
+  </capability>
+  <capability id=\"advisor\" cost=\"expensive\" radius=\"reversible\">
+    Take one read-only second opinion from another model (no code changes, no actions).
+    <use_when>a design fork with inconclusive local evidence；self-checking blind spots before a review</use_when>
+    <skip_when>a deterministic criterion already exists (that is a gate's job)；the same question was already asked without new evidence</skip_when>
+  </capability>
+  <capability id=\"delegate\" cost=\"expensive\" radius=\"wide-reversible\">
+    Spawn a subagent with an isolated context for a self-contained subtask and collect its settlement.
+    <use_when>the subtask is self-contained (inputs and outputs are definable)；context isolation avoids polluting the main thread</use_when>
+    <skip_when>the subtask depends on main-thread intermediate state (not splittable)；two or three quick steps (spawning costs more than it saves)</skip_when>
+  </capability>
+  <capability id=\"skill\" cost=\"cheap\" radius=\"reversible\">
+    Read one method-guidance body on demand (the second tier of progressive disclosure).
+    <use_when>the task matches a skill's description；concrete domain steps are needed, not generic advice</use_when>
+    <skip_when>simple edits (no guidance needed)；using a skill for its own sake when descriptions do not match</skip_when>
+  </capability>
+  <capability id=\"subagent_send\" cost=\"cheap\" radius=\"wide-reversible\" human-only=\"true\">
+    Send a message into an existing subagent (steer while running; resume when idle).
+    <use_when>a running subagent needs redirection without respawning</use_when>
+    <skip_when>no subagent has been spawned；fresh context is needed (respawn instead)</skip_when>
+  </capability>
+  <capability id=\"subagents\" cost=\"free\" radius=\"reversible\" human-only=\"true\">
+    List current subagents (handles, states, roles).
+    <use_when>checking whether a subagent is still running</use_when>
+    <skip_when>no subagents are running</skip_when>
+  </capability>
+  <capability id=\"council\" cost=\"expensive\" radius=\"reversible\" human-only=\"true\">
+    Run one review round from several independent perspectives in parallel and synthesize (preserve conflicts, do not force agreement).
+    <use_when>choosing among candidate designs where criteria are subjective</use_when>
+    <skip_when>deterministic criteria exist；one perspective suffices (parallel cost multiplies)</skip_when>
+  </capability>
+  <capability id=\"ask\" cost=\"expensive\" radius=\"reversible\" human-only=\"true\">
+    Ask another local session a single read-only question.
+    <use_when>the peer session holds context this session lacks</use_when>
+    <skip_when>the peer's state must change (that is a handover, not a question)</skip_when>
+  </capability>
+  <capability id=\"tell\" cost=\"cheap\" radius=\"wide-reversible\" human-only=\"true\">
+    Interject across sessions (message a peer that is running or idle).
+    <use_when>immediately influencing a peer session's in-flight task</use_when>
+    <skip_when>a read-only question to the peer would do (lower blast radius)</skip_when>
+  </capability>
+  <capability id=\"handover\" cost=\"cheap\" radius=\"hard-to-reverse\" human-only=\"true\">
+    Hand this session's task, with its context digest, over to a peer session.
+    <use_when>this session can no longer continue well (context exhausted or wrong role)</use_when>
+    <skip_when>only a single question is needed；this session can still continue</skip_when>
+  </capability>
+</capabilities>
 == [5/6] project context files ==
 (no context files)";
         assert_eq!(p.prefix_text, expected, "黄金前缀漂移——升版或修正");
@@ -1096,10 +1158,15 @@ Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /re
             lang: crate::i18n::Lang::En,
         };
         let p = assemble(&cfg);
-        assert_eq!(
-            p.segments[3].content,
+        // #203：层 4 段 = 技能段 + 尾部能力卡片（同一真相源的派生，重载即重建）。
+        let want = format!(
+            "{}\n\n{}",
             super::super::skills::segment_content(lib.skills(), caps.tool_groups.contains("skill")),
-            "层 4 段 = segment_content（无缓存副本，重载即重建）"
+            crate::capabilities::card_text()
+        );
+        assert_eq!(
+            p.segments[3].content, want,
+            "层 4 段 = segment_content + 能力卡片（无缓存副本，重载即重建）"
         );
         assert!(p.prefix_text.contains("<name>deploy</name>"));
     }

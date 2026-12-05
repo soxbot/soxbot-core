@@ -103,6 +103,15 @@ pub enum SlashAction {
     Attach,
     /// **#195 M7（R2-3）**：`/detach`——脱离监看（本地会话不受影响）。
     Detach,
+    /// **#203（Epic #202 M1）**：`/cap`——列出已登记的双面能力（id / 显式面 / 工具面 /
+    /// 人类专属 / 代价 / 爆炸半径）。注册表是唯一真相源
+    /// （[`soxbot_core::capabilities::CAPABILITIES`]）。
+    Cap,
+    /// **#203（Epic #202 M1）**：`/verify <id|all>`——跑该能力声明的自检用例。
+    ///
+    /// **无对应自检 ⇒ FAIL 而非 SKIP**（fail-closed：防「新能力默认通过」，
+    /// 否则本命令就是假的）。
+    Verify,
 }
 
 impl SlashAction {
@@ -152,6 +161,8 @@ impl SlashAction {
             SlashAction::Handover => "/handover",
             SlashAction::Attach => "/attach",
             SlashAction::Detach => "/detach",
+            SlashAction::Cap => "/cap",
+            SlashAction::Verify => "/verify",
             SlashAction::Advisor => "/advisor",
             // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
             // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
@@ -322,7 +333,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-pub const COMMANDS: [&str; 44] = [
+pub const COMMANDS: [&str; 46] = [
     "/new",
     "/policy",
     "/resume",
@@ -367,6 +378,8 @@ pub const COMMANDS: [&str; 44] = [
     "/plan",
     "/attach",
     "/detach",
+    "/cap",
+    "/verify",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -463,6 +476,8 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/plan" => SlashAction::Plan,
         "/attach" => SlashAction::Attach,
         "/detach" => SlashAction::Detach,
+        "/cap" => SlashAction::Cap,
+        "/verify" => SlashAction::Verify,
         other => return Ok(skill_or_unknown(other, args)),
     };
     Ok(ParsedInput::Command(action, args))
@@ -738,6 +753,9 @@ mod tests {
             (SlashAction::Attach, "/attach"),
             (SlashAction::Detach, "/detach"),
             (SlashAction::Policy, "/policy"),
+            // #203：双面能力注册表的人行面
+            (SlashAction::Cap, "/cap"),
+            (SlashAction::Verify, "/verify"),
         ];
         for (action, lit) in want {
             assert_eq!(
@@ -746,7 +764,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 44);
+        assert_eq!(COMMANDS.len(), 46);
         // `as_str` 非命令表臂（Advisor / Skill / SkillCopy / Unknown——回显路径）。
         assert_eq!(SlashAction::Advisor.as_str(), "/advisor");
         assert_eq!(

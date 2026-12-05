@@ -8,6 +8,8 @@
 
 pub mod agent;
 /// #173 多语言：语言判定链与 prompt 语种指令。
+/// 双面能力注册表（#203 / Epic #202 M1 底座）。
+pub mod capabilities;
 pub mod custom_commands;
 pub mod encoding;
 pub mod exposure;

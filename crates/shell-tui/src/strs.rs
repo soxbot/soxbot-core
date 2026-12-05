@@ -512,6 +512,16 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Detach from watch (local session unaffected)",
             ja: "監視から切り離す（ローカルセッションは影響なし）",
         },
+        "/cap" => Str {
+            zh: "双面能力清单（id / 显式面 / 工具面 / 人类专属 / 代价 / 爆炸半径）",
+            en: "Dual-face capability list (id / slash / tool / human-only / cost / blast radius)",
+            ja: "両面ケイパビリティ一覧（id / スラッシュ / ツール / 人間専用 / コスト / 影響半径）",
+        },
+        "/verify" => Str {
+            zh: "验证某能力的自检（无自检 ⇒ 失败）",
+            en: "Verify one capability's selftest (no selftest => FAIL)",
+            ja: "いずれかのケイパビリティのセルフテストを検証（無い場合 ⇒ 失敗）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",

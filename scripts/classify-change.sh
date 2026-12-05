@@ -65,7 +65,10 @@ scripts/sync-standard.sh
 #   仅 `crates/*` 变更触发（只有 crate 源码会出现界面文案）；**同样不进** GATES_ALL
 #   （全量门禁计数维持 10 —— AGENTS.md §1「轻轨不新增门禁」，沿用 negative 先例）。
 #   运行：`python3 scripts/check-i18n-hardcoded.py`（判定）+ `--self-test`（反假守卫，R3 必跑）。
-GATE_ORDER='unit coverage conformance locale-robust standard ci-check i18n negative'
+# `capability-matrix`（Epic #202 #203）：双面能力注册表覆盖矩阵（scripts/check-capability-matrix.sh），
+#   仅 `capabilities.rs` / `slash.rs` / 矩阵脚本自身变更触发；**不进** GATES_ALL（同上）。
+#   运行：`bash scripts/check-capability-matrix.sh`（判定）+ `--self-negative`（负例自检，R3 必跑）。
+GATE_ORDER='unit coverage conformance locale-robust standard ci-check i18n negative capability-matrix'
 
 PASSED=0
 FAILED=0
@@ -146,6 +149,12 @@ gates_for_path() {
   case "${path}" in
   docs/agents/* | .pi/agents/* | AGENTS.md) acc="${acc} standard" ;;
   esac
+  case "${path}" in
+  # capability-matrix（Epic #202 #203）：注册表/命令面/矩阵脚本任一变更 ⇒ 双面覆盖矩阵必跑。
+  #   不进 GATES_ALL（#127 裁定「轻轨不新增门禁」，全量计数维持 10）；条件触发同 i18n/negative 先例。
+  crates/core/src/capabilities.rs | crates/shell-tui/src/slash.rs | scripts/check-capability-matrix.sh)
+    acc="${acc} capability-matrix"
+    ;;  esac
   printf '%s' "${acc}" | tr -s ' ' | sed 's/^ //; s/ $//'
 }
 

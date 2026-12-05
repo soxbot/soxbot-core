@@ -5257,6 +5257,18 @@ catalog! { Key:
     TuiPolicySet = { zh: "✔ 审批档位已切换：{}\n{}", en: "✔ Approval policy switched: {}\n{}", ja: "✔ 承認ポリシー切替: {}\n{}" },
     /// #196 M2：/policy 非法值拒绝。
     TuiPolicyReject = { zh: "未知审批档位：{}（可用：auto-mode strict bypass）\n", en: "unknown approval policy: {} (available: auto-mode strict bypass)\n", ja: "不明な承認ポリシー: {}（利用可能: auto-mode strict bypass）\n" },
+    /// #203：/cap 表头（{} = 能力数）。
+    TuiCapHeader = { zh: "双面能力注册表（{} 项；唯一真相源 = core::capabilities）\n", en: "capability registry ({} entries; single source of truth = core::capabilities)\n", ja: "ケイパビリティ登録簿（{} 件；唯一の真実源 = core::capabilities）\n" },
+    /// #203：/cap 表尾（{} = 验证命令提示）。
+    TuiCapFooter = { zh: "验证：{}；模型面 = 能力卡片（prompt 层 4）\n", en: "verify: {}; model face = capability cards (prompt layer 4)\n", ja: "検証: {}；モデル面 = ケイパビリティカード（prompt レイヤー 4）\n" },
+    /// #203：/verify 用法（{} = 可用 id 清单）。
+    TuiVerifyUsage = { zh: "用法：/verify <id|all>（可用 id：{}）\n", en: "usage: /verify <id|all> (ids: {})\n", ja: "使い方: /verify <id|all>（利用可能 id: {}）\n" },
+    /// #203：/verify 通过（{} = id，{} = 证据）。
+    TuiVerifyPass = { zh: "✔ {}: PASS（{}）\n", en: "✔ {}: PASS ({})\n", ja: "✔ {}: 合格（{}）\n" },
+    /// #203：/verify 失败（{} = id，{} = 原因）。
+    TuiVerifyFail = { zh: "✘ {}: FAIL（{}）\n", en: "✘ {}: FAIL ({})\n", ja: "✘ {}: 失敗（{}）\n" },
+    /// #203：/verify 未知 id——**FAIL 而非 SKIP**（fail-closed）。
+    TuiVerifyUnknown = { zh: "✘ 未登记能力：{}（FAIL——无自检即失败，不降级为跳过）\n", en: "✘ unknown capability: {} (FAIL — no selftest means failure, never skip)\n", ja: "✘ 未登録のケイパビリティ: {}（FAIL — セルフテスト無しは失敗、スキップしない）\n" },
     /// TuiThemeView。
     TuiThemeView = { zh: "theme：{}（修改：/theme <名称>；可用：dark light system 或 themes/<名>.json）\n", en: "theme: {} (change: /theme <name>; available: dark light system or themes/<name>.json)\n", ja: "theme: {}（変更: /theme <名称>; 利用可能: dark light system または themes/<名>.json）\n" },
     /// TuiThemeSet。

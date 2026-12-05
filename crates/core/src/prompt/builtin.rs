@@ -25,7 +25,7 @@ use crate::i18n::Lang;
 /// 密钥/API Key 引入上下文（除非用户提供或明确问及）；②不擅自把文件中的敏感内容
 /// 打印进上下文（除非用户点名要该内容）；③用户要求打印秘密时照办，但**先提示泄露
 /// 风险**（会话 transcript 与日志会持久留存）。前缀字节必然漂移 ⇒ 显式升版 + 重打黄金快照。
-pub const BASE_PROMPT_VERSION: u32 = 8;
+pub const BASE_PROMPT_VERSION: u32 = 9;
 
 /// M1a 固定角色（§4.4 层 3；角色体系 → M1b）。
 pub const ROLE: &str = "general";

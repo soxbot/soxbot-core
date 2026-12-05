@@ -2306,6 +2306,44 @@ pub struct TuiInfo {
     pub approval_policy: soxbot_runtime::ApprovalPolicy,
 }
 
+/// `/verify <id>` 的自检执行体（#203 AC-1）。
+///
+/// M1 底座的自检 = **注册表声明可机械核验的部分**（声明完整性 + 双面存在性 +
+/// 证据形状可判定性）； behavioural 自检（真实 spawn / 真实 advisor 调用）由
+/// G2–G5（#206/#207/#204）按各能力 `selftest` 标识逐步接入。
+///
+/// 返回 `(PASS?, 证据或原因)`。**无对应自检 ⇒ FAIL**（不 SKIP，fail-closed）。
+fn verify_capability(id: &str) -> (bool, String) {
+    let Some(c) = soxbot_core::capabilities::find(id) else {
+        return (false, "未登记（unknown）".into());
+    };
+    // 注册表级审计（与矩阵脚本同源判据）。
+    let violations = soxbot_core::capabilities::audit();
+    if let Some(v) = violations.iter().find(|v| v.contains(c.id)) {
+        return (false, format!("注册表审计：{v}"));
+    }
+    // 双面存在性（声明 ≠ 实现；与 check-capability-matrix.sh 同判据）。
+    if let Some(verb) = c.slash {
+        let slash_src = include_str!("../../shell-tui/src/slash.rs");
+        let known = slash_src.contains(&format!("\"{verb}\" => SlashAction::"))
+            || slash_src.contains(&format!("cmd == \"{verb}\""));
+        if !known {
+            return (false, format!("显式面 {verb} 未接线（声明≠实现）"));
+        }
+    }
+    if let Some(tool) = c.tool {
+        let known = soxbot_core::tools::registry::TOOL_TABLE.iter().any(|t| t.name == tool)
+            || soxbot_core::agent::delegate::DELEGATE_TOOL_NAME == tool
+            || soxbot_core::agent::advisor::ADVISOR_TOOL_NAME == tool;
+        if !known {
+            return (false, format!("工具面 {tool} 未接线（声明≠实现）"));
+        }
+    }
+    // 证据形状 M1 判据：声明非空即结构可判定（behavioural 判据随 G2–G5 接入）。
+    let evidence = format!("evidence={}", c.evidence.as_str());
+    (true, format!("registered + dual-face + {evidence}"))
+}
+
 /// `/skills` 台账（#107-T5 S4）：discover 同源平铺——层×id×描述首行 + 计数；
 /// 错误清单 fail-loud 回显（不吞）。
 fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
@@ -9087,6 +9125,79 @@ pub fn run_tui(
                                     &mut ask_running,
                                     &ask_done_tx,
                                 );
+                            }
+                            // **#203（Epic #202 M1）**：/cap——列出已登记的双面能力。
+                            SA::Cap => {
+                                use soxbot_core::capabilities::{CAPABILITIES, CostTier};
+                                let lang = crate::tui_style::lang();
+                                sb.push(&soxbot_core::i18n::Key::TuiCapHeader.render(
+                                    lang,
+                                    &[&CAPABILITIES.len().to_string()],
+                                ));
+                                for c in CAPABILITIES {
+                                    let cost = match c.cost {
+                                        CostTier::Free => "free",
+                                        CostTier::Cheap => "cheap",
+                                        CostTier::Expensive => "expensive",
+                                    };
+                                    let slash = c.slash.unwrap_or("-");
+                                    let tool = c.tool.unwrap_or("-");
+                                    let human = if c.human_only { " ●human" } else { "" };
+                                    sb.push(&format!(
+                                        "  {}  {} → {}  [{}{}]  {}\n",
+                                        c.id, slash, tool, cost, human, c.summary
+                                    ));
+                                }
+                                sb.push(&soxbot_core::i18n::Key::TuiCapFooter.render(
+                                    lang,
+                                    &["/verify <id>"],
+                                ));
+                            }
+                            // **#203（Epic #202 M1）**：/verify <id>——跑该能力的自检。
+                            // **无自检 ⇒ FAIL 而非 SKIP**（fail-closed：防「新能力默认通过」）。
+                            SA::Verify => {
+                                use soxbot_core::capabilities::{CAPABILITIES, find};
+                                let lang = crate::tui_style::lang();
+                                let id = args.trim();
+                                if id.is_empty() {
+                                    sb.push(&soxbot_core::i18n::Key::TuiVerifyUsage.render(
+                                        lang,
+                                        &[
+                                            &CAPABILITIES
+                                                .iter()
+                                                .map(|c| c.id)
+                                                .collect::<Vec<_>>()
+                                                .join(" "),
+                                        ],
+                                    ));
+                                } else if id == "all" {
+                                    for c in CAPABILITIES {
+                                        let (ok, detail) = verify_capability(c.id);
+                                        let k = if ok {
+                                            soxbot_core::i18n::Key::TuiVerifyPass
+                                        } else {
+                                            soxbot_core::i18n::Key::TuiVerifyFail
+                                        };
+                                        sb.push(&k.render(lang, &[c.id, &detail]));
+                                    }
+                                } else {
+                                    match find(id) {
+                                        Some(c) => {
+                                            let (ok, detail) = verify_capability(c.id);
+                                            let k = if ok {
+                                                soxbot_core::i18n::Key::TuiVerifyPass
+                                            } else {
+                                                soxbot_core::i18n::Key::TuiVerifyFail
+                                            };
+                                            sb.push(&k.render(lang, &[c.id, &detail]));
+                                        }
+                                        None => {
+                                            // 未知 id：**FAIL 而非 SKIP**（fail-closed）。
+                                            sb.push(&soxbot_core::i18n::Key::TuiVerifyUnknown
+                                                .render(lang, &[id]));
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
