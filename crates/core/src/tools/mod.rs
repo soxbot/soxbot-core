@@ -23,6 +23,8 @@ pub const NAME: &str = "tools";
 
 pub mod approval;
 pub mod bash_assess;
+/// 爆炸半径三车道分类（Epic #202 G2 / Issue #206）：Code Node 准入门判据。
+pub mod blast_radius;
 pub mod bash_tool;
 /// codemode（Issue #192 / ADR-045）：QuickJS 沙箱代码执行工具（最小形态）。
 pub mod codemode;

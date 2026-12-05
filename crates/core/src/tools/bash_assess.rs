@@ -543,3 +543,19 @@ mod tests {
         assert!(!a.write_class && !a.out_of_scope);
     }
 }
+
+/// 命令位是否**已知**（读白名单或写表命中——#206 T1 供 Lane 分类消费：
+/// 未知命令位不可静态判定可逆性 ⇒ fail-closed 归 Lane B）。
+#[must_use]
+pub fn head_is_known(command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let head = tokens[0].trim_start_matches('(').trim_end_matches(';');
+    if head == "git" {
+        return true; // git 子命令读写分类已由 assess_bash 覆盖
+    }
+    READ_COMMANDS.contains(&head) || WRITE_COMMANDS.contains(&head)
+}

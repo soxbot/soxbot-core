@@ -656,3 +656,9 @@
 - 关键实测：矩阵脚本首跑即检出 `/skill` 特判分支漏判（声明≠实现被当场拦截）；negative TC-G-1 拦截审计表漂移（N 1493→1514、文件 29→30、F1 +7/F2 +13/F3 +1，漂移史第 34 次回写）；TC-M7 ④真 profdata 拦截插桩产物过期（capabilities.rs 不在旧 SF 集）⇒ 重跑 coverage 处置（区域 94.08% ≥94 PASS）
 - 关键设计决定：卡片文案**全英文**（内置 prompt 段全英文既有判据，t173 测试拦下中文初版）；`/verify` M1 自检 = 注册表审计 + 双面接线存在性（行为级自检随 #206/#207/#204 按 selftest 标识接入）
 - 受影响门禁：unit,coverage,locale-robust,ci-check,i18n,negative,capability-matrix + contract-compat（L2，ADR-051）——全绿（negative 214/0/0）
+
+## 2026-12-06 · #206 G2 M2 交付：Lane C 硬拒门（bypass 不再豁免难逆操作）
+- `core::tools::blast_radius`（Code Node：三车道分类，签名无模型输入 AC-7）+ `bash_assess::head_is_known`（单一判定源新增最小公共面）+ `BlastRadiusGate` 接进 `ApprovalStack::new`（**LedgerGate 内层**——任何档位含 bypass 逃不过 Lane C；#206 §3.2 挂点现实修正：PreStepHook 按轮触发拿不到命令文本，改挂 ApprovalGate 层）+ i18n `ApprLaneCDenied` 三语 + `/policy` 视图明示新语义 + `scripts/check-lane-c.sh`（白名单唯一真相源 AC-6 + ④ 行为断言 + `--self-negative` 反恒真）+ ADR-052（contract L1/L4）
+- 关键语义变更（ADR-052 登记）：bypass = 跳过 Lane B 证据要求，**对 Lane C 无效**；旧测试 bypass 全放行断言随语义更新为 AC-1（六档 × 白名单逐条硬拒）
+- 已知边界（ADR-052）：`kill <pid>` fail-closed 判 C（pid 归属不可静态判定）；分类字符串口径同 assess_bash 先例；Lane C 白名单变更须业主确认（AC-6）
+- 受影响门禁：unit,coverage,locale-robust,ci-check,i18n,negative + contract-compat（ADR-052）

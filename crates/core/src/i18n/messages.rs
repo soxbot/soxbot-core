@@ -2958,6 +2958,12 @@ catalog! { Key:
         en: "out-of-scope write allowed and logged: {}",
         ja: "スコープ外の書き込みを許可し記録しました：{}"
     },
+    /// #206 G2：Lane C 硬拒文案（载荷 = 具体可逆性依据）。
+    ApprLaneCDenied = {
+        zh: "该操作属 Lane C（难逆），任何审批档位（含 bypass）不可豁免：{}。请改用可逆方案或明确上报业主",
+        en: "operation is Lane C (hard-to-reverse); no approval mode (including bypass) can override it: {}. use a reversible approach or escalate to the owner",
+        ja: "この操作はLane C（不可逆）です。bypass を含むいかなる承認モードでも解除できません：{}。可逆的な方法に変更するか、オーナーに報告してください"
+    },
     /// 审批模式名：交互模式。
     ApprModeInteractive = { zh: "交互模式（bash 内联审批）", en: "interactive (inline bash approval)", ja: "対話モード（bash インライン承認）" },
     /// 审批模式名：auto（缺省）。
@@ -5252,7 +5258,7 @@ catalog! { Key:
     /// **backlog#6**：提问跳转无锚点（转录里还没有任何提问）。
     TuiPromptJumpNone = { zh: "ⓘ 转录中暂无提问\n", en: "ⓘ no prompts in transcript yet\n", ja: "ⓘ 転写に質問なし\n" },
     /// #196 M2：/policy 查看当前档。
-    TuiPolicyView = { zh: "policy：{}（修改：/policy <auto-mode|strict|bypass>）\n", en: "policy: {} (change: /policy <auto-mode|strict|bypass>)\n", ja: "policy: {}（変更: /policy <auto-mode|strict|bypass>）\n" },
+    TuiPolicyView = { zh: "policy：{}（修改：/policy <auto-mode|strict|bypass>）\n  Lane C（难逆：push --force / 删远端引用 / rm -rf 出工作区 / 管道进 shell / 改凭据 / kill 他进程）任何档位硬拒，bypass 仅豁免 Lane B 证据要求\n", en: "policy: {} (change: /policy <auto-mode|strict|bypass>)\n  Lane C (hard-to-reverse: push --force / remote ref delete / rm -rf outside workspace / pipe-to-shell / credential write / kill other proc) is denied in every mode; bypass only exempts Lane B evidence\n", ja: "policy: {}（変更: /policy <auto-mode|strict|bypass>）\n  Lane C（不可逆操作）は全モードで拒否。bypass は Lane B の証拠要件のみ免除\n" },
     /// #196 M2：/policy 设定成功。
     TuiPolicySet = { zh: "✔ 审批档位已切换：{}\n{}", en: "✔ Approval policy switched: {}\n{}", ja: "✔ 承認ポリシー切替: {}\n{}" },
     /// #196 M2：/policy 非法值拒绝。
