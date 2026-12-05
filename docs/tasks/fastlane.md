@@ -650,3 +650,9 @@
 - 关键设计决定：**模型面不暴露 `/` 语法**，只暴露能力语义卡片；能力允许 `human_only`（`tool` 必须为 None，防模型自提审批权限）
 - 立项：#203 G4a 注册表（M1 底座）、#206 G2 Lane C、#207 G3 五元组、#208 G1 学习边、#204 G4b S 层 harness、#205 G5 spike
 - 受影响门禁：ci-check（本批仅文档 + Issue，无代码面改动）
+
+## 2026-12-06 · #203 M1 底座交付：双面能力注册表 + /cap /verify + 覆盖矩阵门禁
+- commit `70bd62c` + `c42affe`（审计表回写）：`core::capabilities` CapabilitySpec 静态注册表（10 项现有能力：policy/advisor/delegate/skill/subagent_send/subagents/council/ask/tell/handover；I1 双面齐备 + `human_only=true` ⇒ `tool=None` 防模型自提权限）+ `card_text()` 能力卡片（无命令语法，AC-5 机械断言）+ `audit()`；`/cap`（双面清单）+ `/verify <id|all>`（**无自检 ⇒ FAIL 不 SKIP**，fail-closed）接进 TUI 两处分派面；能力卡片进 prompt 层 4（BASE_PROMPT_VERSION 8→9，黄金快照同步）；`scripts/check-capability-matrix.sh` 双向断言注册表↔slash↔工具面 + `--self-negative`（R3 反恒真）；`classify-change.sh` 新增 `capability-matrix` 条件触发（沿用 i18n/negative 先例，不进 GATES_ALL）；ADR-051（contract L2）+ `docs/tasks/capability-matrix.md`（AC-8：46 命令逐条归类能力/语法糖/纯 TUI）；i18n 6 键三语
+- 关键实测：矩阵脚本首跑即检出 `/skill` 特判分支漏判（声明≠实现被当场拦截）；negative TC-G-1 拦截审计表漂移（N 1493→1514、文件 29→30、F1 +7/F2 +13/F3 +1，漂移史第 34 次回写）；TC-M7 ④真 profdata 拦截插桩产物过期（capabilities.rs 不在旧 SF 集）⇒ 重跑 coverage 处置（区域 94.08% ≥94 PASS）
+- 关键设计决定：卡片文案**全英文**（内置 prompt 段全英文既有判据，t173 测试拦下中文初版）；`/verify` M1 自检 = 注册表审计 + 双面接线存在性（行为级自检随 #206/#207/#204 按 selftest 标识接入）
+- 受影响门禁：unit,coverage,locale-robust,ci-check,i18n,negative,capability-matrix + contract-compat（L2，ADR-051）——全绿（negative 214/0/0）
