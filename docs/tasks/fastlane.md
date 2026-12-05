@@ -662,3 +662,7 @@
 - 关键语义变更（ADR-052 登记）：bypass = 跳过 Lane B 证据要求，**对 Lane C 无效**；旧测试 bypass 全放行断言随语义更新为 AC-1（六档 × 白名单逐条硬拒）
 - 已知边界（ADR-052）：`kill <pid>` fail-closed 判 C（pid 归属不可静态判定）；分类字符串口径同 assess_bash 先例；Lane C 白名单变更须业主确认（AC-6）
 - 受影响门禁：unit,coverage,locale-robust,ci-check,i18n,negative + contract-compat（ADR-052）
+
+## 2026-12-06 · #206 后续：审计表回写（漂移史第 35 次——negative TC-G-1 机械拦截）
+- negative 复跑 TC-G-1 红：check-lane-c.sh 新增 11 判定行致审计表漂移（N 1514→1525、文件 30→31、F1 422→430 / F2 941→943 / F3 121→122、族合计 1568→1579、旧面 1504→1515 差=0）——机械拦截生效，本提交补回写 gate-judgment-audit.md（§关键约定行 + §3 逐族 F1/F2/F3 + §4①②③ + 漂移史第 35 次）
+- 受影响门禁：negative（复跑全绿）、ci-check
