@@ -676,3 +676,10 @@
 - T4：`/verify delegate` 行为级自检（schema 5 臂 + 五元组渲染面）
 - 测试：t207_batch_one_failure（AC-1/AC-5）、t207_three_failures（AC-4）；workspace lib 全绿（862+471+380+331+32+2）
 - 受影响门禁：unit,coverage,ci-check,i18n（coverage 按「改→提交→复跑」次序在已提交树上复跑）
+
+## 2026-12-06 · #206 后续：Lane C 文案 i18n 化（棘轮修复）+ ADR-052/053 补登记
+- 树上遗留半成品补完（上轮中断）：`LANE_C_PATTERNS` 三元组（模式/依据键/英文标签）+ `lane_c_hit` 适配 + `lane_c_reason` = `<英文标签>：<中文载荷>`（语种单一真源恒 Lang::Zh）；补 `use crate::i18n::Key`
+- `BlastLaneWhy*` 族 + `BlastLaneBNote` 三语入文案表（messages.rs）；删无消费方 `LANE_C_LABELS` 与 `LANE_B_NOTE`
+- `check-lane-c.sh` APPROVED_LANES 同步英文标签形态（脚本内注释标注中文对照位置）；t196_m2_stack_modes 断言（Lane C + L3）继续成立——硬拒语义零变化
+- ADR-053（contract_check=1 准入）+ ADR-052/053 登记 decisions/README.md（052 上轮遗漏补登）
+- 受影响门禁：unit,coverage,locale-robust,ci-check,i18n,negative

@@ -2958,6 +2958,45 @@ catalog! { Key:
         en: "out-of-scope write allowed and logged: {}",
         ja: "スコープ外の書き込みを許可し記録しました：{}"
     },
+    /// #206 G2：Lane C 白名单逐条可逆性依据（i18n 棘轮修复：中文串从
+    /// `blast_radius.rs` 移入文案表；`L1..L6 <模式>` 前缀保留英文形态——
+    /// `check-lane-c.sh` 白名单真相源比对锚点，`：` 后的中文部分即本表载荷）。
+    BlastLaneWhyPushForce = {
+        zh: "覆写远端历史，协作面不可恢复",
+        en: "rewrites remote history; collaboration state is not recoverable",
+        ja: "リモート履歴を上書きし、協調状態は復元できません"
+    },
+    BlastLaneWhyRemoteDelete = {
+        zh: "删除远端引用（分支/tag），不可恢复",
+        en: "deletes remote refs (branch/tag); not recoverable",
+        ja: "リモート参照（ブランチ/tag）を削除し、復元できません"
+    },
+    BlastLaneWhyRmRfOutside = {
+        zh: "工作区外递归删除：目标不可恢复",
+        en: "recursive deletion outside the workspace; targets not recoverable",
+        ja: "ワークスペース外の再帰削除：対象は復元できません"
+    },
+    BlastLaneWhyPipeToShell = {
+        zh: "远端代码执行",
+        en: "remote code execution",
+        ja: "リモートコード実行"
+    },
+    BlastLaneWhyCredentialWrite = {
+        zh: "凭据面污染",
+        en: "credential store pollution",
+        ja: "認証情報ストアの汚染"
+    },
+    BlastLaneWhyKillOther = {
+        zh: "不可逆中断他进程",
+        en: "irreversibly interrupts other processes",
+        ja: "他プロセスを不可逆に中断します"
+    },
+    /// Lane B 提示（表外写类；i18n 棘轮修复——原 LANE_B_NOTE 中文字面量）。
+    BlastLaneBNote = {
+        zh: "表外写类/未知命令：可逆面宽（Lane B），需确定性证据或审批确认",
+        en: "unknown or off-table write: wide reversible surface (Lane B); needs deterministic evidence or approval",
+        ja: "表外の書き込み/未知コマンド：可逆性の面が広い（Lane B）。決定論的証拠か承認が必要"
+    },
     /// #206 G2：Lane C 硬拒文案（载荷 = 具体可逆性依据）。
     ApprLaneCDenied = {
         zh: "该操作属 Lane C（难逆），任何审批档位（含 bypass）不可豁免：{}。请改用可逆方案或明确上报业主",

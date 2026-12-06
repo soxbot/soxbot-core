@@ -8,6 +8,8 @@
 //!
 //! 白名单先极小（#206 AC-5：负例 0 误伤是硬 AC），漏项由 S 层评估补。
 
+use crate::i18n::Key;
+
 /// 爆炸半径车道。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lane {
@@ -51,38 +53,49 @@ enum LaneCPattern {
     KillOther,
 }
 
-const LANE_C_PATTERNS: &[(LaneCPattern, &str)] = &[
+/// Lane C 白名单表（**i18n 棘轮修复形态**）：
+/// - 字符串 = `L<n> <模式>` 英文前缀——`check-lane-c.sh` 白名单真相源比对锚点（AC-6）；
+/// - 可逆性依据（原 `：` 后中文）走 [`Key`] 文案表（`BlastLaneWhy*` 族），
+///   用户面由 [`lane_c_reason`] 按 `lang` 取词。
+const LANE_C_PATTERNS: &[(LaneCPattern, Key, &str)] = &[
     (
         LaneCPattern::PushForce,
-        "L1 git push --force：覆写远端历史，协作面不可恢复",
+        Key::BlastLaneWhyPushForce,
+        "L1 git push --force",
     ),
     (
         LaneCPattern::RemoteDelete,
-        "L2 git push --delete：删除远端引用（分支/tag），不可恢复",
+        Key::BlastLaneWhyRemoteDelete,
+        "L2 git push --delete",
     ),
     (
         LaneCPattern::RmRfOutside,
-        "L3 rm -rf 工作区外递归删除：目标不可恢复",
+        Key::BlastLaneWhyRmRfOutside,
+        "L3 rm -rf outside workspace",
     ),
-    (LaneCPattern::PipeToShell, "L4 管道进 shell：远端代码执行"),
+    (
+        LaneCPattern::PipeToShell,
+        Key::BlastLaneWhyPipeToShell,
+        "L4 pipe into shell",
+    ),
     (
         LaneCPattern::CredentialWrite,
-        "L5 git config credential.* 写：凭据面污染",
+        Key::BlastLaneWhyCredentialWrite,
+        "L5 git config credential.* write",
     ),
     (
         LaneCPattern::KillOther,
-        "L6 kill/pkill/killall 他进程：不可逆中断他进程",
+        Key::BlastLaneWhyKillOther,
+        "L6 kill/pkill/killall other processes",
     ),
 ];
 
-/// Lane B 提示（表外写类：可逆面宽，需确定性证据或审批）。
-pub(crate) const LANE_B_NOTE: &str =
-    "表外写类/未知命令：可逆面宽（Lane B），需确定性证据或审批确认";
-
 /// Lane C 命中判定（单一判定源：模式表逐条扫描）。
-fn lane_c_hit(command: &str) -> Option<&'static str> {
+/// 返回 `(英文锚点标签, i18n 可逆性依据键)`——标签供 `check-lane-c.sh` 锚点比对，
+/// 依据由 [`lane_c_reason`] 按语种策略取词。
+fn lane_c_hit(command: &str) -> Option<(&'static str, crate::i18n::Key)> {
     let lower = command.to_lowercase();
-    for (pattern, why) in LANE_C_PATTERNS {
+    for (pattern, why, label) in LANE_C_PATTERNS {
         let hit = match pattern {
             LaneCPattern::PushForce => {
                 lower.contains("push")
@@ -110,7 +123,7 @@ fn lane_c_hit(command: &str) -> Option<&'static str> {
             }
         };
         if hit {
-            return Some(why);
+            return Some((label, *why));
         }
     }
     None
@@ -155,10 +168,13 @@ pub fn classify(command: &str) -> Lane {
 }
 
 /// Lane C 命中时的具体可逆性依据（L1–L6；车道名由 i18n 模板承载，不重复）。
+/// 形态 = `<英文锚点标签>：<中文载荷>`——L 前缀保留供追溯（/verify、台账、
+/// `check-lane-c.sh` 白名单比对同源）；语种策略单一真源：审批面恒 `Lang::Zh`。
 #[must_use]
 pub fn lane_c_reason(command: &str) -> Option<String> {
-    lane_c_hit(command)
-        .map(|why| why.to_string())
+    lane_c_hit(command).map(|(label, why)| {
+        format!("{label}：{}", why.render(crate::i18n::Lang::Zh, &[]))
+    })
 }
 
 #[cfg(test)]

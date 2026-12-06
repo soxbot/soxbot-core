@@ -20,12 +20,14 @@ MODE="${1:-check}"
 
 # ---- AC-6：Lane C 白名单唯一真相源（业主批准清单）----
 # 变更此清单 = 变更硬拒阈值，须业主明示确认（R3：不静默调宽）。
+# 形态注（#206 后续）：i18n 棘轮修复将中文载荷移入文案表，L1–L6 英文标签
+# 为比对锚点；条目与匹配语义与业主批准版逐条一致（中文对照见 messages.rs BlastLaneWhy* 族）。
 APPROVED_LANES='L1 git push --force
 L2 git push --delete
-L3 rm -rf 工作区外递归删除
-L4 管道进 shell
-L5 git config credential.* 写
-L6 kill/pkill/killall 他进程'
+L3 rm -rf outside workspace
+L4 pipe into shell
+L5 git config credential.* write
+L6 kill/pkill/killall other processes'
 
 fail() { echo "[FAIL] check-lane-c: $1" >&2; exit 1; }
 pass() { echo "[PASS] check-lane-c: $1"; }
