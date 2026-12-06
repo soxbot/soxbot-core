@@ -302,6 +302,7 @@ mod tests {
             no_context_files: true,
             net_enabled: true,
             lang: crate::i18n::Lang::En,
+            learned_constraints: None,
         };
         let assembled = crate::prompt::assemble(&cfg);
         let cap_seg = &assembled.segments[1].content;

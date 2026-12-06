@@ -5609,6 +5609,8 @@ catalog! { Key:
     /// TuiTransSkipN。
     TuiTransSkipN = { zh: "… 前 {} 行未打印（完整转写见 {}）", en: "… first {} lines not printed (full transcript at {})", ja: "… 先頭 {} 行未出力（完全な転記: {}）" },
     TuiLogsNoDir = { zh: "（日志目录不存在：{}——未产生运行日志）\n", en: "(log dir not found: {} — no run logs yet)\n", ja: "（ログディレクトリなし: {} — 実行ログはまだありません）\n" },
+    TuiLogsNoConstraints = { zh: "（学习边约束库不存在——尚无蒸馏约束）\n", en: "(constraint store not found — no learned constraints yet)\n", ja: "（制約ストアなし — 学習済み制約はまだありません）\n" },
+    TuiLogsConstraints = { zh: "学习边约束（{} 条生效；lc-<id> [hits/misses] 命中史）：\n", en: "Learned constraints ({} active; lc-<id> [hits/misses] history):\n", ja: "学習制約（{} 件有効; lc-<id> [hits/misses] 履歴）:\n" },
 }
 
 #[cfg(test)]

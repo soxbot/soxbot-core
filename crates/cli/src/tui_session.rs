@@ -2413,6 +2413,85 @@ fn verify_capability(id: &str) -> (bool, String) {
             "registered + dual-face + settle-tuple (schema 5-arm + verdict render)".into(),
         );
     }
+    // #208 T4：learning_edge 行为级自检（TC_CAP_LEARNING_EDGE）——蒸馏→配额→衰减全链。
+    if c.id == "learning_edge" && c.selftest == "TC_CAP_LEARNING_EDGE" {
+        use soxbot_core::agent::learning_edge::{
+            ConstraintAction, ConstraintStore, MISS_LIMIT, distill,
+        };
+        use soxbot_core::agent::report::StopReason;
+        use soxbot_core::agent::verdict::UnitVerdict;
+        // ① 蒸馏面：失败结算产出约束；Pass 不产出。
+        let pass = UnitVerdict::from_settlement("p".into(), true, StopReason::Completed, "ok", 1);
+        if distill(&pass, "delegate").constraint.is_some() {
+            return (false, "distill produced a constraint from a PASS settlement".into());
+        }
+        let fail = UnitVerdict::from_settlement(
+            "verify-lc-probe".into(),
+            false,
+            StopReason::Error,
+            "probe failure",
+            1,
+        );
+        let Some(cstr) = distill(&fail, "delegate").constraint else {
+            return (false, "distill produced no constraint from a FAIL settlement".into());
+        };
+        // ② 库面：learn → quota 满报错 → miss 衰减淘汰。
+        let mut store = ConstraintStore::in_memory();
+        if !matches!(store.learn(cstr.clone()), Ok(ConstraintAction::Learned)) {
+            return (false, "first learn did not yield Learned".into());
+        }
+        let filler = |i: usize| {
+            distill(
+                &UnitVerdict::from_settlement(
+                    format!("filler-{i}"),
+                    false,
+                    StopReason::Error,
+                    &format!("filler failure {i}"),
+                    1,
+                ),
+                "delegate",
+            )
+            .constraint
+            .expect("filler constraint")
+        };
+        for i in 0..soxbot_core::agent::learning_edge::CONSTRAINT_QUOTA.saturating_sub(1) {
+            if store.learn(filler(i)).is_err() {
+                return (false, "filler learn failed before quota".into());
+            }
+        }
+        let overflow = distill(
+            &UnitVerdict::from_settlement(
+                "overflow".into(),
+                false,
+                StopReason::Error,
+                "overflow failure",
+                1,
+            ),
+            "delegate",
+        )
+        .constraint
+        .expect("overflow constraint");
+        if store.learn(overflow).is_ok() {
+            return (false, "quota exceeded but learn succeeded (AC-4 broken)".into());
+        }
+        for round in 0..MISS_LIMIT {
+            let action = store.miss(&cstr.id);
+            let last = round + 1 == MISS_LIMIT;
+            if last && action != soxbot_core::agent::learning_edge::ConstraintAction::Expired {
+                return (false, "MISS_LIMIT-th miss did not expire (AC-3 broken)".into());
+            }
+        }
+        if store.active().iter().any(|c| c.id == cstr.id) {
+            return (
+                false,
+                "constraint still present after expiry (AC-3 broken)".into(),
+            );
+        }
+        return (
+            true,
+            "registered + dual-face + distill/quota/decay chain (AC-3/AC-4)".into(),
+        );
+    }
     (true, format!("registered + dual-face + {evidence}"))
 }
 
@@ -4499,7 +4578,32 @@ fn settings_summary(config: &Config, config_path: &std::path::Path) -> String {
 /// `/logs`：log_dir 文件清单（名+字节；缺失/空诚实）。
 fn logs_summary(paths: &RuntimePaths) -> String {
     let dir = paths.log_dir();
-    match std::fs::read_dir(&dir) {
+    // #208 M4（AC-5）：学习边约束命中史——`/logs` 尾部追加约束库段落
+    //（库缺失/空 ⇒ 一行说明，不静默略过——审计面完整性）。
+    let mut out = logs_dir_summary(&dir);
+    let lc_path = paths.root().join("constraints.json");
+    if !lc_path.exists() {
+        out.push_str(&soxbot_core::i18n::Key::TuiLogsNoConstraints
+            .render(crate::tui_style::lang(), &[]));
+    } else {
+        match soxbot_core::agent::learning_edge::ConstraintStore::open(lc_path) {
+            Ok(store) => {
+                out.push_str(&soxbot_core::i18n::Key::TuiLogsConstraints
+                    .render(crate::tui_style::lang(), &[&(store.len()).to_string()]));
+                if !store.is_empty() {
+                    out.push('\n');
+                    out.push_str(&store.history());
+                    out.push('\n');
+                }
+            }
+            Err(e) => out.push_str(&format!("⚠ constraints.json: {e}\n")),
+        }
+    }
+    out
+}
+
+fn logs_dir_summary(dir: &std::path::Path) -> String {
+    match std::fs::read_dir(dir) {
         Ok(entries) => {
             let mut files: Vec<_> = entries
                 .filter_map(|e| e.ok())
@@ -23433,6 +23537,67 @@ mod tc_tsf_defect_tests {
             "锚点行必须就是 User 块首行（行 {} = {:?}）",
             row,
             all_row
+        );
+    }
+}
+
+#[cfg(test)]
+mod lc_logs_tests {
+    use super::*;
+
+    /// #208 M4（AC-5）：`/logs` 尾部学习边段——库不存在 ⇒ 显式一行说明（不静默略过）。
+    #[test]
+    fn logs_summary_learning_edge_missing_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
+        let out = logs_summary(&paths);
+        assert!(
+            out.contains("约束库不存在") || out.contains("constraint store not found"),
+            "缺失库须显式说明：{out}"
+        );
+    }
+
+    /// #208 M4（AC-5）：库存在且有约束 ⇒ 命中史可读（id/hits/misses/text 全在）。
+    #[test]
+    fn logs_summary_learning_edge_with_constraints() {
+        use soxbot_core::agent::learning_edge::{ConstraintStore, distill};
+        use soxbot_core::agent::report::StopReason;
+        use soxbot_core::agent::verdict::UnitVerdict;
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
+        {
+            let mut store = ConstraintStore::open(paths.root().join("constraints.json")).unwrap();
+            let v = UnitVerdict::from_settlement(
+                "lc-probe".into(),
+                false,
+                StopReason::Error,
+                "logs probe failure",
+                1,
+            );
+            store
+                .learn(distill(&v, "delegate").constraint.unwrap())
+                .unwrap();
+            store.save().unwrap();
+        }
+        let out = logs_summary(&paths);
+        assert!(out.contains("lc-"), "约束 id 可见：{out}");
+        assert!(out.contains("logs probe failure"), "约束文本可见：{out}");
+        assert!(out.contains("hits="), "命中史可见：{out}");
+    }
+
+    /// #208 T4：`/verify learning_edge` 全链自检必须 PASS（蒸馏/配额/衰减）。
+    #[test]
+    fn verify_learning_edge_capability_passes() {
+        let (ok, detail) = verify_capability("learning_edge");
+        assert!(ok, "learning_edge 自检必须过：{detail}");
+    }
+
+    /// #208 T4：`/verify all` 不因 learning_edge 失败（注册表审计干净）。
+    #[test]
+    fn registry_audit_clean_with_learning_edge() {
+        assert!(
+            soxbot_core::capabilities::audit().is_empty(),
+            "注册表审计违规（I1 三形态）"
         );
     }
 }

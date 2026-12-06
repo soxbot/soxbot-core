@@ -259,6 +259,18 @@ pub enum RunEvent {
         /// 第几次失败（1 起）。
         attempt: u8,
     },
+    /// **学习边约束事件**（#208 M4）：蒸馏入库 / 违反衰减 / 淘汰时派发。
+    ///
+    /// journal 留痕面（AC-2/AC-5 机械断言载体）：`/logs` 从本事件序列可判定
+    /// 约束的完整生命周期（learned → missed×K → expired）。
+    ConstraintLifecycle {
+        /// 约束稳定 id（`lc-<hash>`）。
+        id: String,
+        /// 生命周期动作（`learned` / `reinforced` / `missed` / `expired`）。
+        action: String,
+        /// 丢弃原因（仅学习失败时非空；`unstructured-source` 等）。
+        discard_reason: String,
+    },
 }
 
 /// 工具结果正文在**事件面**的硬上限（Epic #136 TUI-1）：1 MiB。

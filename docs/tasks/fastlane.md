@@ -690,3 +690,13 @@
 - audit() 断言文案变更影响面核实：矩阵脚本只依赖结构（grep 断言形态为 id/slash/tool/human_only/selftest），无中文文案断言；capabilities.rs 内 4 测试断言同步改 Key 渲染形态
 - 教训留痕：管道后 `echo "exit=$?"` 取的是最后一个管道段的退出码——门禁退出码必须单命令直取（本轮 REAL_EXIT=1 复核法入 fastlane）
 - 受影响门禁：unit,coverage,ci-check,i18n,capability-matrix（unit 2078/0、i18n 0/0 + self-test 过、capability-matrix 10 项 0 违规、ci-check PASS；coverage 按「改→提交→复跑」在已提交树上跑）
+
+## 2026-12-06 · #208 M4：学习边——run 结果蒸馏回注（Epic #202 M4）
+- `core::agent::learning_edge`：`LearnedConstraint`/`TaskPattern`/`ConstraintStore`（JSON 持久化 `~/.soxbot/constraints.json`，损坏 fail-loud 不静默清空）+ `distill()` Code Node 蒸馏器 + `constraints_section()` 渲染面；13 单测全绿
+- 设计偏差登记：立案原文「verdict=accepted 后蒸馏」与代码不符——`Verdict` 仅 Pass/Fail/Blocked 三值；改为只从 Fail/Blocked 失败单元蒸馏（Pass 硬抽 = 生成式猜测，违反 Code Node 纪律）；配额 N=8（超限报错非截断）/ miss K=3（自动淘汰）按此前登记默认值
+- 注入点：`SegmentKind::LearnedConstraints` 层 6 之前不计入前缀（ModeNotice 先例）——空集/None ⇒ 前缀 byte-identical；`AssemblyConfig.learned_constraints` 传渲染后整段（装配保持纯函数）
+- 接线：run settle 点经 `constraint_sink`（`&dyn Fn` 闭包解耦，steer_source 同款）触发蒸馏 → learn → save；事件经 `RunEvent::ConstraintLifecycle` 落 journal（不上 wire，同 DelegateVerdict 判例）；runtime 装配点真实 sink（库不可用 ⇒ 警告 + fail-open，学习面只影响速度不影响正确性）
+- 能力面：`learning_edge` 登记 CAPABILITIES（11 项）；`auto_triggered` 字段 + I1 三形态（ADR-054）；`/verify learning_edge` 行为级自检（蒸馏/配额/衰减全链）；`/logs` 尾部约束命中史（AC-5）；黄金快照同步（learning_edge 卡片按注册表序插入）
+- 矩阵脚本：parse `auto_triggered` + 三形态判据 + self-negative 负例注入同步；capability-matrix.md §1 11 项 + §3 `/cap` `/verify` 归类注记
+- 受影响门禁：unit,coverage,locale-robust,ci-check,i18n,negative,capability-matrix（unit 876/471/331/380 全绿、i18n 0/0、locale-robust 5/0、ci-check PASS、capability-matrix 11 项 0 违规 + 负例自检过；coverage 与 negative 按「改→提交→复跑」次序在已提交树上复跑；contract_check=1 ⇒ ADR-054）
+- coverage 复跑真红（93.94%<94%）：learning_edge.rs 7 区域未覆盖 + capabilities.rs 80.63% ⇒ 补 6 测试（remove/save 建目录/配额精确边界/强化清零 miss/Blocked 蒸馏/in-memory no-op）+ cli lc_logs_tests 4 测试；期间 /verify 自检自身 bug 被测试当场抓出（is_empty 断言错——miss 淘汰只移除目标约束，库里剩 filler），修正为「目标约束移除 + 第 K 次 miss 返回 Expired」

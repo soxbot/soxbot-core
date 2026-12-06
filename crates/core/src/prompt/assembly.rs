@@ -57,6 +57,9 @@ pub enum SegmentKind {
     /// **ADR-043 #184**：会话模式提示段（plan 模式注入；`normal` 时省略）。
     /// 位于层 6 之前、**不计入前缀**——层 1–5 字节形状不变，黄金快照零破坏。
     ModeNotice,
+    /// **#208 M4**：学习边约束区段（有生效约束时注入；空 ⇒ 省略）。
+    /// 位于层 6 之前、**不计入前缀**（ModeNotice 同款）。
+    LearnedConstraints,
 }
 
 impl SegmentKind {
@@ -70,6 +73,7 @@ impl SegmentKind {
             SegmentKind::ContextFiles => ("5", "project context files"),
             SegmentKind::UserTurn => ("6", "user/turn"),
             SegmentKind::ModeNotice => ("6+", "session mode notice"),
+            SegmentKind::LearnedConstraints => ("6+", "learned constraints"),
         }
     }
 }
@@ -106,6 +110,13 @@ pub struct AssemblyConfig<'a> {
     /// 只影响**该段一句话**，不改变任何段结构 ⇒ 两种取值下前缀长度结构一致
     ///（黄金快照钉的是 [`crate::i18n::Lang::En`] 形态）。
     pub lang: crate::i18n::Lang,
+    /// **#208 M4**：学习边约束区（已渲染全文；`None`/空 ⇒ 零注入，
+    /// 前缀与无此字段时 byte-identical）。位于层 6 之前、**不计入前缀**
+    /// （ModeNotice 同款——`ModeNotice` 先例 ADR-043 #184）。
+    ///
+    /// 传**渲染后的整段文本**（[`crate::agent::learning_edge::constraints_section`]
+    /// 的产出），装配层不做库查询——保持装配纯函数（同配置 ⇒ 同前缀判据）。
+    pub learned_constraints: Option<String>,
     /// net 组是否启用（ADR-018 fail-loud）：显式关闭时能力段增一行注记，
     /// 使模型知道「无联网工具」而非静默消失（与角色裁剪可区分——不得混淆原因）。
     pub net_enabled: bool,
@@ -239,6 +250,21 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
             kind: SegmentKind::ModeNotice,
             source: "builtin:mode-notice".into(),
             content: notice,
+        };
+        final_text.push('\n');
+        final_text.push_str(&render_segment(&seg));
+        segments.push(seg);
+    }
+    // #208 M4：学习边约束区（有生效约束时注入；层 6 前、不计入前缀）。
+    if let Some(lc) = config
+        .learned_constraints
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let seg = Segment {
+            kind: SegmentKind::LearnedConstraints,
+            source: "builtin:learned-constraints".into(),
+            content: lc.to_string(),
         };
         final_text.push('\n');
         final_text.push_str(&render_segment(&seg));
@@ -515,7 +541,61 @@ mod tests {
             no_context_files: false,
             net_enabled: true,
             lang: crate::i18n::Lang::En,
+            learned_constraints: None,
         }
+    }
+
+    /// **#208 M4（AC-1/AC-6）**：学习边约束段——出现在层 6 前、**不进前缀**；
+    /// 空/None ⇒ 零注入（前缀与无此字段 byte-identical）。
+    #[test]
+    fn learned_constraints_outside_prefix_and_only_when_present() {
+        let (_d, root) = fixture(&[]);
+        let caps = Capabilities::default();
+        let baseline = assemble(&config(&root, &caps, &[], None));
+
+        // None ⇒ 零注入。
+        assert!(
+            !baseline.final_text.contains("Learned constraints"),
+            "None ⇒ 零注入"
+        );
+        assert!(
+            !baseline
+                .segments
+                .iter()
+                .any(|s| s.kind == SegmentKind::LearnedConstraints),
+            "None ⇒ 无段"
+        );
+
+        // 空串 ⇒ 零注入（trim 后为空即跳过）。
+        let mut cfg_empty = config(&root, &caps, &[], None);
+        cfg_empty.learned_constraints = Some("   \n".into());
+        let empty = assemble(&cfg_empty);
+        assert_eq!(baseline.final_text, empty.final_text, "空串 ⇒ 字节不变");
+
+        // 有内容 ⇒ 有段、不进前缀、层 6 之前。
+        let mut cfg = config(&root, &caps, &[], Some("user turn"));
+        cfg.learned_constraints = Some("- lc-abc (tool=delegate): do not retry blindly\n".into());
+        let a = assemble(&cfg);
+        assert_eq!(
+            baseline.prefix_text, a.prefix_text,
+            "约束段不进缓存前缀（黄金快照零破坏）"
+        );
+        let pos_lc = a
+            .segments
+            .iter()
+            .position(|s| s.kind == SegmentKind::LearnedConstraints)
+            .expect("应有 LearnedConstraints 段");
+        let pos_turn = a
+            .segments
+            .iter()
+            .position(|s| s.kind == SegmentKind::UserTurn)
+            .expect("应有 UserTurn 段");
+        assert!(pos_lc < pos_turn, "约束段必须在层 6 之前 / AC-6 可核");
+        assert!(a.final_text.contains("lc-abc"), "约束文本可核");
+        assert!(
+            a.final_text.contains("[6+/6] learned constraints"),
+            "段头存在（/view-prompt 断言锚点）"
+        );
     }
 
     /// **CLI-5 / #124**：`--system-prompt` 覆盖 base system prompt，`--append-system-prompt` 追加其后。
@@ -708,6 +788,11 @@ The following capabilities are the actions available in this session. Each state
     <use_when>choosing among candidate designs where criteria are subjective</use_when>
     <skip_when>deterministic criteria exist；one perspective suffices (parallel cost multiplies)</skip_when>
   </capability>
+  <capability id=\"learning_edge\" cost=\"free\" radius=\"reversible\">
+    Automatic distillation of failed runs into durable constraints that steer later runs; zero user involvement.
+    <use_when>a delegated unit settles as fail or blocked；the same class of failure has happened before and should not repeat</use_when>
+    <skip_when>the failure is a transient provider error with no reusable lesson；the run succeeded (nothing to learn from a pass)</skip_when>
+  </capability>
   <capability id=\"ask\" cost=\"expensive\" radius=\"reversible\" human-only=\"true\">
     Ask another local session a single read-only question.
     <use_when>the peer session holds context this session lacks</use_when>
@@ -839,6 +924,7 @@ The following capabilities are the actions available in this session. Each state
             no_context_files: false,
             net_enabled: true,
             lang: crate::i18n::Lang::En,
+            learned_constraints: None,
         };
         let p = assemble(&cfg);
         let (u, o, i) = (
@@ -873,6 +959,7 @@ The following capabilities are the actions available in this session. Each state
             no_context_files: false,
             net_enabled: true,
             lang: crate::i18n::Lang::En,
+            learned_constraints: None,
         };
         let p = assemble(&cfg);
         let ctx = &p.segments[4].content;
@@ -906,6 +993,7 @@ The following capabilities are the actions available in this session. Each state
             no_context_files: false,
             net_enabled: true,
             lang: crate::i18n::Lang::En,
+            learned_constraints: None,
         };
         let p = assemble(&cfg);
         let ctx = &p.segments[4].content;
@@ -1092,6 +1180,7 @@ The following capabilities are the actions available in this session. Each state
             no_context_files: false,
             net_enabled: true,
             lang: crate::i18n::Lang::En,
+            learned_constraints: None,
         };
         let p = assemble(&cfg);
         assert!(
@@ -1156,6 +1245,7 @@ The following capabilities are the actions available in this session. Each state
             no_context_files: false,
             net_enabled: true,
             lang: crate::i18n::Lang::En,
+            learned_constraints: None,
         };
         let p = assemble(&cfg);
         // #203：层 4 段 = 技能段 + 尾部能力卡片（同一真相源的派生，重载即重建）。

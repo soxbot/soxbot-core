@@ -42,13 +42,14 @@ parse_registry() { # $1=文件
     inblk { buf = buf " " $0 }
     inblk && /^    \},/ {
       inblk=0
-      id=""; sl="NONE"; tl="NONE"; ho="false"; st=""
+      id=""; sl="NONE"; tl="NONE"; ho="false"; at="false"; st=""
       if (match(buf, /id: "[^"]*"/)) { id=substr(buf, RSTART+5, RLENGTH-6) }
       if (match(buf, /slash: Some\("[^"]*"\)/)) { sl=substr(buf, RSTART+13, RLENGTH-15) }
       if (match(buf, /tool: Some\("[^"]*"\)/)) { tl=substr(buf, RSTART+12, RLENGTH-14) }
       if (match(buf, /human_only: true/)) { ho="true" }
+      if (match(buf, /auto_triggered: true/)) { at="true" }
       if (match(buf, /selftest: "[^"]*"/)) { st=substr(buf, RSTART+11, RLENGTH-12) }
-      if (id != "") { printf "%s\t%s\t%s\t%s\t%s\n", id, sl, tl, ho, st }
+      if (id != "") { printf "%s\t%s\t%s\t%s\t%s\t%s\n", id, sl, tl, ho, st, at }
     }
   ' "$1"
 }
@@ -96,7 +97,7 @@ run_check() { # $1=注册表文件
     return 1
   fi
   local seen=""
-  while IFS=$'\t' read -r id sl tl ho st; do
+  while IFS=$'\t' read -r id sl tl ho st at; do
     [ -z "$id" ] && continue
     checked=$((checked + 1))
     # id 唯一
@@ -116,9 +117,9 @@ run_check() { # $1=注册表文件
         fail "${id}：显式面 ${sl} 未在 slash.rs 解析表中（声明≠实现）"
       fi
     else
-      # I1 双面齐备
+      # I1 双面齐备（#208：auto_triggered 型豁免工具面——slash 验证面 + JournalTail 证据面）
       if [ "$sl" = "NONE" ]; then fail "${id}：缺显式面（I1）"; fi
-      if [ "$tl" = "NONE" ]; then fail "${id}：缺工具面（I1）"; fi
+      if [ "$tl" = "NONE" ] && [ "$at" != "true" ]; then fail "${id}：缺工具面（I1）"; fi
       if [ "$sl" != "NONE" ] && ! slash_exists "$sl"; then
         fail "${id}：显式面 ${sl} 未在 slash.rs 解析表中（声明≠实现）→ AC-2"
       fi
@@ -158,6 +159,7 @@ self_negative() {
       print "        evidence: EvidenceShape::ToolPair,";
       print "        selftest: \"TC_NEG\",";
       print "        human_only: false,";
+      print "        auto_triggered: false,";
       print "    },";
       done=1
     }

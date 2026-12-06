@@ -3892,6 +3892,33 @@ fn tool_groups_of(defs: &[soxbot_core::prompt::ToolDef]) -> std::collections::BT
         .collect()
 }
 
+/// **#208 M4**：学习边约束区加载（run 启动 / `/view-prompt` 共用的单一真源）。
+///
+/// `<soxbot_home>/constraints.json` 缺失 ⇒ `None`（零注入，前缀不变）；
+/// 读损坏 ⇒ `None` + stderr 告警（fail-open：约束库只影响学习速度，不影响
+/// 正确性——不因学习面损坏而拒跑主链路）；渲染走
+/// [`soxbot_core::agent::learning_edge::constraints_section`]。
+fn load_constraints_section(soxbot_home: &Path) -> Option<String> {
+    let path = soxbot_home.join("constraints.json");
+    if !path.exists() {
+        return None;
+    }
+    match soxbot_core::agent::learning_edge::ConstraintStore::open(path) {
+        Ok(store) => {
+            let cs = store.active();
+            if cs.is_empty() {
+                None
+            } else {
+                Some(soxbot_core::agent::learning_edge::constraints_section(&cs))
+            }
+        }
+        Err(e) => {
+            eprintln!("warning: constraint store unreadable (ignored): {e}");
+            None
+        }
+    }
+}
+
 /// 装配配置工厂（#111-D2 六段整合单一真源）：run 与 `/view-prompt` 共用，
 /// 展示即实发。caps 先于 cfg 返回（cfg 借用 caps）。
 fn system_assembly_config<'a>(
@@ -3908,6 +3935,8 @@ fn system_assembly_config<'a>(
     lang: soxbot_core::i18n::Lang,
     // **ADR-043 #186**：会话模式（plan ⇒ 层 6 前置模式段；Default 链缺省 Normal）。
     session_mode: &soxbot_core::session::model::SessionMode,
+    // **#208 M4**：学习边约束区（已渲染；None ⇒ 零注入）。
+    learned_constraints: Option<String>,
 ) -> soxbot_core::prompt::AssemblyConfig<'a> {
     soxbot_core::prompt::AssemblyConfig {
         lang,
@@ -3919,6 +3948,7 @@ fn system_assembly_config<'a>(
         user_turn: None,
         // ADR-043 #186：会话模式真值（调用方传入；Default 链缺省 Normal）。
         session_mode: session_mode.clone(),
+        learned_constraints,
         net_enabled,
         context_limit: soxbot_core::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
         role_override: role,
@@ -3951,6 +3981,7 @@ fn assemble_system_prompt(
         net_enabled,
         soxbot_core::i18n::Lang::En,
         &soxbot_core::session::model::SessionMode::Normal,
+        None, // #208：测试委派入口无学习边约束
     )
 }
 
@@ -3968,6 +3999,8 @@ fn assemble_system_prompt_with(
     lang: soxbot_core::i18n::Lang,
     // **ADR-043 #186**：会话模式（plan ⇒ 层 6 前置模式段）。
     session_mode: &soxbot_core::session::model::SessionMode,
+    // **#208 M4**：学习边约束区（已渲染；None ⇒ 零注入）。
+    learned_constraints: Option<String>,
 ) -> String {
     let caps = soxbot_core::prompt::Capabilities {
         tool_groups: tool_groups_of(tool_defs),
@@ -3983,6 +4016,7 @@ fn assemble_system_prompt_with(
         net_enabled,
         lang,
         session_mode,
+        learned_constraints,
     );
     soxbot_core::prompt::assemble(&cfg).final_text
 }
@@ -4136,6 +4170,8 @@ pub fn system_prompt_view_with(
         lang,
         // ADR-044 #189：view 面接真值——`/view-prompt` 从 mode_cell 传入（展示即实发）。
         &mode,
+        // #208 M4：view 面接约束真值（展示即实发——AC-6 的 /view-prompt 断言载体）。
+        load_constraints_section(paths.root()),
     );
     let mut out = soxbot_core::prompt::assemble(&cfg).view();
     for w in &warnings {
@@ -4339,6 +4375,10 @@ impl RpcProjector {
             // `DelegateVerdict` 行是 RPC 消费方观测面；tool_result 正文中
             // 的 [VERDICT ...] 段同面可见——同 StopReason 判例）。
             | RunEvent::DelegateVerdict { .. }
+            // #208：学习边约束事件不上 wire（协议 v1 无对应 Body；journal
+            // `ConstraintLifecycle` 行 + `/view-prompt` 段是 RPC 消费方观测面
+            // ——同 DelegateVerdict 判例）。
+            | RunEvent::ConstraintLifecycle { .. }
             // #201 S4：准入拒绝不上 wire（终局 `RunOutcome::Failed` 已随
             // `RunStateChanged.detail` 上 wire；journal `prestep.rejected` 是观测面）。
             | RunEvent::PreStepRejected { .. } => return None,
@@ -4589,6 +4629,8 @@ pub fn run_once_with_prompt(
         config.net.enabled,
         lang,
         &session_mode, // ADR-043 #186：层 6 前置模式段真值
+        // #208 M4：学习边约束区（run 启动时从约束库渲染；库缺/空 ⇒ 零注入）。
+        load_constraints_section(soxbot_home),
     );
     // #126：档位来源 = `config.default_thinking_level`（CLI/角色段已在 CLI 侧归并进 config）。
     // 非法值 ⇒ 前置失败 fail-loud（不把「配置写错」静默当成 off）。
@@ -4719,6 +4761,69 @@ pub fn run_once_with_prompt(
         ));
         // seam 与 PendingGate 共享**同一** deadline 槽（execute 每次写入）。
         loop_.code_tool.as_mut().expect("just set").deadline_ms = deadline_cell;
+    }
+    // #208 M4：学习边 sink → AgentLoop（delegate settle 后蒸馏 → 约束库 → 落盘）。
+    // 与 steer_source 同款 `&dyn Fn` 解耦；journal 事件走 on_event 同一事件流。
+    // 库打开失败 ⇒ 警告 + None（fail-open：学习面只影响速度不影响正确性）。
+    let constraint_store = match soxbot_core::agent::learning_edge::ConstraintStore::open(
+        soxbot_home.join("constraints.json"),
+    ) {
+        Ok(s) => Some(std::cell::RefCell::new(s)),
+        Err(e) => {
+            eprintln!("warning: constraint store unavailable (learning edge disabled): {e}");
+            None
+        }
+    };
+    let constraint_sink_fn;
+    if let Some(store_cell) = &constraint_store {
+        constraint_sink_fn =
+            move |verdicts: &[soxbot_core::agent::verdict::UnitVerdict],
+                  tool: &str|
+                  -> Vec<soxbot_core::agent::learning_edge::ConstraintEvent> {
+                let mut store = store_cell.borrow_mut();
+                let mut events = Vec::new();
+                for v in verdicts {
+                    let d = soxbot_core::agent::learning_edge::distill(v, tool);
+                    if let Some(c) = d.constraint {
+                        match store.learn(c) {
+                            Ok(action) => {
+                                events.push(
+                                    soxbot_core::agent::learning_edge::ConstraintEvent {
+                                        id: v.unit.clone(),
+                                        action: action.as_str().to_string(),
+                                        reason: String::new(),
+                                    },
+                                );
+                            }
+                            Err(e) => {
+                                // AC-4：配额满 = 报错面（fail-loud 不静默截断）；
+                                // 但不炸主链路——错误进 journal 事件行（学习边降级）。
+                                eprintln!("warning: constraint learn failed: {e}");
+                                events.push(
+                                    soxbot_core::agent::learning_edge::ConstraintEvent {
+                                        id: v.unit.clone(),
+                                        action: "learn-failed".to_string(),
+                                        reason: e.to_string(),
+                                    },
+                                );
+                            }
+                        }
+                    } else if let Some(reason) = d.discard_reason {
+                        // AC-4b：丢弃不猜，journal 记录丢弃原因。
+                        events.push(soxbot_core::agent::learning_edge::ConstraintEvent {
+                            id: v.unit.clone(),
+                            action: "discarded".to_string(),
+                            reason: reason.to_string(),
+                        });
+                    }
+                }
+                // 整存整取（单文件小库，settle 频度低——每次结算落盘可接受）。
+                if let Err(e) = store.save() {
+                    eprintln!("warning: constraint store save failed: {e}");
+                }
+                events
+            };
+        loop_.constraint_sink = Some(&constraint_sink_fn);
     }
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     let report = loop_.run_with_history(goal, history, cancel, on_event);
@@ -10812,6 +10917,7 @@ data: [DONE]\n\n";
             true,
             soxbot_core::i18n::Lang::En,
             &soxbot_core::session::model::SessionMode::Normal,
+            None, // #208：测试臂无学习边约束
         );
         assert!(p.contains("覆盖版系统提示"), "覆盖应在");
         assert!(p.contains("追加段"), "追加应在");
@@ -10847,6 +10953,7 @@ data: [DONE]\n\n";
             true,
             soxbot_core::i18n::Lang::En,
             &soxbot_core::session::model::SessionMode::Normal,
+            None, // #208：测试臂无学习边约束
         );
         assert!(!p.contains("项目规则甲"), "-nc 不得加载上下文文件：{p}");
         assert!(
@@ -10879,6 +10986,7 @@ data: [DONE]\n\n";
                 true,
                 lang,
                 &soxbot_core::session::model::SessionMode::Normal,
+                None, // #208：测试臂无学习边约束
             );
             assert!(p.contains(sentence), "lang={lang:?} 未落进前缀：{p}");
             assert!(

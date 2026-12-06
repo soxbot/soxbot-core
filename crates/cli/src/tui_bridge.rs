@@ -143,6 +143,10 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // 行 + tool_result 的 [VERDICT] 段是消费面；不迁 7 态、不入 scrollback——
         // 失败信息已随 ToolFinished(ok=false) 呈现，避免双写）。
         RunEvent::DelegateVerdict { .. } => UiAction::Ignored,
+        // #208 M4：学习边约束事件——过程信息（journal `ConstraintLifecycle` 行 +
+        // `/view-prompt` 的约束段是消费面；不迁 7 态、不入 scrollback——零介入
+        // 裁决要求默认静默，`/logs` 与 `/view-prompt` 可查即可）。
+        RunEvent::ConstraintLifecycle { .. } => UiAction::Ignored,
         // #201 S4：准入拒绝走 tui_session 瞬时行通道（同 ToolsetChanged 判例）。
         RunEvent::PreStepRejected { .. } => UiAction::Ignored,
         // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。

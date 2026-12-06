@@ -119,6 +119,12 @@ pub struct AgentLoop<'a> {
     /// 闸门与 registry 与顶层**同一实例**（红线：审批不因沙箱豁免）。
     /// `None` = 未配置 = 工具不存在 = 现状逐字节不变（AC-1）。
     pub code_tool: Option<crate::tools::codemode::CodeSeam>,
+    /// **#208 M4**：学习边蒸馏 sink（**闭包解耦**——core 不依赖文件路径/存储实现；
+    /// runtime 注入真实实现：约束库 learn/miss + save + journal 事件）。
+    ///
+    /// 签名 =（本结算产出的全部五元组 + 触发工具名）。`None` = 未配置 = 现状
+    /// （零蒸馏、零事件、字节级不变）。
+    pub constraint_sink: Option<&'a crate::agent::learning_edge::ConstraintSink<'a>>,
 }
 
 /// 重试退避计划（ADR-041 Amended：**单一真源**迁至 [`crate::provider::retry::RETRY_BACKOFF`]）。
@@ -489,6 +495,7 @@ impl<'a> AgentLoop<'a> {
             delegate_executor: None,
             delegate_spawn_executor: None,
             delegate_batch_executor: None,
+            constraint_sink: None,
             retry_backoff: &RETRY_BACKOFF,
             retry_max_attempts: crate::provider::retry::DEFAULT_MAX_ATTEMPTS,
             bg_registry: None,
@@ -1442,6 +1449,16 @@ impl<'a> AgentLoop<'a> {
                             scope: v.scope.as_str().to_string(),
                             attempt: v.attempt,
                         });
+                    }
+                    // #208 M4：settle 后蒸馏（学习边入口；sink 未配置 = 零蒸馏字节级不变）。
+                    if let Some(sink) = self.constraint_sink {
+                        for ev in sink(&verdicts, &call.name) {
+                            on_event(&RunEvent::ConstraintLifecycle {
+                                id: ev.id,
+                                action: ev.action,
+                                discard_reason: ev.reason,
+                            });
+                        }
                     }
                     on_event(&RunEvent::ToolFinished {
                         name: call.name.clone(),

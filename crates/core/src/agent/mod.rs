@@ -25,6 +25,7 @@ pub mod council;
 /// #173 M4：子 agent 委派（`delegate` 工具 + 交接 seam）。
 pub mod delegate;
 pub mod events;
+pub mod learning_edge;
 pub mod report;
 pub mod verdict;
 pub mod run;

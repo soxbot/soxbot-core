@@ -125,6 +125,10 @@ pub struct CapabilitySpec {
     pub selftest: &'static str,
     /// 是否人类专属（`true` ⇒ 模型面必须缺席）。
     pub human_only: bool,
+    /// **#208 M4**：环境自动触发型（学习边——run 结算自动触发，无模型工具面、
+    /// 无人类介入面）。`true` ⇒ audit 允许 `tool=None`（I1 扩展：双面齐备判据
+    /// 对自动触发型 = slash 验证面 + journal 证据面，不强求模型工具面）。
+    pub auto_triggered: bool,
 }
 
 /// 能力注册表（唯一真相源；M1 只登记**现有**能力，不重构已有 vet 逻辑）。
@@ -144,6 +148,7 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         evidence: EvidenceShape::ConfigReadback,
         selftest: "TC_CAP_POLICY",
         human_only: true,
+        auto_triggered: false,
     },
     CapabilitySpec {
         id: "advisor",
@@ -157,6 +162,7 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         evidence: EvidenceShape::ToolPair,
         selftest: "TC_CAP_ADVISOR",
         human_only: false,
+        auto_triggered: false,
     },
     CapabilitySpec {
         id: "delegate",
@@ -170,6 +176,7 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         evidence: EvidenceShape::SettleTuple,
         selftest: "TC_CAP_DELEGATE",
         human_only: false,
+        auto_triggered: false,
     },
     CapabilitySpec {
         id: "skill",
@@ -183,6 +190,7 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         evidence: EvidenceShape::ToolPair,
         selftest: "TC_CAP_SKILL",
         human_only: false,
+        auto_triggered: false,
     },
     CapabilitySpec {
         id: "subagent_send",
@@ -196,6 +204,7 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         evidence: EvidenceShape::JournalTail,
         selftest: "TC_CAP_SUBAGENT_SEND",
         human_only: true,
+        auto_triggered: false,
     },
     CapabilitySpec {
         id: "subagents",
@@ -209,6 +218,7 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         evidence: EvidenceShape::JournalTail,
         selftest: "TC_CAP_SUBAGENTS",
         human_only: true,
+        auto_triggered: false,
     },
     CapabilitySpec {
         id: "council",
@@ -222,6 +232,27 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         evidence: EvidenceShape::ToolPair,
         selftest: "TC_CAP_COUNCIL",
         human_only: true,
+        auto_triggered: false,
+    },
+    CapabilitySpec {
+        id: "learning_edge",
+        summary: "Automatic distillation of failed runs into durable constraints that steer later runs; zero user involvement.",
+        when_to_use: &[
+            "a delegated unit settles as fail or blocked",
+            "the same class of failure has happened before and should not repeat",
+        ],
+        when_not_to_use: &[
+            "the failure is a transient provider error with no reusable lesson",
+            "the run succeeded (nothing to learn from a pass)",
+        ],
+        cost: CostTier::Free,
+        blast_radius: BlastRadius::Reversible,
+        slash: Some("/verify"),
+        tool: None,
+        evidence: EvidenceShape::JournalTail,
+        selftest: "TC_CAP_LEARNING_EDGE",
+        human_only: false,
+        auto_triggered: true,
     },
     CapabilitySpec {
         id: "ask",
@@ -235,6 +266,7 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         evidence: EvidenceShape::JournalTail,
         selftest: "TC_CAP_ASK",
         human_only: true,
+        auto_triggered: false,
     },
     CapabilitySpec {
         id: "tell",
@@ -248,6 +280,7 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         evidence: EvidenceShape::JournalTail,
         selftest: "TC_CAP_TELL",
         human_only: true,
+        auto_triggered: false,
     },
     CapabilitySpec {
         id: "handover",
@@ -261,6 +294,7 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         evidence: EvidenceShape::JournalTail,
         selftest: "TC_CAP_HANDOVER",
         human_only: true,
+        auto_triggered: false,
     },
 ];
 
@@ -303,8 +337,16 @@ pub fn audit() -> Vec<String> {
             if c.slash.is_none() {
                 out.push(Key::CapAuditNoSlash.render(Lang::Zh, &[c.id]));
             }
-            if c.tool.is_none() {
+            // #208 M4：自动触发型（学习边）无模型工具面是设计使然——I1 对该形态
+            // 的「双面」= slash 验证面 + journal 证据面（EvidenceShape::JournalTail）。
+            if c.tool.is_none() && !c.auto_triggered {
                 out.push(Key::CapAuditNoTool.render(Lang::Zh, &[c.id]));
+            }
+            if c.tool.is_none() && c.auto_triggered && c.evidence != EvidenceShape::JournalTail {
+                out.push(format!(
+                    "learning_edge-like capability '{}' must carry JournalTail evidence",
+                    c.id
+                ));
             }
         }
     }
@@ -396,6 +438,7 @@ mod tests {
             evidence: EvidenceShape::ToolPair,
             selftest: "TC_X",
             human_only: false,
+            auto_triggered: false,
         };
         // 判据函数（与 audit() 同逻辑的局部复刻，针对单条）。
         let probe = |c: &CapabilitySpec| {
@@ -408,7 +451,7 @@ mod tests {
                 if c.slash.is_none() {
                     out.push("缺显式面");
                 }
-                if c.tool.is_none() {
+                if c.tool.is_none() && !c.auto_triggered {
                     out.push("缺工具面");
                 }
             }
