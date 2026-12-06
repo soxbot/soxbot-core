@@ -683,3 +683,10 @@
 - `check-lane-c.sh` APPROVED_LANES 同步英文标签形态（脚本内注释标注中文对照位置）；t196_m2_stack_modes 断言（Lane C + L3）继续成立——硬拒语义零变化
 - ADR-053（contract_check=1 准入）+ ADR-052/053 登记 decisions/README.md（052 上轮遗漏补登）
 - 受影响门禁：unit,coverage,locale-robust,ci-check,i18n,negative
+
+## 2026-12-06 · #207 收尾：i18n 棘轮真红修复（上轮误判 PASS 的 12 行裸中文入表）
+- 复核发现上轮 i18n 门禁被误判 PASS（`tail` 管道取到 `head` 退出码，REAL_EXIT=1 被掩盖）——真红：capabilities.rs `audit()` 6 行 + tui_session.rs `/verify` 报错 6 行裸中文界面文案（#203 遗留漏网）
+- 修复：`CapAudit*` 族 6 键 + `CapVerify*` 族 6 键三语入表（messages.rs）；语种策略同 ADR-053（恒 `Lang::Zh`）；`{:?}` 改为调用点预格式化（`render` 仅支持 `{}` 占位符——实测其断言逻辑确认）
+- audit() 断言文案变更影响面核实：矩阵脚本只依赖结构（grep 断言形态为 id/slash/tool/human_only/selftest），无中文文案断言；capabilities.rs 内 4 测试断言同步改 Key 渲染形态
+- 教训留痕：管道后 `echo "exit=$?"` 取的是最后一个管道段的退出码——门禁退出码必须单命令直取（本轮 REAL_EXIT=1 复核法入 fastlane）
+- 受影响门禁：unit,coverage,ci-check,i18n,capability-matrix（unit 2078/0、i18n 0/0 + self-test 过、capability-matrix 10 项 0 违规、ci-check PASS；coverage 按「改→提交→复跑」在已提交树上跑）

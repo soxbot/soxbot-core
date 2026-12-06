@@ -279,31 +279,32 @@ pub fn find(id: &str) -> Option<&'static CapabilitySpec> {
 /// - `selftest` 非空（无自检的能力不能被 `/verify` 验证 ⇒ 不允许登记）。
 #[must_use]
 pub fn audit() -> Vec<String> {
+    use crate::i18n::{Key, Lang};
     let mut out = Vec::new();
     for (i, c) in CAPABILITIES.iter().enumerate() {
         if c.id.is_empty() {
-            out.push(format!("第 {i} 行 id 为空"));
+            out.push(Key::CapAuditIdEmpty.render(Lang::Zh, &[&i.to_string()]));
             continue;
         }
         if CAPABILITIES[..i].iter().any(|p| p.id == c.id) {
-            out.push(format!("id 重复：{}", c.id));
+            out.push(Key::CapAuditIdDup.render(Lang::Zh, &[c.id]));
         }
         if c.selftest.is_empty() {
-            out.push(format!("{}：selftest 为空（无法 /verify）", c.id));
+            out.push(Key::CapAuditSelftestEmpty.render(Lang::Zh, &[c.id]));
         }
         if c.human_only {
-            if c.tool.is_some() {
-                out.push(format!(
-                    "{}：human_only=true 却声明了工具面 {:?}（防模型自提权限）",
-                    c.id, c.tool
+            if let Some(t) = c.tool {
+                out.push(Key::CapAuditHumanOnlyTool.render(
+                    Lang::Zh,
+                    &[c.id, &format!("{t:?}")],
                 ));
             }
         } else {
             if c.slash.is_none() {
-                out.push(format!("{}：human_only=false 缺显式面（I1）", c.id));
+                out.push(Key::CapAuditNoSlash.render(Lang::Zh, &[c.id]));
             }
             if c.tool.is_none() {
-                out.push(format!("{}：human_only=false 缺工具面（I1）", c.id));
+                out.push(Key::CapAuditNoTool.render(Lang::Zh, &[c.id]));
             }
         }
     }

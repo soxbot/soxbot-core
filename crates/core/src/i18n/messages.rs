@@ -2997,6 +2997,69 @@ catalog! { Key:
         en: "unknown or off-table write: wide reversible surface (Lane B); needs deterministic evidence or approval",
         ja: "表外の書き込み/未知コマンド：可逆性の面が広い（Lane B）。決定論的証拠か承認が必要"
     },
+    /// #203 后续（i18n 棘轮）：注册表审计违规文案族（诊断面但同时是 `/cap` 可见面，
+    /// 故入表而非豁免；语种策略同 ADR-053 —— 恒 `Lang::Zh`）。
+    CapAuditIdEmpty = {
+        zh: "第 {} 行 id 为空",
+        en: "row {} has empty id",
+        ja: "{} 行目の id が空です"
+    },
+    CapAuditIdDup = {
+        zh: "id 重复：{}",
+        en: "duplicate id: {}",
+        ja: "id が重複しています：{}"
+    },
+    CapAuditSelftestEmpty = {
+        zh: "{}：selftest 为空（无法 /verify）",
+        en: "{}: empty selftest (cannot be verified)",
+        ja: "{}：selftest が空です（/verify できません）"
+    },
+    CapAuditHumanOnlyTool = {
+        zh: "{}：human_only=true 却声明了工具面 {}（防模型自提权限）",
+        en: "{}: human_only=true but a tool surface is declared ({}); prevents model self-escalation",
+        ja: "{}：human_only=true なのにツール面 {} を宣言しています（モデルの権限昇格防止）"
+    },
+    CapAuditNoSlash = {
+        zh: "{}：human_only=false 缺显式面（I1）",
+        en: "{}: human_only=false but no explicit surface (I1)",
+        ja: "{}：human_only=false なのに明示面がありません（I1）"
+    },
+    CapAuditNoTool = {
+        zh: "{}：human_only=false 缺工具面（I1）",
+        en: "{}: human_only=false but no tool surface (I1)",
+        ja: "{}：human_only=false なのにツール面がありません（I1）"
+    },
+    /// `/verify` 报错文案族（#203 后续 i18n 化）。
+    CapVerifyUnknown = {
+        zh: "未登记（unknown）",
+        en: "not registered (unknown)",
+        ja: "未登録（unknown）"
+    },
+    CapVerifyAuditFail = {
+        zh: "注册表审计：{}",
+        en: "registry audit: {}",
+        ja: "レジストリ監査：{}"
+    },
+    CapVerifySlashUnwired = {
+        zh: "显式面 {} 未接线（声明≠实现）",
+        en: "explicit surface {} is not wired (declared != implemented)",
+        ja: "明示面 {} が未接続です（宣言≠実装）"
+    },
+    CapVerifyToolUnwired = {
+        zh: "工具面 {} 未接线（声明≠实现）",
+        en: "tool surface {} is not wired (declared != implemented)",
+        ja: "ツール面 {} が未接続です（宣言≠実装）"
+    },
+    CapVerifySchemaDrift = {
+        zh: "schema 映射漂移：{} ⇒ {}（应为 {}）",
+        en: "schema mapping drift: {} => {} (expected {})",
+        ja: "schema マッピングのずれ：{} ⇒ {}（期待値 {}）"
+    },
+    CapVerifyVerdictDrift = {
+        zh: "五元组渲染面漂移：{}",
+        en: "verdict rendering drift: {}",
+        ja: "五元組の描画面のずれ：{}"
+    },
     /// #206 G2：Lane C 硬拒文案（载荷 = 具体可逆性依据）。
     ApprLaneCDenied = {
         zh: "该操作属 Lane C（难逆），任何审批档位（含 bypass）不可豁免：{}。请改用可逆方案或明确上报业主",

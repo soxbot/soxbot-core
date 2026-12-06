@@ -2315,12 +2315,22 @@ pub struct TuiInfo {
 /// 返回 `(PASS?, 证据或原因)`。**无对应自检 ⇒ FAIL**（不 SKIP，fail-closed）。
 fn verify_capability(id: &str) -> (bool, String) {
     let Some(c) = soxbot_core::capabilities::find(id) else {
-        return (false, "未登记（unknown）".into());
+        return (
+            false,
+            soxbot_core::i18n::Key::CapVerifyUnknown
+                .render(soxbot_core::i18n::Lang::Zh, &[]),
+        );
     };
     // 注册表级审计（与矩阵脚本同源判据）。
     let violations = soxbot_core::capabilities::audit();
     if let Some(v) = violations.iter().find(|v| v.contains(c.id)) {
-        return (false, format!("注册表审计：{v}"));
+        return (
+            false,
+            soxbot_core::i18n::Key::CapVerifyAuditFail.render(
+                soxbot_core::i18n::Lang::Zh,
+                &[v.as_str()],
+            ),
+        );
     }
     // 双面存在性（声明 ≠ 实现；与 check-capability-matrix.sh 同判据）。
     if let Some(verb) = c.slash {
@@ -2328,7 +2338,13 @@ fn verify_capability(id: &str) -> (bool, String) {
         let known = slash_src.contains(&format!("\"{verb}\" => SlashAction::"))
             || slash_src.contains(&format!("cmd == \"{verb}\""));
         if !known {
-            return (false, format!("显式面 {verb} 未接线（声明≠实现）"));
+            return (
+                false,
+                soxbot_core::i18n::Key::CapVerifySlashUnwired.render(
+                    soxbot_core::i18n::Lang::Zh,
+                    &[verb],
+                ),
+            );
         }
     }
     if let Some(tool) = c.tool {
@@ -2336,7 +2352,13 @@ fn verify_capability(id: &str) -> (bool, String) {
             || soxbot_core::agent::delegate::DELEGATE_TOOL_NAME == tool
             || soxbot_core::agent::advisor::ADVISOR_TOOL_NAME == tool;
         if !known {
-            return (false, format!("工具面 {tool} 未接线（声明≠实现）"));
+            return (
+                false,
+                soxbot_core::i18n::Key::CapVerifyToolUnwired.render(
+                    soxbot_core::i18n::Lang::Zh,
+                    &[tool],
+                ),
+            );
         }
     }
     // 证据形状 M1 判据：声明非空即结构可判定（behavioural 判据随 G2–G5 接入）。
@@ -2356,9 +2378,13 @@ fn verify_capability(id: &str) -> (bool, String) {
         for (stop, want) in arms {
             let got = Verdict::from_stop_reason(stop);
             if got != want {
+                let (g, w) = (format!("{got:?}"), format!("{want:?}"));
                 return (
                     false,
-                    format!("schema 映射漂移：{stop:?} ⇒ {got:?}（应为 {want:?}）"),
+                    soxbot_core::i18n::Key::CapVerifySchemaDrift.render(
+                        soxbot_core::i18n::Lang::Zh,
+                        &[&format!("{stop:?}"), &g, &w],
+                    ),
                 );
             }
         }
@@ -2374,7 +2400,13 @@ fn verify_capability(id: &str) -> (bool, String) {
         let shape_ok = r.contains("[VERDICT unit=verify-delegate-probe verdict=fail")
             && r.contains("reason: probe failure text");
         if !shape_ok {
-            return (false, format!("五元组渲染面漂移：{r}"));
+            return (
+                false,
+                soxbot_core::i18n::Key::CapVerifyVerdictDrift.render(
+                    soxbot_core::i18n::Lang::Zh,
+                    &[r.as_str()],
+                ),
+            );
         }
         return (
             true,
