@@ -4335,6 +4335,10 @@ impl RpcProjector {
             // #201 S2：粘性原因不上 wire（journal `run.stop_reason` 是 RPC 消费方
             // 观测面；wire 契约未定版前不上——同 ToolsetChanged 判例）。
             | RunEvent::StopReason { .. }
+            // #207：单元退回五元组不上 wire（协议 v1 无对应 Body；journal
+            // `DelegateVerdict` 行是 RPC 消费方观测面；tool_result 正文中
+            // 的 [VERDICT ...] 段同面可见——同 StopReason 判例）。
+            | RunEvent::DelegateVerdict { .. }
             // #201 S4：准入拒绝不上 wire（终局 `RunOutcome::Failed` 已随
             // `RunStateChanged.detail` 上 wire；journal `prestep.rejected` 是观测面）。
             | RunEvent::PreStepRejected { .. } => return None,

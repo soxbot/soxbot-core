@@ -2341,6 +2341,46 @@ fn verify_capability(id: &str) -> (bool, String) {
     }
     // 证据形状 M1 判据：声明非空即结构可判定（behavioural 判据随 G2–G5 接入）。
     let evidence = format!("evidence={}", c.evidence.as_str());
+    // #207 T4：delegate 行为级自检（TC_CAP_DELEGATE）——settle 失败 ⇒ 五元组。
+    // 用与 run.rs 同款 fixture 臂（静态构造，不依赖真实 provider）。
+    if c.id == "delegate" && c.selftest == "TC_CAP_DELEGATE" {
+        // ① schema 面：五态映射 fail-closed（全臂钉死）。
+        use soxbot_core::agent::verdict::Verdict;
+        let arms = [
+            (soxbot_core::agent::report::StopReason::Completed, Verdict::Pass),
+            (soxbot_core::agent::report::StopReason::Aborted, Verdict::Blocked),
+            (soxbot_core::agent::report::StopReason::Refusal, Verdict::Blocked),
+            (soxbot_core::agent::report::StopReason::MaxTokens, Verdict::Fail),
+            (soxbot_core::agent::report::StopReason::Error, Verdict::Fail),
+        ];
+        for (stop, want) in arms {
+            let got = Verdict::from_stop_reason(stop);
+            if got != want {
+                return (
+                    false,
+                    format!("schema 映射漂移：{stop:?} ⇒ {got:?}（应为 {want:?}）"),
+                );
+            }
+        }
+        // ② 行为面：失败结算产五元组（渲染面含 UNIT/VERDICT/SCOPE/attempt）。
+        let v = soxbot_core::agent::verdict::UnitVerdict::from_settlement(
+            "verify-delegate-probe".into(),
+            false,
+            soxbot_core::agent::report::StopReason::Error,
+            "probe failure text",
+            1,
+        );
+        let r = v.render();
+        let shape_ok = r.contains("[VERDICT unit=verify-delegate-probe verdict=fail")
+            && r.contains("reason: probe failure text");
+        if !shape_ok {
+            return (false, format!("五元组渲染面漂移：{r}"));
+        }
+        return (
+            true,
+            "registered + dual-face + settle-tuple (schema 5-arm + verdict render)".into(),
+        );
+    }
     (true, format!("registered + dual-face + {evidence}"))
 }
 

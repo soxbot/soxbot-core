@@ -139,6 +139,10 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // #201 S2：粘性原因——过程信息（结算面而非正文），暂不上屏（journal
         // `run.stop_reason` 是消费面；TUI 呈现待后续需要时再接）。
         RunEvent::StopReason { .. } => UiAction::Ignored,
+        // #207 M3：单元退回五元组——过程信息（结算面；journal `DelegateVerdict`
+        // 行 + tool_result 的 [VERDICT] 段是消费面；不迁 7 态、不入 scrollback——
+        // 失败信息已随 ToolFinished(ok=false) 呈现，避免双写）。
+        RunEvent::DelegateVerdict { .. } => UiAction::Ignored,
         // #201 S4：准入拒绝走 tui_session 瞬时行通道（同 ToolsetChanged 判例）。
         RunEvent::PreStepRejected { .. } => UiAction::Ignored,
         // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。

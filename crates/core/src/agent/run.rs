@@ -26,6 +26,7 @@ use crate::tools::sandbox::PathSandbox;
 
 use super::events::{RunEvent, RunOutcome};
 use super::report::RunReport;
+use super::verdict::{UnitVerdict, MAX_ATTEMPTS};
 
 /// 单次 Run 的工具轮次硬兜底上限（仅防失控；日常对话远不可达）。
 ///
@@ -397,6 +398,67 @@ pub fn run_council(
         .collect()
 }
 
+/// #207 M3（T2）：单次 delegate 调用的结算交付。
+///
+/// - `out_text`：tool_result 正文（批量臂逐子任务交付 + 失败子任务追加五元组段）；
+/// - `ok`：整调汇总成功位（批量 = 任一失败 ⇒ false，与 `DelegateBatchOutcome::ok` 同义）；
+/// - `verdicts`：失败单元的五元组（**只含失败单元**——AC-5：成功单元不产生 verdict）。
+struct DelegateSettlement {
+    out_text: String,
+    ok: bool,
+    verdicts: Vec<UnitVerdict>,
+}
+
+// #207 T3：升级报告（同一单元第 MAX_ATTEMPTS 次失败 ⇒ 不再重试——AC-4）。
+// 面向**改 brief**而非继续循环（循环看不见计划）。
+fn escalation_text(unit: &str, verdict: &UnitVerdict) -> String {
+    format!(
+        "== unit {} escalates (attempt {} of {} failed) ==\n\
+         The unit failed {} times; further in-place retries are blocked. \
+         The problem is most likely in the plan/brief that produced this unit, \
+         not in the loop that retried it. Revise the brief or escalate to the human. \
+         Failure history:\n{}",
+        unit, verdict.attempt, MAX_ATTEMPTS, verdict.attempt, verdict.render()
+    )
+}
+
+// #207 AC-4：超限守卫（attempt 计数在派发**前**查；≥MAX ⇒ 硬拒该次派发，
+// 升级报告替代子 Run——模型不可对该 unit 原地再派）。
+fn over_limit(attempts: &std::collections::HashMap<String, u8>, unit: &str) -> bool {
+    attempts.get(unit).copied().unwrap_or(0) >= MAX_ATTEMPTS
+}
+
+// #207 AC-1/AC-4：失败结算记账（+1）并产五元组；成功 ⇒ None（AC-5）。
+// #207：unit_key = **goal 派生的稳定单元身份**（`unit:<goal 首行前 80 字符>`）。
+//
+// 为什么不用 probe id：probe id = `sub-{executed+1}`，每次派发 `executed` 已递增
+// ⇒ 同一 brief 的重试每次都得到**新 id**，attempt 计数永不累积、MAX_ATTEMPTS 永不
+// 触发（TC-4-1 机械测试抓出的键选错）。goal 才是单元身份的稳定锚。
+fn unit_key(goal: &str, fallback: &str) -> String {
+    let first = goal.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        format!("unit:{fallback}")
+    } else {
+        let cut: String = first.chars().take(80).collect();
+        format!("unit:{cut}")
+    }
+}
+
+fn settle(
+    attempts: &mut std::collections::HashMap<String, u8>,
+    unit: &str,
+    ok: bool,
+    stop: crate::agent::report::StopReason,
+    text: &str,
+) -> Option<UnitVerdict> {
+    if ok {
+        return None;
+    }
+    let entry = attempts.entry(unit.to_string()).or_insert(0);
+    *entry += 1;
+    Some(UnitVerdict::from_settlement(unit.to_string(), ok, stop, text, *entry))
+}
+
 impl<'a> AgentLoop<'a> {
     /// 以默认轮次上限构造。
     pub fn new(
@@ -579,6 +641,9 @@ impl<'a> AgentLoop<'a> {
         let mut rounds = 0usize;
         let mut artifacts: Vec<PathBuf> = Vec::new();
         let mut executed = 0usize;
+        // #207 AC-4：逐单元 attempt 计数（key = probe id；随 run 存活——
+        // 同一 run 内第 MAX_ATTEMPTS 次失败 ⇒ 升级不再重试）。
+        let mut attempts: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
         // #152 T5：契约 ③ 原料——重试台账 + 交付风险注记（AC-5/§6.2/§6.4/§6.5）。
         let mut retry_total: u32 = 0;
         // #179 AC-3：重试累计耗时（各次退避实际休眠之和；取消提前醒计实值）。
@@ -1299,8 +1364,8 @@ impl<'a> AgentLoop<'a> {
                 {
                     let started_at = std::time::Instant::now();
                     let parsed = crate::agent::delegate::parse_args_v2(&args);
-                    let (out_text, ok) = match parsed {
-                        Err(e) => (e, false),
+                    let settlement = match parsed {
+                        Err(e) => DelegateSettlement { out_text: e, ok: false, verdicts: Vec::new() },
                         Ok(p) => {
                             let crate::agent::delegate::ParsedArgs {
                                 goal,
@@ -1328,14 +1393,19 @@ impl<'a> AgentLoop<'a> {
                                             ok: false,
                                             duration_ms: started_at.elapsed().as_millis() as u64,
                                         });
-                                        (
-                                            "delegate: wait:false (background delegation) is not available in this session; call again without wait (it will block until the subagent finishes)"
+                                        DelegateSettlement {
+                                            out_text: "delegate: wait:false (background delegation) is not available in this session; call again without wait (it will block until the subagent finishes)"
                                                 .to_string(),
-                                            false,
-                                        )
+                                            ok: false,
+                                            verdicts: Vec::new(),
+                                        }
                                     }
                                     Some(spawn) => match spawn(&goal, role.as_deref()) {
-                                        Ok(sp) => (sp.text, true),
+                                        Ok(sp) => DelegateSettlement {
+                                            out_text: sp.text,
+                                            ok: true,
+                                            verdicts: Vec::new(),
+                                        },
                                         Err(e) => {
                                             on_event(&RunEvent::SubagentFinished {
                                                 id: probe_id,
@@ -1343,20 +1413,36 @@ impl<'a> AgentLoop<'a> {
                                                 duration_ms: started_at.elapsed().as_millis()
                                                     as u64,
                                             });
-                                            (e, false)
+                                            DelegateSettlement {
+                                                out_text: e,
+                                                ok: false,
+                                                verdicts: Vec::new(),
+                                            }
                                         }
                                     },
                                 }
                             } else {
                                 // 同步臂（#173 M4 原逻辑 + M2 批量；字节级不变）。
                                 Self::run_delegate_sync(
-                                    self, goal, role, tasks, executed, started_at, on_event,
+                                    self, goal, role, tasks, executed, &mut attempts,
+                                    started_at, on_event,
                                 )
                             }
                         }
                     };
                     let duration_ms = started_at.elapsed().as_millis() as u64;
                     executed += 1;
+                    let DelegateSettlement { out_text, ok, verdicts } = settlement;
+                    // #207 AC-1：失败单元的五元组落 journal（可复查证据面），
+                    // 使 S 层「退回单元而非整批」可由 journal 机械断言（AC-3/AC-5）。
+                    for v in &verdicts {
+                        on_event(&RunEvent::DelegateVerdict {
+                            unit: v.unit.clone(),
+                            verdict: v.verdict.as_str().to_string(),
+                            scope: v.scope.as_str().to_string(),
+                            attempt: v.attempt,
+                        });
+                    }
                     on_event(&RunEvent::ToolFinished {
                         name: call.name.clone(),
                         ok,
@@ -1568,124 +1654,212 @@ impl<'a> AgentLoop<'a> {
         role: Option<String>,
         tasks: Option<Vec<crate::agent::delegate::DelegateTask>>,
         executed: usize,
+        attempts: &mut std::collections::HashMap<String, u8>,
         started_at: std::time::Instant,
         on_event: &mut dyn FnMut(&RunEvent),
-    ) -> (String, bool) {
+    ) -> DelegateSettlement {
         // **ADR-033 M2（路线甲）**：`tasks` 数组命中 ⇒ 批量 seam。
         // 批量 seam 未接线 ⇒ fail-closed 文本（seam 未升级的调用方零假设）。
         if let Some(tasks) = tasks {
             let probe_ids: Vec<String> = (0..tasks.len())
                 .map(|i| format!("sub-{}-{}", executed + 1, i + 1))
                 .collect();
-            for (t, pid) in tasks.iter().zip(&probe_ids) {
+            // #207 AC-4：超限单元不派发（不进 batch seam、不派 Started）。
+            let unit_keys: Vec<String> = tasks
+                .iter()
+                .enumerate()
+                .map(|(i, t)| unit_key(&t.goal, &probe_ids[i]))
+                .collect();
+            let blocked_idx: Vec<usize> = (0..tasks.len())
+                .filter(|&i| over_limit(attempts, &unit_keys[i]))
+                .collect();
+            // 派发集：未超限的任务（保留原序）。
+            let dispatch: Vec<(usize, crate::agent::delegate::DelegateTask)> = tasks
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !blocked_idx.contains(i))
+                .map(|(i, t)| (i, t.clone()))
+                .collect();
+
+            for (i, t) in &dispatch {
                 on_event(&RunEvent::SubagentStarted {
-                    id: pid.clone(),
+                    id: probe_ids[*i].clone(),
                     role: t.role.clone(),
                     goal: t.goal.lines().next().unwrap_or(&t.goal).to_string(),
                     parent_id: String::new(),
                 });
             }
-            let out = match self.delegate_batch_executor {
-                None => {
-                    // 批量 seam 缺位：fail-closed 拒文本 + 已 Started
-                    // 的 probe 节点逐个以 ok=false 终结（状态区树不悬挂）。
-                    let duration_ms = started_at.elapsed().as_millis() as u64;
-                    for pid in &probe_ids {
-                        on_event(&RunEvent::SubagentFinished {
-                            id: pid.clone(),
-                            ok: false,
-                            duration_ms,
-                        });
-                    }
-                    (
-                        "delegate: tasks (parallel fanout) is not available in this session; use the single-task form (goal/role) instead"
-                            .to_string(),
-                        false,
-                    )
-                }
-                Some(batch_exec) => {
-                    // 子任务工具活动经 Progress 透传（同款 probe id）；
-                    // Finished 由执行核派发（真子会话 id）。
-                    let mut fwd = |ev: &RunEvent| {
-                        if let RunEvent::ToolStarted { name, .. } = ev {
-                            for pid in &probe_ids {
-                                on_event(&RunEvent::SubagentProgress {
-                                    id: pid.clone(),
-                                    tool: name.clone(),
-                                });
-                            }
+            let (batch_text, batch_ok, mut verdicts) = if dispatch.is_empty() {
+                // 全部超限：零派发（无 batch 调用、无 Started）。
+                (String::new(), true, Vec::new())
+            } else {
+                let dispatch_tasks: Vec<crate::agent::delegate::DelegateTask> =
+                    dispatch.iter().map(|(_, t)| t.clone()).collect();
+                let dispatch_ids: Vec<String> =
+                    dispatch.iter().map(|(i, _)| probe_ids[*i].clone()).collect();
+                match self.delegate_batch_executor {
+                    None => {
+                        // 批量 seam 缺位：fail-closed 拒文本 + 已 Started
+                        // 的 probe 节点逐个以 ok=false 终结（状态区树不悬挂）。
+                        let duration_ms = started_at.elapsed().as_millis() as u64;
+                        for pid in &dispatch_ids {
+                            on_event(&RunEvent::SubagentFinished {
+                                id: pid.clone(),
+                                ok: false,
+                                duration_ms,
+                            });
                         }
-                    };
-                    match batch_exec(&tasks, &probe_ids, &mut fwd) {
-                        Err(e) => (e, false),
-                        Ok(batch) => {
-                            for (cr, pid) in batch.results.iter().zip(&probe_ids) {
-                                let duration_ms = started_at.elapsed().as_millis() as u64;
-                                on_event(&RunEvent::SubagentFinished {
-                                    id: if cr.child_session_id.is_empty() {
-                                        pid.clone()
-                                    } else {
-                                        cr.child_session_id.clone()
-                                    },
-                                    ok: cr.ok,
-                                    duration_ms,
-                                });
-                            }
-                            // tool_result 正文 = 逐子任务编号交付（稳定序），
-                            // 整批汇总 ok 让模型能一眼判定是否需要补救。
-                            let mut body = String::new();
-                            for (i, cr) in batch.results.iter().enumerate() {
-                                if i > 0 {
-                                    body.push_str("\n\n");
+                        (
+                            "delegate: tasks (parallel fanout) is not available in this session; use the single-task form (goal/role) instead"
+                                .to_string(),
+                            false,
+                            Vec::new(),
+                        )
+                    }
+                    Some(batch_exec) => {
+                        // 子任务工具活动经 Progress 透传（同款 probe id）；
+                        // Finished 由执行核派发（真子会话 id）。
+                        let probe_all = probe_ids.clone();
+                        let mut fwd = |ev: &RunEvent| {
+                            if let RunEvent::ToolStarted { name, .. } = ev {
+                                for pid in &probe_all {
+                                    on_event(&RunEvent::SubagentProgress {
+                                        id: pid.clone(),
+                                        tool: name.clone(),
+                                    });
                                 }
-                                body.push_str(&format!(
-                                    "== task {} ({}) ==\n{}",
-                                    i + 1,
-                                    if cr.ok { "ok" } else { "failed" },
-                                    cr.text
-                                ));
                             }
-                            (body, batch.ok)
+                        };
+                        match batch_exec(&dispatch_tasks, &dispatch_ids, &mut fwd) {
+                            Err(e) => (e, false, Vec::new()),
+                            Ok(batch) => {
+                                let mut verdicts = Vec::new();
+                                for (cr, pid) in batch.results.iter().zip(&dispatch_ids) {
+                                    let duration_ms =
+                                        started_at.elapsed().as_millis() as u64;
+                                    on_event(&RunEvent::SubagentFinished {
+                                        id: if cr.child_session_id.is_empty() {
+                                            pid.clone()
+                                        } else {
+                                            cr.child_session_id.clone()
+                                        },
+                                        ok: cr.ok,
+                                        duration_ms,
+                                    });
+                                }
+                                // tool_result 正文 = 逐子任务编号交付（稳定序），
+                                // 整批汇总 ok 让模型能一眼判定是否需要补救；
+                                // 失败子任务追加五元组段（#207 AC-1）。
+                                let mut body = String::new();
+                                for (i, cr) in batch.results.iter().enumerate() {
+                                    let task_no = dispatch[i].0 + 1;
+                                    if !body.is_empty() {
+                                        body.push_str("\n\n");
+                                    }
+                                    body.push_str(&format!(
+                                        "== task {} ({}) ==\n{}",
+                                        task_no,
+                                        if cr.ok { "ok" } else { "failed" },
+                                        cr.text
+                                    ));
+                                    if let Some(mut v) = settle(
+                                        attempts,
+                                        &unit_keys[dispatch[i].0],
+                                        cr.ok,
+                                        cr.stop_reason,
+                                        &cr.text,
+                                    ) {
+                                        // 显示面 unit = probe id（父侧派发地址）；
+                                        // 计数键已按 unit_key 记账（settle 内部）。
+                                        v.unit = dispatch_ids[i].clone();
+                                        // AC-1：五元组段紧跟该任务交付段（父模型消费面）。
+                                        body.push_str("\n\n");
+                                        body.push_str(&v.render());
+                                        verdicts.push(v);
+                                    }
+                                }
+                                (body, batch.ok, verdicts)
+                            }
                         }
                     }
                 }
             };
-            out
-        } else {
-            // 单任务臂（#173 M4 原逻辑，字节级不变）。
-            // ADR-033 D1 观测面：派生**即刻**通知父事件流（子 Run 开跑前），
-            // 使状态区在子任务运行期间就能显示它（而不是事后才知道）。
-            // id 此时未知（子会话由 runtime 建）⇒ 用 goal+role 摘要占位，
-            // 由执行核在拿到真 id 后经 `SubagentProgress` 补齐关联。
-            let probe_id = format!("sub-{}", executed + 1);
-            on_event(&RunEvent::SubagentStarted {
-                id: probe_id.clone(),
-                role: role.clone(),
-                goal: goal.lines().next().unwrap_or(&goal).to_string(),
-                parent_id: String::new(),
-            });
-            // 子 Run 事件转发：Progress 逐条透传（状态区据此显示子代理当前工具），
-            // 其余子事件（TextDelta 等）**不**透传主事件流——子代理的输出属
-            // 子会话 transcript，倒灌主会话会污染主 transcript（ADR-033 D1
-            // 「上下文隔离」）。只转发观测面所需的最小集合。
-            let mut fwd = |ev: &RunEvent| {
-                if let RunEvent::ToolStarted { name, .. } = ev {
-                    on_event(&RunEvent::SubagentProgress {
-                        id: probe_id.clone(),
-                        tool: name.clone(),
-                    });
+            // 超限单元：不派发子 Run（AC-4），升级报告 + 升级五元组直接交付。
+            let mut out_text = batch_text;
+            let mut ok = batch_ok;
+            for &bi in &blocked_idx {
+                let pid = &probe_ids[bi];
+                let attempt = attempts
+                    .get(&unit_keys[bi])
+                    .copied()
+                    .unwrap_or(MAX_ATTEMPTS)
+                    .max(MAX_ATTEMPTS);
+                let v = UnitVerdict::from_settlement(
+                    pid.clone(),
+                    false,
+                    crate::agent::report::StopReason::Error,
+                    "escalated: retry limit reached",
+                    attempt,
+                );
+                verdicts.push(v.clone());
+                if !out_text.is_empty() {
+                    out_text.push_str("\n\n");
                 }
-            };
-            let r = self
-                .delegate_executor
-                .expect("同步臂必有 delegate_executor（拦截分支已判 Some）")(
-                &goal,
-                role.as_deref(),
-                &mut fwd,
+                out_text.push_str(&escalation_text(pid, &v));
+                ok = false;
+            }
+            return DelegateSettlement { out_text, ok, verdicts };
+        }
+        // 单任务臂（#173 M4 原逻辑 + #207 五元组）。
+        let probe_id = format!("sub-{}", executed + 1);
+        // #207 AC-4：超限 ⇒ 不派发，升级报告即结果（不进子 Run）。
+        let key = unit_key(&goal, &probe_id);
+        if over_limit(attempts, &key) {
+            let attempt = attempts.get(&key).copied().unwrap_or(MAX_ATTEMPTS);
+            let v = UnitVerdict::from_settlement(
+                probe_id.clone(),
+                false,
+                crate::agent::report::StopReason::Error,
+                "escalated: retry limit reached",
+                attempt.max(MAX_ATTEMPTS),
             );
-            let duration_ms = started_at.elapsed().as_millis() as u64;
-            match &r {
-                Ok(o) => on_event(&RunEvent::SubagentFinished {
+            return DelegateSettlement {
+                out_text: escalation_text(&probe_id, &v),
+                ok: false,
+                verdicts: vec![v],
+            };
+        }
+        // ADR-033 D1 观测面：派生**即刻**通知父事件流（子 Run 开跑前），
+        // 使状态区在子任务运行期间就能显示它（而不是事后才知道）。
+        // id 此时未知（子会话由 runtime 建）⇒ 用 goal+role summary 占位，
+        // 由执行核在拿到真 id 后经 `SubagentProgress` 补齐关联。
+        //（#207 回归修复：重写本函数时曾丢失此派发——runtime 续跑端到端测试
+        //  `delegate_seam_wired_in_resume_run_end_to_end` 机械拦截。）
+        on_event(&RunEvent::SubagentStarted {
+            id: probe_id.clone(),
+            role: role.clone(),
+            goal: goal.lines().next().unwrap_or(&goal).to_string(),
+            parent_id: String::new(),
+        });
+        let mut fwd = |ev: &RunEvent| {
+            if let RunEvent::ToolStarted { name, .. } = ev {
+                on_event(&RunEvent::SubagentProgress {
+                    id: probe_id.clone(),
+                    tool: name.clone(),
+                });
+            }
+        };
+        let r = self
+            .delegate_executor
+            .expect("同步臂必有 delegate_executor（拦截分支已判 Some）")(
+            &goal,
+            role.as_deref(),
+            &mut fwd,
+        );
+        let duration_ms = started_at.elapsed().as_millis() as u64;
+        let (verdict, ok, text) = match &r {
+            Ok(o) => {
+                on_event(&RunEvent::SubagentFinished {
                     id: if o.child_session_id.is_empty() {
                         probe_id.clone()
                     } else {
@@ -1693,18 +1867,45 @@ impl<'a> AgentLoop<'a> {
                     },
                     ok: o.ok,
                     duration_ms,
-                }),
-                Err(_) => on_event(&RunEvent::SubagentFinished {
+                });
+                match settle(attempts, &key, o.ok, o.stop_reason, &o.text) {
+                    Some(v) => (Some(v), o.ok, o.text.clone()),
+                    None => (None, true, o.text.clone()),
+                }
+            }
+            Err(e) => {
+                on_event(&RunEvent::SubagentFinished {
                     id: probe_id.clone(),
                     ok: false,
                     duration_ms,
-                }),
+                });
+                // 前置失败（Err）= 整调未派发——不计 attempt（预算拒绝/参数错等
+                // 非「单元执行失败」）；五元组 attempt 记 0 前置失败语义。
+                let v = UnitVerdict::from_settlement(
+                    probe_id.clone(),
+                    false,
+                    crate::agent::report::StopReason::Error,
+                    e,
+                    0,
+                );
+                (Some(v), false, e.clone())
             }
-            match r {
-                Ok(o) => (o.text, o.ok),
-                Err(e) => (e, false),
+        };
+        let verdicts: Vec<_> = verdict.into_iter().collect();
+        let mut out_text = text;
+        // 失败结算（attempt ≥1）⇒ tool_result 追加五元组段（#207 AC-1）；
+        // attempt == MAX ⇒ 再追加升级报告（#207 T3，AC-4）。
+        if let Some(v) = verdicts.first() {
+            if v.attempt >= 1 {
+                out_text.push_str("\n\n");
+                out_text.push_str(&v.render());
+                if v.attempt >= MAX_ATTEMPTS {
+                    out_text.push_str("\n\n");
+                    out_text.push_str(&escalation_text(&probe_id, v));
+                }
             }
         }
+        DelegateSettlement { out_text, ok, verdicts }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6641,6 +6842,190 @@ mod tests {
             report.final_text.contains("收尾"),
             "主循环继续收尾：{}",
             report.final_text
+        );
+    }
+
+    /// #207 TC-3-1 / AC-1 / AC-5：批量中 1 单元失败 ⇒ 仅该单元产五元组
+    /// （`[VERDICT unit=sub-1-2 ...]`），成功单元不产 verdict（AC-5）；`DelegateVerdict`
+    /// 事件恰一条且 unit 指向失败单元（AC-3 可机械断言的 journal 面）。
+    #[test]
+    fn t207_batch_one_failure_yields_verdict_for_that_unit_only() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(
+                    0,
+                    Some("c1"),
+                    Some("delegate"),
+                    r#"{"tasks":[{"goal":"A"},{"goal":"B"}]}"#
+                ),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("done"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        // 拦截分支前提：单任务 seam 必须 Some（批量臂在同分支内分派）。
+        let single_exec =
+            |_goal: &str,
+             _role: Option<&str>,
+             _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
+                Ok(crate::agent::delegate::DelegateOutcome {
+                    child_session_id: "unused".into(),
+                    text: "unused".into(),
+                    ok: true,
+                    stop_reason: crate::agent::report::StopReason::Completed,
+                })
+            };
+        loop_.delegate_executor = Some(&single_exec);
+        let batch_exec =
+            |_tasks: &[crate::agent::delegate::DelegateTask],
+             _probe_ids: &[String],
+             _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
+                Ok(crate::agent::delegate::DelegateBatchOutcome {
+                    results: vec![
+                        crate::agent::delegate::ChildResult {
+                            child_session_id: "child-a".into(),
+                            text: "A ok".into(),
+                            ok: true,
+                            stop_reason: crate::agent::report::StopReason::Completed,
+                        },
+                        crate::agent::delegate::ChildResult {
+                            child_session_id: "child-b".into(),
+                            text: "B failed: compile error".into(),
+                            ok: false,
+                            stop_reason: crate::agent::report::StopReason::Error,
+                        },
+                    ],
+                    ok: false,
+                })
+            };
+        loop_.delegate_batch_executor = Some(&batch_exec);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let _report = loop_.run("do batch", &cancel, &mut on_event);
+
+        let ev = ev_iter(&collector);
+        let verdicts: Vec<(String, String, u8)> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::DelegateVerdict { unit, verdict, attempt, .. } => {
+                    Some((unit.clone(), verdict.clone(), *attempt))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            verdicts,
+            vec![("sub-1-2".to_string(), "fail".to_string(), 1)],
+            "只有失败单元产 verdict（AC-5），attempt=1"
+        );
+        // tool_result 正文含五元组段（父模型消费面）。
+        let summaries: Vec<&String> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ToolFinished { summary, .. } => Some(summary),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            summaries.iter().any(|s| s.contains("[VERDICT unit=sub-1-2 verdict=fail scope=this-unit-only attempt=1]")),
+            "tool_result 含五元组段：{summaries:?}"
+        );
+        assert!(
+            summaries.iter().any(|s| s.contains("reason: B failed: compile error")),
+            "reason 取失败文本首行"
+        );
+    }
+
+    /// #207 TC-4-1 / AC-4：同一单元 3 次失败 ⇒ 第 3 次结算即升级（文本含
+    /// "escalates"），且后续再派同 unit ⇒ **不派发子 Run**（seam 调用计数不变）。
+    #[test]
+    fn t207_three_failures_escalate_and_block_redispatch() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        // 4 轮：3 次失败 + 第 4 次模型仍派同 unit ⇒ 应被硬拒（不进 seam）。
+        let transport = ScriptedTransport::new(vec![
+            format!("{}{}", sse_tool_call(0, Some("c1"), Some("delegate"), r#"{"goal":"g"}"#), sse_done("tool_calls")),
+            format!("{}{}", sse_tool_call(1, Some("c2"), Some("delegate"), r#"{"goal":"g"}"#), sse_done("tool_calls")),
+            format!("{}{}", sse_tool_call(2, Some("c3"), Some("delegate"), r#"{"goal":"g"}"#), sse_done("tool_calls")),
+            format!("{}{}", sse_tool_call(3, Some("c4"), Some("delegate"), r#"{"goal":"g"}"#), sse_done("tool_calls")),
+            format!("{}{}", sse_content("done"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let seam_calls = std::sync::Arc::new(std::sync::Mutex::new(0u32));
+        let sc = std::sync::Arc::clone(&seam_calls);
+        let exec = move |_goal: &str,
+                         _role: Option<&str>,
+                         _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
+            *sc.lock().expect("锁") += 1;
+            Ok(crate::agent::delegate::DelegateOutcome {
+                child_session_id: String::new(),
+                text: "still failing".into(),
+                ok: false,
+                stop_reason: crate::agent::report::StopReason::Error,
+            })
+        };
+        loop_.delegate_executor = Some(&exec);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let _report = loop_.run("go", &cancel, &mut on_event);
+
+        assert_eq!(*seam_calls.lock().expect("锁"), 3, "第 4 次派发被硬拒（不进 seam）");
+        let ev = ev_iter(&collector);
+        let verdicts: Vec<(String, u8)> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::DelegateVerdict { unit, attempt, .. } => Some((unit.clone(), *attempt)),
+                _ => None,
+            })
+            .collect();
+        // 3 次真结算（attempt 1/2/3）+ 第 4 次超限的升级裁决（AC-4：硬拒也留痕）。
+        assert_eq!(
+            verdicts,
+            vec![
+                ("unit:g".to_string(), 1),
+                ("unit:g".to_string(), 2),
+                ("unit:g".to_string(), 3),
+                ("sub-4".to_string(), 3),
+            ],
+            "3 次真失败（attempt 累积）+ 第 4 次超限升级裁决：{verdicts:?}"
+        );
+        let summaries: Vec<&String> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ToolFinished { summary, .. } => Some(summary),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            summaries.iter().any(|s| s.contains("escalates")),
+            "第 3 次失败后 tool_result 含升级报告"
         );
     }
 

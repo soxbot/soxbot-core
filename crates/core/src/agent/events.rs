@@ -244,6 +244,21 @@ pub enum RunEvent {
         status: crate::agent::classifier::ClassifyStatus,
         confidence: f64,
     },
+    /// **单元退回五元组**（#207 M3）：delegate 结算失败时派发（每失败单元一条）。
+    ///
+    /// journal 留痕面（AC-3/AC-5 的机械断言载体：S 层「退回单元而非整批」从
+    /// journal 的 `DelegateVerdict` 行序列可判定）。UNIT id 由父侧分配
+    /// （probe id / probe_ids），verdict/scope 为稳定 snake_case 串。
+    DelegateVerdict {
+        /// 失败单元 id（`sub-N` / `sub-N-M`）。
+        unit: String,
+        /// 裁决（`fail` / `blocked`；成功单元不派发本事件）。
+        verdict: String,
+        /// 受影响范围（`this-unit-only` 默认；`whole-plan` 须附传染路径）。
+        scope: String,
+        /// 第几次失败（1 起）。
+        attempt: u8,
+    },
 }
 
 /// 工具结果正文在**事件面**的硬上限（Epic #136 TUI-1）：1 MiB。

@@ -666,3 +666,13 @@
 ## 2026-12-06 · #206 后续：审计表回写（漂移史第 35 次——negative TC-G-1 机械拦截）
 - negative 复跑 TC-G-1 红：check-lane-c.sh 新增 11 判定行致审计表漂移（N 1514→1525、文件 30→31、F1 422→430 / F2 941→943 / F3 121→122、族合计 1568→1579、旧面 1504→1515 差=0）——机械拦截生效，本提交补回写 gate-judgment-audit.md（§关键约定行 + §3 逐族 F1/F2/F3 + §4①②③ + 漂移史第 35 次）
 - 受影响门禁：negative（复跑全绿）、ci-check
+
+## 2026-12-06 · #207 G3 M3：单元退回五元组（settle 失败结构化回传）
+- `core::agent::verdict`：`UnitVerdict`（UNIT/VERDICT/REASON/EVIDENCE/SCOPE/attempt）+ `Verdict::from_stop_reason` 五态映射（fail-closed，不从子文本猜）+ 截断上限（reason 200 / evidence 2000，中文按字符计）+ 渲染面 `[VERDICT ...]`；8 单测
+- `run_delegate_sync`：结算交付升级 `DelegateSettlement`；失败单元产五元组（追加 tool_result 段）+ `DelegateVerdict` journal 事件（AC-3/AC-5 机械断言面；不上 wire——同 StopReason 判例）
+- attempt 计数键 = `unit_key(goal)`（`unit:<首行前80字符>`）——probe id 随 executed 递增不能做重试身份（TC-4-1 机械抓出键选错）；同 unit 3 败 ⇒ 升级报告（面向改 brief，第 4 次派发硬拒不进 seam）
+- 批量臂：失败任务五元组紧跟交付段；超限单元不派发（升级报告替代）；AC-5 成功单元零 verdict
+- 回归修复：重写 run_delegate_sync 曾丢 SubagentStarted 派发——runtime 端到端测试机械拦截后补回
+- T4：`/verify delegate` 行为级自检（schema 5 臂 + 五元组渲染面）
+- 测试：t207_batch_one_failure（AC-1/AC-5）、t207_three_failures（AC-4）；workspace lib 全绿（862+471+380+331+32+2）
+- 受影响门禁：unit,coverage,ci-check,i18n（coverage 按「改→提交→复跑」次序在已提交树上复跑）

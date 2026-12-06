@@ -26,6 +26,7 @@ pub mod council;
 pub mod delegate;
 pub mod events;
 pub mod report;
+pub mod verdict;
 pub mod run;
 
 pub use admission::{GateDecision, PreStepHook, PreStepRegistry};
