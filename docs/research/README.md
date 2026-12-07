@@ -9,7 +9,7 @@
 | [deepseek-harness-subagent.md](deepseek-harness-subagent.md) | DeepSeek Harness（dsh 0.2.2-rc.3）subagent 编排（seam 三角色 / SubagentManager / 控制四工具） | #200 | 采纳 stopReason 语义化；改造树形命名、durable inbox、结构化输出；不采纳祖先授权、容量池、fork |
 | [deepseek-harness-agent-loop.md](deepseek-harness-agent-loop.md) | dsh-agent-loop（turn/step 状态机 / inbox 双队列 / 请求冻结 / 取消） | #200 | 采纳 pre-step waterfall、工具集 diff 通知、max-tokens 粘性；改造步级 steer、双队列；不采纳 inbox 投影、in-history prompt |
 | [deepseek-harness-orchestration-planes.md](deepseek-harness-orchestration-planes.md) | dsh workflow / ralph / agent-team 三编排平面 | #200 | 采纳「三平面不渗漏 + 显式 opt-in」设计原则；改造 ralph 最小版、CAS 任务板（均远期）；不采纳 workflow 平面 |
-| [agent-orchestration-patterns.md](agent-orchestration-patterns.md) | Google 十大 Agent 模式 × Hanako《Loops and Graphs》（2026-12-06） | #202 | 四大缺口：学习边蒸馏（G1）、爆炸半径三车道（G2）、单元退回五元组（G3）、`/` 命令验证矩阵（G4）+ G5 异构批评者核对；不采纳迭代精修/显式协调者/蜂群多轮化 |
+| [agent-orchestration-patterns.md](agent-orchestration-patterns.md) | Google 十大 Agent 模式 × Hanako《Loops and Graphs》（2026-12-06） | #202 | 四大缺口：学习边蒸馏（G1）、爆炸半径三车道（G2）、单元退回五元组（G3）、`/` 命令验证矩阵（G4）+ G5 异构批评者核对（#205 已核对：D2/D3/D4 满足，D1 半满足=有意设计，验收闸门场景才需补强）；不采纳迭代精修/显式协调者/蜂群多轮化 |
 
 ## 材料与版本凭证
 

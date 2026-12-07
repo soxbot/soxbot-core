@@ -93,11 +93,20 @@
 - **效果**：功能点覆盖率矩阵 100%；误触发率（不该触发时触发）用既有 e2e 回归。
 - **前置**：需先盘点 44 命令 vs 功能点的映射现状（可能一半以上已有），访谈收口矩阵格式。
 
-### G5 异构批评者纪律核对（spike）
+### G5 异构批评者纪律核对（spike，#205，2026-12-07 已核对完毕）
 
-- **内容**：对照模式 05 checklist 核对 council/advisor：异构模型？能跑测试？不能改码？驳回 2 轮升级人工？
+**结论：三满足一半满足，缺口为「有意设计选择」而非疏漏，暂不立案补强**（复核触发条件见下表注）。
+
+| # | 纪律 | 判定 | 证据（文件:行号，HEAD `8bfc7ac`） |
+|---|---|---|---|
+| D1 | 批评者必须异构模型 | **半满足** | `run.rs:1298/1347`：council 成员与 advisor 共用 `advisor.model.clone()`——**默认配置下全员同模型**。缓解项：①视角分化（`council.rs:28` `PERSPECTIVES` 3 视角，成员提示词互异）；②文档已明示「单模型 ×N = 采样分歧」是自觉选择（`council.rs:8-9` OQ-9）。Hanako 判据下仍是「同一先验的第二票」——**同盲区风险真实存在**，但配置面已支持异构（`config.rs:75` `advisor_model` 支持 `provider/model` 双段），缺的只是 council 成员级的逐成员模型配置 |
+| D2 | 能读码跑测试但不能改码 | **满足（超出）** | `run.rs:196-203`：`advisor_consult_round` 的 `ChatRequest { tools: Vec::new() }`——成员**无任何工具**（连读都没有），比「可读不可写」更严；递归防护（不可能再咨询/delegate）结构性成立 |
+| D3 | 标准必须确定性 | **满足** | `advisor.rs:117-129` `detect_outcome`：三态机械判定（`DECLINED:` 前缀 ⇒ Declined）；`verdict.rs:53-61` settle 侧 verdict 由 `stop_reason` **映射**而非子模型自报（自报失真根除）。评审标准是模板约定 + 机械判定，不是自由文本打分 |
+| D4 | 驳回 2 轮 ⇒ 升级人工 | **满足（等价）** | `verdict.rs:40` `MAX_ATTEMPTS=3` + `run.rs:420-434` `escalation_text`：同一单元第 3 次失败 ⇒ 升级报告明示「问题在计划层，改 brief 或上报人」。与模式 05 的「驳回 2 轮交人」同构（次数 3 vs 2 属参数差异，纪律等价） |
+
+**表注（复核触发条件）**：D1 缺口暂不立案的理由——council 的产品定位是「决策咨询」（参考意见，主模型仍是决策者，`assemble_report` 明示 "you remain the decision-maker"），不是模式 05 的「产出验收闸门」；验收闸门职能已由确定性门禁体系承担（gate scripts 18 个 + Lane C 硬拒 + 五元组）。**若未来 council 被用于验收闸门场景（verdict 判定依赖 council 意见），D1 必须先补强**：成员级模型配置（`council.models: [provider/model, ...]`，异构强制）——届时另立 Issue。
+
 - **产出**：结论 + 补强清单（若有缺口 → 新 Issue）。
-- **验证**：核对结论落本文档 + Issue 留痕。
 
 ### 不采纳 / 暂缓
 

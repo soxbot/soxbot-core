@@ -710,3 +710,13 @@
 - **i18n 棘轮真红修复**：eval.rs 2 行 + tui_session.rs 3 行裸中文（self_negative 错误文案/run_eval_smoke 错误文案）→ 5 键入文案表
 - 教训：`.py` 门禁脚本误用 bash 跑 → 一屏噪声；门禁调用方式（python3 vs bash）也属「按脚本头判别」纪律
 - 受影响门禁：unit,coverage,locale-robust,ci-check,i18n,negative,capability-matrix + contract_check=1 ⇒ ADR-055；unit 890/475/331/381 全绿、i18n 0/0、capability-matrix 11 项 0 违规；coverage/negative 按「改→提交→复跑」在已提交树上复跑
+
+## 2026-12-07 #205 G5 M6：异构批评者纪律核对（spike，Epic #202 收口）
+- commit: 5dae689 ｜ gates: ci-check
+- **核对结论**（D1–D4 逐条 + 文件:行号证据，落 docs/research/agent-orchestration-patterns.md G5 段）：
+  - D2 满足（超出）：advisor_consult_round `tools: Vec::new()`——成员无任何工具，比「可读不可写」更严（run.rs:196-203）
+  - D3 满足：三态机械判定 detect_outcome（advisor.rs:117-129）+ verdict 由 stop_reason 映射非自报（verdict.rs:53-61）
+  - D4 满足（等价）：MAX_ATTEMPTS=3 + escalation_text 升级报告（verdict.rs:40 / run.rs:420-434）
+  - D1 半满足：council 成员共用 advisor.model（run.rs:1298/1347），默认同模型；缓解=3 视角分化 + 文档明示采样分歧（council.rs:8-9,28）；配置面已支持异构，缺成员级模型配置
+- **关键判断**：D1 缺口是有意设计选择（council=决策咨询非验收闸门；验收职能由 18 个 gate scripts + Lane C + 五元组承担），暂不立案；登记复核触发条件（council 用于 verdict 判定时必须先异构化）
+- 受影响门禁：ci-check（纯文档）；研究索引结论摘要同步更新
