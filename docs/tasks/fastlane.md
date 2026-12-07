@@ -720,3 +720,4 @@
   - D1 半满足：council 成员共用 advisor.model（run.rs:1298/1347），默认同模型；缓解=3 视角分化 + 文档明示采样分歧（council.rs:8-9,28）；配置面已支持异构，缺成员级模型配置
 - **关键判断**：D1 缺口是有意设计选择（council=决策咨询非验收闸门；验收职能由 18 个 gate scripts + Lane C + 五元组承担），暂不立案；登记复核触发条件（council 用于 verdict 判定时必须先异构化）
 - 受影响门禁：ci-check（纯文档）；研究索引结论摘要同步更新
+- 2026-12-07 #2-T8: spike 报告落库（docs/design/spikes/media-render/report.md）——M1-M4 复算、M2 正式采集（S1 双路径：avf 22.46ms 超 / wgpu 53.2ms 真实延迟锁定拒绝=R2-1 Fail）、M5a=227 行、M5b 清单 6 项（0 个无法解决级，待业主终审）、规则 3 报业主；方法学限制 L1-L7 全量披露；T6+M2 数据归档 soxbot-evidence（SHA-256 清单×2）；harness/m2_capture.swift 收尾容错（-3808 窗口提前终止照常落盘+留痕）+ m2_collect.sh 编排脚本新增。受影响门禁：ci-check（纯文档+spikes）；Evidence: 65756d71

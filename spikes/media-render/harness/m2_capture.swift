@@ -401,7 +401,16 @@ func run(_ cfg: Config) async -> Never {
         try await stream.startCapture()
         err("[m2cap] 已启动（目标 \(String(format: "%.1f", cfg.seconds))s，cap=\(capW)x\(capH)，crop=\(cfg.cropPxW)x\(cfg.cropPxH)）")
         try await Task.sleep(nanoseconds: UInt64(cfg.seconds * 1e9))
-        try await stream.stopCapture()
+        // #2-T6-M2 正式采集修复：播放器播完退出 → 被采集窗口关闭 → SCK 流随窗口终止，
+        // 此时 stopCapture 报 -3808。数据（frames/audio 样本）已完整进入 sink，
+        // 收尾失败不应丢弃全部产物——容忍该错误并照常落盘，meta.json 留痕。
+        var streamEndedEarly = false
+        do {
+            try await stream.stopCapture()
+        } catch {
+            err("[m2cap] stopCapture 异常（流随窗口提前终止，产物照常落盘）：\(error)")
+            streamEndedEarly = true
+        }
 
         let (n, fps, p50, p95, audioCount, audioPTS, samples) = sink.stats()
         try writeWav(samples, to: cfg.outDir + "/audio.wav")
@@ -425,6 +434,7 @@ func run(_ cfg: Config) async -> Never {
             "audio_samples": audioCount,
             "audio_first_pts_ns": Int64(audioPTS * 1e9),
             "requested_sec": cfg.seconds,
+            "stream_ended_early": streamEndedEarly,
         ]
         let jd = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         try jd.write(to: URL(fileURLWithPath: cfg.outDir + "/meta.json"))
