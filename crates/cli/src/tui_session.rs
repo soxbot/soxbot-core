@@ -2306,8 +2306,56 @@ pub struct TuiInfo {
     pub approval_policy: soxbot_runtime::ApprovalPolicy,
 }
 
-/// `/verify <id>` 的自检执行体（#203 AC-1）。
+/// `/eval smoke` 的子进程执行体（#204 T4）。
 ///
+/// 定位：TUI 只做**进程隔离的编排**（与 `/doctor` 同款语义），不内嵌批跑逻辑。
+/// 判卷器真源 = `core::eval`；执行器 = `evals/` crate（不入 workspace）。
+///
+/// 执行器定位顺序：`evals/target/debug/soxbot-evals`（仓库内开发形态）→
+/// 未找到 ⇒ 返回 Err（fail-loud，不静默假装通过）。真机冒烟输出仅取
+/// PASS/FAIL 摘要行（全量 report 由脚本面 `scripts/check-eval-harness.sh` 留痕）。
+fn run_eval_smoke() -> Result<String, String> {
+    // 执行器路径：相对当前进程 cwd 向上找仓库根（evals/ 目录所在处）。
+    let mut dir = std::env::current_dir().map_err(|e| e.to_string())?;
+    let mut runner = None;
+    for _ in 0..4 {
+        let cand = dir.join("evals/target/debug/soxbot-evals");
+        if cand.exists() {
+            runner = Some(cand);
+            break;
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    let Some(runner) = runner else {
+        return Err(soxbot_core::i18n::Key::EvalRunnerMissing.render(
+            soxbot_core::i18n::Lang::Zh,
+            &[],
+        ));
+    };
+    let out = std::process::Command::new(&runner)
+        .arg("smoke")
+        .output()
+        .map_err(|e| {
+            soxbot_core::i18n::Key::EvalSpawnFailed.render(
+                soxbot_core::i18n::Lang::Zh,
+                &[&e.to_string()],
+            )
+        })?;
+    if out.status.success() {
+        Ok(runner.display().to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let first = stderr.lines().next().unwrap_or("");
+        Err(soxbot_core::i18n::Key::EvalSmokeFailed.render(
+            soxbot_core::i18n::Lang::Zh,
+            &[&out.status.code().unwrap_or(-1).to_string(), first],
+        ))
+    }
+}
+
+/// `/verify <id>` 的自检执行体（#203 AC-1）。
 /// M1 底座的自检 = **注册表声明可机械核验的部分**（声明完整性 + 双面存在性 +
 /// 证据形状可判定性）； behavioural 自检（真实 spawn / 真实 advisor 调用）由
 /// G2–G5（#206/#207/#204）按各能力 `selftest` 标识逐步接入。
@@ -9371,6 +9419,31 @@ pub fn run_tui(
                                             // 未知 id：**FAIL 而非 SKIP**（fail-closed）。
                                             sb.push(&soxbot_core::i18n::Key::TuiVerifyUnknown
                                                 .render(lang, &[id]));
+                                        }
+                                    }
+                                }
+                            }
+                            // **#204（Epic #202 M5）**：/eval smoke——S 层判卷 harness 冒烟。
+                            // 子进程跑 `soxbot-evals`（进程隔离；判卷器真源在 core::eval）。
+                            // 真模型批跑不经本命令（fail-loud——防误烧费，见 #204 §4）。
+                            SA::Eval => {
+                                let lang = crate::tui_style::lang();
+                                let sub = args.trim();
+                                if !sub.is_empty() && sub != "smoke" {
+                                    // 非 smoke 子命令：如实拒绝（batch 烧费，grade 需目录）。
+                                    sb.push(&soxbot_core::i18n::Key::TuiEvalUsage.render(
+                                        lang,
+                                        &["evals/Cargo.toml"],
+                                    ));
+                                } else {
+                                    match run_eval_smoke() {
+                                        Ok(runner) => {
+                                            sb.push(&soxbot_core::i18n::Key::TuiEvalPass
+                                                .render(lang, &[&runner]));
+                                        }
+                                        Err(e) => {
+                                            sb.push(&soxbot_core::i18n::Key::TuiEvalFail
+                                                .render(lang, &[&e]));
                                         }
                                     }
                                 }

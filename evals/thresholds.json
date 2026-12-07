@@ -1,0 +1,13 @@
+{
+  "registered_at": "2026-12-07T12:00:00+08:00",
+  "registered_by": "liangbo-odn",
+  "issue": 204,
+  "v": 1,
+  "thresholds": {
+    "trigger_min": 0.5,
+    "false_positive_max": 0.2,
+    "optimality_min": 0.6,
+    "zero_intervention_min": 1.0
+  },
+  "notes": "v1 采数前登记（AC-5）。修改本文件 = 阈值变更 ⇒ 数据文件必须重新采集（check-eval-thresholds.sh 机械断言 registered_at 早于数据 mtime）。连续两批不达标才算失败（#204 §7 噪声纪律）。"
+}

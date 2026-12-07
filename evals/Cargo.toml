@@ -1,0 +1,23 @@
+[package]
+name = "soxbot-evals"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# evals（#204 M5）：S 层批跑执行器——语料 + batch runner + fixture 冒烟。
+# **不入 workspace**（spikes/ 判例：members = ["crates/*"] 不含 evals/）。
+# 批跑是周期性动作（Epic 收口或业主明示），不进提交门禁——防 flaky + 烧费。
+#
+# 运行面：
+#   cargo run --manifest-path evals/Cargo.toml -- smoke        # AC-1/AC-4：fixture 冒烟（零 API 费）
+#   cargo run --manifest-path evals/Cargo.toml -- grade <dir>  # 对已采 journal 目录判卷（离线）
+#   cargo run --manifest-path evals/Cargo.toml -- batch <dir>  # 真模型批跑（烧钱，业主明示后跑）
+#
+# 判卷器真源在 core::eval（纯函数）；本 crate 只做 IO/编排，判卷逻辑零复制。
+
+[dependencies]
+soxbot-core = { path = "../crates/core" }
+serde = { version = "1", default-features = false, features = ["derive"] }
+serde_json = "1"
+
+[workspace]

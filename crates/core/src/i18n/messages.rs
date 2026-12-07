@@ -5377,6 +5377,22 @@ catalog! { Key:
     TuiVerifyFail = { zh: "✘ {}: FAIL（{}）\n", en: "✘ {}: FAIL ({})\n", ja: "✘ {}: 失敗（{}）\n" },
     /// #203：/verify 未知 id——**FAIL 而非 SKIP**（fail-closed）。
     TuiVerifyUnknown = { zh: "✘ 未登记能力：{}（FAIL——无自检即失败，不降级为跳过）\n", en: "✘ unknown capability: {} (FAIL — no selftest means failure, never skip)\n", ja: "✘ 未登録のケイパビリティ: {}（FAIL — セルフテスト無しは失敗、スキップしない）\n" },
+    /// #204：/eval 用法（{} = 可执行文件路径状态）。
+    TuiEvalUsage = { zh: "用法：/eval smoke（判卷 harness 冒烟，零 API 费）。真模型批跑是周期性动作，不经本命令触发（防误烧费）。执行器：{}\n", en: "usage: /eval smoke (grading-harness smoke, zero API cost). real-model batch runs are periodic and cannot be triggered here (prevents accidental spend). runner: {}\n", ja: "使い方: /eval smoke（採点ハーネスのスモーク、API 費用ゼロ）。実モデルのバッチ実行は定期作業であり、ここからは起動できません（誤課金防止）。実行器: {}\n" },
+    /// #204：/eval 冒烟通过（{} = 执行器路径）。
+    TuiEvalPass = { zh: "✔ 判卷 harness 冒烟通过（AC-1 可用 + AC-4 负例自检）——执行器：{}\n", en: "✔ grading-harness smoke passed (AC-1 usable + AC-4 negative self-check) — runner: {}\n", ja: "✔ 採点ハーネスのスモーク合格（AC-1 使用可能 + AC-4 負例セルフチェック）— 実行器: {}\n" },
+    /// #204：/eval 冒烟失败（{} = 原因/输出摘要）。
+    TuiEvalFail = { zh: "✘ 判卷 harness 冒烟失败：{}\n", en: "✘ grading-harness smoke failed: {}\n", ja: "✘ 採点ハーネスのスモーク失敗: {}\n" },
+    /// #204：evals 执行器缺失（fail-loud，不静默假装通过）。
+    EvalRunnerMissing = { zh: "执行器缺失：evals/target/debug/soxbot-evals（先 cargo build --manifest-path evals/Cargo.toml）", en: "runner missing: evals/target/debug/soxbot-evals (build first: cargo build --manifest-path evals/Cargo.toml)", ja: "実行器がありません: evals/target/debug/soxbot-evals（先に cargo build --manifest-path evals/Cargo.toml）" },
+    /// #204：evals 执行器 spawn 失败（{} = IO 错误）。
+    EvalSpawnFailed = { zh: "spawn 失败：{}", en: "spawn failed: {}", ja: "spawn 失敗: {}" },
+    /// #204：evals 冒烟子进程失败（{} = exit code，{} = stderr 首行）。
+    EvalSmokeFailed = { zh: "冒烟子进程失败（exit={}）：{}", en: "smoke subprocess failed (exit={}): {}", ja: "スモーク子プロセスが失敗（exit={}）: {}" },
+    /// #204 AC-4：判卷器负例自检——变体 1（hit→miss 翻转）与真判卷器同结论（{} = 真结论）。
+    EvalSelfNegNoDiscrimination = { zh: "变体 1（hit→miss 翻转）与真判卷器结论相同（{}）——判卷器对触发证据无区分力", en: "variant 1 (hit→miss flip) agrees with the real grader ({}) — grader has no discrimination over trigger evidence", ja: "バリアント1（hit→miss 反転）が実採点器と同じ結果（{}）— 採点器にトリガー証拠の識別力がない" },
+    /// #204 AC-4：判卷器负例自检——变体 2（approval 漏计）与真判卷器同结论。
+    EvalSelfNegNoApproval = { zh: "变体 2（approval 漏计）与真判卷器结论相同——判卷器对零介入无区分力", en: "variant 2 (approval dropped) agrees with the real grader — grader has no discrimination over zero-intervention", ja: "バリアント2（approval 落とし）が実採点器と同じ結果 — 採点器にゼロ介入の識別力がない" },
     /// TuiThemeView。
     TuiThemeView = { zh: "theme：{}（修改：/theme <名称>；可用：dark light system 或 themes/<名>.json）\n", en: "theme: {} (change: /theme <name>; available: dark light system or themes/<name>.json)\n", ja: "theme: {}（変更: /theme <名称>; 利用可能: dark light system または themes/<名>.json）\n" },
     /// TuiThemeSet。

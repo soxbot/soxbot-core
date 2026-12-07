@@ -700,3 +700,13 @@
 - 矩阵脚本：parse `auto_triggered` + 三形态判据 + self-negative 负例注入同步；capability-matrix.md §1 11 项 + §3 `/cap` `/verify` 归类注记
 - 受影响门禁：unit,coverage,locale-robust,ci-check,i18n,negative,capability-matrix（unit 876/471/331/380 全绿、i18n 0/0、locale-robust 5/0、ci-check PASS、capability-matrix 11 项 0 违规 + 负例自检过；coverage 与 negative 按「改→提交→复跑」次序在已提交树上复跑；contract_check=1 ⇒ ADR-054）
 - coverage 复跑真红（93.94%<94%）：learning_edge.rs 7 区域未覆盖 + capabilities.rs 80.63% ⇒ 补 6 测试（remove/save 建目录/配额精确边界/强化清零 miss/Blocked 蒸馏/in-memory no-op）+ cli lc_logs_tests 4 测试；期间 /verify 自检自身 bug 被测试当场抓出（is_empty 断言错——miss 淘汰只移除目标约束，库里剩 filler），修正为「目标约束移除 + 第 K 次 miss 返回 Expired」
+
+## 2026-12-07 · #204 M5：S 层判卷 harness（Epic #202 M5，T0–T4 前四项）
+- **T0 journal 缺口修复**（先于判卷逻辑）：实测坐实 `make_journal_sink` 的 `_ => None` 漏掉 DelegateVerdict/ConstraintLifecycle/SubagentStarted/Finished/SteerInjected/ToolsetChanged——#207/#208 注释宣称 journal 留痕但未实现（声明≠实现，本 Epic 第 3 次同类拦截）；补 6 kind 结构化映射 + 断言测试（ADR-055）
+- **T1 判卷器**：`core::eval`（EvidenceKind 双口径 ToolCall/LearningEdge + EvalInput/Report/Thresholds + grade/judge 分离 + self_negative 负例自检）8 单测；判卷纯函数零 IO（Code Node 纪律）
+- **T2 执行器**：`evals/` crate 不入 workspace（spikes 判例）；`smoke`（AC-1 fixture 冒烟零 API 费）/`grade <dir>`（离线判卷 + AC-5 时间戳双保险）/`batch` fail-loud 拒绝（防误烧费）
+- **T3 门禁脚本**：`scripts/check-eval-harness.sh`（正例 + 全 miss 负例防恒真）；反恒真实测：注入恒 Pass 判卷器 ⇒ exit 1，恢复 ⇒ 0
+- **T4 命令面**：`/eval`（仅 smoke 面；batch 拒绝）+ `run_eval_smoke` 子进程隔离；i18n 三语 6 新键（三语互异守卫抓到 EvalSmokeFailed zh==en 恒等漏译——真拦截）
+- **i18n 棘轮真红修复**：eval.rs 2 行 + tui_session.rs 3 行裸中文（self_negative 错误文案/run_eval_smoke 错误文案）→ 5 键入文案表
+- 教训：`.py` 门禁脚本误用 bash 跑 → 一屏噪声；门禁调用方式（python3 vs bash）也属「按脚本头判别」纪律
+- 受影响门禁：unit,coverage,locale-robust,ci-check,i18n,negative,capability-matrix + contract_check=1 ⇒ ADR-055；unit 890/475/331/381 全绿、i18n 0/0、capability-matrix 11 项 0 违规；coverage/negative 按「改→提交→复跑」在已提交树上复跑

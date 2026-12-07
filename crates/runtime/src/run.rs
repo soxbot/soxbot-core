@@ -348,6 +348,73 @@ fn make_journal_sink(
                     Some(("run.cancelled", serde_json::json!({})))
                 }
             },
+            // ★ #204 T0（M5）：journal 观测面缺口修复。#207/#208 注释宣称
+            // 「journal `DelegateVerdict`/`ConstraintLifecycle` 行是 RPC 消费方观测面」，
+            // 但本 sink 的 `_ => None` 把它们漏掉了——声明≠实现（本 Epic 第 3 次同类
+            // 拦截，采数前置修复，判卷器只消费落盘 kind）。同批补齐：
+            // SubagentStarted/Finished、SteerInjected、ToolsetChanged（各变体的
+            // 注释均称 journal 留痕）。全部存**结构**不存渲染句（#169 T4-C 判例：
+            // journal 持久层不焊死语种）。
+            E::DelegateVerdict {
+                unit,
+                verdict,
+                scope,
+                attempt,
+            } => Some((
+                "delegate.verdict",
+                serde_json::json!({
+                    "unit": unit,
+                    "verdict": verdict,
+                    "scope": scope,
+                    "attempt": attempt,
+                }),
+            )),
+            E::ConstraintLifecycle {
+                id,
+                action,
+                discard_reason,
+            } => Some((
+                "constraint.lifecycle",
+                serde_json::json!({
+                    "id": id,
+                    "action": action,
+                    "discard_reason": discard_reason,
+                }),
+            )),
+            E::SubagentStarted {
+                id,
+                role,
+                goal,
+                parent_id,
+            } => Some((
+                "subagent.started",
+                serde_json::json!({
+                    "id": id,
+                    "role": role,
+                    "goal": goal,
+                    "parent_id": parent_id,
+                }),
+            )),
+            E::SubagentFinished {
+                id,
+                ok,
+                duration_ms,
+            } => Some((
+                "subagent.finished",
+                serde_json::json!({
+                    "id": id,
+                    "ok": ok,
+                    "duration_ms": duration_ms,
+                }),
+            )),
+            E::SteerInjected { text } => Some((
+                "steer.injected",
+                serde_json::json!({ "text": text }),
+            )),
+            E::ToolsetChanged { text } => Some((
+                "toolset.changed",
+                serde_json::json!({ "text": text }),
+            )),
             _ => None,
         };
         if let Some((kind, payload)) = rec
@@ -5872,6 +5939,68 @@ mod tests {
             raw.contains("\"duration_ms\":7"),
             "工具耗时必须落盘，实际 = {raw}"
         );
+    }
+
+    /// #204 T0（M5）：journal 观测面缺口修复断言——DelegateVerdict/ConstraintLifecycle/
+    /// SubagentStarted/Finished/SteerInjected/ToolsetChanged 六类此前被 `_ => None`
+    /// 漏掉（#207/#208 注释宣称 journal 留痕但未实现）。判卷器只消费落盘 kind ⇒
+    /// 这六类是 S 层批跑的数据源，缺一判卷即空中楼阁。
+    #[test]
+    fn journal_sink_maps_m5_observation_gap_arms() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let store = soxbot_core::session::SessionStore::open(root.path().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("t").expect("建会话");
+        let dropped = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut sink =
+            make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
+        sink(&RunEvent::DelegateVerdict {
+            unit: "sub-1".into(),
+            verdict: "fail".into(),
+            scope: "this-unit-only".into(),
+            attempt: 1,
+        });
+        sink(&RunEvent::ConstraintLifecycle {
+            id: "lc-abc".into(),
+            action: "learned".into(),
+            discard_reason: String::new(),
+        });
+        sink(&RunEvent::SubagentStarted {
+            id: "sess-x".into(),
+            role: Some("coder".into()),
+            goal: "fix".into(),
+            parent_id: "sess-p".into(),
+        });
+        sink(&RunEvent::SubagentFinished {
+            id: "sess-x".into(),
+            ok: false,
+            duration_ms: 99,
+        });
+        sink(&RunEvent::SteerInjected {
+            text: "focus".into(),
+        });
+        sink(&RunEvent::ToolsetChanged { text: "+advisor".into() });
+        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 0, "零丢弃");
+        let raw = std::fs::read_to_string(
+            root.path()
+                .join("sessions")
+                .join(format!("{}.jsonl", meta.id)),
+        )
+        .expect("读 journal");
+        for kind in [
+            "\"delegate.verdict\"",
+            "\"constraint.lifecycle\"",
+            "\"subagent.started\"",
+            "\"subagent.finished\"",
+            "\"steer.injected\"",
+            "\"toolset.changed\"",
+        ] {
+            assert!(raw.contains(kind), "{kind} 必须落盘，实际 = {raw}");
+        }
+        // 结构断言（判卷器消费的字段名——改字段名 = 判卷器必须同步）。
+        assert!(raw.contains("\"unit\":\"sub-1\""), "verdict.unit 落盘");
+        assert!(raw.contains("\"action\":\"learned\""), "lifecycle.action 落盘");
+        assert!(raw.contains("\"attempt\":1"), "verdict.attempt 落盘");
     }
 
     /// #151 AC-8：advising.finished 落盘（model/status/token 真值；回放 = 实发一致）。

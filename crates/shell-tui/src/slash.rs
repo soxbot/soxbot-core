@@ -112,6 +112,13 @@ pub enum SlashAction {
     /// **无对应自检 ⇒ FAIL 而非 SKIP**（fail-closed：防「新能力默认通过」，
     /// 否则本命令就是假的）。
     Verify,
+    /// **#204（Epic #202 M5）**：`/eval smoke`——S 层判卷 harness 冒烟
+    ///（fixture 语料，零 API 费）。真模型批跑（`batch`）是周期性动作，
+    /// 不经本命令烧费（fail-loud 拒绝——防误触）。
+    ///
+    /// 判卷器真源 = `core::eval`；执行器 = `evals/` crate（不入 workspace，
+    /// 进程隔离）。子进程跑 `soxbot-evals`，回显 stdout 摘要行。
+    Eval,
 }
 
 impl SlashAction {
@@ -163,6 +170,7 @@ impl SlashAction {
             SlashAction::Detach => "/detach",
             SlashAction::Cap => "/cap",
             SlashAction::Verify => "/verify",
+            SlashAction::Eval => "/eval",
             SlashAction::Advisor => "/advisor",
             // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
             // ⇒ 回显统一走 `Skill::as_str` 的通用形状。
@@ -478,6 +486,7 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/detach" => SlashAction::Detach,
         "/cap" => SlashAction::Cap,
         "/verify" => SlashAction::Verify,
+        "/eval" => SlashAction::Eval,
         other => return Ok(skill_or_unknown(other, args)),
     };
     Ok(ParsedInput::Command(action, args))
@@ -756,6 +765,7 @@ mod tests {
             // #203：双面能力注册表的人行面
             (SlashAction::Cap, "/cap"),
             (SlashAction::Verify, "/verify"),
+            (SlashAction::Eval, "/eval"),
         ];
         for (action, lit) in want {
             assert_eq!(

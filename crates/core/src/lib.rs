@@ -12,6 +12,7 @@ pub mod agent;
 pub mod capabilities;
 pub mod custom_commands;
 pub mod encoding;
+pub mod eval;
 pub mod exposure;
 pub mod hooks;
 pub mod i18n;
