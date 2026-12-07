@@ -10,6 +10,9 @@ use soxbot_core::eval::{
 };
 use soxbot_core::session::model::EventRecord;
 
+mod batch;
+mod corpus;
+
 /// v1 阈值（与设计定稿 §3d 一致；正式登记面 = thresholds.json，此为冒烟内嵌副本）。
 const V1: Thresholds = Thresholds {
     trigger_min: 0.5,
@@ -140,10 +143,21 @@ fn main() {
             }
         },
         Some("batch") => {
-            // T2 范围：batch runner 的模型面接线（ScriptedTransport 替换为真 provider）
-            // 在 #204 T2 后半交付；当前 fail-loud 防误烧费。
-            eprintln!("batch: 真模型批跑面未接线（T2 后半）——本轮只交付 smoke/grade/负例自检");
-            2
+            // #209 L2：真模型批跑。**三重防误烧**：
+            // ① <dir>/budget.json 必须存在且 authorized=true（业主授权的机器可读面）；
+            // ② 语料条数 ≤ max_runs（超限 fail-loud）；
+            // ③ 阈值登记面（thresholds.json）mtime 必须早于本次数据（AC-5，grade 侧复判）。
+            let dir_and_code = match args.get(1) {
+                Some(d) => Some((std::path::PathBuf::from(d), 0)),
+                None => {
+                    eprintln!("usage: soxbot-evals batch <dir>");
+                    None
+                }
+            };
+            match dir_and_code {
+                Some((dir, _)) => batch::run_batch(&dir),
+                None => 2,
+            }
         }
         Some(other) => {
             eprintln!("unknown subcommand: {other}（smoke | grade <dir> | batch <dir>）");

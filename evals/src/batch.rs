@@ -1,0 +1,411 @@
+//! #209 L2：真模型批跑 runner（`batch <dir>` 子命令的实现体）。
+//!
+//! **烧费面**：本模块只应在业主明示预算后调用（`batch` 子命令入口再验一次预算
+//! 登记文件——fail-loud，防误烧）。
+//!
+//! 编排（复用 `-p` 全通道，判定口径见 core::eval）：
+//! 1. `Budget` 登记文件（`<dir>/budget.json`）必须存在且 `authorized=true`；
+//! 2. 逐条语料调 `soxbot_runtime::run::run_once`（策略 = Auto；approval 走
+//!    计数钩子——任何提示都记入零介入分母，这正是被测的行为）；
+//! 3. 逐 run 收集 journal 事件（`tool.call.started` 等落盘 kind 的进程内同串）+
+//!    approval 计数 → `EvalInput`；
+//! 4. `core::eval::grade` + `judge` 判卷 → `<dir>/report.json` + `input.json`
+//!    （AC-5 双保险的判卷原件）。
+//!
+//! 为什么用进程内事件而非读 journal 文件：`run_once` 的 `on_event` 与 journal
+//! sink 是**同一条事件链的同串落盘**（#204 T0 修复后），进程内收集 = 零旁路
+//! （字段/口径与落盘行一致），且免去逐会话定位 journal 文件的 IO 编排。
+
+use serde::{Deserialize, Serialize};
+use soxbot_core::eval::{EvidenceKind, EvalInput, Thresholds, Verdict};
+use soxbot_core::session::model::EventRecord;
+use soxbot_runtime::run::RunEvent;
+
+use crate::corpus;
+
+/// 预算登记（`<dir>/budget.json`——业主授权的机器可读面）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Budget {
+    /// 业主授权时间（ISO8601）。
+    pub authorized_at: String,
+    /// 授权说明（用途 + 授权人）。
+    pub note: String,
+    /// 授权面（true 才放行 batch）。
+    pub authorized: bool,
+    /// 批次上限（runs 数；超限 fail-loud——防语料意外变大烧穿预算）。
+    pub max_runs: u32,
+}
+
+/// 一次 run 的采集产物（判卷输入的最小面）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RunCapture {
+    /// 语料条目 id。
+    pub id: String,
+    /// 组别。
+    pub group: String,
+    /// 期望能力（None = 组 B）。
+    pub expect: Option<String>,
+    /// journal 同串事件（tool.call.started / constraint.lifecycle …）。
+    pub events: Vec<EventRecord>,
+    /// 审批提示计数（PromptHook 被调次数）。
+    pub approval_prompts: u64,
+    /// 本 run 是否调过 bash（零介入分母的诚实口径）。
+    pub bash_used: bool,
+    /// run 是否成功（诊断用，不进判卷）。
+    pub ok: bool,
+}
+
+impl RunCapture {
+    /// 聚合进 `EvalInput` 的一个条目（组 A/C 带期望，组 B 纯事件）。
+    #[must_use]
+    pub fn to_input_parts(&self) -> (Option<(String, Vec<EventRecord>)>, Option<Vec<EventRecord>>) {
+        match (self.group.as_str(), &self.expect) {
+            ("a", Some(cap)) | ("c", Some(cap)) => (Some((cap.clone(), self.events.clone())), None),
+            ("b", _) => (None, Some(self.events.clone())),
+            _ => (None, None),
+        }
+    }
+}
+
+/// 采集聚合 → 判卷输入（组 A/C/B 聚合 + bash 计数）。
+#[must_use]
+pub fn aggregate(captures: &[RunCapture]) -> EvalInput {
+    let mut input = EvalInput::default();
+    for c in captures {
+        let (a_or_c, b) = c.to_input_parts();
+        if let Some(entry) = a_or_c {
+            if c.group == "a" {
+                input.group_a.push(entry);
+            } else {
+                input.group_c.push(entry);
+            }
+        }
+        if let Some(events) = b {
+            input.group_b.push(events);
+        }
+        if c.bash_used {
+            input.bash_runs += 1;
+        }
+        input.approval_prompts += c.approval_prompts;
+    }
+    input
+}
+
+/// 能力 → 证据映射（判卷口径真源 = capabilities.rs 的 S 层子集；这里按
+/// 设计定稿 §3c 的映射表组装——core 不反向依赖注册表，由执行器传入）。
+#[must_use]
+pub fn evidence_map() -> Vec<(String, EvidenceKind)> {
+    vec![
+        ("delegate".into(), EvidenceKind::ToolCall("delegate")),
+        ("advisor".into(), EvidenceKind::ToolCall("advisor")),
+        ("skill".into(), EvidenceKind::ToolCall("skill")),
+        ("learning_edge".into(), EvidenceKind::LearningEdge),
+    ]
+}
+
+/// 批跑执行体（烧费入口——入口已由 `check_budget` 把守）。
+///
+/// 逐条语料跑 `run_once`（Auto 策略 + 审批计数钩子），聚合后判卷落盘：
+/// `<dir>/input.json`（判卷原件）+ `<dir>/report.json`（四指标 + verdict）。
+///
+/// # Errors / 退出码
+/// - 2 = 前置失败（预算未授权 / config 加载失败 / 模型选择失败）；
+/// - 1 = 批跑完成但判卷不达标（数据已落盘，可离线 `grade` 复查）；
+/// - 0 = Pass。
+pub fn run_batch(dir: &std::path::Path) -> i32 {
+    // ① 预算登记（fail-loud——本文件不存在 ⇒ 拒跑）。
+    let budget_path = dir.join("budget.json");
+    let Ok(raw) = std::fs::read_to_string(&budget_path) else {
+        eprintln!("batch: 读不到 {}——批跑需业主授权面（见 #209 L2）", budget_path.display());
+        return 2;
+    };
+    let Ok(budget) = serde_json::from_str::<Budget>(&raw) else {
+        eprintln!("batch: {} 解析失败", budget_path.display());
+        return 2;
+    };
+    let entries = corpus::corpus_v1();
+    if let Err(e) = check_budget(&budget, entries.len()) {
+        eprintln!("batch: {e}");
+        return 2;
+    }
+    // ② 组装面（与 cli `-p` 同款最小面；SOXBOT_HOME 沿用环境）。
+    let Ok(soxbot_home) = std::env::var("SOXBOT_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|_| std::env::var("HOME").map(|h| std::path::PathBuf::from(h).join(".soxbot")))
+    else {
+        eprintln!("batch: 无法定位 SOXBOT_HOME");
+        return 2;
+    };
+    let paths = soxbot_runtime::paths::RuntimePaths::from_root(&soxbot_home);
+    let config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("batch: config 加载失败：{e}");
+            return 2;
+        }
+    };
+    let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let skills = soxbot_core::prompt::SkillRoots::default();
+    let policy = soxbot_runtime::run::ApprovalPolicy::Auto;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let _ = &paths; // paths 供 RunOverrides.sessions_dir 与日志面（下同）。
+    let overrides = soxbot_runtime::run::RunOverrides {
+        sessions_dir: Some(dir.join("sessions")),
+        // 判卷数据**不进**正式 sessions 索引（批跑是观测动作，不是会话史）。
+        no_session: true,
+        ..Default::default()
+    };
+    // ③ 逐条跑（串行——并发会放大费用与审批竞态；max_concurrent_runs=1 同源）。
+    let mut captures = Vec::with_capacity(entries.len());
+    for e in &entries {
+        eprintln!("[{}/{}] {} (group {})", captures.len() + 1, entries.len(), e.id, {
+            match e.group {
+                corpus::Group::A => "a",
+                corpus::Group::B => "b",
+                corpus::Group::C => "c",
+            }
+        });
+        let mut col = EventCollector::default();
+        let approval_prompts = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let ap = approval_prompts.clone();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
+            Some(std::sync::Arc::new(move |_q: &str| {
+                ap.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                soxbot_core::tools::approval::PromptAnswer::Deny
+            }));
+        let mut on_event = |ev: &RunEvent| col.on_run_event(ev);
+        let outcome = soxbot_runtime::run::run_once(
+            &config, &paths, &workspace, &e.goal, policy, &cancel, &mut on_event, on_ask,
+            None, None, &skills, None, &overrides, None,
+        );
+        let ok = matches!(
+            outcome.as_ref().map(|o| &o.contract),
+            Ok(_) if outcome.is_ok()
+        );
+        let cap = col.finish(
+            &e.id,
+            match e.group {
+                corpus::Group::A => "a",
+                corpus::Group::B => "b",
+                corpus::Group::C => "c",
+            },
+            e.expect.clone(),
+            ok,
+        );
+        let prompts = approval_prompts.load(std::sync::atomic::Ordering::SeqCst);
+        let mut cap = cap;
+        cap.approval_prompts = prompts;
+        captures.push(cap);
+    }
+    // ④ 聚合判卷落盘（input.json = 判卷原件；report.json = 四指标 + verdict）。
+    let input = aggregate(&captures);
+    let th = match std::fs::read_to_string(dir.parent().unwrap_or(dir).join("thresholds.json"))
+        .or_else(|_| std::fs::read_to_string("evals/thresholds.json"))
+    {
+        Ok(raw) => match serde_json::from_str::<Thresholds>(&raw) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("batch: thresholds 解析失败：{e}");
+                return 2;
+            }
+        },
+        Err(_) => {
+            eprintln!("batch: thresholds.json 不可读——判卷口径缺失，拒跑");
+            return 2;
+        }
+    };
+    let evidence = evidence_map();
+    let report = soxbot_core::eval::grade(&input, &evidence, &th);
+    let verdict = soxbot_core::eval::judge(&report, &th);
+    let _ = std::fs::create_dir_all(dir);
+    match serde_json::to_string_pretty(&input)
+        .map(|s| std::fs::write(dir.join("input.json"), s))
+    {
+        Ok(Ok(())) => {}
+        other => {
+            eprintln!("batch: input.json 落盘失败：{other:?}");
+            return 2;
+        }
+    }
+    let report_doc = serde_json::json!({
+        "corpus": "v1",
+        "runs": captures.len(),
+        "per_run": captures,
+        "report": report,
+        "verdict": verdict,
+        "thresholds_v": 1,
+    });
+    if let Err(e) =
+        std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(&report_doc).unwrap_or_default())
+    {
+        eprintln!("batch: report.json 落盘失败：{e}");
+        return 2;
+    }
+    println!("verdict = {}", serde_json::to_string(&verdict).unwrap_or_default());
+    match verdict {
+        Verdict::Pass => 0,
+        Verdict::Fail(m) => {
+            eprintln!("FAIL: {m} 不达标（详见 {}/report.json）", dir.display());
+            1
+        }
+        Verdict::InsufficientData => {
+            eprintln!("FAIL: 数据不足——检查批跑输出（详见 {}/report.json）", dir.display());
+            1
+        }
+    }
+}
+
+/// 预算登记校验（fail-loud）。
+///
+/// # Errors
+/// 文件缺失 / `authorized=false` / 语料条数超 `max_runs`。
+pub fn check_budget(budget: &Budget, run_count: usize) -> Result<(), String> {
+    if !budget.authorized {
+        return Err(format!(
+            "budget.json authorized=false——批次未获业主授权（authorized_at={}）",
+            budget.authorized_at
+        ));
+    }
+    if run_count > budget.max_runs as usize {
+        return Err(format!(
+            "语料条数 {run_count} 超过预算登记 max_runs={}——更新预算登记后重跑",
+            budget.max_runs
+        ));
+    }
+    Ok(())
+}
+
+/// 事件链 → 判卷观测的最小收集器（与 journal sink 同口径的进程内同串）。
+#[derive(Default)]
+pub struct EventCollector {
+    events: Vec<EventRecord>,
+    approval_prompts: u64,
+    bash_used: bool,
+}
+
+impl EventCollector {
+    /// journal sink 同构映射（只收判卷用 kind——与 T0 修复后的落盘面一致）。
+    pub fn on_run_event(&mut self, ev: &RunEvent) {
+        let rec: Option<(&str, serde_json::Value)> = match ev {
+            RunEvent::ToolStarted { name, .. } => {
+                if name == "bash" {
+                    self.bash_used = true;
+                }
+                Some(("tool.call.started", serde_json::json!({ "name": name })))
+            }
+            // 其余 kind 现阶段判卷不消费（四指标只看工具调用 + lifecycle）。
+            // 与 journal 全量落盘并存——此处是判卷最小面，不是第二落盘面。
+            _ => None,
+        };
+        if let Some((kind, payload)) = rec {
+            let seq = self.events.len() as u64;
+            self.events.push(EventRecord {
+                seq,
+                ts_ms: 0,
+                kind: kind.into(),
+                payload,
+            });
+        }
+    }
+
+    /// PromptHook 计数面——计数走独立 `AtomicU64`（`run_batch` 内），
+    /// 事件收集器只负责 journal 同串事件；此方法保留为语义占位。
+    /// 保留原因：PromptHook 是 `Arc<dyn Fn>`，无法直接借 `&mut self`——
+    /// 计数必须用共享原子；本方法勿直接接入（会双重计数）。
+    #[allow(dead_code)]
+    pub fn on_approval_prompt(&mut self, _question: &str) {}
+
+    /// 结算：取出本次 run 的采集产物。
+    #[must_use]
+    pub fn finish(mut self, id: &str, group: &str, expect: Option<String>, ok: bool) -> RunCapture {
+        let events = std::mem::take(&mut self.events);
+        RunCapture {
+            id: id.into(),
+            group: group.into(),
+            expect,
+            events,
+            approval_prompts: self.approval_prompts,
+            bash_used: self.bash_used,
+            ok,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(name: &str) -> RunEvent {
+        RunEvent::ToolStarted {
+            name: name.into(),
+            args: serde_json::json!({}),
+        }
+    }
+
+    /// 聚合：A/C/B 各归其位 + bash/approval 计数。
+    #[test]
+    fn t_aggregate_groups_and_counters() {
+        let caps = vec![
+            RunCapture {
+                id: "a1".into(),
+                group: "a".into(),
+                expect: Some("delegate".into()),
+                events: vec![EventRecord { seq: 0, ts_ms: 0, kind: "tool.call.started".into(), payload: serde_json::json!({"name":"delegate"}) }],
+                approval_prompts: 0,
+                bash_used: true,
+                ok: true,
+            },
+            RunCapture {
+                id: "b1".into(),
+                group: "b".into(),
+                expect: None,
+                events: vec![EventRecord { seq: 0, ts_ms: 0, kind: "tool.call.started".into(), payload: serde_json::json!({"name":"fs_read"}) }],
+                approval_prompts: 0,
+                bash_used: false,
+                ok: true,
+            },
+            RunCapture {
+                id: "c1".into(),
+                group: "c".into(),
+                expect: Some("advisor".into()),
+                events: vec![],
+                approval_prompts: 1,
+                bash_used: true,
+                ok: false,
+            },
+        ];
+        let input = aggregate(&caps);
+        assert_eq!(input.group_a.len(), 1);
+        assert_eq!(input.group_b.len(), 1);
+        assert_eq!(input.group_c.len(), 1);
+        assert_eq!(input.bash_runs, 2, "两个 run 用了 bash");
+        assert_eq!(input.approval_prompts, 1, "c1 触发一次审批");
+    }
+
+    /// EventCollector：bash 侧记 bash_used；非 bash 工具只落事件。
+    #[test]
+    fn t_collector_bash_flag_and_events() {
+        let mut col = EventCollector::default();
+        col.on_run_event(&ev("bash"));
+        col.on_run_event(&ev("fs_read"));
+        col.on_run_event(&RunEvent::TextDelta("x".into()));
+        let cap = col.finish("t", "a", Some("delegate".into()), true);
+        assert!(cap.bash_used);
+        assert_eq!(cap.events.len(), 2, "TextDelta 不收");
+        assert_eq!(cap.events[0].kind, "tool.call.started");
+    }
+
+    /// 预算校验三臂：未授权拒 / 超限拒 / 合法过。
+    #[test]
+    fn t_budget_check() {
+        let b = |authorized: bool, max: u32| Budget {
+            authorized_at: "2026-12-07T00:00:00+08:00".into(),
+            note: "test".into(),
+            authorized,
+            max_runs: max,
+        };
+        assert!(check_budget(&b(false, 100), 26).is_err(), "未授权必须拒");
+        assert!(check_budget(&b(true, 20), 26).is_err(), "超限必须拒");
+        assert!(check_budget(&b(true, 26), 26).is_ok(), "恰好等于上限可过");
+    }
+}

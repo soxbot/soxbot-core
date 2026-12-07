@@ -722,3 +722,4 @@
 - 受影响门禁：ci-check（纯文档）；研究索引结论摘要同步更新
 - 2026-12-07 #2-T8: spike 报告落库（docs/design/spikes/media-render/report.md）——M1-M4 复算、M2 正式采集（S1 双路径：avf 22.46ms 超 / wgpu 53.2ms 真实延迟锁定拒绝=R2-1 Fail）、M5a=227 行、M5b 清单 6 项（0 个无法解决级，待业主终审）、规则 3 报业主；方法学限制 L1-L7 全量披露；T6+M2 数据归档 soxbot-evidence（SHA-256 清单×2）；harness/m2_capture.swift 收尾容错（-3808 窗口提前终止照常落盘+留痕）+ m2_collect.sh 编排脚本新增。受影响门禁：ci-check（纯文档+spikes）；Evidence: 65756d71
 | 2026-12-07 | — | （本笔待填） | #2 M5b 补充终审（业主「新增 6 条全部按建议」）：报告 §5 合并 10-04 终审 12 条 + 新增净 5 条（R6 并入 b-1）= 17 条全「可解决（有成本）」；含 ii-4（长期漂移）vs ii-7（固定偏置）区分说明；§1 状态行同步 | ci-check |
+| 2026-12-07 | #209 L2 前半：batch runner 接线（evals/src/batch.rs+corpus.rs，语料 26 条=A10/B8/C8，三重防误烧 budget.json fail-loud；成本测算 26 runs≈1.3-3.2 CNY）；未采数（待业主确认预算） | e561e0d..work | ci-check |
