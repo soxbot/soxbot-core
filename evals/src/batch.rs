@@ -155,6 +155,22 @@ pub fn run_batch(dir: &std::path::Path) -> i32 {
         no_session: true,
         ..Default::default()
     };
+    // ②b 阈值预检（**烧费之前**——判卷面坏了不该花完钱才发现，#209 L2 首跑教训）。
+    let th = match std::fs::read_to_string(dir.parent().unwrap_or(dir).join("thresholds.json"))
+        .or_else(|_| std::fs::read_to_string("evals/thresholds.json"))
+    {
+        Ok(raw) => match decode_thresholds(&raw) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("batch: thresholds 解析失败：{e}");
+                return 2;
+            }
+        },
+        Err(_) => {
+            eprintln!("batch: thresholds.json 不可读——判卷口径缺失，拒跑");
+            return 2;
+        }
+    };
     // ③ 逐条跑（串行——并发会放大费用与审批竞态；max_concurrent_runs=1 同源）。
     let mut captures = Vec::with_capacity(entries.len());
     for e in &entries {
@@ -199,21 +215,6 @@ pub fn run_batch(dir: &std::path::Path) -> i32 {
     }
     // ④ 聚合判卷落盘（input.json = 判卷原件；report.json = 四指标 + verdict）。
     let input = aggregate(&captures);
-    let th = match std::fs::read_to_string(dir.parent().unwrap_or(dir).join("thresholds.json"))
-        .or_else(|_| std::fs::read_to_string("evals/thresholds.json"))
-    {
-        Ok(raw) => match serde_json::from_str::<Thresholds>(&raw) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("batch: thresholds 解析失败：{e}");
-                return 2;
-            }
-        },
-        Err(_) => {
-            eprintln!("batch: thresholds.json 不可读——判卷口径缺失，拒跑");
-            return 2;
-        }
-    };
     let evidence = evidence_map();
     let report = soxbot_core::eval::grade(&input, &evidence, &th);
     let verdict = soxbot_core::eval::judge(&report, &th);
@@ -253,6 +254,25 @@ pub fn run_batch(dir: &std::path::Path) -> i32 {
             1
         }
     }
+}
+
+/// 阈值登记文件解析（兼容信封格式：`{registered_at…, thresholds: {…}}` 与裸对象两种形态）。
+///
+/// # Errors
+/// JSON 解析失败 / 两种形态都缺字段。
+pub fn decode_thresholds(raw: &str) -> Result<Thresholds, String> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        #[serde(default)]
+        thresholds: Option<Thresholds>,
+    }
+    let v: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if let Ok(env) = serde_json::from_value::<Envelope>(v.clone()) {
+        if let Some(t) = env.thresholds {
+            return Ok(t);
+        }
+    }
+    serde_json::from_value::<Thresholds>(v).map_err(|e| format!("thresholds 字段缺失/不合法：{e}"))
 }
 
 /// 预算登记校验（fail-loud）。
@@ -340,6 +360,19 @@ mod tests {
             name: name.into(),
             args: serde_json::json!({}),
         }
+    }
+
+    /// 阈值解析：信封形态（登记文件）与裸形态都能解；坏面报错。
+    #[test]
+    fn t_decode_thresholds_envelope_and_bare() {
+        let env = r#"{"registered_at":"2026-12-07","v":1,"thresholds":{"trigger_min":0.5,"false_positive_max":0.2,"optimality_min":0.6,"zero_intervention_min":1.0}}"#;
+        let t = decode_thresholds(env).expect("envelope");
+        assert_eq!(t.trigger_min, 0.5);
+        let bare = r#"{"trigger_min":0.5,"false_positive_max":0.2,"optimality_min":0.6,"zero_intervention_min":1.0}"#;
+        let t2 = decode_thresholds(bare).expect("bare");
+        assert_eq!(t2.zero_intervention_min, 1.0);
+        assert!(decode_thresholds("{}").is_err(), "空对象必须报错");
+        assert!(decode_thresholds("not json").is_err());
     }
 
     /// 聚合：A/C/B 各归其位 + bash/approval 计数。
