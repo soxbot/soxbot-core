@@ -350,6 +350,10 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
                 if triggered || spent_cny >= t.cap_cny {
                     eprintln!("batch: 金额熔断停批——已跑 {} 条保留判卷", captures.len());
                     cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                    // 第5跑教训：只置 cancel 不够——后续 6 条仍被空跑（各走一轮
+                    // 初始化即被 cancel 拒开，0 成本但刷屏且判卷面混入 7 条空壳）。
+                    // 熔断停批 ⇒ 立即 break，落盘已跑数据。
+                    break;
                 }
             }
         }
