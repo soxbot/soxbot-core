@@ -283,6 +283,53 @@ impl ConstraintStore {
         ConstraintAction::Missed
     }
 
+    /// 结算时判定命中（机械判据，零模型输入——#209 L1）：
+    ///
+    /// - `Fail`/`Blocked` 且 `attempt >= 1` ⇒ 形态匹配的活跃约束记 **miss**
+    ///   （约束未能阻止同形态复发）；
+    /// - `Pass` ⇒ 形态匹配的活跃约束记 **hit**（`hits += 1`，衰减清零）。
+    ///
+    /// 返回 `(hit_ids, miss_outcomes)`：miss 项含 [`ConstraintAction::Expired`]
+    /// （journal 落 `ConstraintExpired`，`/logs` 可见）。
+    #[must_use]
+    pub fn record_settle(
+        &mut self,
+        verdicts: &[crate::agent::verdict::UnitVerdict],
+        tool: &str,
+    ) -> (Vec<String>, Vec<(String, ConstraintAction)>) {
+        use crate::agent::verdict::Verdict;
+        let mut hits = Vec::new();
+        let mut miss_outcomes = Vec::new();
+        for v in verdicts {
+            let matching: Vec<String> = self
+                .constraints
+                .values()
+                .filter(|c| c.pattern.matches(tool))
+                .map(|c| c.id.clone())
+                .collect();
+            match v.verdict {
+                Verdict::Pass => {
+                    for id in matching {
+                        if let Some(c) = self.constraints.get_mut(&id) {
+                            c.hits += 1;
+                            c.consecutive_misses = 0;
+                            hits.push(id);
+                        }
+                    }
+                }
+                Verdict::Fail | Verdict::Blocked => {
+                    if v.attempt >= 1 {
+                        for id in matching {
+                            let action = self.miss(&id);
+                            miss_outcomes.push((id, action));
+                        }
+                    }
+                }
+            }
+        }
+        (hits, miss_outcomes)
+    }
+
     /// 按 id 移除（`/constraints` 审阅面的人工移除通道；M4 裁决留痕）。
     #[must_use]
     pub fn remove(&mut self, id: &str) -> bool {
@@ -457,6 +504,99 @@ pub fn constraints_section(cs: &[&LearnedConstraint]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// TC-L1-1：Fail 且 attempt≥1 ⇒ 形态匹配约束记 miss；连续 MISS_LIMIT ⇒ Expired。
+    #[test]
+    fn t_l1_fail_settle_misses_matching_constraint_then_expires() {
+        let mut store = ConstraintStore::in_memory();
+        let v = fail_verdict("always check encoding before parse");
+        let c = distill(&v, "delegate").constraint.expect("distills");
+        store.learn(c).expect("learn");
+        // 前两次 miss：Missed
+        for i in 1..=2 {
+            let (hits, misses) =
+                store.record_settle(&[fail_verdict("encoding again")], "delegate");
+            assert!(hits.is_empty());
+            assert_eq!(misses.len(), 1);
+            assert_eq!(misses[0].1, ConstraintAction::Missed, "round {i}");
+        }
+        // 第三次：Expired（淘汰）
+        let (hits, misses) = store.record_settle(&[fail_verdict("encoding again")], "delegate");
+        assert!(hits.is_empty());
+        assert_eq!(misses[0].1, ConstraintAction::Expired);
+        assert!(store.is_empty(), "constraint removed after K consecutive misses");
+    }
+
+    /// TC-L1-2：Pass ⇒ 形态匹配约束记 hit（衰减清零），不 miss。
+    #[test]
+    fn t_l1_pass_settle_hits_matching_constraint() {
+        let mut store = ConstraintStore::in_memory();
+        let v = fail_verdict("check encoding before parse");
+        let c = distill(&v, "delegate").constraint.expect("distills");
+        store.learn(c).expect("learn");
+        let cid = store.active()[0].id.clone();
+        store.miss(&cid); // 先记 1 次 miss
+        let pass = UnitVerdict::from_settlement("sub-1".into(), true, StopReason::Completed, "ok", 1);
+        let (hits, misses) = store.record_settle(&[pass], "delegate");
+        assert_eq!(hits.len(), 1);
+        assert!(misses.is_empty());
+        let c0 = store.active()[0].clone();
+        assert_eq!(c0.hits, 1);
+        assert_eq!(c0.consecutive_misses, 0, "pass resets decay");
+    }
+
+    /// TC-L1-3：attempt=0 的失败不判 miss（首轮失败非约束复发）。
+    #[test]
+    fn t_l1_attempt0_failure_not_counted() {
+        let mut store = ConstraintStore::in_memory();
+        let c = distill(&fail_verdict("check encoding"), "delegate")
+            .constraint
+            .expect("distills");
+        store.learn(c).expect("learn");
+        let first = UnitVerdict::from_settlement(
+            "sub-1".into(),
+            false,
+            StopReason::Error,
+            "encoding",
+            0,
+        );
+        let (hits, misses) = store.record_settle(&[first], "delegate");
+        assert!(hits.is_empty());
+        assert!(misses.is_empty(), "attempt=0 failure is not a repeat violation");
+    }
+
+    /// TC-L1-4：形态不匹配（tool 不同）不记 miss。
+    #[test]
+    fn t_l1_tool_mismatch_not_counted() {
+        let mut store = ConstraintStore::in_memory();
+        let c = distill(&fail_verdict("check encoding"), "delegate")
+            .constraint
+            .expect("distills");
+        store.learn(c).expect("learn");
+        let (hits, misses) = store.record_settle(&[fail_verdict("encoding")], "bash");
+        assert!(hits.is_empty());
+        assert!(misses.is_empty(), "pattern.tool mismatch ⇒ no miss");
+    }
+
+    /// TC-L1-5：Blocked 与 Fail 同判 miss（同属失败结算）。
+    #[test]
+    fn t_l1_blocked_settle_misses() {
+        let mut store = ConstraintStore::in_memory();
+        let c = distill(&fail_verdict("check encoding"), "delegate")
+            .constraint
+            .expect("distills");
+        store.learn(c).expect("learn");
+        let blocked = UnitVerdict::from_settlement(
+            "sub-1".into(),
+            false,
+            StopReason::Aborted,
+            "blocked",
+            2,
+        );
+        let (_, misses) = store.record_settle(&[blocked], "delegate");
+        assert_eq!(misses.len(), 1);
+        assert_eq!(misses[0].1, ConstraintAction::Missed);
+    }
+
     use super::*;
     use crate::agent::verdict::{UnitVerdict, Verdict};
     use crate::agent::report::StopReason;

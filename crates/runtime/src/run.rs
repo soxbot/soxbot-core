@@ -4884,6 +4884,23 @@ pub fn run_once_with_prompt(
                         });
                     }
                 }
+                // #209 L1：结算级命中判定（机械判据）——Fail/Blocked ⇒ 形态匹配
+                // 约束记 miss（连续超限 ⇒ Expired 淘汰）；Pass ⇒ hit。
+                let (hit_ids, miss_outcomes) = store.record_settle(verdicts, tool);
+                for id in &hit_ids {
+                    events.push(soxbot_core::agent::learning_edge::ConstraintEvent {
+                        id: id.clone(),
+                        action: "hit".to_string(),
+                        reason: String::new(),
+                    });
+                }
+                for (id, action) in &miss_outcomes {
+                    events.push(soxbot_core::agent::learning_edge::ConstraintEvent {
+                        id: id.clone(),
+                        action: action.as_str().to_string(),
+                        reason: String::new(),
+                    });
+                }
                 // 整存整取（单文件小库，settle 频度低——每次结算落盘可接受）。
                 if let Err(e) = store.save() {
                     eprintln!("warning: constraint store save failed: {e}");

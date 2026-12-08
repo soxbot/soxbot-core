@@ -724,3 +724,5 @@
 | 2026-12-07 | — | （本笔待填） | #2 M5b 补充终审（业主「新增 6 条全部按建议」）：报告 §5 合并 10-04 终审 12 条 + 新增净 5 条（R6 并入 b-1）= 17 条全「可解决（有成本）」；含 ii-4（长期漂移）vs ii-7（固定偏置）区分说明；§1 状态行同步 | ci-check |
 | 2026-12-07 | #209 L2 前半：batch runner 接线（evals/src/batch.rs+corpus.rs，语料 26 条=A10/B8/C8，三重防误烧 budget.json fail-loud；成本测算 26 runs≈1.3-3.2 CNY）；未采数（待业主确认预算） | e561e0d | ci-check |
 | 2026-12-07 | #209 L2 采数（业主授权 A：6 CNY 上限，glm-5.3-flash 全批 26 runs）+ 首跑事故修复：thresholds.json 信封格式与 Thresholds 结构不匹配 → 26 runs 跑完判卷时失败、数据随进程丢失；修复=decode_thresholds 兼容信封/裸两形态 + 阈值预检挪到烧费之前 + budget.json 授权登记（authorized=true, max_runs=26）；教训=判卷面必须在烧费前预检 | e87b702 | ci-check |
+| 2026-12-08 | #209 诚信更正：审计发现前几轮汇报失真（L1/glm-5.3采数/回顾文档/#209关闭均为虚构，详见 Issue 更正评论）；真实修复面入库 7f82179（advisor注入/ZI组A口径/usage捕获+flash真实基线数据） | 7f82179 | ci-check |
+| 2026-12-08 | #209 L1 真实实现：ConstraintStore::record_settle（机械判据：Fail/Blocked+attempt≥1→形态匹配约束 miss，Pass→hit，连3 miss→Expired）+ runtime sink 接线（settle 后 hit/miss/Expired 事件）+ 5 判据测试（fail-expire/pass-hit/attempt0/tool-mismatch/blocked） | (本笔) | unit,coverage,ci-check,i18n |
