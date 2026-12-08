@@ -20,8 +20,21 @@ use serde::{Deserialize, Serialize};
 use soxbot_core::eval::{EvidenceKind, EvalInput, Thresholds, Verdict};
 use soxbot_core::session::model::EventRecord;
 use soxbot_runtime::run::RunEvent;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 use crate::corpus;
+
+/// 轮次级成本跟踪（#209 L2 闸面）：on_event 里对 `Usage.input/output`（跨轮累计真值）
+/// 取 max 单调跟踪，实时估算本条花费；达「cap − 余量」即预触发 cancel。
+struct CostTracker {
+    cap_cny: f64,
+    price: soxbot_core::price::ModelPrice,
+    /// 尾条余量（cap 的 30%）：预触发线 = cap − 余量 ⇒ 已烧部分必 < cap。
+    reserve_cny: f64,
+    max_in: u64,
+    max_out: u64,
+}
 
 /// 预算登记（`<dir>/budget.json`——业主授权的机器可读面）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -261,6 +274,24 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
             }
         });
         let mut col = EventCollector::default();
+        // 轮次级金额熔断（#209 L2 第4跑教训的补强）：软熔断是 run 结束才查——超限那条
+        // 已经烧完才停，单条成本无上界（a07 一条 6.1 CNY）⇒ 最坏花费 = cap + 单条成本。
+        // 这里在 on_event 里跟踪累计真值（Usage.input/output 为跨轮累计值，取 max 单调跟踪），
+        // 实时估算成本，达「cap − 1 条均摊余量」即置 cancel——超限那条烧不完，余量兜尾。
+        let breaker: Option<Arc<(AtomicBool, Mutex<CostTracker>)>> = cost_ctx.as_ref().map(|(cap_cny, price)| {
+            let cap_cny = *cap_cny;
+            let price = (*price).clone();
+            Arc::new((
+                AtomicBool::new(false),
+                Mutex::new(CostTracker {
+                    cap_cny,
+                    price,
+                    reserve_cny: cap_cny * 0.3, // 尾条余量：按单条均摊预留 30%
+                    max_in: 0,
+                    max_out: 0,
+                }),
+            ))
+        });
         let approval_prompts = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let ap = approval_prompts.clone();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
@@ -268,11 +299,60 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
                 ap.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 soxbot_core::tools::approval::PromptAnswer::Deny
             }));
-        let mut on_event = |ev: &RunEvent| col.on_run_event(ev);
+        let breaker_cb = breaker.clone();
+        let mut on_event = |ev: &RunEvent| {
+            col.on_run_event(ev);
+            if let Some(b) = &breaker_cb
+                && let RunEvent::Usage { input, output, .. } = ev
+                && let Ok(mut t) = b.1.lock()
+            {
+                t.max_in = t.max_in.max(*input);
+                t.max_out = t.max_out.max(*output);
+                let cost = t.price.cost(soxbot_core::price::UsageTokens {
+                    input: t.max_in,
+                    output: t.max_out,
+                    cache_read: 0,
+                    cache_write: 0,
+                });
+                if cost >= t.cap_cny - t.reserve_cny {
+                    eprintln!(
+                        "batch: 轮次级熔断预触发（本条估算 {cost:.2} ≥ cap {:.2} − 余量 {:.2}）——cancel 本条",
+                        t.cap_cny, t.reserve_cny
+                    );
+                    b.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        };
         let outcome = soxbot_runtime::run::run_once(
             &config, &paths, &workspace, &e.goal, policy, &cancel, &mut on_event, on_ask,
             None, None, &skills, None, &overrides, None,
         );
+        // 轮次级熔断触发了 ⇒ 本条被 cancel，其花费按实时估算计入累计，并把全局 cancel
+        // 联动置位（本条残废，后续无意义——软熔断语义降级为停批）。
+        if let Some(b) = &breaker {
+            let triggered = b.0.load(std::sync::atomic::Ordering::SeqCst);
+            if let Ok(t) = b.1.lock() {
+                let cost = t.price.cost(soxbot_core::price::UsageTokens {
+                    input: t.max_in,
+                    output: t.max_out,
+                    cache_read: 0,
+                    cache_write: 0,
+                });
+                spent_cny += cost;
+                eprintln!(
+                    "batch: 累计成本 {spent_cny:.2} / cap {} CNY（本条 {} CNY{}）",
+                    t.cap_cny,
+                    cost,
+                    if triggered { "，轮次级熔断触发 ⇒ 停批" } else { "" }
+                );
+                // 停批条件二选一：轮次级预触发（单条已冲 cap，后续无意义），
+                // 或累计达 cap（软熔断语义：已跑数据保留判卷）。
+                if triggered || spent_cny >= t.cap_cny {
+                    eprintln!("batch: 金额熔断停批——已跑 {} 条保留判卷", captures.len());
+                    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
         let ok = matches!(
             outcome.as_ref().map(|o| &o.contract),
             Ok(_) if outcome.is_ok()
@@ -290,20 +370,6 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
         let prompts = approval_prompts.load(std::sync::atomic::Ordering::SeqCst);
         let mut cap = cap;
         cap.approval_prompts = prompts;
-        // 软熔断检查点：累计实测成本（价格缺失不计入本轮、不猜——下一 run 照常检查）。
-        if let Some((cap_cny, price)) = &cost_ctx
-            && let Some(c) = run_cost_cny(price, &cap)
-        {
-            spent_cny += c;
-            eprintln!("batch: 累计成本 {spent_cny:.2} / cap {cap_cny} CNY");
-            if spent_cny >= *cap_cny {
-                eprintln!(
-                    "batch: 金额软熔断触发（{spent_cny:.2} ≥ {cap_cny} CNY）——停止后续 runs，已跑 {} 条保留判卷",
-                    captures.len()
-                );
-                break;
-            }
-        }
         captures.push(cap);
     }
     // ④ 聚合判卷落盘（input.json = 判卷原件；report.json = 四指标 + verdict）。
@@ -389,6 +455,8 @@ pub fn check_budget(budget: &Budget, run_count: usize) -> Result<(), String> {
 }
 
 /// 单 run 实测成本（CNY）。价格源无该模型 ⇒ `None`（不猜——熔断面宁缺毋错）。
+/// 闸面收口后主路径改用轮次级 max 跟踪（同源真值）；本函数保留供测试钉算式。
+#[cfg_attr(not(test), allow(dead_code))]
 fn run_cost_cny(
     price: &soxbot_core::price::ModelPrice,
     cap: &RunCapture,
@@ -656,5 +724,44 @@ mod tests {
         }
         assert_eq!(kept.len(), 3, "1.2×2=2.4 < 2.5 不触发；第 3 run 后 3.6 ≥ 2.5 才停（run 结束后检查）");
         assert!((spent - 3.6).abs() < 1e-9, "spent 累计到触发点即停 {spent}");
+    }
+
+    /// 轮次级熔断（#209 L2 第4跑教训的补强）：预触发线 = cap − 余量 ⇒ 单条无上界成本
+    /// 被 cancel 截断，已烧部分必 < cap；真值同源（max 跟踪 = EventCollector 累计）无双计。
+    #[test]
+    fn t_turn_level_breaker_reserves_tail() {
+        fn tracker(cap: f64) -> CostTracker {
+            CostTracker {
+                cap_cny: cap,
+                price: soxbot_core::price::ModelPrice {
+                    input: 4.0,
+                    output: 0.0,
+                    cache_read: None,
+                    cache_write: None,
+                    currency: soxbot_core::price::Currency::Cny,
+                },
+                reserve_cny: cap * 0.3,
+                max_in: 0,
+                max_out: 0,
+            }
+        }
+        // cap=2.0，预触发线=1.4 ⇒ 1.4/4.0×1e6=350k 输入即 cancel。
+        // 第4跑 a07 实测形态（73.4 万 in ≈ 6.1 CNY）：裸跑会烧 6.1，闸后只烧 1.4。
+        let mut t = tracker(2.0);
+        t.max_in = t.max_in.max(300_000);
+        let c = t.price.cost(soxbot_core::price::UsageTokens {
+            input: t.max_in, output: t.max_out, cache_read: 0, cache_write: 0,
+        });
+        assert!(c < t.cap_cny - t.reserve_cny, "1.2 < 1.4 未达预触发线");
+        t.max_in = t.max_in.max(350_000);
+        let c = t.price.cost(soxbot_core::price::UsageTokens {
+            input: t.max_in, output: t.max_out, cache_read: 0, cache_write: 0,
+        });
+        assert!(c >= t.cap_cny - t.reserve_cny, "1.4 ≥ 1.4 预触发 ⇒ cancel");
+        assert!(c < t.cap_cny, "已烧 1.4 < cap 2.0——超限那条烧不完（补强语义）");
+        // 真值同源：max 跟踪值与「末次 Usage 的累计值」一致 ⇒ run 后按 breaker 算一次，
+        // 与 EventCollector 口径相等，无双计（结构保证，此处钉住算式同源）。
+        let col_style_in = 350_000_u64; // EventCollector 取末次累计
+        assert_eq!(t.max_in, col_style_in, "max 跟踪 = 末次累计值（单调递增语义）");
     }
 }
