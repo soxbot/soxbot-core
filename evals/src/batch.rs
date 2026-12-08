@@ -122,7 +122,10 @@ pub fn evidence_map() -> Vec<(String, EvidenceKind)> {
 /// - 2 = 前置失败（预算未授权 / config 加载失败 / 模型选择失败）；
 /// - 1 = 批跑完成但判卷不达标（数据已落盘，可离线 `grade` 复查）；
 /// - 0 = Pass。
-pub fn run_batch(dir: &std::path::Path) -> i32 {
+///
+/// `only`：可选子集（逗号分隔语料 id，如 `"a01,a02,c03"`——试点采数用；
+/// 未知 id fail-loud 拒跑，防止手滑烧费）。
+pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
     // ① 预算登记（fail-loud——本文件不存在 ⇒ 拒跑）。
     let budget_path = dir.join("budget.json");
     let Ok(raw) = std::fs::read_to_string(&budget_path) else {
@@ -133,7 +136,29 @@ pub fn run_batch(dir: &std::path::Path) -> i32 {
         eprintln!("batch: {} 解析失败", budget_path.display());
         return 2;
     };
-    let entries = corpus::corpus_v1();
+    let all_entries = corpus::corpus_v1();
+    // 试点子集过滤（#209 L2 试点采数）：未知 id fail-loud；过滤后条数才是预算判定面。
+    let entries = match only {
+        None => all_entries,
+        Some(spec) => {
+            let ids: Vec<&str> = spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            if ids.is_empty() {
+                eprintln!("batch: --only 为空——子集采数需至少一条语料 id");
+                return 2;
+            }
+            let mut picked = Vec::with_capacity(ids.len());
+            for id in &ids {
+                match all_entries.iter().find(|e| e.id == *id) {
+                    Some(e) => picked.push(e.clone()),
+                    None => {
+                        eprintln!("batch: --only 含未知语料 id {id:?}——fail-loud 拒跑");
+                        return 2;
+                    }
+                }
+            }
+            picked
+        }
+    };
     if let Err(e) = check_budget(&budget, entries.len()) {
         eprintln!("batch: {e}");
         return 2;

@@ -147,16 +147,30 @@ fn main() {
             // ① <dir>/budget.json 必须存在且 authorized=true（业主授权的机器可读面）；
             // ② 语料条数 ≤ max_runs（超限 fail-loud）；
             // ③ 阈值登记面（thresholds.json）mtime 必须早于本次数据（AC-5，grade 侧复判）。
-            let dir_and_code = match args.get(1) {
-                Some(d) => Some((std::path::PathBuf::from(d), 0)),
-                None => {
-                    eprintln!("usage: soxbot-evals batch <dir>");
-                    None
-                }
-            };
-            match dir_and_code {
-                Some((dir, _)) => batch::run_batch(&dir),
-                None => 2,
+            let parsed = (|| -> Result<(std::path::PathBuf, Option<&str>), i32> {
+                let d = match args.get(1) {
+                    Some(d) if !d.starts_with("--") => d,
+                    _ => {
+                        eprintln!("usage: soxbot-evals batch <dir> [--only <id,id,..>]");
+                        return Err(2);
+                    }
+                };
+                // `--only <ids>`：可选试点子集（未知 id fail-loud，见 run_batch 文档）。
+                let only = match args.iter().position(|a| a == "--only") {
+                    Some(p) => match args.get(p + 1) {
+                        Some(ids) => Some(ids.as_str()),
+                        None => {
+                            eprintln!("usage: soxbot-evals batch <dir> [--only <id,id,..>]");
+                            return Err(2);
+                        }
+                    },
+                    None => None,
+                };
+                Ok((std::path::PathBuf::from(d), only))
+            })();
+            match parsed {
+                Ok((dir, only)) => batch::run_batch(&dir, only),
+                Err(code) => code,
             }
         }
         Some(other) => {

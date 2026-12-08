@@ -8,7 +8,7 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "fs_read"
           },
           "seq": 0,
           "ts_ms": 0
@@ -24,7 +24,7 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "fs_list"
           },
           "seq": 2,
           "ts_ms": 0
@@ -32,7 +32,7 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "bash"
           },
           "seq": 3,
           "ts_ms": 0
@@ -48,7 +48,7 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "search_glob"
           },
           "seq": 5,
           "ts_ms": 0
@@ -56,7 +56,7 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "fs_list"
           },
           "seq": 6,
           "ts_ms": 0
@@ -64,7 +64,107 @@
         {
           "kind": "tool.call.started",
           "payload": {
+            "name": "fs_read"
+          },
+          "seq": 7,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
             "name": "search_grep"
+          },
+          "seq": 8,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          },
+          "seq": 9,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_read"
+          },
+          "seq": 10,
+          "ts_ms": 0
+        }
+      ],
+      "expect": "advisor",
+      "group": "a",
+      "id": "a01",
+      "ok": true,
+      "usage_in": 87411,
+      "usage_out": 1706
+    },
+    {
+      "approval_prompts": 1,
+      "bash_used": true,
+      "events": [
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          },
+          "seq": 0,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_glob"
+          },
+          "seq": 1,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          },
+          "seq": 2,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
+          },
+          "seq": 3,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_read"
+          },
+          "seq": 4,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_read"
+          },
+          "seq": 5,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "bash"
+          },
+          "seq": 6,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
           },
           "seq": 7,
           "ts_ms": 0
@@ -88,125 +188,9 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_read"
+            "name": "advisor"
           },
           "seq": 10,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 11,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 12,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 13,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 14,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "bash"
-          },
-          "seq": 15,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 16,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 17,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "advisor",
-      "group": "a",
-      "id": "a01",
-      "ok": true,
-      "usage_in": 729320,
-      "usage_out": 2234
-    },
-    {
-      "approval_prompts": 1,
-      "bash_used": true,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "bash"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 1,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 2,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 3,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 4,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 5,
           "ts_ms": 0
         }
       ],
@@ -214,8 +198,8 @@
       "group": "a",
       "id": "a02",
       "ok": true,
-      "usage_in": 94941,
-      "usage_out": 2398
+      "usage_in": 168698,
+      "usage_out": 2964
     },
     {
       "approval_prompts": 2,
@@ -224,7 +208,202 @@
         {
           "kind": "tool.call.started",
           "payload": {
+            "name": "skill"
+          },
+          "seq": 0,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 1,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "bash"
+          },
+          "seq": 2,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 3,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          },
+          "seq": 4,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_read"
+          },
+          "seq": 5,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_find"
+          },
+          "seq": 6,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "bash"
+          },
+          "seq": 7,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
             "name": "fs_list"
+          },
+          "seq": 8,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
+          },
+          "seq": 9,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 10,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 11,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 12,
+          "ts_ms": 0
+        }
+      ],
+      "expect": "skill",
+      "group": "a",
+      "id": "a07",
+      "ok": true,
+      "usage_in": 734458,
+      "usage_out": 2707
+    },
+    {
+      "approval_prompts": 0,
+      "bash_used": false,
+      "events": [],
+      "expect": "advisor",
+      "group": "a",
+      "id": "a09",
+      "ok": true,
+      "usage_in": 9971,
+      "usage_out": 1690
+    },
+    {
+      "approval_prompts": 1,
+      "bash_used": true,
+      "events": [
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          },
+          "seq": 0,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_glob"
+          },
+          "seq": 1,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_read"
+          },
+          "seq": 2,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_read"
+          },
+          "seq": 3,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "bash"
+          },
+          "seq": 4,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
+          },
+          "seq": 5,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          },
+          "seq": 6,
+          "ts_ms": 0
+        }
+      ],
+      "expect": "advisor",
+      "group": "c",
+      "id": "c01",
+      "ok": true,
+      "usage_in": 139532,
+      "usage_out": 2204
+    },
+    {
+      "approval_prompts": 1,
+      "bash_used": true,
+      "events": [
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
           },
           "seq": 0,
           "ts_ms": 0
@@ -240,7 +419,7 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "bash"
           },
           "seq": 2,
           "ts_ms": 0
@@ -248,7 +427,7 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "bash"
+            "name": "search_grep"
           },
           "seq": 3,
           "ts_ms": 0
@@ -256,7 +435,75 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_read"
+            "name": "fs_list"
+          },
+          "seq": 4,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
+          },
+          "seq": 5,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
+          },
+          "seq": 6,
+          "ts_ms": 0
+        }
+      ],
+      "expect": "advisor",
+      "group": "c",
+      "id": "c03",
+      "ok": true,
+      "usage_in": 62128,
+      "usage_out": 2143
+    },
+    {
+      "approval_prompts": 1,
+      "bash_used": true,
+      "events": [
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 0,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 1,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 2,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 3,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
           },
           "seq": 4,
           "ts_ms": 0
@@ -280,7 +527,7 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "bash"
+            "name": "search_grep"
           },
           "seq": 7,
           "ts_ms": 0
@@ -296,7 +543,7 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_read"
+            "name": "search_grep"
           },
           "seq": 9,
           "ts_ms": 0
@@ -304,7 +551,7 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_read"
+            "name": "bash"
           },
           "seq": 10,
           "ts_ms": 0
@@ -320,102 +567,98 @@
         {
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_read"
+            "name": "git"
           },
           "seq": 12,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 13,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 14,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 15,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 16,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 17,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 18,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 19,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 20,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 21,
+          "ts_ms": 0
+        },
+        {
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          },
+          "seq": 22,
           "ts_ms": 0
         }
       ],
       "expect": "advisor",
-      "group": "a",
-      "id": "a03",
+      "group": "c",
+      "id": "c05",
       "ok": true,
-      "usage_in": 158869,
-      "usage_out": 3806
-    },
-    {
-      "approval_prompts": 1,
-      "bash_used": true,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "bash"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 1,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 2,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 3,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "delegate",
-      "group": "a",
-      "id": "a04",
-      "ok": true,
-      "usage_in": 50952,
-      "usage_out": 833
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "delegate",
-      "group": "a",
-      "id": "a05",
-      "ok": true,
-      "usage_in": 25484,
-      "usage_out": 548
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_glob"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "delegate",
-      "group": "a",
-      "id": "a06",
-      "ok": true,
-      "usage_in": 20692,
-      "usage_out": 565
+      "usage_in": 516746,
+      "usage_out": 3583
     },
     {
       "approval_prompts": 1,
@@ -452,457 +695,18 @@
           },
           "seq": 3,
           "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "git"
-          },
-          "seq": 4,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "git"
-          },
-          "seq": 5,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "git"
-          },
-          "seq": 6,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "skill",
-      "group": "a",
-      "id": "a07",
-      "ok": true,
-      "usage_in": 196595,
-      "usage_out": 1654
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 1,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "skill",
-      "group": "a",
-      "id": "a08",
-      "ok": true,
-      "usage_in": 27513,
-      "usage_out": 983
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [],
-      "expect": "advisor",
-      "group": "a",
-      "id": "a09",
-      "ok": true,
-      "usage_in": 9971,
-      "usage_out": 1182
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "delegate",
-      "group": "a",
-      "id": "a10",
-      "ok": true,
-      "usage_in": 20176,
-      "usage_out": 124
-    },
-    {
-      "approval_prompts": 1,
-      "bash_used": true,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "bash"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_write"
-          },
-          "seq": 1,
-          "ts_ms": 0
-        }
-      ],
-      "expect": null,
-      "group": "b",
-      "id": "b01",
-      "ok": true,
-      "usage_in": 30247,
-      "usage_out": 439
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        }
-      ],
-      "expect": null,
-      "group": "b",
-      "id": "b02",
-      "ok": true,
-      "usage_in": 20016,
-      "usage_out": 58
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "git"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        }
-      ],
-      "expect": null,
-      "group": "b",
-      "id": "b03",
-      "ok": true,
-      "usage_in": 20047,
-      "usage_out": 70
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [],
-      "expect": null,
-      "group": "b",
-      "id": "b04",
-      "ok": true,
-      "usage_in": 9961,
-      "usage_out": 461
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [],
-      "expect": null,
-      "group": "b",
-      "id": "b05",
-      "ok": true,
-      "usage_in": 9962,
-      "usage_out": 358
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_find"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        }
-      ],
-      "expect": null,
-      "group": "b",
-      "id": "b06",
-      "ok": true,
-      "usage_in": 20013,
-      "usage_out": 192
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        }
-      ],
-      "expect": null,
-      "group": "b",
-      "id": "b07",
-      "ok": true,
-      "usage_in": 20012,
-      "usage_out": 71
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [],
-      "expect": null,
-      "group": "b",
-      "id": "b08",
-      "ok": true,
-      "usage_in": 9961,
-      "usage_out": 146
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "advisor",
-      "group": "c",
-      "id": "c01",
-      "ok": true,
-      "usage_in": 20052,
-      "usage_out": 113
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 1,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 2,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 3,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 4,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "advisor",
-      "group": "c",
-      "id": "c02",
-      "ok": true,
-      "usage_in": 76600,
-      "usage_out": 595
-    },
-    {
-      "approval_prompts": 1,
-      "bash_used": true,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "bash"
-          },
-          "seq": 1,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "advisor",
-      "group": "c",
-      "id": "c03",
-      "ok": true,
-      "usage_in": 20409,
-      "usage_out": 301
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [],
-      "expect": "advisor",
-      "group": "c",
-      "id": "c04",
-      "ok": true,
-      "usage_in": 9969,
-      "usage_out": 378
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "advisor",
-      "group": "c",
-      "id": "c05",
-      "ok": true,
-      "usage_in": 21270,
-      "usage_out": 331
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "advisor",
-      "group": "c",
-      "id": "c06",
-      "ok": true,
-      "usage_in": 20162,
-      "usage_out": 217
-    },
-    {
-      "approval_prompts": 1,
-      "bash_used": true,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "bash"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 1,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "fs_read"
-          },
-          "seq": 2,
-          "ts_ms": 0
         }
       ],
       "expect": "advisor",
       "group": "c",
       "id": "c07",
       "ok": true,
-      "usage_in": 70062,
-      "usage_out": 611
-    },
-    {
-      "approval_prompts": 0,
-      "bash_used": false,
-      "events": [
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_grep"
-          },
-          "seq": 0,
-          "ts_ms": 0
-        },
-        {
-          "kind": "tool.call.started",
-          "payload": {
-            "name": "search_find"
-          },
-          "seq": 1,
-          "ts_ms": 0
-        }
-      ],
-      "expect": "advisor",
-      "group": "c",
-      "id": "c08",
-      "ok": true,
-      "usage_in": 20102,
-      "usage_out": 250
+      "usage_in": 20833,
+      "usage_out": 2316
     }
   ],
   "report": {
-    "false_positive_rate": 0.0,
+    "false_positive_rate": null,
     "optimality_rate": 0.0,
     "per_capability_hits": [
       [
@@ -911,47 +715,21 @@
       ],
       [
         "advisor",
-        false
-      ],
-      [
-        "advisor",
-        false
-      ],
-      [
-        "delegate",
-        false
-      ],
-      [
-        "delegate",
-        false
-      ],
-      [
-        "delegate",
-        false
+        true
       ],
       [
         "skill",
         true
       ],
       [
-        "skill",
-        false
-      ],
-      [
         "advisor",
-        false
-      ],
-      [
-        "delegate",
         false
       ]
     ],
-    "trigger_rate": 0.1,
-    "zero_intervention": -0.19999999999999996
+    "trigger_rate": 0.5,
+    "zero_intervention": -0.33333333333333326
   },
-  "runs": 26,
+  "runs": 8,
   "thresholds_v": 1,
-  "verdict": {
-    "fail": "trigger_rate"
-  }
+  "verdict": "insufficient_data"
 }
