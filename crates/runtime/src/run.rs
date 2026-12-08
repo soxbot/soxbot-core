@@ -793,17 +793,24 @@ fn execute_delegate_spawn<'scope, 'env>(
                 );
             }
             if !wakeup.parent_session_id.is_empty() {
+                // #210 TC-REG-3：失败原因进 journal（此前仅 steer 队列 ⇒ 父 journal
+                // 对启动即死只有空 childSessionId + error，排障无文本可查——
+                // 34f7320c 实证）。成功臂不带 errorText（payload 形状稳定）。
+                let mut payload = serde_json::json!({
+                    "childSessionId": child_session_id,
+                    "role": child_role,
+                    "ok": child_ok,
+                    "stopReason": child_stop.as_str(),
+                    "async": true,
+                    "handle": handle,
+                });
+                if !child_ok {
+                    payload["errorText"] = serde_json::Value::String(child_text.clone());
+                }
                 let _ = cs.append_event(
                     &wakeup.parent_session_id,
                     "delegate.finished",
-                    serde_json::json!({
-                        "childSessionId": child_session_id,
-                        "role": child_role,
-                        "ok": child_ok,
-                        "stopReason": child_stop.as_str(),
-                        "async": true,
-                        "handle": handle,
-                    }),
+                    payload,
                 );
             }
         }
@@ -7917,6 +7924,313 @@ data: [DONE]\n\n"
                 out.contract
             );
         }
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&ws).ok();
+    }
+
+    /// **#210 TC-REG-1/3（e2e）**：原复现场景——**无 `roles/` 目录**（`~/.soxbot/roles/`
+    /// 不存在的本机实况）+ 模型把主会话固定角色 `general` 当 role 参数带出 + `wait:false`
+    /// 异步派生。
+    ///
+    /// 修复前形状（journal 实证 34f7320c）：9ms 内 `delegate.finished{childSessionId:"",
+    /// ok:false, stopReason:"error"}`，子会话从未创建、无任何产出。修复后（方案 A）
+    /// `load_role` 对 `general` 恒可装载 ⇒ 子 Run 真跑（m1 服务）、真产出、真留痕。
+    ///
+    /// 变异面（真缺口）：删掉 `load_role` 的 `FALLBACK_ROLE_GENERAL` 回落臂 ⇒
+    /// 子 Run 不再发起模型请求（m1 只服务 2 次：主首轮 + 主收尾）⇒「后台子任务完成」
+    /// 永不出现 ⇒ 本测试必红。故本测试同时钉住**根因回归**与**失败文本可观测性**。
+    #[test]
+    fn t210_delegate_general_role_async_spawn_does_not_die_at_startup() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse_for = |call_seq: usize| -> String {
+            if call_seq == 0 {
+                // 主 run 首轮：带 role=general + wait:false（原缺陷触发形态）。
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_t210\",\"function\":{\"name\":\"delegate\",\"arguments\":\"{\\\"goal\\\":\\\"通用角色后台调研\\\",\\\"role\\\":\\\"general\\\",\\\"wait\\\":false}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            if call_seq == 1 {
+                // 子 Run（无角色提示词 ⇒ 用 config 缺省模型 m1）。
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"后台子任务完成\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            // 收尾响应带 Connection: close（缺省 keep-alive 下嵌套 runner 可能粘住
+            // 连接 ⇒ 序号错位——子 run 收到 tool_call 形应答解析失败，flaky）。
+            // ★ 注意：本臂不经 format!（.to_string() 直返）⇒ 花括号写字面 `{`，
+            //   不得沿用 format! 形态的 `{{`（会原样落线 = 坏 JSON，实测踩中）。
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"主线完成\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n"
+                .to_string()
+        };
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).expect("非阻塞");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let mut calls = 0usize;
+            loop {
+                if std::time::Instant::now() > deadline {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut header_end = 0usize;
+                        let mut body_len = 0usize;
+                        loop {
+                            let n = sock.read(&mut tmp).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end == 0
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = pos + 4;
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                body_len = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())?
+                                    })
+                                    .unwrap_or(0);
+                            }
+                            if header_end > 0 && buf.len() >= header_end + body_len {
+                                break;
+                            }
+                        }
+                        // 按请求 body 分流（诊断实证三请求形态）：
+                        //   - 主二轮（历史含 delegate 工具结果 call_t210）⇒ 收「主线完成」；
+                        //   - 子 run（goal=通用角色后台调研、短历史）⇒ 收「后台子任务完成」；
+                        //   - 主首轮（仅 goal 原文）⇒ 收 tool_call 形。
+                        // 主/子 run 并发下 accept 序不稳定 ⇒ 纯序号分流会错位，按内容判。
+                        let body = String::from_utf8_lossy(&buf[header_end..]).to_string();
+                        let flat: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+                        let seq = if flat.contains("call_t210") {
+                            2
+                        } else if flat.contains("通用角色后台调研") {
+                            1
+                        } else {
+                            0
+                        };
+                        calls += 1;
+                        let _ = sock.write_all(sse_for(seq).as_bytes());
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        // 收线：主 2 轮 + 子 1 轮 = 3 次。
+                        if calls >= 3 {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+            calls
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-t210-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        // ★ 关键：**不建 roles/**（原复现环境——本机 ~/.soxbot/roles/ 即不存在）。
+        assert!(
+            !soxbot_core::prompt::roles_dir(&root).exists(),
+            "前置：roles 目录不存在（原复现环境）"
+        );
+        let paths = RuntimePaths::from_root(&root);
+        let mut cfg = config();
+        cfg.delegate.enabled = true;
+        let ws = std::env::temp_dir().join("soxbot-t210-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        let inbox = std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new()));
+        let overrides = RunOverrides {
+            steer_inbox: Some(std::sync::Arc::clone(&inbox)),
+            ..RunOverrides::default()
+        };
+        // 主会话固定角色：role_prompt 走 general 回落（空串 = 无角色提示词）。
+        let role_prompt = soxbot_core::prompt::load_role(paths.root(), "general")
+            .expect("general 恒可装载（方案 A）");
+        let out = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "做个带 general 角色的后台任务",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            Some(role_prompt.as_str()),
+            None,
+            &SkillRoots::default(),
+            None,
+            &overrides,
+            Some("general"),
+        )
+        .expect("主 run 应成功");
+        assert!(out.ok, "主 run 成功：{}", out.contract);
+        let calls = server.join().expect("mock 线程");
+        assert!(
+            calls >= 3,
+            "子 Run 真发起了模型请求（修复前 = 启动即死，只会有主 run 2 次）：{calls}"
+        );
+        // 父 journal：spawn_started + finished；finished 的 ok=true、stopReason=completed、
+        // 真 childSessionId（修复前是 \"\" + error）。
+        let sessions = root.join("sessions");
+        let parent_raw = std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
+            .expect("父 journal 在盘");
+        assert!(
+            parent_raw.contains("delegate.spawn_started"),
+            "异步启动留痕：{parent_raw}"
+        );
+        let finished_line = parent_raw
+            .lines()
+            .rfind(|l| l.contains("delegate.finished"))
+            .expect("delegate.finished 必须落盘");
+        assert!(
+            finished_line.contains("\"ok\":true"),
+            "子代理应成功（修复前 ok=false）：{finished_line}"
+        );
+        assert!(
+            finished_line.contains("\"stopReason\":\"completed\""),
+            "结算应为 completed（修复前是 error）：{finished_line}"
+        );
+        assert!(
+            !finished_line.contains("\"childSessionId\":\"\""),
+            "必须有真子会话 id（修复前为空串）：{finished_line}"
+        );
+        assert!(
+            !finished_line.contains("errorText"),
+            "成功臂不带 errorText（payload 形状稳定）：{finished_line}"
+        );
+        let child_id = finished_line
+            .split("\"childSessionId\":\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .expect("childSessionId 在 finished 行");
+        let child_raw = std::fs::read_to_string(sessions.join(format!("{child_id}.jsonl")))
+            .expect("子 journal 在盘");
+        assert!(
+            child_raw.contains("delegate.spawned"),
+            "子 journal 留痕：{child_raw}"
+        );
+        assert!(
+            child_raw.contains("通用角色后台调研"),
+            "子 goal 落盘：{child_raw}"
+        );
+        // P2 唤醒：结果回到父会话记忆（子 run 真产出）。
+        assert!(
+            parent_raw.contains("[subagent done]") && parent_raw.contains("后台子任务完成"),
+            "P2 唤醒落父会话记忆：{parent_raw}"
+        );
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&ws).ok();
+    }
+
+    /// **#210 TC-REG-3（单元）**：异步臂失败时 `delegate.finished` 带 `errorText`，
+    /// 成功臂不带——用真实的 `execute_delegate_spawn` 走**未知角色**失败路径（
+    /// `role:"nope"` ⇒ `run_delegate_child` 的 `load_role` fail-closed），不跑模型。
+    ///
+    /// 变异面：删掉 payload 里的 errorText 臂 ⇒ 本条红（journal 只剩 err 形状，
+    /// 排障无文本可查——34f7320c 实证的可观测性缺口）。
+    #[test]
+    fn t210_async_spawn_failure_text_lands_in_journal() {
+        let root = std::env::temp_dir().join(format!("soxbot-t210-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"http://127.0.0.1:1/v1","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#,
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = config();
+        let ws = std::env::temp_dir().join("soxbot-t210-fail-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let sessions_dir = root.join("sessions");
+        let store = std::sync::Arc::new(
+            soxbot_core::session::SessionStore::open_skip_recover(&sessions_dir, None)
+                .expect("开库"),
+        );
+        let parent = store.create_session("t210 failed spawn").expect("建父会话");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let budget = DelegateBudgetState {
+            used: std::sync::Mutex::new(0),
+            running: std::sync::Mutex::new(0),
+        };
+        let inbox = std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new()));
+        let overrides = RunOverrides::default();
+        let skills = SkillRoots::default();
+        let spawned = std::thread::scope(|s| {
+            let r = execute_delegate_spawn(
+                &cfg,
+                &paths,
+                ws.as_path(),
+                "未知角色后台任务".to_string(),
+                Some("nope".to_string()),
+                ApprovalPolicy::Deny,
+                &cancel,
+                None,
+                &skills,
+                None,
+                &overrides,
+                &budget,
+                Some(std::sync::Arc::clone(&store)),
+                SpawnWakeup {
+                    inbox: Some(std::sync::Arc::clone(&inbox)),
+                    parent_session_id: parent.id.clone(),
+                },
+                s,
+            );
+            // scope 结束前 worker 必 join ⇒ 落盘已完成，可直接读盘。
+            r
+        })
+        .expect("派发本身成功（失败发生在 worker 内）");
+        assert!(
+            spawned.child_session_id.is_empty(),
+            "异步语义：派生瞬间无子会话 id"
+        );
+        let raw = std::fs::read_to_string(sessions_dir.join(format!("{}.jsonl", parent.id)))
+            .expect("父 journal 在盘");
+        let finished = raw
+            .lines()
+            .find(|l| l.contains("delegate.finished"))
+            .expect("delegate.finished 必须落盘（fail-open 但此处应成功）");
+        // 失败结算形状：{finished}
+        assert!(
+            finished.contains("\"ok\":false") && finished.contains("\"stopReason\":\"error\""),
+            "失败结算形状：{finished}"
+        );
+        assert!(
+            finished.contains("\"errorText\""),
+            "失败原因必须进 journal（可观测性缺口，34f7320c 实证）：{finished}"
+        );
+        assert!(
+            finished.contains("nope") && finished.contains("role not found"),
+            "错误文本应含角色名与失败原因：{finished}"
+        );
+        // P2 唤醒仍走 steer 臂（原通道不变）。
+        assert!(
+            !inbox.lock().expect("锁").is_empty(),
+            "唤醒消息仍投 steer 臂（行为不回归）"
+        );
         std::fs::remove_dir_all(&root).ok();
         std::fs::remove_dir_all(&ws).ok();
     }

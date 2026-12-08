@@ -21554,10 +21554,11 @@ mod session_cli_tests {
             ]
         );
         assert_eq!(ins(&src.args_for("/theme", "li")), ["/theme light"]);
-        // `/role ` ⇒ 角色目录 + 内置角色（排序）。
+        // `/role ` ⇒ 角色目录 + 内置角色 + M1a 固定角色（排序；#210：general 恒在清单）。
         assert_eq!(
             ins(&src.args_for("/role", "")),
             [
+                "/role general",
                 "/role planner",
                 "/role researcher",
                 "/role reviewer",

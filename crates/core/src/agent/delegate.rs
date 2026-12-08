@@ -145,7 +145,7 @@ pub fn tool_def() -> crate::prompt::ToolDef {
             "type": "object",
             "properties": {
                 "goal": {"type": "string", "description": "Self-contained subtask description for the subagent (single-task form)"},
-                "role": {"type": "string", "description": "Optional role name (a role defined in the roles directory) for the subagent (single-task form)"},
+                "role": {"type": "string", "description": "Optional role name for the subagent (single-task form). Available roles: researcher, planner, worker, reviewer (see docs; \"general\" is the main session's fixed role and is accepted as a role-less pass-through). Omit for a plain role-less subagent"},
                 "wait": {"type": "boolean", "description": "true (default) = block until the subagent finishes and return its result; false = start it in the background and continue — the result is delivered back automatically on completion (single-task form only)"},
                 "tasks": {
                     "type": "array",

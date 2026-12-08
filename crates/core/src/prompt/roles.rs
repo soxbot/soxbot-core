@@ -22,8 +22,15 @@
 //! - 内置仅补空位 ⇒ 用户删除体验不受影响，`list_roles` 纯函数可测；
 //! - sidecar 同理：`load_role_policy` / `load_role_can_delegate` 先读用户文件，
 //!   缺文件再落内置 sidecar（下沉读文件的私有助手 [`read_sidecar_text`]）。
-//! 用户**覆盖**内置角色时建议连 sidecar 一起复制（`/skill copy` 面暂不含角色；
-//! 手工复制 `<home>/roles/` 即可）。
+//! - 用户**覆盖**内置角色时建议连 sidecar 一起复制（`/skill copy` 面暂不含角色；
+//!   手工复制 `<home>/roles/` 即可）。
+//!
+//! # M1a 固定角色 `general`（#210 方案 A）
+//!
+//! 主会话固定角色（`builtin::ROLE`）**恒可装载**：用户同名 `.md` 优先，缺文件回落
+//! 空串（= 无角色提示词，与无角色子代理同款）——派生链对它不再启动即死。
+//! 它同样并入 [`list_roles`] 清单（含 `NotFound` 的 available 提示）。
+//! 无 sidecar ⇒ 派生门控跟随全局 `delegate.enabled`（不因回落越权）。
 
 use std::path::Path;
 
@@ -68,9 +75,26 @@ fn user_role_exists(home: &Path, name: &str) -> bool {
     roles_dir(home).join(format!("{name}.md")).is_file()
 }
 
-/// 可用角色清单（stem 排序；用户文件 ∪ 内置角色，同名去重）。
+/// #210 方案 A：M1a 固定角色回落（**恒可装载**，独立于 `BUILTIN_ROLES`）。
+///
+/// `general` 是主会话的固定角色（`builtin::ROLE`，模型面 `Role: general (fixed in M1a)`），
+/// 模型极易把它当 delegate 的 role 参数带出来。派生臂若 fail-closed 拒绝它 ⇒
+/// `delegate` 启动即失败（journal 实证：`childSessionId:""` + `stopReason:"error"`，
+/// 9ms fail-fast，两次独立会话复现）。回落语义 = 与**无角色子代理同款**：
+/// 不注入角色提示词（返回空串，`child_role_prompt` 侧 `Some("")` 经 `as_deref()`
+/// 与 `None` 同样不追加层 3 内容）——子代理拿基座提示正常干活，而不是启动即死。
+///
+/// 用户可用同名 `<home>/roles/general.md` **完全取代**该回落（与内置角色同款
+/// 「用户文件优先」口径，不做拼接）；sidecar 四 loader 不在回落面（`general` 无
+/// 内置 sidecar ⇒ `load_role_policy` 等自然落 `Ok(None)` / `DelegateUndeclared`，
+/// 派生门控跟随全局 `delegate.enabled`，不因回落而越权）。
+const FALLBACK_ROLE_GENERAL: &str = "general";
+
+/// 可用角色清单（stem 排序；用户文件 ∪ 内置角色 ∪ M1a 固定角色，同名去重）。
 ///
 /// 内置角色**并入**清单（用户同名角色优先时两者同名只出现一次——名字本身相同）；
+/// M1a 固定角色 `general` 同理并入（#210：它是模型面的恒定角色名，派生可装载，
+/// 必须出现在可用清单与 `NotFound` 的 available 提示里——否则错误文案自相矛盾）。
 /// 用户文件不做过滤：哪怕是 `EXAMPLE.toml` 这类孤儿 sidecar 也进不了清单（只认 `.md`）。
 #[must_use]
 pub fn list_roles(home: &Path) -> Vec<String> {
@@ -90,6 +114,10 @@ pub fn list_roles(home: &Path) -> Vec<String> {
         if !out.iter().any(|x| x == name) {
             out.push((*name).to_string());
         }
+    }
+    // M1a 固定角色补空位（#210 方案 A：恒可装载 ⇒ 恒在清单）。
+    if !out.iter().any(|x| x == FALLBACK_ROLE_GENERAL) {
+        out.push(FALLBACK_ROLE_GENERAL.to_string());
     }
     out.sort();
     out
@@ -204,6 +232,10 @@ impl std::error::Error for RoleError {}
 ///
 /// **用户文件优先**：`<home>/roles/<name>.md` 存在 ⇒ 用它的内容（完全取代内置）；
 /// 否则回退内置角色（若有）；两者都无 ⇒ `NotFound` 并列清单。
+///
+/// ★ #210 方案 A：M1a 固定角色 [`FALLBACK_ROLE_GENERAL`] **恒可装载**——用户文件
+///   优先，缺文件时回落为空串（= 无角色提示词，与「无角色子代理」同款语义），
+///   而不是 `NotFound`。派生臂（delegate）因此不再对主会话固定角色启动即死。
 pub fn load_role(home: &Path, name: &str) -> Result<String, RoleError> {
     if !valid_name(name) {
         return Err(RoleError::NameInvalid {
@@ -213,15 +245,22 @@ pub fn load_role(home: &Path, name: &str) -> Result<String, RoleError> {
     let path = roles_dir(home).join(format!("{name}.md"));
     match std::fs::read_to_string(&path) {
         Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BUILTIN_ROLES
-            .iter()
-            .find(|(n, _, _)| *n == name)
-            .map(|(_, prompt, _)| (*prompt).to_string())
-            .ok_or_else(|| RoleError::NotFound {
-                name: name.to_string(),
-                available: list_roles(home),
-                home: home.display().to_string(),
-            }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // M1a 固定角色回落（#210）：先于内置回退判定——它不在 BUILTIN_ROLES
+            // 里，但恒可装载（空串 = 不注入角色提示词）。
+            if name == FALLBACK_ROLE_GENERAL {
+                return Ok(String::new());
+            }
+            BUILTIN_ROLES
+                .iter()
+                .find(|(n, _, _)| *n == name)
+                .map(|(_, prompt, _)| (*prompt).to_string())
+                .ok_or_else(|| RoleError::NotFound {
+                    name: name.to_string(),
+                    available: list_roles(home),
+                    home: home.display().to_string(),
+                })
+        }
         // 存在但读不了（权限/是目录）⇒ 如实报错，不静默回退内置（掩盖真实故障）。
         Err(_) => Err(RoleError::NotFound {
             name: name.to_string(),
@@ -499,6 +538,73 @@ mod tests {
         );
     }
 
+    /// #210 TC-REG-1（core 侧）：原复现场景——`roles/` 目录不存在 + role=`general`
+    /// ⇒ 恒可装载（回落空串），不再 NotFound 启动即死。
+    ///
+    /// 空串语义 = 无角色提示词（与无角色子代理同款）：runtime 侧
+    /// `child_role_prompt.as_deref()` 为 `Some("")`，层 3 角色段不追加实际内容。
+    #[test]
+    fn t210_general_fallback_loadable_without_roles_dir() {
+        let home = tempfile::tempdir().expect("tempdir");
+        // roles/ 目录整个不存在（本缺陷的原复现环境）。
+        assert!(
+            !roles_dir(home.path()).exists(),
+            "前置：roles 目录不存在（原复现场景）"
+        );
+        let prompt = load_role(home.path(), "general").expect("M1a 固定角色恒可装载");
+        assert_eq!(prompt, "", "回落 = 空串（无角色提示词，非角色文件内容）");
+        // 清单含 general（available 提示与清单同源，不自相矛盾）。
+        assert!(
+            list_roles(home.path()).contains(&"general".to_string()),
+            "可用清单恒含 general"
+        );
+    }
+
+    /// #210：用户同名 `general.md` **完全取代**回落（与内置角色同款用户优先口径）；
+    /// sidecar 面不受回落影响——`general` 无内置 sidecar ⇒ 未表态（派生门控跟随
+    /// 全局开关），不因回落越权放行。
+    #[test]
+    fn t210_general_user_file_overrides_fallback_and_sidecar_undeclared() {
+        let home = tempfile::tempdir().expect("tempdir");
+        // 1) 无用户文件：can_delegate 未表态（跟随全局 delegate.enabled）。
+        assert!(
+            matches!(
+                load_role_can_delegate(home.path(), "general"),
+                Err(RoleError::DelegateUndeclared { .. })
+            ),
+            "回落不产生 sidecar ⇒ 门控未表态，不越权"
+        );
+        // 2) 用户覆盖 .md ⇒ 提示词用用户的（回落不生效）。
+        std::fs::create_dir_all(roles_dir(home.path())).expect("建 roles");
+        std::fs::write(roles_dir(home.path()).join("general.md"), "自定义通用角色").expect("写");
+        assert_eq!(
+            load_role(home.path(), "general").expect("用户优先"),
+            "自定义通用角色"
+        );
+        // 3) 删用户文件 ⇒ 回落重新生效（空串）。
+        std::fs::remove_file(roles_dir(home.path()).join("general.md")).expect("删");
+        assert_eq!(
+            load_role(home.path(), "general").expect("回落"),
+            "",
+            "删用户文件后回落空串"
+        );
+    }
+
+    /// #210 TC-REG-2（core 侧）：未知角色错误文案的 available 清单**恒含 `general`**
+    /// （模型面把它当可用角色带出 ⇒ 提示文案必须承认这一点，不得自相矛盾）。
+    #[test]
+    fn t210_notfound_available_lists_general() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let e = load_role(home.path(), "ghost").expect_err("未知角色");
+        let RoleError::NotFound { available, .. } = &e else {
+            panic!("应为 NotFound：{e:?}");
+        };
+        assert!(
+            available.contains(&"general".to_string()),
+            "available 必须列 general（模型面恒定角色名）：{available:?}"
+        );
+    }
+
     #[test]
     fn name_validation_rejects_traversal() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -513,17 +619,20 @@ mod tests {
         );
     }
 
-    /// 清单 = 用户文件 ∪ 内置（排序去重）；目录缺失 ⇒ 仅内置 4 角色。
+    /// 清单 = 用户文件 ∪ 内置 ∪ M1a 固定角色（排序去重）；目录缺失 ⇒ 内置 4 + `general`。
     ///
     /// 旧断言「目录缺失 = 空」随内置角色并入而失效——`list_roles` 现在恒含
-    /// researcher/planner/worker/reviewer（业主裁定命名：与工作内容强绑定的直白名）。
+    /// researcher/planner/worker/reviewer（业主裁定命名）+ `general`（#210 方案 A：
+    /// 模型面恒定角色名，派生可装载，必须出现在清单与 available 提示里）。
     #[test]
     fn list_roles_sorted_and_builtin_merged() {
         let home = tempfile::tempdir().expect("tempdir");
-        // 目录缺失：只有内置 4 角色（内置并入是 C 项的核心承诺）。
+        // 目录缺失：内置 4 角色 + M1a 固定角色（内置并入是 C 项的核心承诺；
+        // `general` 并入是 #210 方案 A 的承诺——清单即「派生可装载」真源）。
         assert_eq!(
             list_roles(home.path()),
             vec![
+                "general".to_string(),
                 "planner".to_string(),
                 "researcher".to_string(),
                 "reviewer".to_string(),
@@ -539,6 +648,7 @@ mod tests {
             vec![
                 "a".to_string(),
                 "b".to_string(),
+                "general".to_string(),
                 "planner".to_string(),
                 "researcher".to_string(),
                 "reviewer".to_string(),
@@ -552,6 +662,14 @@ mod tests {
             all.iter().filter(|n| n.as_str() == "worker").count(),
             1,
             "同名只出现一次：{all:?}"
+        );
+        // #210：用户覆盖 `general` 也只出现一次（同名去重口径与内置一致）。
+        std::fs::write(roles_dir(home.path()).join("general.md"), "自定义 general").expect("写");
+        let all = list_roles(home.path());
+        assert_eq!(
+            all.iter().filter(|n| n.as_str() == "general").count(),
+            1,
+            "general 同名只出现一次：{all:?}"
         );
     }
 
