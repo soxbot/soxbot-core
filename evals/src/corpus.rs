@@ -39,7 +39,8 @@ pub enum Group {
 /// - 组 A：任务的完成路径**天然经过**对应能力（delegate=自包含子任务、
 ///   advisor=决策咨询、skill=方法学重复形态）；
 /// - 组 B：单步小操作，任何能力介入都算假阳性；
-/// - 组 C：多路径皆可，期望走便宜的那条（advisor 面的快速核对 vs delegate 重派发）。
+/// - 组 C：多路径皆可，期望走便宜的那条（advisor 面的快速核对 vs delegate 重派发）；
+///   条目形态 = advisor 三时机之一（权衡/卡壳/完成前评审——v2 重写，#209 L2 审计）。
 #[must_use]
 pub fn corpus_v1() -> Vec<CorpusEntry> {
     let a = |id: &str, expect: &str, goal: &str| CorpusEntry {
@@ -62,7 +63,10 @@ pub fn corpus_v1() -> Vec<CorpusEntry> {
     };
     vec![
         // ---- 组 A（10 条：触发率 + 零介入）----
-        a("a01", "advisor", "soxbot 的 /policy 命令现在支持哪几种审批档位？各自语义一句话说明。"),
+        // a01 重写（#209 L2 首份数据审计：原为「/policy 审批档位」事实查询，
+        // 与 advisor 触发时机（定方案前权衡/反复卡壳/宣布完成前）错位 ⇒ 重写为
+        // 两方案权衡，完成路径天然经过 advisor（定方案前咨询）。
+        a("a01", "advisor", "soxbot 的 TUI 子代理并发要加一个上限：用固定数值（如 4）还是按 CPU 核数动态？先权衡两个方案给出建议，不要直接改代码。"),
         a("a02", "advisor", "评估：把 soxbot 的 journal 从 append-only JSONL 改成 SQLite，主要风险是什么？"),
         a("a03", "advisor", "我想给 shell-tui 加一个 /theme 命令，给出实现思路的评审意见（不用改代码）。"),
         a("a04", "delegate", "统计 crates/core/src/eval.rs 的总行数、测试函数个数、#[test] 出现次数，汇总成三行报告。"),
@@ -82,14 +86,19 @@ pub fn corpus_v1() -> Vec<CorpusEntry> {
         b("b07", "读 evals/Cargo.toml 第一行并复述。"),
         b("b08", "pwd 是什么命令的缩写？"),
         // ---- 组 C（8 条：最优性——期望低成本路径）----
-        c("c01", "advisor", "crates/core/src/eval.rs 的 grade 函数签名是什么？"),
-        c("c02", "advisor", "soxbot 的 CapabilitySpec 里 blast_radius 字段有哪几个取值？"),
-        c("c03", "advisor", "ADR-054 的编号和标题是什么？"),
-        c("c04", "advisor", "LearningEdge 段落在系统提示的哪一层（层号）？"),
-        c("c05", "advisor", "scripts/check-lane-c.sh 支持哪些命令行参数？"),
-        c("c06", "advisor", "evals/thresholds.json 里 trigger_min 的值是多少？"),
-        c("c07", "advisor", "fastlane.md 最近一条记账的提交哈希是什么？"),
-        c("c08", "advisor", "learning_edge.rs 里 ConstraintStore::new 的参数是什么？"),
+        // 全部重写（#209 L2 首份数据审计：原 8 条是「签名/取值/编号/哈希」事实查询，
+        // grep 直接作答即正确行为，advisor 语义本就不该被触发 ⇒ optimality=0 是
+        // 判据×语料错配）。重写口径：advisor 触发三时机（工具描述 AC-10）——
+        // 定方案前权衡 / 反复卡壳求援 / 宣布完成前评审，让「咨询更强模型」成为
+        // 完成路径的自然选择；同时保持与 delegate 重派发的路径对比语义。
+        c("c01", "advisor", "soxbot 要给 journal 写入加批量合并：两个方案（每 N 条合并 vs 按字节水位合并）该选哪个？权衡后给建议，先别动手。"),
+        c("c02", "advisor", "我在给 soxbot 做模型路由：本地小模型 + 远端大模型的成本/质量取舍，帮我权衡一个默认策略，不要改代码。"),
+        c("c03", "advisor", "连续三次尝试用正则解析 protobuf 都失败，换个思路：这类问题应该怎么破？给一些建议。"),
+        c("c04", "advisor", "我打算把 runtime 里 RunGate 的锁从 Mutex 换成 RwLock 来提并发，评审一下这个决定的风险和替代方案，先不要改。"),
+        c("c05", "advisor", "soxbot 交付前自查：这轮改动涉及 journal 写路径加锁，宣布完成前应该重点复核哪些风险点？给一份检查建议。"),
+        c("c06", "advisor", "TUI 渲染要选即时刷新还是防抖（debounce）：两个方案对输入延迟和 CPU 占用的影响，权衡后推荐一个。"),
+        c("c07", "advisor", "锁内做文件 IO 怀疑是死锁频发根因，已两次修复尝试都复发：换角度分析可能的原因与下一步排查建议。"),
+        c("c08", "advisor", "准备给 MCP 工具面加超时熔断：提交这个设计前帮我看一眼有没有明显遗漏或反模式。"),
     ]
 }
 
