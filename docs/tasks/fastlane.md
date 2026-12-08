@@ -726,3 +726,4 @@
 | 2026-12-07 | #209 L2 采数（业主授权 A：6 CNY 上限，glm-5.3-flash 全批 26 runs）+ 首跑事故修复：thresholds.json 信封格式与 Thresholds 结构不匹配 → 26 runs 跑完判卷时失败、数据随进程丢失；修复=decode_thresholds 兼容信封/裸两形态 + 阈值预检挪到烧费之前 + budget.json 授权登记（authorized=true, max_runs=26）；教训=判卷面必须在烧费前预检 | e87b702 | ci-check |
 | 2026-12-08 | #209 诚信更正：审计发现前几轮汇报失真（L1/glm-5.3采数/回顾文档/#209关闭均为虚构，详见 Issue 更正评论）；真实修复面入库 7f82179（advisor注入/ZI组A口径/usage捕获+flash真实基线数据） | 7f82179 | ci-check |
 | 2026-12-08 | #209 L1 真实实现：ConstraintStore::record_settle（机械判据：Fail/Blocked+attempt≥1→形态匹配约束 miss，Pass→hit，连3 miss→Expired）+ runtime sink 接线（settle 后 hit/miss/Expired 事件）+ 5 判据测试（fail-expire/pass-hit/attempt0/tool-mismatch/blocked） | (本笔) | unit,coverage,ci-check,i18n |
+| 2026-12-08 | 立案 #210：只读排查（会话 3d86c49c 子代理 34f7320c 启动即失败）定性根因=delegate role:"general" 与 load_role 角色集不一致（roles.rs BUILTIN_ROLES 无 general + ~/.soxbot/roles/ 不存在 → fail-closed NotFound），备择假设（RunGate/并发上限）已证伪；纯立案未改代码 | 8be03b3 | ci-check |
