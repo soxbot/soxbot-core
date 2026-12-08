@@ -1681,9 +1681,11 @@ fn cmd_tui(
         session_title: plan.name.clone(),
     };
     // **ADR-043 #186**：resume 面从 journal `last_mode` 恢复模式（与 seeded 同源判定）。
+    // **#209 S1 顺带修复**：journal 路径改用 store 真实布局 `<dir>/<id>.jsonl`
+    // （此前 `<dir>/<sid>/journal.jsonl` ⇒ open 永远失败，模式恢复永远缺省 Normal）。
     let seeded_mode = match &seeded {
         Some(id) => {
-            let p = sessions_dir.join(id).join("journal.jsonl");
+            let p = sessions_dir.join(format!("{id}.jsonl"));
             soxbot_core::session::SessionJournal::open(&p)
                 .ok()
                 .and_then(|j| j.last_mode())

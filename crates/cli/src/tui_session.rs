@@ -8355,9 +8355,16 @@ pub fn run_tui(
                                     })
                                     .clone()
                                 {
-                                    let jp = sessions_dir.join(&sid).join("journal.jsonl");
-                                    if let Err(e) = soxbot_core::session::SessionJournal::open(&jp)
-                                        .and_then(|mut j| j.append_mode(next))
+                                    let sid2 = sid.clone();
+                                    if let Err(e) = store
+                                        .as_ref()
+                                        .ok_or_else(|| {
+                                            std::io::Error::other("store unavailable")
+                                        })
+                                        .and_then(|st| {
+                                            st.append_mode_persisted(&sid2, next)
+                                                .map_err(std::io::Error::other)
+                                        })
                                     {
                                         sb.push(
                                             &soxbot_core::i18n::Key::TuiModePersistFailed.render(

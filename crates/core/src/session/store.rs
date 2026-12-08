@@ -8,8 +8,9 @@
 //! - **版本纪律**：库表带 `schema_version`；旧于当前 ⇒ 迁移（[`migrate`]）；
 //!   新于当前 ⇒ 拒绝打开（fail-closed）。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use rusqlite::{Connection, params};
 
@@ -48,6 +49,59 @@ pub fn scope_key(cwd: &Path) -> String {
 
 /// `sessions` 行的原始列（列序 = `id,title,status,created_at_ms,updated_at_ms,message_count,cwd`）。
 type MetaRow = (String, String, String, i64, i64, i64, Option<String>);
+
+/// **journal 写串行化锁**（seq 竞争修复，`plan-session-journal-seq-race` D1-A）。
+///
+/// 不变量：journal 的 `seq` 会话内严格连续（journal.rs 回放校验，断裂 = 拒载）。
+/// 而 journal 写是「open → 回放算 next_seq → append → drop」，`conn: Mutex<Connection>`
+/// 只护 SQLite、不护 journal——异步 delegate 臂（W2：worker 写父 `delegate.finished`；
+/// W3：批量 fanout 多 worker 互写）与父 Run 主环 sink（W1）并发时，两线程各算出同一
+/// next_seq ⇒ seq 重复（事故：会话 3d86c49c 第 4547 行）。
+///
+/// 锁按 **journal 文件路径** 全局注册（进程级 `OnceLock` 注册表 + 每-路径 `Mutex<()>`）：
+/// run.rs:721 场景下 worker 会**另开 `SessionStore` 实例**写同一 journal 文件，
+/// 实例级锁不够；路径级注册表保证跨实例互斥。同一 journal 的所有写/读
+///（读路径 `open` 回放含撕裂尾修复，会截断并发写的半行，必须同锁）。
+///
+/// 中毒语义（fail-open）：锁持有方 panic ⇒ `lock()` 返回 `Err` ⇒ journal 写路径
+/// 以 `SessionError` 返回（调用方降级，不 panic、不炸会话）——与 conn 锁同款。
+type JournalLockRegistry = Mutex<HashMap<PathBuf, &'static Mutex<()>>>;
+
+fn journal_lock_registry() -> &'static JournalLockRegistry {
+    static REGISTRY: OnceLock<JournalLockRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 取（或注册）某 journal 路径的写锁并加锁。注册表锁只护 HashMap，不等路径锁。
+fn journal_write_lock(path: &Path) -> Result<std::sync::MutexGuard<'static, ()>, SessionError> {
+    let path = path.to_path_buf();
+    let mut reg = journal_lock_registry()
+        .lock()
+        .map_err(|_| SessionError::journal_lock_poisoned(&path))?;
+    let entry: &'static Mutex<()> = match reg.get(&path) {
+        Some(l) => l,
+        None => {
+            let l: &'static Mutex<()> = Box::leak(Box::default());
+            reg.entry(path.clone()).or_insert(l);
+            l
+        }
+    };
+    drop(reg);
+    entry
+        .lock()
+        .map_err(|_| SessionError::journal_lock_poisoned(&path))
+}
+
+/// journal 读写临界区助手：`open` + 改写期间持有路径锁，闭包拿到 `SessionJournal`。
+/// 锁中毒 / open 失败 ⇒ 返回 Err（fail-open 语义：调用方降级，不 panic）。
+fn with_journal<T>(
+    path: &Path,
+    f: impl FnOnce(&mut SessionJournal) -> Result<T, SessionError>,
+) -> Result<T, SessionError> {
+    let _guard = journal_write_lock(path)?;
+    let mut j = SessionJournal::open(path)?;
+    f(&mut j)
+}
 
 /// 行 → [`MetaRow`]（rusqlite 映射层；列序是**约定**，与所有 SELECT 保持一致）。
 fn meta_from_row(r: &rusqlite::Row<'_>) -> Result<MetaRow, rusqlite::Error> {
@@ -339,7 +393,11 @@ impl SessionStore {
     ) -> Result<SessionMeta, SessionError> {
         let now = now_ms();
         let journal_path = self.journal_path(id);
-        SessionJournal::create(&journal_path, id)?;
+        // **#209 S1**：建文件也过路径锁——并发重放同 ID 时与写面互斥（锁先于 create_new）。
+        {
+            let _guard = journal_write_lock(&journal_path)?;
+            SessionJournal::create(&journal_path, id)?;
+        }
         let insert = {
             let conn = self.lock()?;
             conn.execute(
@@ -443,7 +501,10 @@ impl SessionStore {
     pub fn get(&self, session_id: &str) -> Result<SessionView, SessionError> {
         let meta = self.meta_of(session_id)?;
         let runs = self.runs_of(session_id)?;
-        let messages = SessionJournal::open(self.journal_path(session_id))?.messages();
+        // **#209 S1**：读也过同一把路径锁——回放中的撕裂尾修复会截断并发写者的半行。
+        let messages = with_journal(&self.journal_path(session_id), |j| {
+            Ok(j.messages().clone())
+        })?;
         Ok(SessionView {
             meta,
             messages,
@@ -475,10 +536,10 @@ impl SessionStore {
         text: &str,
         is_tool_output: bool,
     ) -> Result<MessageRecord, SessionError> {
-        let record = {
-            let mut j = SessionJournal::open(self.journal_path(session_id))?;
-            j.append_message_provenance(role, text, is_tool_output)?
-        };
+        // **#209 S1**：journal 写统一过路径级写锁（W2/W3 与父 Run sink 并发面）。
+        let record = with_journal(&self.journal_path(session_id), |j| {
+            j.append_message_provenance(role, text, is_tool_output)
+        })?;
         {
             let conn = self.lock()?;
             conn.execute(
@@ -506,10 +567,10 @@ impl SessionStore {
         text: &str,
         blocks: Vec<MessageBlock>,
     ) -> Result<MessageRecord, SessionError> {
-        let record = {
-            let mut j = SessionJournal::open(self.journal_path(session_id))?;
-            j.append_message_with_blocks(role, text, blocks)?
-        };
+        // **#209 S1**：journal 写统一过路径级写锁（W2/W3 与父 Run sink 并发面）。
+        let record = with_journal(&self.journal_path(session_id), |j| {
+            j.append_message_with_blocks(role, text, blocks)
+        })?;
         {
             let conn = self.lock()?;
             conn.execute(
@@ -661,10 +722,10 @@ impl SessionStore {
         kind: &str,
         payload: serde_json::Value,
     ) -> Result<EventRecord, SessionError> {
-        let record = {
-            let mut j = SessionJournal::open(self.journal_path(session_id))?;
-            j.append_event(kind, payload)?
-        };
+        // **#209 S1**：journal 写统一过路径级写锁（W2/W3 与父 Run sink 并发面）。
+        let record = with_journal(&self.journal_path(session_id), |j| {
+            j.append_event(kind, payload)
+        })?;
         {
             let conn = self.lock()?;
             conn.execute(
@@ -859,11 +920,12 @@ impl SessionStore {
 
     /// 会话消息 → ChatMessage（#106-T2 会话连续性：续跑历史来源）。
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>, SessionError> {
-        let j = SessionJournal::open(self.journal_path(session_id))?;
-        j.messages()
-            .iter()
-            .map(|m| self.record_to_message(m))
-            .collect()
+        with_journal(&self.journal_path(session_id), |j| {
+            j.messages()
+                .iter()
+                .map(|m| self.record_to_message(m))
+                .collect()
+        })
     }
 
     /// **ADR-032**：装配后的历史（压缩标记已应用）——**消费/读取路径**。
@@ -880,47 +942,51 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<Vec<ChatMessage>, SessionError> {
-        let j = SessionJournal::open(self.journal_path(session_id))?;
-        let messages = j.messages();
-        let Some((cut_seq, kept_from_seq, summary)) = j.last_compact() else {
-            // 无压缩标记 ⇒ 原样返回（与 load_messages 一致）。
-            return messages.iter().map(|m| self.record_to_message(m)).collect();
-        };
-        // 保留段：seq >= kept_from_seq 的 Message（kept_from_seq = cut_seq，当前合并方案恒等）。
-        let kept: Vec<&MessageRecord> =
-            messages.iter().filter(|m| m.seq >= kept_from_seq).collect();
-        // #173：标记与压缩 prompt 的识别标记**同源**（单一真源，防两处漂移）。
-        let marker = crate::agent::compact::SUMMARY_MARKER;
-        let summary_prefix = format!("{marker}\n{summary}\n──\n");
-        let mut out = Vec::with_capacity(kept.len() + 1);
-        match kept.first().map(|m| m.role) {
-            Some(Role::User) => {
-                // 前缀合并：摘要文本拼进首条 User（不新增独立消息）。
-                for (i, m) in kept.iter().enumerate() {
-                    if i == 0 {
-                        let mut merged = self.record_to_message(m)?;
-                        merged.blocks.insert(
-                            0,
-                            ContentBlock::Text {
-                                text: summary_prefix.clone(),
-                            },
-                        );
-                        out.push(merged);
-                    } else {
+        // **#209 S1**：读同锁（撕裂尾修复面）。
+        with_journal(&self.journal_path(session_id), |j| {
+            let messages = j.messages();
+            let Some((cut_seq, kept_from_seq, summary)) = j.last_compact() else {
+                // 无压缩标记 ⇒ 原样返回（与 load_messages 一致）。
+                return messages
+                    .iter()
+                    .map(|m| self.record_to_message(m))
+                    .collect();
+            };
+            let kept: Vec<&MessageRecord> =
+                messages.iter().filter(|m| m.seq >= kept_from_seq).collect();
+            // #173：标记与压缩 prompt 的识别标记**同源**（单一真源，防两处漂移）。
+            let marker = crate::agent::compact::SUMMARY_MARKER;
+            let summary_prefix = format!("{marker}\n{summary}\n──\n");
+            let mut out = Vec::with_capacity(kept.len() + 1);
+            match kept.first().map(|m| m.role) {
+                Some(Role::User) => {
+                    // 前缀合并：摘要文本拼进首条 User（不新增独立消息）。
+                    for (i, m) in kept.iter().enumerate() {
+                        if i == 0 {
+                            let mut merged = self.record_to_message(m)?;
+                            merged.blocks.insert(
+                                0,
+                                ContentBlock::Text {
+                                    text: summary_prefix.clone(),
+                                },
+                            );
+                            out.push(merged);
+                        } else {
+                            out.push(self.record_to_message(m)?);
+                        }
+                    }
+                }
+                _ => {
+                    // 首条非 User（或空）⇒ 摘要作为独立 User 消息插在最前。
+                    out.push(ChatMessage::new(Role::User, format!("{marker}\n{summary}")));
+                    for m in kept {
                         out.push(self.record_to_message(m)?);
                     }
                 }
             }
-            _ => {
-                // 首条非 User（或空）⇒ 摘要作为独立 User 消息插在最前。
-                out.push(ChatMessage::new(Role::User, format!("{marker}\n{summary}")));
-                for m in kept {
-                    out.push(self.record_to_message(m)?);
-                }
-            }
-        }
-        let _ = cut_seq; // cut_seq = kept_from_seq（当前恒等）；保留供未来口径扩展。
-        Ok(out)
+            let _ = cut_seq; // cut_seq = kept_from_seq（当前恒等）；保留供未来口径扩展。
+            Ok(out)
+        })
     }
 
     /// **ADR-032**：带 seq 的原始 Message 行——**压缩/写入路径**。
@@ -930,8 +996,7 @@ impl SessionStore {
         &self,
         session_id: &str,
     ) -> Result<Vec<MessageRecord>, SessionError> {
-        let j = SessionJournal::open(self.journal_path(session_id))?;
-        Ok(j.messages())
+        with_journal(&self.journal_path(session_id), |j| Ok(j.messages().clone()))
     }
 
     /// **ADR-032**：追加压缩标记（透传到 journal；随后 sync 耐崩溃）。
@@ -945,27 +1010,47 @@ impl SessionStore {
         est_tokens_after: u64,
         compact_cost_tokens: u64,
     ) -> Result<u64, SessionError> {
-        let mut j = SessionJournal::open(self.journal_path(session_id))?;
-        j.append_compact(
-            cut_seq,
-            kept_from_seq,
-            summary,
-            est_tokens_before,
-            est_tokens_after,
-            compact_cost_tokens,
-        )
+        // **#209 S1**：journal 写统一过路径级写锁（W4：与 W2/W3 理论并发）。
+        with_journal(&self.journal_path(session_id), |j| {
+            j.append_compact(
+                cut_seq,
+                kept_from_seq,
+                summary,
+                est_tokens_before,
+                est_tokens_after,
+                compact_cost_tokens,
+            )
+        })
     }
 
     /// **ADR-032**：最后一个 `Compact` 标记的元信息（供触发判定与 `/context` 显示）。
     #[must_use]
     pub fn last_compact_info(&self, session_id: &str) -> Result<Option<CompactInfo>, SessionError> {
-        let j = SessionJournal::open(self.journal_path(session_id))?;
-        Ok(j.last_compact()
-            .map(|(cut_seq, kept_from_seq, summary)| CompactInfo {
-                cut_seq,
-                kept_from_seq,
-                summary: summary.to_string(),
-            }))
+        // **#209 S1**：读同锁（撕裂尾修复面）。
+        Ok(with_journal(&self.journal_path(session_id), |j| {
+            Ok(j
+                .last_compact()
+                .map(|(cut_seq, kept_from_seq, summary)| CompactInfo {
+                    cut_seq,
+                    kept_from_seq,
+                    summary: summary.to_string(),
+                }))
+        })?)
+    }
+
+    /// **ADR-043**：追加模式切换标记（#209 S1：与全部 journal 写路径同锁）。
+    ///
+    /// TUI `/plan` 的持久化入口——此前（tui_session.rs:8359）直开 journal 且路径
+    /// 布局错误（`<dir>/<sid>/journal.jsonl`，store 真实布局 = `<dir>/<id>.jsonl`），
+    /// 写必然失败；本 API 收敛布局真源并纳入锁面。
+    pub fn append_mode_persisted(
+        &self,
+        session_id: &str,
+        mode: super::model::SessionMode,
+    ) -> Result<u64, SessionError> {
+        with_journal(&self.journal_path(session_id), |j| {
+            j.append_mode(mode)
+        })
     }
 
     /// [`MessageRecord`] → [`ChatMessage`]：含图时**还原保序块**并校验 sha256。
@@ -1002,11 +1087,14 @@ impl SessionStore {
         upto: Option<u64>,
     ) -> Result<SessionMeta, SessionError> {
         let src_meta = self.meta_of(session_id)?;
-        let src = SessionJournal::open(self.journal_path(session_id))?;
         let new_title = format!("{}（fork）", src_meta.title);
         let dest_meta = self.create_session(&new_title)?;
-        let mut dest = SessionJournal::open(self.journal_path(&dest_meta.id))?;
-        let msg_count = copy_journal_lines(&src, &mut dest, upto)?;
+        // **#209 S1**：fork 复制 = 源读 + 目标写两个 journal 文件 ⇒ 源过读语义（持锁开），
+        // 目标写与其它写面同锁（新会话路径独占，锁不致冲突，仍统一入口）。
+        let msg_count = with_journal(self.journal_path(session_id).as_path(), |src| {
+            let mut dest = SessionJournal::open(self.journal_path(&dest_meta.id))?;
+            copy_journal_lines(src, &mut dest, upto)
+        })?;
         // DB 计数同步（create_session 落 0；复制后以实数为准）。
         {
             let conn = self.lock()?;
@@ -1044,10 +1132,12 @@ impl SessionStore {
     /// 消息不可得 ⇒ 调用方给 title（缺省「导入会话」）。行序/种类保持（开放 kind 不白名单——
     /// journal 行种类由解析器把关，与 resume 重放的 F-7 白名单分层）。
     pub fn import_journal(&self, path: &Path, title: &str) -> Result<SessionMeta, SessionError> {
-        let src = SessionJournal::open(path)?;
         let dest_meta = self.create_session(title)?;
-        let mut dest = SessionJournal::open(self.journal_path(&dest_meta.id))?;
-        let msg_count = copy_journal_lines(&src, &mut dest, None)?;
+        // **#209 S1**：import 复制同 fork——源（外部路径）读 + 目标写统一过锁入口。
+        let msg_count = with_journal(path, |src| {
+            let mut dest = SessionJournal::open(self.journal_path(&dest_meta.id))?;
+            copy_journal_lines(src, &mut dest, None)
+        })?;
         {
             let conn = self.lock()?;
             conn.execute(
@@ -1181,8 +1271,10 @@ impl SessionStore {
         run_id: &str,
         state: RunState,
     ) -> Result<(), SessionError> {
-        let mut j = SessionJournal::open(self.journal_path(session_id))?;
-        j.append_run_state(run_id, state)?;
+        // **#209 S1**：journal 写统一过路径级写锁（W4）。
+        with_journal(&self.journal_path(session_id), |j| {
+            j.append_run_state(run_id, state)
+        })?;
         Ok(())
     }
 }
@@ -1871,6 +1963,33 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    /// **#209 S1**：`append_mode_persisted`——TUI `/plan` 持久化入口（布局真源 + 锁面）。
+    /// 此前 CLI 直开 `<dir>/<sid>/journal.jsonl`（布局错误）⇒ 写必败、resume 模式恢复
+    /// 永远缺省。回归：写走 store 布局 `<dir>/<id>.jsonl`，重开可读回 Mode 行。
+    #[test]
+    fn append_mode_persisted_uses_store_layout_and_replays() {
+        use crate::session::model::SessionMode;
+        let d = tmp();
+        let dir = d.path().to_path_buf();
+        let id = {
+            let store = SessionStore::open(&dir, None).expect("打开");
+            let m = store.create_session("模式").expect("创建");
+            let seq = store
+                .append_mode_persisted(&m.id, SessionMode::Plan)
+                .expect("模式落盘");
+            assert!(seq >= 1, "Mode 行必须占 seq");
+            // 旧缺陷布局不得再被使用（文件在 <dir>/<id>.jsonl，非子目录）。
+            assert!(
+                !dir.join(&m.id).join("journal.jsonl").exists(),
+                "不得按 <dir>/<sid>/journal.jsonl 落盘"
+            );
+            m.id
+        };
+        let store = SessionStore::open(&dir, None).expect("重开");
+        let j = SessionJournal::open(store.journal_path(&id)).expect("重开 journal");
+        assert_eq!(j.last_mode(), Some(SessionMode::Plan), "Mode 行必须可回放");
     }
 
     #[test]
