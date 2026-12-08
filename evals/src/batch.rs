@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use soxbot_core::eval::{EvidenceKind, EvalInput, Thresholds, Verdict};
 use soxbot_core::session::model::EventRecord;
 use soxbot_runtime::run::RunEvent;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use crate::corpus;
@@ -205,7 +204,10 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let skills = soxbot_core::prompt::SkillRoots::default();
     let policy = soxbot_runtime::run::ApprovalPolicy::Auto;
-    let cancel = std::sync::atomic::AtomicBool::new(false);
+    // Arc 承载：轮次级熔断回调（on_event）必须与 run 循环看到同一个 flag，
+    // 否则预触发只写副本，run 不会中断（第6跑 a07 教训：11 轮预触发空转，
+    // 烧到 3.04 CNY 才自然结束——两个 AtomicBool 是不同对象）。
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let _ = &paths; // paths 供 RunOverrides.sessions_dir 与日志面（下同）。
     let mut overrides = soxbot_runtime::run::RunOverrides {
         sessions_dir: Some(dir.join("sessions")),
@@ -277,21 +279,21 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
         // 轮次级金额熔断（#209 L2 第4跑教训的补强）：软熔断是 run 结束才查——超限那条
         // 已经烧完才停，单条成本无上界（a07 一条 6.1 CNY）⇒ 最坏花费 = cap + 单条成本。
         // 这里在 on_event 里跟踪累计真值（Usage.input/output 为跨轮累计值，取 max 单调跟踪），
-        // 实时估算成本，达「cap − 1 条均摊余量」即置 cancel——超限那条烧不完，余量兜尾。
-        let breaker: Option<Arc<(AtomicBool, Mutex<CostTracker>)>> = cost_ctx.as_ref().map(|(cap_cny, price)| {
-            let cap_cny = *cap_cny;
-            let price = (*price).clone();
-            Arc::new((
-                AtomicBool::new(false),
-                Mutex::new(CostTracker {
+        // 实时估算成本，达「cap − 1 条均摊余量」即预触发 cancel——超限那条烧不完，余量兜尾。
+        // breaker 直接持有全局 cancel 的 Arc：预触发必须写 run 循环看到的同一 flag
+        //（第6跑 a07 教训：独立 AtomicBool 副本导致 11 轮预触发空转，烧到 3.04 CNY）。
+        let breaker: Option<Arc<(std::sync::Arc<std::sync::atomic::AtomicBool>, Mutex<CostTracker>)>> =
+            cost_ctx.as_ref().map(|(cap_cny, price)| {
+                let cap_cny = *cap_cny;
+                let price = (*price).clone();
+                Arc::new((cancel.clone(), Mutex::new(CostTracker {
                     cap_cny,
                     price,
                     reserve_cny: cap_cny * 0.3, // 尾条余量：按单条均摊预留 30%
                     max_in: 0,
                     max_out: 0,
-                }),
-            ))
-        });
+                })))
+            });
         let approval_prompts = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let ap = approval_prompts.clone();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
@@ -320,6 +322,7 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
                         t.cap_cny, t.reserve_cny
                     );
                     b.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                    // 直接联动 run 循环的 cancel（b.0 就是它的 Arc 副本，语义等同）。
                 }
             }
         };
@@ -329,6 +332,7 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
         );
         // 轮次级熔断触发了 ⇒ 本条被 cancel，其花费按实时估算计入累计，并把全局 cancel
         // 联动置位（本条残废，后续无意义——软熔断语义降级为停批）。
+        let mut stop_batch = false;
         if let Some(b) = &breaker {
             let triggered = b.0.load(std::sync::atomic::Ordering::SeqCst);
             if let Ok(t) = b.1.lock() {
@@ -348,12 +352,7 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
                 // 停批条件二选一：轮次级预触发（单条已冲 cap，后续无意义），
                 // 或累计达 cap（软熔断语义：已跑数据保留判卷）。
                 if triggered || spent_cny >= t.cap_cny {
-                    eprintln!("batch: 金额熔断停批——已跑 {} 条保留判卷", captures.len());
-                    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                    // 第5跑教训：只置 cancel 不够——后续 6 条仍被空跑（各走一轮
-                    // 初始化即被 cancel 拒开，0 成本但刷屏且判卷面混入 7 条空壳）。
-                    // 熔断停批 ⇒ 立即 break，落盘已跑数据。
-                    break;
+                    stop_batch = true;
                 }
             }
         }
@@ -375,6 +374,14 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
         let mut cap = cap;
         cap.approval_prompts = prompts;
         captures.push(cap);
+        // 停批判断必须在 capture 落盘（captures.push）之后：中断那条已烧的钱
+        // 必须进判卷（第6跑 a07 教训：break 在 push 前，3.04 CNY 的 capture 被丢弃）。
+        if stop_batch {
+            eprintln!("batch: 金额熔断停批——已跑 {} 条保留判卷", captures.len());
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            // 第5跑教训：只置 cancel 不够——后续条目仍被空跑。熔断停批 ⇒ 立即 break。
+            break;
+        }
     }
     // ④ 聚合判卷落盘（input.json = 判卷原件；report.json = 四指标 + verdict）。
     let input = aggregate(&captures);

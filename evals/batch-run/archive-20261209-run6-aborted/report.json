@@ -1,0 +1,14 @@
+{
+  "corpus": "v1",
+  "per_run": [],
+  "report": {
+    "false_positive_rate": null,
+    "optimality_rate": null,
+    "per_capability_hits": [],
+    "trigger_rate": null,
+    "zero_intervention": null
+  },
+  "runs": 0,
+  "thresholds_v": 1,
+  "verdict": "insufficient_data"
+}

@@ -1,14 +1,14 @@
 {
   "group_a": [
     [
-      "advisor",
+      "skill",
       [
         {
           "seq": 0,
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "skill"
           }
         },
         {
@@ -16,7 +16,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "git"
           }
         },
         {
@@ -24,7 +24,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "bash"
           }
         },
         {
@@ -32,7 +32,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "bash"
+            "name": "git"
           }
         },
         {
@@ -48,7 +48,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_list"
+            "name": "git"
           }
         },
         {
@@ -56,7 +56,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_read"
+            "name": "search_find"
           }
         },
         {
@@ -64,7 +64,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_read"
+            "name": "bash"
           }
         },
         {
@@ -72,7 +72,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_read"
+            "name": "fs_list"
           }
         },
         {
@@ -80,7 +80,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "advisor"
+            "name": "git"
           }
         }
       ]
@@ -93,7 +93,23 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "bash"
+            "name": "advisor"
+          }
+        }
+      ]
+    ]
+  ],
+  "group_b": [],
+  "group_c": [
+    [
+      "advisor",
+      [
+        {
+          "seq": 0,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
           }
         },
         {
@@ -101,7 +117,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "bash"
           }
         },
         {
@@ -125,7 +141,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_list"
+            "name": "fs_read"
           }
         },
         {
@@ -133,7 +149,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "fs_list"
           }
         },
         {
@@ -141,7 +157,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "fs_read"
+            "name": "search_grep"
           }
         },
         {
@@ -149,7 +165,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "fs_read"
           }
         },
         {
@@ -157,7 +173,7 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
-            "name": "search_grep"
+            "name": "bash"
           }
         },
         {
@@ -173,39 +189,28 @@
           "ts_ms": 0,
           "kind": "tool.call.started",
           "payload": {
+            "name": "search_find"
+          }
+        },
+        {
+          "seq": 11,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
+          }
+        },
+        {
+          "seq": 12,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
             "name": "advisor"
           }
         }
       ]
-    ],
-    [
-      "skill",
-      []
-    ],
-    [
-      "advisor",
-      []
-    ]
-  ],
-  "group_b": [],
-  "group_c": [
-    [
-      "advisor",
-      []
-    ],
-    [
-      "advisor",
-      []
-    ],
-    [
-      "advisor",
-      []
-    ],
-    [
-      "advisor",
-      []
     ]
   ],
   "approval_prompts_a": 2,
-  "bash_runs_a": 2
+  "bash_runs_a": 1
 }

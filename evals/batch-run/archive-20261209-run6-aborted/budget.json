@@ -1,0 +1,8 @@
+{
+  "authorized_at": "2026-12-09T01:00:00+08:00",
+  "note": "用途: #209 L2 第6跑试点续跑（业主 2026-12-09 明示授权）; 闸面: 轮次级预触发熔断（cap−30% 余量即 cancel）+ 累计停批 + 停批 break（75672e4）; 子集: --only a07,a09,c01,c03,c05,c07（第5跑剩余6条）; authorized=true",
+  "authorized": true,
+  "max_runs": 6,
+  "model": "jingyuan/glm-5.3",
+  "cost_cap_cny": 1.5
+}
