@@ -65,9 +65,12 @@ pub fn tool_def() -> ToolDef {
     ToolDef {
         name: ADVISOR_TOOL_NAME.to_string(),
         description: "\
-Consult a stronger advisor model at a key decision point (two-model collaboration). Suggested \
-moments: before committing to an approach (weighing options), when repeatedly stuck on the same \
-error (fresh angle), and before declaring done (reviewing risk and gaps). \
+Consult a stronger advisor model at a key decision point (two-model collaboration). Use it \
+whenever a task involves weighing or choosing between approaches, comparing design options, \
+resolving an architectural or trade-off question, or validating a plan before you commit to \
+implementation — prefer consulting over deciding silently in these situations. Also consult \
+when repeatedly stuck on the same error (fresh angle) and before declaring done (reviewing \
+risk and gaps). \
 The advisor sees the full conversation; its opinion is **reference only** — surface conflicts when \
 the evidence conflicts, and do not defer blindly; you remain the executor and decision-maker."
             .to_string(),
@@ -111,8 +114,8 @@ mod tests {
         assert_eq!(d.name, ADVISOR_TOOL_NAME);
         // #173：工具描述属 prompt 面 ⇒ 英文（判定锚点同步为英文）。
         assert!(
-            d.description.contains("Suggested"),
-            "描述须含建议时机清单：{}",
+            d.description.contains("weighing or choosing between approaches"),
+            "描述须含权衡触发语义（#209 L2 第4跑：组C 0/4 未触发——'Suggested moments' 弱引导不足）：{}",
             d.description
         );
         assert!(

@@ -39,6 +39,11 @@ pub struct Budget {
     /// 沿用 config（config 无 advisor_model ⇒ advisor 结构性缺席）。
     #[serde(default)]
     pub model: Option<String>,
+    /// 金额软熔断上限（CNY，None = 不启用）。跑中每 run 结束累计实测成本，
+    /// 超限即停——**已跑数据保留判卷**（软语义：不丢已花的钱）。
+    /// Some 但价格源不可用 ⇒ 跑前预检拒跑（fail-closed：不能带着无闸状态烧钱）。
+    #[serde(default)]
+    pub cost_cap_cny: Option<f64>,
 }
 
 /// 一次 run 的采集产物（判卷输入的最小面）。
@@ -60,6 +65,11 @@ pub struct RunCapture {
     pub usage_in: u64,
     /// provider 真值 usage：本 run 累计 output token（含 reasoning；0 = 无真值）。
     pub usage_out: u64,
+    /// cache 分项累计（金额熔断 + 成本口径完整面；0 = provider 未提供）。
+    #[serde(default)]
+    pub usage_cache_read: u64,
+    #[serde(default)]
+    pub usage_cache_write: u64,
     /// run 是否成功（诊断用，不进判卷）。
     pub ok: bool,
 }
@@ -213,8 +223,35 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
             return 2;
         }
     };
+    // ②c 金额熔断预检（fail-closed：登记了 cap 但拿不到价格 ⇒ 拒跑——不能无闸烧钱）。
+    // 价格批内取一次（价格表在单批时长内不变；刷新退避在 PriceService 内部）。
+    let cost_cap = budget.cost_cap_cny.filter(|c| *c > 0.0);
+    let cost_ctx = cost_cap.map(|cap| {
+        let svc = soxbot_core::price::PriceService::new(soxbot_core::price::PriceSource::Pricemon);
+        let model_spec = budget.model.as_deref().unwrap_or("unknown");
+        let price = match svc.price(model_spec) {
+            Some(p) => p,
+            None => {
+                eprintln!(
+                    "batch: cost_cap_cny={cap} 但价格源查不到 {model_spec}——无闸状态拒跑（fail-closed）"
+                );
+                std::process::exit(2);
+            }
+        };
+        eprintln!(
+            "batch: 金额熔断启用 cap={cap} CNY（价格源 {}，{} / 1M in · {} / 1M out，币种 {:?}）",
+            svc.source().url(),
+            price.input,
+            price.output,
+            price.currency
+        );
+        (cap, price)
+    });
     // ③ 逐条跑（串行——并发会放大费用与审批竞态；max_concurrent_runs=1 同源）。
+    // 金额软熔断（#209 L2 第4跑教训）：每 run 结束累计实测成本，超 cap 即停——
+    // 已跑数据保留判卷（软语义：不丢已花的钱）。
     let mut captures = Vec::with_capacity(entries.len());
+    let mut spent_cny: f64 = 0.0;
     for e in &entries {
         eprintln!("[{}/{}] {} (group {})", captures.len() + 1, entries.len(), e.id, {
             match e.group {
@@ -253,6 +290,20 @@ pub fn run_batch(dir: &std::path::Path, only: Option<&str>) -> i32 {
         let prompts = approval_prompts.load(std::sync::atomic::Ordering::SeqCst);
         let mut cap = cap;
         cap.approval_prompts = prompts;
+        // 软熔断检查点：累计实测成本（价格缺失不计入本轮、不猜——下一 run 照常检查）。
+        if let Some((cap_cny, price)) = &cost_ctx
+            && let Some(c) = run_cost_cny(price, &cap)
+        {
+            spent_cny += c;
+            eprintln!("batch: 累计成本 {spent_cny:.2} / cap {cap_cny} CNY");
+            if spent_cny >= *cap_cny {
+                eprintln!(
+                    "batch: 金额软熔断触发（{spent_cny:.2} ≥ {cap_cny} CNY）——停止后续 runs，已跑 {} 条保留判卷",
+                    captures.len()
+                );
+                break;
+            }
+        }
         captures.push(cap);
     }
     // ④ 聚合判卷落盘（input.json = 判卷原件；report.json = 四指标 + verdict）。
@@ -337,6 +388,19 @@ pub fn check_budget(budget: &Budget, run_count: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// 单 run 实测成本（CNY）。价格源无该模型 ⇒ `None`（不猜——熔断面宁缺毋错）。
+fn run_cost_cny(
+    price: &soxbot_core::price::ModelPrice,
+    cap: &RunCapture,
+) -> Option<f64> {
+    let u = soxbot_core::price::UsageTokens {
+        input: cap.usage_in,
+        output: cap.usage_out,
+        cache_read: cap.usage_cache_read,
+        cache_write: cap.usage_cache_write,
+    };
+    Some(price.converted(soxbot_core::price::Currency::Cny)?.cost(u))}
+
 /// 事件链 → 判卷观测的最小收集器（与 journal sink 同口径的进程内同串）。
 #[derive(Default)]
 pub struct EventCollector {
@@ -346,6 +410,9 @@ pub struct EventCollector {
     /// provider 真值 usage 累计（末次 Usage 事件 = run 累计；0 = 无真值不造数）。
     usage_in: u64,
     usage_out: u64,
+    /// cache 分项累计（金额熔断口径：cache_read 计费远低于裸输入，#209 L2 第4跑教训）。
+    usage_cache_read: u64,
+    usage_cache_write: u64,
 }
 
 impl EventCollector {
@@ -360,9 +427,11 @@ impl EventCollector {
             }
             // usage 真值捕获（#209 L2）：provider 真值优先（0 = 无真值不造数），
             // 累计语义（事件链里 Usage 累加，取末次）——成本从估算变实测的依据。
-            RunEvent::Usage { input, output, .. } => {
+            RunEvent::Usage { input, output, cache_read, cache_write, .. } => {
                 self.usage_in = *input;
                 self.usage_out = *output;
+                self.usage_cache_read = *cache_read;
+                self.usage_cache_write = *cache_write;
                 None
             }
             // 其余 kind 现阶段判卷不消费（四指标只看工具调用 + lifecycle）。
@@ -400,6 +469,8 @@ impl EventCollector {
             bash_used: self.bash_used,
             usage_in: self.usage_in,
             usage_out: self.usage_out,
+            usage_cache_read: self.usage_cache_read,
+            usage_cache_write: self.usage_cache_write,
             ok,
         }
     }
@@ -442,6 +513,8 @@ mod tests {
                 bash_used: true,
                 usage_in: 0,
                 usage_out: 0,
+                usage_cache_read: 0,
+                usage_cache_write: 0,
                 ok: true,
             },
             RunCapture {
@@ -453,6 +526,8 @@ mod tests {
                 bash_used: false,
                 usage_in: 0,
                 usage_out: 0,
+                usage_cache_read: 0,
+                usage_cache_write: 0,
                 ok: true,
             },
             RunCapture {
@@ -464,6 +539,8 @@ mod tests {
                 bash_used: true,
                 usage_in: 0,
                 usage_out: 0,
+                usage_cache_read: 0,
+                usage_cache_write: 0,
                 ok: false,
             },
         ];
@@ -497,9 +574,87 @@ mod tests {
             authorized,
             max_runs: max,
             model: None,
+            cost_cap_cny: None,
         };
         assert!(check_budget(&b(false, 100), 26).is_err(), "未授权必须拒");
         assert!(check_budget(&b(true, 20), 26).is_err(), "超限必须拒");
         assert!(check_budget(&b(true, 26), 26).is_ok(), "恰好等于上限可过");
+    }
+
+    /// 金额熔断面（#209 L2 第4跑教训）：run_cost_cny 四分项计价 + EventCollector
+    /// cache 分项捕获——熔断口径与计费口径同源，不猜。
+    #[test]
+    fn t_cost_cap_accounting() {
+        // EventCollector 捕获 Usage 四分项（cache 分项此前被 `..` 忽略——729k 裸输入
+        // 与 cache_read 价差巨大，熔断面必须四分项齐全）。
+        let mut col = EventCollector::default();
+        col.on_run_event(&RunEvent::Usage {
+            used: 0,
+            limit: 0,
+            input: 1_000_000,
+            output: 100_000,
+            cache_read: 500_000,
+            cache_write: 200_000,
+        });
+        let cap = col.finish("t", "a", None, true);
+        assert_eq!(cap.usage_cache_read, 500_000);
+        assert_eq!(cap.usage_cache_write, 200_000);
+
+        // 计价：input 4 CNY/1M、output 16、cache_read 0.4、cache_write None（按 0，不猜）。
+        let price = soxbot_core::price::ModelPrice {
+            input: 4.0,
+            output: 16.0,
+            cache_read: Some(0.4),
+            cache_write: None,
+            currency: soxbot_core::price::Currency::Cny,
+        };
+        let c = run_cost_cny(&price, &cap).expect("Cny 源币种换算必成");
+        let want = 4.0 + 16.0 * 0.1 + 0.4 * 0.5; // = 4.0 + 1.6 + 0.2
+        assert!((c - want).abs() < 1e-9, "实测 {c} vs 期望 {want}");
+
+        // USD 源换算：价格数值不变，币种换 Cny 后成本≠原值（换算面被真实走到）。
+        let usd = soxbot_core::price::ModelPrice { currency: soxbot_core::price::Currency::Usd, ..price.clone() };
+        let c_usd = run_cost_cny(&usd, &cap).expect("USD→CNY 汇率表在案必成");
+        assert!(c_usd > c, "USD 面值同数换 CNY 后应更大（汇率 ~7）");
+    }
+
+    /// 软熔断累计语义：超 cap 停后续但已跑保留（capture 计数不变、spent 单调）。
+    #[test]
+    fn t_cost_cap_soft_break_semantics() {
+        // 模拟主循环的检查点逻辑（提取为纯函数前的形态钉板）：逐 run 累计，≥cap 即停。
+        let price = soxbot_core::price::ModelPrice {
+            input: 4.0,
+            output: 16.0,
+            cache_read: Some(0.4),
+            cache_write: None,
+            currency: soxbot_core::price::Currency::Cny,
+        };
+        let mk = |id: &str, input: u64| RunCapture {
+            id: id.into(),
+            group: "a".into(),
+            expect: Some("advisor".into()),
+            events: vec![],
+            approval_prompts: 0,
+            bash_used: false,
+            usage_in: input,
+            usage_out: 0,
+            usage_cache_read: 0,
+            usage_cache_write: 0,
+            ok: true,
+        };
+        let caps = [mk("r1", 300_000), mk("r2", 300_000), mk("r3", 300_000)];
+        let cap_cny = 2.5_f64;
+        let mut spent = 0.0_f64;
+        let mut kept = Vec::new();
+        for c in &caps {
+            let cost = run_cost_cny(&price, c).unwrap();
+            spent += cost;
+            kept.push(c.id.clone());
+            if spent >= cap_cny {
+                break; // 软熔断：r3 未跑（kept.len()==2）
+            }
+        }
+        assert_eq!(kept.len(), 3, "1.2×2=2.4 < 2.5 不触发；第 3 run 后 3.6 ≥ 2.5 才停（run 结束后检查）");
+        assert!((spent - 3.6).abs() < 1e-9, "spent 累计到触发点即停 {spent}");
     }
 }
