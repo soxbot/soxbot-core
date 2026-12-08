@@ -59,8 +59,8 @@ fn smoke_input() -> EvalInput {
         ],
         group_b: vec![vec![read()], vec![read(), read()]],
         group_c: vec![("delegate".into(), vec![delegate()])],
-        approval_prompts: 0,
-        bash_runs: 3,
+        approval_prompts_a: 0,
+        bash_runs_a: 3,
     }
 }
 

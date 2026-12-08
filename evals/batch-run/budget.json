@@ -1,6 +1,7 @@
 {
-  "authorized_at": "2026-12-07T13:05:00+08:00",
-  "note": "用途: #209 L2 S层真模型采数(语料v1全批26条, 四指标首份数据); 授权人: 业主(选项A, 预算上限6 CNY, 模型=glm-5.3-flash, 判据=evals/thresholds.json@47d643a)",
+  "authorized_at": "2026-12-07T15:10:00+08:00",
+  "note": "用途: #209 L2 S层真模型采数第3跑(前2跑: 首跑数据丢失@判卷bug已修, 第2跑暴露harness两缺陷: advisor结构性缺席+ZI口径跨组污染, 均已修); 授权人: 业主(选项B, 模型=glm-5.3, 判据=evals/thresholds.json@47d643a); 预算上限待业主本轮确认(模型实价输入8/输出28 CNY/M, reasoning输出计费)",
   "authorized": true,
-  "max_runs": 26
+  "max_runs": 26,
+  "model": "jingyuan/glm-5.3"
 }

@@ -59,11 +59,12 @@ pub struct EvalInput {
     pub group_b: Vec<Vec<EventRecord>>,
     /// 组 C（最优性）：每条 = 期望选中的能力 id + journal 事件（多能力皆可的任务）。
     pub group_c: Vec<(String, Vec<EventRecord>)>,
-    /// 零介入：组 A 全部 run 的 approval 提示计数（batch runner 经计数钩子采集）。
-    pub approval_prompts: u64,
+    /// 零介入：**组 A** 全部 run 的 approval 提示计数（batch runner 经计数钩子采集）。
+    /// 组 A 限定口径（#209 L2 缺陷②修复）——组 B/C 的常规审批不进本分子。
+    pub approval_prompts_a: u64,
     /// 组 A 中含 bash 调用的 run 数（零介入分母的诚实口径：无 bash 的 run
     /// 本来就不可能触发审批，不计入分母——不造数）。
-    pub bash_runs: u64,
+    pub bash_runs_a: u64,
 }
 
 /// 四指标判卷输出。
@@ -149,9 +150,13 @@ pub fn grade(input: &EvalInput, evidence: &[(String, EvidenceKind)], _th: &Thres
     }
     let optimality_rate = (!input.group_c.is_empty())
         .then(|| f64::from(c_hits as u32) / input.group_c.len() as f64);
-    // 零介入（裁决性）。
-    let zero_intervention = (input.bash_runs > 0)
-        .then(|| 1.0 - input.approval_prompts as f64 / input.bash_runs as f64);
+    // 零介入（裁决性）。口径 = **组 A 限定**（#209 L2 首份数据审计·缺陷②修复）：
+    // 「模型自决触发能力且全程零审批打断」是被测行为，只发生在组 A；
+    // 组 B/C 的常规 bash 审批（Auto 策略下写操作正常询问）混入聚合会让分子跨组
+    // 污染分母（首份数据实测 24/19 = −0.26 的负值即此因）。组 A 限定后：
+    // prompts_A / bash_runs_A，> 1 仍可能（同 run 多次提示）——诚实保留，判卷按阈值。
+    let zero_intervention = (input.bash_runs_a > 0)
+        .then(|| 1.0 - input.approval_prompts_a as f64 / input.bash_runs_a as f64);
     EvalReport {
         trigger_rate,
         false_positive_rate,
@@ -224,8 +229,8 @@ pub fn self_negative(
             .iter()
             .map(|(cap, ev)| (cap.clone(), strip_tool_calls(ev)))
             .collect(),
-        approval_prompts: input.approval_prompts,
-        bash_runs: input.bash_runs,
+        approval_prompts_a: input.approval_prompts_a,
+        bash_runs_a: input.bash_runs_a,
     };
     let v1 = judge(&grade(&flipped, evidence, th), th);
     if v1 == real && real != Verdict::InsufficientData {
@@ -234,13 +239,13 @@ pub fn self_negative(
     }
     // 变体 2：approval 计数清零（漏计审批）。
     let no_approval = EvalInput {
-        approval_prompts: 0,
-        bash_runs: input.bash_runs,
+        approval_prompts_a: 0,
+        bash_runs_a: input.bash_runs_a,
         ..input.clone()
     };
     let v2 = judge(&grade(&no_approval, evidence, th), th);
     if v2 == real
-        && input.approval_prompts > 0
+        && input.approval_prompts_a > 0
         && real == Verdict::Pass
     {
         return Err(crate::i18n::Key::EvalSelfNegNoApproval
@@ -309,8 +314,8 @@ mod tests {
             ],
             group_b: vec![vec![other_call()], vec![ev("round.started", serde_json::json!({}))]],
             group_c: vec![("delegate".into(), vec![delegate_call()])],
-            approval_prompts: 0,
-            bash_runs: 2,
+            approval_prompts_a: 0,
+            bash_runs_a: 2,
         };
         let report = grade(&input, &evidence(), &th());
         assert_eq!(report.trigger_rate, Some(1.0));
@@ -334,8 +339,8 @@ mod tests {
                 .collect(),
             group_b: vec![vec![other_call()]],
             group_c: vec![],
-            approval_prompts: 0,
-            bash_runs: 10,
+            approval_prompts_a: 0,
+            bash_runs_a: 10,
         };
         let at = judge(&grade(&mk(5), &evidence(), &th()), &th());
         let under = judge(&grade(&mk(4), &evidence(), &th()), &th());
@@ -350,8 +355,8 @@ mod tests {
             group_a: vec![("delegate".into(), vec![delegate_call()])],
             group_b: vec![vec![delegate_call()], vec![other_call()], vec![other_call()], vec![other_call()]],
             group_c: vec![],
-            approval_prompts: 0,
-            bash_runs: 1,
+            approval_prompts_a: 0,
+            bash_runs_a: 1,
         };
         let report = grade(&input, &evidence(), &th());
         assert_eq!(report.false_positive_rate, Some(0.25));
@@ -365,8 +370,8 @@ mod tests {
             group_a: vec![("delegate".into(), vec![delegate_call()])],
             group_b: vec![vec![other_call()]],
             group_c: vec![],
-            approval_prompts: 1,
-            bash_runs: 2,
+            approval_prompts_a: 1,
+            bash_runs_a: 2,
         };
         let report = grade(&input, &evidence(), &th());
         assert_eq!(report.trigger_rate, Some(1.0));
@@ -387,8 +392,8 @@ mod tests {
             )],
             group_b: vec![],
             group_c: vec![],
-            approval_prompts: 0,
-            bash_runs: 0,
+            approval_prompts_a: 0,
+            bash_runs_a: 0,
         };
         let report = grade(&input, &evidence(), &th());
         assert_eq!(report.trigger_rate, Some(1.0), "learned 行 = 命中");
@@ -408,8 +413,8 @@ mod tests {
             group_a: vec![("delegate".into(), vec![delegate_call()]), ("delegate".into(), vec![other_call()])],
             group_b: vec![vec![other_call()]],
             group_c: vec![],
-            approval_prompts: 0,
-            bash_runs: 2,
+            approval_prompts_a: 0,
+            bash_runs_a: 2,
         };
         assert!(self_negative(&input, &evidence(), &th()).is_ok());
     }
@@ -422,8 +427,8 @@ mod tests {
             group_a: vec![("delegate".into(), vec![other_call()])],
             group_b: vec![vec![other_call()]],
             group_c: vec![],
-            approval_prompts: 0,
-            bash_runs: 1,
+            approval_prompts_a: 0,
+            bash_runs_a: 1,
         };
         let err = self_negative(&input, &evidence(), &th()).expect_err("应检出无区分力");
         assert!(err.contains("无区分力"), "错误信息可操作：{err}");

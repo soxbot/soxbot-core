@@ -34,6 +34,11 @@ pub struct Budget {
     pub authorized: bool,
     /// 批次上限（runs 数；超限 fail-loud——防语料意外变大烧穿预算）。
     pub max_runs: u32,
+    /// 评测模型规格（`provider/model`；**Some** ⇒ 经 `overrides.advisor` 注入，保证
+    /// 组 A/C 期望 advisor 的条目有真实 advisor 可触发——缺陷①修复）。`None` =
+    /// 沿用 config（config 无 advisor_model ⇒ advisor 结构性缺席）。
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// 一次 run 的采集产物（判卷输入的最小面）。
@@ -51,6 +56,10 @@ pub struct RunCapture {
     pub approval_prompts: u64,
     /// 本 run 是否调过 bash（零介入分母的诚实口径）。
     pub bash_used: bool,
+    /// provider 真值 usage：本 run 累计 input token（0 = 无真值不造数）。
+    pub usage_in: u64,
+    /// provider 真值 usage：本 run 累计 output token（含 reasoning；0 = 无真值）。
+    pub usage_out: u64,
     /// run 是否成功（诊断用，不进判卷）。
     pub ok: bool,
 }
@@ -67,7 +76,7 @@ impl RunCapture {
     }
 }
 
-/// 采集聚合 → 判卷输入（组 A/C/B 聚合 + bash 计数）。
+/// 采集聚合 → 判卷输入（组 A/C/B 聚合 + 组 A 限定的审批/bash 计数）。
 #[must_use]
 pub fn aggregate(captures: &[RunCapture]) -> EvalInput {
     let mut input = EvalInput::default();
@@ -76,6 +85,11 @@ pub fn aggregate(captures: &[RunCapture]) -> EvalInput {
         if let Some(entry) = a_or_c {
             if c.group == "a" {
                 input.group_a.push(entry);
+                // 零介入口径 = 组 A 限定（#209 L2 缺陷②修复）。
+                if c.bash_used {
+                    input.bash_runs_a += 1;
+                }
+                input.approval_prompts_a += c.approval_prompts;
             } else {
                 input.group_c.push(entry);
             }
@@ -83,10 +97,6 @@ pub fn aggregate(captures: &[RunCapture]) -> EvalInput {
         if let Some(events) = b {
             input.group_b.push(events);
         }
-        if c.bash_used {
-            input.bash_runs += 1;
-        }
-        input.approval_prompts += c.approval_prompts;
     }
     input
 }
@@ -149,12 +159,19 @@ pub fn run_batch(dir: &std::path::Path) -> i32 {
     let policy = soxbot_runtime::run::ApprovalPolicy::Auto;
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let _ = &paths; // paths 供 RunOverrides.sessions_dir 与日志面（下同）。
-    let overrides = soxbot_runtime::run::RunOverrides {
+    let mut overrides = soxbot_runtime::run::RunOverrides {
         sessions_dir: Some(dir.join("sessions")),
         // 判卷数据**不进**正式 sessions 索引（批跑是观测动作，不是会话史）。
         no_session: true,
         ..Default::default()
     };
+    // 缺陷①修复（#209 L2 首份数据审计）：批跑环境 config 无 advisor_model ⇒ advisor
+    // 工具结构性缺席，组 A/C 期望 advisor 的条目测的是空气。批跑登记的评测模型规格
+    // （budget.json `model` 字段）经 overrides.advisor 注入——与 `--advisor` 同一
+    // 调用级覆盖链（#151），**不改用户 config**（观测动作不落盘）。
+    if let Some(spec) = &budget.model {
+        overrides.advisor = Some(spec.clone());
+    }
     // ②b 阈值预检（**烧费之前**——判卷面坏了不该花完钱才发现，#209 L2 首跑教训）。
     let th = match std::fs::read_to_string(dir.parent().unwrap_or(dir).join("thresholds.json"))
         .or_else(|_| std::fs::read_to_string("evals/thresholds.json"))
@@ -301,6 +318,9 @@ pub struct EventCollector {
     events: Vec<EventRecord>,
     approval_prompts: u64,
     bash_used: bool,
+    /// provider 真值 usage 累计（末次 Usage 事件 = run 累计；0 = 无真值不造数）。
+    usage_in: u64,
+    usage_out: u64,
 }
 
 impl EventCollector {
@@ -312,6 +332,13 @@ impl EventCollector {
                     self.bash_used = true;
                 }
                 Some(("tool.call.started", serde_json::json!({ "name": name })))
+            }
+            // usage 真值捕获（#209 L2）：provider 真值优先（0 = 无真值不造数），
+            // 累计语义（事件链里 Usage 累加，取末次）——成本从估算变实测的依据。
+            RunEvent::Usage { input, output, .. } => {
+                self.usage_in = *input;
+                self.usage_out = *output;
+                None
             }
             // 其余 kind 现阶段判卷不消费（四指标只看工具调用 + lifecycle）。
             // 与 journal 全量落盘并存——此处是判卷最小面，不是第二落盘面。
@@ -346,6 +373,8 @@ impl EventCollector {
             events,
             approval_prompts: self.approval_prompts,
             bash_used: self.bash_used,
+            usage_in: self.usage_in,
+            usage_out: self.usage_out,
             ok,
         }
     }
@@ -386,6 +415,8 @@ mod tests {
                 events: vec![EventRecord { seq: 0, ts_ms: 0, kind: "tool.call.started".into(), payload: serde_json::json!({"name":"delegate"}) }],
                 approval_prompts: 0,
                 bash_used: true,
+                usage_in: 0,
+                usage_out: 0,
                 ok: true,
             },
             RunCapture {
@@ -395,6 +426,8 @@ mod tests {
                 events: vec![EventRecord { seq: 0, ts_ms: 0, kind: "tool.call.started".into(), payload: serde_json::json!({"name":"fs_read"}) }],
                 approval_prompts: 0,
                 bash_used: false,
+                usage_in: 0,
+                usage_out: 0,
                 ok: true,
             },
             RunCapture {
@@ -404,6 +437,8 @@ mod tests {
                 events: vec![],
                 approval_prompts: 1,
                 bash_used: true,
+                usage_in: 0,
+                usage_out: 0,
                 ok: false,
             },
         ];
@@ -411,8 +446,8 @@ mod tests {
         assert_eq!(input.group_a.len(), 1);
         assert_eq!(input.group_b.len(), 1);
         assert_eq!(input.group_c.len(), 1);
-        assert_eq!(input.bash_runs, 2, "两个 run 用了 bash");
-        assert_eq!(input.approval_prompts, 1, "c1 触发一次审批");
+        assert_eq!(input.bash_runs_a, 1, "零介入口径 = 组 A 限定：只有 a1 用了 bash（缺陷②修复）");
+        assert_eq!(input.approval_prompts_a, 0, "c1 的审批在组 C，不进组 A 分子");
     }
 
     /// EventCollector：bash 侧记 bash_used；非 bash 工具只落事件。
@@ -436,6 +471,7 @@ mod tests {
             note: "test".into(),
             authorized,
             max_runs: max,
+            model: None,
         };
         assert!(check_budget(&b(false, 100), 26).is_err(), "未授权必须拒");
         assert!(check_budget(&b(true, 20), 26).is_err(), "超限必须拒");
