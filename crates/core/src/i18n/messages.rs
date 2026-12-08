@@ -4867,6 +4867,8 @@ catalog! { Key:
     SesStShaMismatch = { zh: "内容 sha256 不符（期望 {}，实际 {}）——文件已被修改", en: "content sha256 mismatch (expected {}, got {}) — file was modified", ja: "sha256 不一致（期待 {}，実際 {}）— ファイルが変更された" },
     /// store。
     SesStLockPoisoned = { zh: "会话连接锁中毒（持有方曾 panic）", en: "session connection lock poisoned (holder panicked)", ja: "セッション接続ロックがポイズン（保持者が panic）" },
+    /// store journal 写锁（seq 竞争修复：路径级全局锁）。
+    SesStJournalLockPoisoned = { zh: "会话文件写锁中毒（持有方曾 panic）：{}；本次写入已放弃（fail-open），请重试或重启进程", en: "session journal write lock poisoned (holder panicked): {}; this write was abandoned (fail-open), retry or restart the process", ja: "セッションジャーナル書き込みロックがポイズン（保持者が panic）：{}；今回の書き込みは中断されました（fail-open）、再試行またはプロセス再起動を" },
     /// store meta.schema_version 缺失或非整数。
     SesStMetaVersionMissing = { zh: "缺失或非整数", en: "missing or not an integer", ja: "欠落または整数以外" },
     /// store WAL（mode）。

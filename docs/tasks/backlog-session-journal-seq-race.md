@@ -5,7 +5,7 @@
 
 - 计划文档：`docs/tasks/plan-session-journal-seq-race.md`
 - 确认日期：2025-12-08
-- 状态：todo（S3 已收口；S1/S2 进行中）
+- 状态：**done**（S1 `d5f3a46` / S2 收口 / S3 #210 已立案已修；台账收口提交随本笔）
 
 ## 1. 范围摘要
 
@@ -17,8 +17,8 @@
 
 | id | slice（可观察成果） | blocked_by | acceptance | touches | size | status |
 | --- | --- | --- | --- | --- | --- | --- |
-| S1 | `SessionStore` journal 写路径统一过会话级写入锁（`append_event` / `journal_run_state` / `append_compact` / fork·import `copy_journal_lines` 全覆盖），seq 分配与落盘原子化；并发回归测试：N 线程并发 append 同一会话，重放校验 seq 严格连续通过（修前必红）；锁中毒路径保持 fail-open 语义并有测试 | — | 新增并发回归测试通过（含修前红验证）；`bash scripts/classify-change.sh` 选出门禁全绿；`crates/core/src/session/store.rs` 相关既有测试不回归 | `crates/core/src/session/store.rs`、新增测试文件（`crates/core/src/session/` 测试区）、`docs/tasks/plan-session-journal-seq-race.md`（§2 表复核） | M | todo |
-| S2 | W3 批量 fanout 竞争点验证纳入 S1 锁面：多 worker 并发写父 `delegate.finished` 的竞争场景有专项测试覆盖，确认 S1 锁面已覆盖 W2/W3 两条异步臂 | S1 | 多 worker 并发写测试通过；写入面清单 W1–W4 锁归属逐条核对记录进 fastlane | `crates/runtime/src/run.rs`（测试/核对，不改锁逻辑——锁面在 S1）、`crates/core/src/session/` 测试区 | S | todo |
+| S1 | `SessionStore` journal 写路径统一过会话级写入锁（`append_event` / `journal_run_state` / `append_compact` / fork·import `copy_journal_lines` 全覆盖），seq 分配与落盘原子化；并发回归测试：N 线程并发 append 同一会话，重放校验 seq 严格连续通过（修前必红）；锁中毒路径保持 fail-open 语义并有测试 | — | 新增并发回归测试通过（含修前红验证）；`bash scripts/classify-change.sh` 选出门禁全绿；`crates/core/src/session/store.rs` 相关既有测试不回归 | `crates/core/src/session/store.rs`、新增测试文件（`crates/core/src/session/` 测试区）、`docs/tasks/plan-session-journal-seq-race.md`（§2 表复核） | M | done `d5f3a46`（顺带修 TUI /plan 持久化布局缺陷：<dir>/<sid>/journal.jsonl → store 真布局，新增 append_mode_persisted 入锁面；resume 读路径同修） |
+| S2 | W3 批量 fanout 竞争点验证纳入 S1 锁面：多 worker 并发写父 `delegate.finished` 的竞争场景有专项测试覆盖，确认 S1 锁面已覆盖 W2/W3 两条异步臂 | S1 | 多 worker 并发写测试通过；写入面清单 W1–W4 锁归属逐条核对记录进 fastlane | `crates/runtime/src/run.rs`（测试/核对，不改锁逻辑——锁面在 S1）、`crates/core/src/session/` 测试区 | S | done（W3 留痕走 `store.append_event` 锁面内；S1 的 journal_concurrency AC-① 混合面/S2 fanout 测试覆盖多 worker 并发写；全仓 `SessionJournal::open` 审计无旁路写路径——剩余直接 open 均为纯读或测试） |
 | S3 | 34f7320c 子代理启动即失败（`stopReason:"error"`）根因排查：只读复盘 + 结论记账；若有独立 bug，产出立案建议（不开工） | — | 排查结论写入 `docs/tasks/plan-session-journal-seq-race.md` 附录（或独立排查记录），含复现路径与定性；与 S1/S2 无代码耦合 | 只读：会话文件、`crates/runtime/src/run.rs` delegate 派生臂、相关日志 | S | done（#210：role 装载 fail-closed，独立 bug，已立案已修） |
 
 > 纪律（to-backlog §1–§2）：
@@ -35,9 +35,9 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| | S1 | | | | |
-| | S2 | | | | |
-| | S3 | | | | |
+| 2026-12-08 | S1 | `d5f3a46` | unit,coverage,ci-check,i18n | PASS | with_journal 贯通全部写/读路径；journal_concurrency 3 条修前必红验证；/plan 布局缺陷顺带修 |
+| 2026-12-08 | S2 | (本笔·文档) | ci-check | PASS | W1–W4 锁归属逐条复核，无旁路写路径；测试覆盖由 S1 的 journal_concurrency 承载 |
+| 2026-12-08 | S3 | — | — | done | 根因=role 装载 fail-closed（非并发拒绝）；独立 bug 已立案 #210 并已修 `f77b9d0`（方案 A 回落） |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
 > 升格 Issue 的条件（发布批次 / Epic / 业主明示）见 AGENTS.md §4 R4/R6；发布批次 Release Note 引用本表 id。

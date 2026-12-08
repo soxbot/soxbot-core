@@ -167,6 +167,18 @@ impl SessionError {
     pub fn db(op: SessionIoOp, source: rusqlite::Error) -> Self {
         Self::Db { op, source }
     }
+
+    /// journal 路径写锁中毒（seq 竞争修复：fail-open——调用方降级，不 panic）。
+    pub(crate) fn journal_lock_poisoned(path: &std::path::Path) -> Self {
+        Self::Io {
+            op: SessionIoOp::Store(&crate::i18n::Key::SesStJournalLockPoisoned),
+            path: path.to_path_buf(),
+            source: std::io::Error::other(
+                crate::i18n::Key::SesStJournalLockPoisoned
+                    .render(crate::i18n::Lang::Zh, &[path.to_string_lossy().as_ref()]),
+            ),
+        }
+    }
 }
 
 impl SessionError {
