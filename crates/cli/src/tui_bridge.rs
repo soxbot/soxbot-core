@@ -136,6 +136,8 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // decision-model S3：装配失败 warning——同 IntentRouted 过程信息组（Ignored；
         // 呈现由 tui_session 瞬时行通道负责）。
         RunEvent::IntentRoutedDisabled { .. } => UiAction::Ignored,
+        // #211 A3：审批辅助建议——旁路观测事件，瞬时行走 push_event_line_raw。
+        RunEvent::ApprovalAdvised { .. } => UiAction::Ignored,
         // #201 S1：工具集变化——瞬时行走 `push_event_line_raw`（同 IntentRouted：
         // 不迁 7 态、不入 scrollback，呈现由 tui_session 瞬时行通道负责）。
         RunEvent::ToolsetChanged { .. } => UiAction::Ignored,

@@ -249,6 +249,21 @@ pub enum RunEvent {
     /// warning 事件后禁用路由、主力模型照跑。`reason` = 装配错误原文（不含
     /// 凭据——错误面永不回显 key，R13）。
     IntentRoutedDisabled { reason: String },
+    /// **#211 A3 审批辅助建议（旁路，建议 ≠ 决策）**：`ask` 档提问产生时，决策模型
+    /// 在**独立请求**中给出 allow/escalate 建议（不阻塞提问、不改裁决）。UI 仅渲染
+    /// 瞬时提示行；`advice` 已按 fail-closed 映射（不可用/不达标 ⇒ escalate）。
+    ApprovalAdvised {
+        /// `allow` / `escalate`。
+        advice: String,
+        /// 操作类型标签（`bash`/`fs_write`/`fs_read`/`net`）。
+        kind: String,
+        /// 操作文本（命令/URL/路径——与提问文本一致）。
+        text: String,
+        /// Noul 风险门概率（不可用 ⇒ 0.0）。
+        prob: f64,
+        /// 会话内同操作已被人批准的次数（0 = 首次；A6 重复识别）。
+        prior_approvals: u32,
+    },
     /// **单元退回五元组**（#207 M3）：delegate 结算失败时派发（每失败单元一条）。
     ///
     /// journal 留痕面（AC-3/AC-5 的机械断言载体：S 层「退回单元而非整批」从

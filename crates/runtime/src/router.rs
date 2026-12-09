@@ -213,6 +213,17 @@ impl ModelRouter {
         self.threshold
     }
 
+    /// #211 A3：审批辅助旁路判定（复用同一 transport——D5 复用 `decision.model`；
+    /// 阈值取 `approvalAssist.threshold`，由调用方传入）。**建议 ≠ 决策**：结果仅
+    /// 供 UI/journal 观测，裁决仍在人/既有审批策略。
+    #[must_use]
+    pub fn approval_advise(
+        &self,
+        req: &soxbot_core::tools::approval::ApprovalRequest,
+    ) -> soxbot_core::provider::ApprovalAdvice {
+        self.transport.approval_assist(req)
+    }
+
     /// 路由目标（低档模型；未命中时调用方不消费）。
     #[must_use]
     pub fn low(&self) -> &SelectedModel {
@@ -307,6 +318,7 @@ mod tests {
             mid_threshold: 0.85,
             timeout_ms: 2000,
             show_in_tui: true,
+            approval_assist: None,
         }
     }
 

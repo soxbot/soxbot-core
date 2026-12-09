@@ -2371,6 +2371,39 @@ catalog! { Key:
         en: "⚡ intent routing missed: fallback {} ({}, {})",
         ja: "⚡ 意図ルーティング 不一致·フォールバック {}（{}·{}）"
     },
+    /// #211 A3：审批辅助建议瞬时行（旁路；建议 ≠ 决策，裁决仍在人）。
+    TuiEvApprovalAdvisedAllow = {
+        zh: "⚡ 审批建议：低风险可直接放行（{} · {} · 风险门 {}）{}",
+        en: "⚡ approval advice: low-risk, safe to allow ({} | {} | risk gate {}){}",
+        ja: "⚡ 承認提案：低リスクで許可可（{} · {} · リスク門 {}）{}"
+    },
+    TuiEvApprovalAdvisedEscalate = {
+        zh: "⚡ 审批建议：请人工确认（{} · {} · 风险门 {}）{}",
+        en: "⚡ approval advice: please confirm manually ({} | {} | risk gate {}){}",
+        ja: "⚡ 承認提案：手動確認を推奨（{} · {} · リスク門 {}）{}"
+    },
+    /// #211 A6：会话内同操作已批准过 N 次的追加标记（纯观测）。
+    TuiEvApprovalAdvisedPrior = {
+        zh: "（会话内已批准过 {} 次）",
+        en: " (approved {} times this session)",
+        ja: "（このセッションで {} 回許可済み）"
+    },
+    /// #211 A4：journal `approval-assist` 行 detail（诊断面；不含凭据）。
+    JevApprovalJournal = {
+        zh: "建议={} 类型={} 概率={}{}",
+        en: "advice={} kind={} prob={}{}",
+        ja: "提案={} 種別={} 確率={}{}"
+    },
+    SchemaDocDecisionApprovalAssistEnabled = {
+        zh: "#211 审批辅助子开关（缺省 false 即关；复用 decision.model；开启后 ask 档提问旁路给出 allow/escalate 建议，不拦截不等待）",
+        en: "#211 approval-assist sub-switch (default false = off; reuses decision.model; when on, ask-tier prompts get a non-blocking allow/escalate advisory)",
+        ja: "#211 承認補助サブスイッチ（既定 false = オフ；decision.model を再利用；有効時は ask 段のプロンプトに非ブロッキングの allow/escalate 提案）"
+    },
+    SchemaDocDecisionApprovalAssistThreshold = {
+        zh: "审批辅助 Noul 风险门阈值（0.0..=1.0，缺省 0.7；低于此值一律建议人工确认）",
+        en: "approval-assist Noul risk-gate threshold (0.0..=1.0, default 0.7; below it always advises manual confirmation)",
+        ja: "承認補助の Noul リスク閾値（0.0..=1.0、既定 0.7；未満は常に手動確認を提案）"
+    },
 
     // ══════════════ 工具错误链（T4-E）—— `ToolError` 消息表 ══════════════
     // 判例同 `ProviderError` / `McpError` / `RuntimeError`（台账 §23.1 / §23.2）：

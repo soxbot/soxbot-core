@@ -190,6 +190,26 @@ pub struct DecisionConfig {
     /// TUI 状态栏显示独立开关（缺省 true；显示开关 ≠ 路由开关）。
     #[serde(default = "decision_default_show_in_tui")]
     pub show_in_tui: bool,
+    /// #211 D5：审批辅助子段（缺段即关；复用 `decision.model` 单一决策模型）。
+    #[serde(default)]
+    pub approval_assist: Option<ApprovalAssistConfig>,
+}
+
+/// #211 D5：审批辅助配置——`decision.approvalAssist{enabled, threshold, timeoutMs}`。
+/// 缺段/`enabled=false` ⇒ 审批路径逐字节不变（AC-1）。
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovalAssistConfig {
+    /// 子开关；缺段即关。`enabled` 要求 `decision.enabled=true` 且 `decision.model`
+    /// 已配（复用同一决策模型与凭据）。
+    #[serde(default)]
+    pub enabled: bool,
+    /// Noul 风险门阈值（缺省 0.7；值域 0.0..=1.0）。
+    #[serde(default = "decision_default_threshold")]
+    pub threshold: f64,
+    /// 判定超时（毫秒，缺省 800；旁路超时 ⇒ 该次无建议，不阻塞提问）。
+    #[serde(default = "decision_default_timeout_ms")]
+    pub timeout_ms: u64,
 }
 
 fn decision_default_threshold() -> f64 {
@@ -259,6 +279,7 @@ impl JevConfig {
             mid_threshold: decision_default_mid_threshold(),
             timeout_ms: ir.timeout_ms,
             show_in_tui: ir.show_in_tui,
+            approval_assist: None,
         }
     }
 }
@@ -1165,7 +1186,11 @@ impl Config {
                     "enabled": {"type": "boolean", "default": false},
                     "threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7},
                     "timeoutMs": {"type": "integer", "minimum": 1, "default": 800},
-                    "showInTui": {"type": "boolean", "default": true}}},
+                    "showInTui": {"type": "boolean", "default": true},
+                    "approvalAssist": {"type": "object", "additionalProperties": false, "properties": {
+                        "enabled": {"type": "boolean", "default": false, "description": sdoc(Key::SchemaDocDecisionApprovalAssistEnabled)},
+                        "threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7, "description": sdoc(Key::SchemaDocDecisionApprovalAssistThreshold)},
+                        "timeoutMs": {"type": "integer", "minimum": 1, "default": 800}}}}},
                 "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash", "auto-mode", "strict"], "description": sdoc(Key::SchemaDocApprovalMode)}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
                     "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocMaxConcurrent)},

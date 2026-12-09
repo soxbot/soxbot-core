@@ -2029,6 +2029,30 @@ pub(crate) fn push_event_line_raw(
             push_event_line(events, EV_OK, msg);
             return;
         }
+        RunEvent::ApprovalAdvised {
+            advice,
+            kind,
+            text,
+            prob,
+            prior_approvals,
+        } => {
+            use soxbot_core::i18n::Key;
+            let prior = if *prior_approvals > 0 {
+                Key::TuiEvApprovalAdvisedPrior.render(lang, &[&prior_approvals.to_string()])
+            } else {
+                String::new()
+            };
+            let excerpt: String = text.chars().take(60).collect();
+            let msg = if advice == "allow" {
+                Key::TuiEvApprovalAdvisedAllow
+                    .render(lang, &[kind, &excerpt, &format!("{prob:.2}"), &prior])
+            } else {
+                Key::TuiEvApprovalAdvisedEscalate
+                    .render(lang, &[kind, &excerpt, &format!("{prob:.2}"), &prior])
+            };
+            push_event_line(events, EV_OK, msg);
+            return;
+        }
         RunEvent::IntentRouted {
             routed,
             to,
