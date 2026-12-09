@@ -749,3 +749,4 @@
 | 2026-07-26 | feat(core): #211 A1 审批提问类型化——ApprovalRequest{kind,text,blast_radius} 进 PromptHook；两桥零语义变化 | `2c07763` | unit,coverage,ci-check,conformance,standard |
 | 2026-07-26 | feat(core): #211 A2 审批辅助判定协议——approval_assist choice allow/escalate + Noul 门双闸，fail-closed；wire 出域面钉板 | `2cb57a4` | unit,coverage,ci-check |
 | 2026-07-26 | feat(runtime): #211 A3–A6 审批辅助旁路接线——不阻塞提问、TUI 建议行、approvalAssist 子段守卫、会话内重复识别 | `269eb9d` | unit,coverage,ci-check,conformance |
+| 2026-07-26 | fix(runtime): #211 A4 补遗——审批建议落 journal（approval-assist 行带判定证据）；approvalAssist.timeoutMs 生效；showInTui=false 不再丢弃建议（269eb9d 复核发现的三处缺口） | `aeb4de2` | unit,coverage,ci-check,standard |
