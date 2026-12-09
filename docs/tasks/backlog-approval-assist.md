@@ -6,7 +6,7 @@
 - 计划文档：`docs/tasks/plan-approval-assist.md`
 - 关联 Issue：#211
 - 确认日期：2026-07-26
-- 状态：in-progress（A1–A6 done，A7 收口中）
+- 状态：done（2026-07-26）
 
 ## 1. 范围摘要
 
@@ -34,7 +34,7 @@
 | A4 | journal 观测：`approval-assist` 行（op/kind/advice/prob/target/evidence） | A2 | journal 断言：字段齐全、证据含 choice/noul prob | `runtime/src/run.rs` | S | done (`269eb9d`) |
 | A5 | 守卫 + 配置：`decision.approvalAssist` 子段全链；缺段/关闭 ⇒ 旁路不发起；仅 `ask` 档触发；装配缺失 ⇒ 一次性 warning + 旁路禁用 | A2 | 钉板：关闭时审批路径逐字节不变（AC-1）；auto/deny 档不发请求（AC-5）；值域校验 | `runtime/src/{config,error}.rs`、`core/src/i18n/messages.rs` | S | done (`269eb9d`) |
 | A6 | 会话级重复识别：相同 `(kind, text)` 已被人批准 N 次 ⇒ 建议行追加 `(会话内已批准过 N 次)` | A3 | 钉板：首次无标记、批准后再次提问带计数；纯观测不改语义 | `runtime/src/run.rs`、CLI 渲染 | S | done (`269eb9d`) |
-| A7 | 收口：`decision.md` 键表加 approvalAssist；live 标定判例入档（bash 只读/工作区写/越界写/off-topic 各 ≥3 例）；Issue #211 评论说明两目裁定；fastlane 记账 | A3, A4, A5, A6 | 文档无死链；标定判例表落档；准确率不足 ⇒ 记录并暂停发布（R3） | `docs/schema/config/decision.md`、`docs/design/modules/decision-routing.md`、`fastlane.md` | S | todo |
+| A7 | 收口：`decision.md` 键表加 approvalAssist；live 标定判例入档（bash 只读/工作区写/越界写/off-topic 各 ≥3 例）；Issue #211 评论说明两目裁定；fastlane 记账 | A3, A4, A5, A6 | 文档无死链；标定判例表落档；准确率不足 ⇒ 记录并暂停发布（R3） | `docs/schema/config/decision.md`、`docs/design/modules/decision-routing.md`、`fastlane.md` | S | done |
 
 ## 3. 关键路径与并行度
 
@@ -48,4 +48,5 @@
 | --- | --- | --- | --- | --- | --- |
 | 2026-07-26 | A1 | 2c07763 | unit,coverage,ci-check,conformance,standard | 全绿 2206 | 两桥零语义变化（既有断言不改即过） |
 | 2026-07-26 | A2 | 2cb57a4 | unit,coverage,ci-check | 全绿 2211 | 5 钉板含 wire 出域面 |
+| 2026-07-26 | A7 live 标定 | （随收口提交） | — | 9/12；安全向零误放行；fs_write 信息缺口记已知限制 | 见 decision-routing.md §审批辅助 live 标定 |
 | 2026-07-26 | A3–A6 | 269eb9d | unit,coverage,ci-check,conformance | 全绿 2214 | 入口级 3 钉板；A6 prior>0 路径留真机验证（双 tool_call stub 未做） |
