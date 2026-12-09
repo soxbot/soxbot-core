@@ -2035,7 +2035,12 @@ pub(crate) fn push_event_line_raw(
             text,
             prob,
             prior_approvals,
+            show_in_tui,
+            ..
         } => {
+            if !*show_in_tui {
+                return;
+            }
             use soxbot_core::i18n::Key;
             let prior = if *prior_approvals > 0 {
                 Key::TuiEvApprovalAdvisedPrior.render(lang, &[&prior_approvals.to_string()])

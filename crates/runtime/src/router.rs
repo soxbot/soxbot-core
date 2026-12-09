@@ -224,6 +224,20 @@ impl ModelRouter {
         self.transport.approval_assist(req)
     }
 
+    /// 同 [`Self::approval_advise`]，但按调用方给定的总超时派生传输层（#211 D5：
+    /// `approvalAssist.timeoutMs` 独立于路由面超时；0 沿用路由面超时）。
+    #[must_use]
+    pub fn approval_advise_with_timeout(
+        &self,
+        req: &soxbot_core::tools::approval::ApprovalRequest,
+        timeout_ms: u64,
+    ) -> soxbot_core::provider::ApprovalAdvice {
+        if timeout_ms == 0 {
+            return self.transport.approval_assist(req);
+        }
+        self.transport.with_timeout(timeout_ms).approval_assist(req)
+    }
+
     /// 路由目标（低档模型；未命中时调用方不消费）。
     #[must_use]
     pub fn low(&self) -> &SelectedModel {

@@ -109,6 +109,27 @@ impl JevTransport {
         }
     }
 
+    /// 同 endpoint/凭据、换总超时的副本（#211 D5：`approvalAssist.timeoutMs`
+    /// 与路由面 `decision.timeoutMs` 各自独立——审批旁路按子段超时派生）。
+    #[must_use]
+    pub fn with_timeout(&self, timeout_ms: u64) -> Self {
+        Self::with_endpoint(self.endpoint.clone(), self.api_key.clone(), timeout_ms)
+    }
+
+    /// 测试访问器（`with_timeout` 保真钉板用；不进生产 API）。
+    #[cfg(test)]
+    #[must_use]
+    pub fn endpoint_for_test(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// 测试访问器（同上；断言只比对，测试输出不回显真实凭据）。
+    #[cfg(test)]
+    #[must_use]
+    pub fn api_key_for_test(&self) -> &str {
+        &self.api_key
+    }
+
     /// POST 一次 System One 请求，返回应答 JSON；错误统一收敛 [`ProviderError`]。
     pub fn system_one(&self, body: &Value) -> Result<Value, ProviderError> {
         let resp = self
@@ -1051,5 +1072,21 @@ mod tests {
             assert!(!state.contains("system"), "state 不含系统提示: {state}");
             assert!(!body_str.contains("stub-key"), "key 不得进 body");
         }
+    }
+
+    /// D5 补遗：`approvalAssist.timeoutMs` 独立于路由面超时——`with_timeout`
+    /// 保留 endpoint 与凭据，只换总超时；原传输层不被改动。
+    #[test]
+    fn t211_with_timeout_keeps_endpoint_and_key() {
+        let t = JevTransport::with_endpoint(
+            "http://127.0.0.1:1/v1/systemone",
+            "stub-key".to_string(),
+            800,
+        );
+        let t2 = t.with_timeout(1_500);
+        assert_eq!(t2.endpoint_for_test(), "http://127.0.0.1:1/v1/systemone");
+        assert_eq!(t2.api_key_for_test(), "stub-key");
+        assert_eq!(t.endpoint_for_test(), "http://127.0.0.1:1/v1/systemone");
+        assert_eq!(t.api_key_for_test(), "stub-key");
     }
 }

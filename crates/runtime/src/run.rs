@@ -338,6 +338,54 @@ fn make_journal_sink(
                 "run.stop_reason",
                 serde_json::json!({ "reason": reason.as_str() }),
             )),
+            // #211 A4：审批辅助建议留痕（每条提问至多一行；存结构 + 诊断 detail——
+            // 同 `intent-route` 口径：`detail` 恒 zh 机器面，不含凭据、不含操作文本
+            // 之外的会话内容）。`showInTui=false` 只关 TUI 行，本行照落。
+            E::ApprovalAdvised {
+                advice,
+                kind,
+                text,
+                prob,
+                prior_approvals,
+                choice_prob,
+                reason,
+                ..
+            } => {
+                let excerpt: String = text.chars().take(80).collect();
+                let reason_txt = if reason.is_empty() {
+                    String::new()
+                } else {
+                    soxbot_core::i18n::Key::JevApprovalReason
+                        .render(soxbot_core::i18n::Lang::Zh, &[reason])
+                };
+                let prior_txt = if *prior_approvals > 0 {
+                    soxbot_core::i18n::Key::JevApprovalPrior
+                        .render(soxbot_core::i18n::Lang::Zh, &[&prior_approvals.to_string()])
+                } else {
+                    String::new()
+                };
+                let detail = soxbot_core::i18n::Key::JevApprovalJournal.render(
+                    soxbot_core::i18n::Lang::Zh,
+                    &[
+                        advice,
+                        kind,
+                        &format!("{prob:.2}"),
+                        &format!(" choice={choice_prob:.2}{reason_txt}{prior_txt}"),
+                    ],
+                );
+                Some((
+                    "approval-assist",
+                    serde_json::json!({
+                        "advice": advice,
+                        "kind": kind,
+                        "excerpt": excerpt,
+                        "prob": prob,
+                        "choiceProb": choice_prob,
+                        "priorApprovals": prior_approvals,
+                        "detail": detail,
+                    }),
+                ))
+            }
             E::Finished(outcome) => match outcome {
                 soxbot_core::agent::RunOutcome::Succeeded => {
                     Some(("run.finished", serde_json::json!({})))
@@ -4696,7 +4744,7 @@ pub fn run_once_with_prompt(
         ApprovalStack,
         Option<std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>>>,
     ) = match (on_ask, approval_sidecar) {
-        (Some(hook), Some((router, _assist_timeout))) => {
+        (Some(hook), Some((router, assist_timeout))) => {
             let queue: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = Default::default();
             let q2 = std::sync::Arc::clone(&queue);
             let approvals: std::sync::Arc<
@@ -4715,26 +4763,20 @@ pub fn run_once_with_prompt(
                     let req2 = req.clone();
                     let router = std::sync::Arc::clone(&router);
                     let q = std::sync::Arc::clone(&q2);
-                    let ap = std::sync::Arc::clone(&ap2);
                     std::thread::spawn(move || {
-                        let a = router.approval_advise(&req2);
-                        if !show {
-                            return;
-                        }
-                        let (advice, prob, reason) = match a {
+                        let a = router.approval_advise_with_timeout(&req2, assist_timeout);
+                        // 建议连同判定证据进队列（journal 留痕与 TUI 瞬时行共用一条；
+                        // `showInTui=false` 只关 TUI 行，journal 观测面照常——A4）。
+                        let (advice, prob, choice_prob, reason) = match a {
                             soxbot_core::provider::ApprovalAdvice::Allow {
                                 choice_prob,
                                 noul_prob,
-                            } => ("allow", noul_prob, format!("choice={choice_prob:.2}")),
+                            } => ("allow", noul_prob, choice_prob, String::new()),
                             soxbot_core::provider::ApprovalAdvice::Escalate {
                                 choice_prob,
                                 noul_prob,
                                 reason,
-                            } => (
-                                "escalate",
-                                noul_prob,
-                                format!("{reason} choice={choice_prob:.2}"),
-                            ),
+                            } => ("escalate", noul_prob, choice_prob, reason),
                         };
                         let _ = q.lock().map(|mut g| {
                             g.push(RunEvent::ApprovalAdvised {
@@ -4743,10 +4785,11 @@ pub fn run_once_with_prompt(
                                 text: req2.text.clone(),
                                 prob,
                                 prior_approvals: prior,
+                                choice_prob,
+                                reason,
+                                show_in_tui: show,
                             })
                         });
-                        let _ = reason;
-                        let _ = ap;
                     });
                     // 原桥：阻塞提问，裁决不变。批准后计数 +1（A6）。
                     let ans = hook(req);
@@ -5044,6 +5087,8 @@ pub fn run_once_with_prompt(
                 && let Ok(mut g) = q.lock()
             {
                 for a in std::mem::take(&mut *g) {
+                    // journal 留痕由 `make_journal_sink` 的 `ApprovalAdvised` 臂承担
+                    // （单一映射点；与其它事件同口径——存结构不存渲染句）。
                     inner(&a);
                 }
             }
@@ -13191,6 +13236,106 @@ data: [DONE]\n\n";
             !evs.iter()
                 .any(|e| matches!(e, RunEvent::ApprovalAdvised { .. })),
             "关闭 ⇒ 无建议事件"
+        );
+    }
+
+    /// A4（本轮补遗）：建议必落 journal——恰一条 `approval-assist` 行，载荷为结构化
+    /// 字段（advice/kind/prob/choiceProb/priorApprovals/detail），带判定证据。
+    #[test]
+    fn t211_journal_approval_assist_line_written() {
+        let sse: &'static str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"echo hi\\\"}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n";
+        let s = stubs_with_sse(approval_stub_replies(), sse);
+        let root = temp_root("a4-journal");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
+        )
+        .expect("models");
+        let events: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = Default::default();
+        let out = run_with_ask(
+            &decision_cfg_assist("cheap/haiku-class", true),
+            &root,
+            "你好",
+            soxbot_core::tools::approval::PromptAnswer::AllowOnce,
+            &events,
+        )
+        .expect("run");
+        assert!(out.ok && !out.session_id.is_empty());
+        let path = root
+            .join("sessions")
+            .join(format!("{}.jsonl", out.session_id));
+        let text = std::fs::read_to_string(&path).expect("journal 文件");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"approval-assist\""))
+            .collect();
+        assert_eq!(lines.len(), 1, "恰一条 approval-assist 行：{text}");
+        let payload: serde_json::Value =
+            serde_json::from_str(lines[0]).expect("journal 行是合法 JSON");
+        let p = &payload["payload"];
+        assert_eq!(p["advice"], serde_json::json!("allow"), "{p}");
+        assert_eq!(p["kind"], serde_json::json!("bash"), "{p}");
+        assert_eq!(p["choiceProb"], serde_json::json!(0.94), "{p}");
+        assert_eq!(p["priorApprovals"], serde_json::json!(0), "{p}");
+        let detail = p["detail"].as_str().unwrap_or_default();
+        assert!(
+            detail.contains("choice=0.94"),
+            "detail 带判定证据：{detail}"
+        );
+    }
+
+    /// A4（本轮补遗）：`showInTui=false` 只关 TUI 行——建议仍派发（事件带
+    /// `show_in_tui=false`）且 journal 行照落。此前实现在此配置下静默丢弃建议。
+    #[test]
+    fn t211_show_in_tui_false_keeps_journal() {
+        let sse: &'static str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"echo hi\\\"}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n";
+        let s = stubs_with_sse(approval_stub_replies(), sse);
+        let root = temp_root("a4-show-off");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
+        )
+        .expect("models");
+        let mut cfg = decision_cfg_assist("cheap/haiku-class", true);
+        if let Some(d) = cfg.decision.as_mut() {
+            d.show_in_tui = false;
+        }
+        let events: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = Default::default();
+        let out = run_with_ask(
+            &cfg,
+            &root,
+            "你好",
+            soxbot_core::tools::approval::PromptAnswer::AllowOnce,
+            &events,
+        )
+        .expect("run");
+        let evs = events.lock().expect("events 锁").clone();
+        let advised: Vec<&RunEvent> = evs
+            .iter()
+            .filter(|e| matches!(e, RunEvent::ApprovalAdvised { .. }))
+            .collect();
+        assert_eq!(
+            advised.len(),
+            1,
+            "建议仍派发（TUI 行由 show_in_tui 关）：{:?}",
+            evs
+        );
+        if let RunEvent::ApprovalAdvised { show_in_tui, .. } = advised[0] {
+            assert!(!*show_in_tui, "事件标记为不显示");
+        }
+        let path = root
+            .join("sessions")
+            .join(format!("{}.jsonl", out.session_id));
+        let text = std::fs::read_to_string(&path).expect("journal 文件");
+        assert!(
+            text.contains("\"approval-assist\""),
+            "showInTui=false 不影响 journal 留痕：{text}"
         );
     }
 

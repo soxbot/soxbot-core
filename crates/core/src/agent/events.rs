@@ -263,6 +263,12 @@ pub enum RunEvent {
         prob: f64,
         /// 会话内同操作已被人批准的次数（0 = 首次；A6 重复识别）。
         prior_approvals: u32,
+        /// choice 置信度（观测面；journal `approval-assist` 行的判定证据）。
+        choice_prob: f64,
+        /// escalate 原因（allow ⇒ 空串；journal 判定证据，不含凭据）。
+        reason: String,
+        /// `decision.showInTui`——只控 TUI 瞬时行；journal 留痕不受此控。
+        show_in_tui: bool,
     },
     /// **单元退回五元组**（#207 M3）：delegate 结算失败时派发（每失败单元一条）。
     ///

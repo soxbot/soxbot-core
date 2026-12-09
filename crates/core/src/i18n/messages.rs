@@ -2394,6 +2394,18 @@ catalog! { Key:
         en: "advice={} kind={} prob={}{}",
         ja: "提案={} 種別={} 確率={}{}"
     },
+    /// #211 A4：journal `approval-assist` 行的 escalate 原因片段。
+    JevApprovalReason = {
+        zh: " 原因={}",
+        en: " reason={}",
+        ja: " 理由={}"
+    },
+    /// #211 A6：journal/TUI 的「已批准过 N 次」后缀。
+    JevApprovalPrior = {
+        zh: "（已批准过 {} 次）",
+        en: " (approved {}x before)",
+        ja: "（承認済み {} 回）"
+    },
     SchemaDocDecisionApprovalAssistEnabled = {
         zh: "#211 审批辅助子开关（缺省 false 即关；复用 decision.model；开启后 ask 档提问旁路给出 allow/escalate 建议，不拦截不等待）",
         en: "#211 approval-assist sub-switch (default false = off; reuses decision.model; when on, ask-tier prompts get a non-blocking allow/escalate advisory)",
