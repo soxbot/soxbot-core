@@ -54,6 +54,10 @@ fail-loud）：
 | `threshold` | number | `0.7` | choice 概率下限（值域 `0.0 ..= 1.0`） |
 | `timeoutMs` | integer | `800` | 判定超时（毫秒，≥1；超时 ⇒ fail-open 回落主力） |
 | `showInTui` | bool | `true` | TUI 瞬时行显示开关（**显示开关 ≠ 路由开关**） |
+| `approvalAssist` | object | 无 | **#211 审批辅助子段**（缺段即关）。复用 `decision.model`；`ask` 档提问旁路给出 allow/escalate 建议，**不拦截不等待**（裁决仍在人） |
+| `approvalAssist.enabled` | bool | `false` | 子开关；要求 `decision.enabled=true` 且 `model` 已配 |
+| `approvalAssist.threshold` | number | `0.7` | Noul 风险门阈值（低于此值一律建议人工确认；fail-closed） |
+| `approvalAssist.timeoutMs` | integer | `800` | 判定超时（旁路超时 ⇒ 该次无建议，不影响提问） |
 
 ## 4. 示例
 

@@ -746,3 +746,6 @@
 | 2026-07-25 | feat(decision): 三档意图路由（3tier T1+T2+T3，D1–D4）——ROUTE_OPTIONS 三目化、RouteTarget 分档、decision.midThreshold 全链、journal tier+error 证据 | `3d18872` | unit,coverage,ci-check,i18n |
 | 2026-02-18 | a0c1642 | feat(runtime): decision.high 显式主力替换消费面（3tier D2 补遗；业主三档指配轮发现 backlog 漏项） | unit,coverage,ci-check,i18n |
 | 2026-07-25 | 3tier T4+T5：live 标定 12/12 全对（threshold/midThreshold 数据确认沿用），判例表入 decision-routing.md；台账收口 done | 082936f | docs |
+| 2026-07-26 | feat(core): #211 A1 审批提问类型化——ApprovalRequest{kind,text,blast_radius} 进 PromptHook；两桥零语义变化 | `2c07763` | unit,coverage,ci-check,conformance,standard |
+| 2026-07-26 | feat(core): #211 A2 审批辅助判定协议——approval_assist choice allow/escalate + Noul 门双闸，fail-closed；wire 出域面钉板 | `2cb57a4` | unit,coverage,ci-check |
+| 2026-07-26 | feat(runtime): #211 A3–A6 审批辅助旁路接线——不阻塞提问、TUI 建议行、approvalAssist 子段守卫、会话内重复识别 | `269eb9d` | unit,coverage,ci-check,conformance |
