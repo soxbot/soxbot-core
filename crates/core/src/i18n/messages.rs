@@ -1930,9 +1930,9 @@ catalog! { Key:
     /// #197 T2：`intent-route` journal 行（诊断面；不含用户消息文本；字段序固定，
     /// 机器可读面——三语措辞不同但字段语义一致）。
     JevRouteJournal = {
-        zh: "状态={} 概率={} 便宜目标={}",
-        en: "state={} prob={} cheapTarget={}",
-        ja: "状態={} 確率={} 安価側={}"
+        zh: "状态={} 概率={} 目标={}{}",
+        en: "state={} prob={} target={}{}",
+        ja: "状態={} 確率={} 対象={}{}"
     },
     /// decision-model D2：`decision.threshold` 超界（0.0..=1.0 之外；fail-closed）。
     RtCfgDecisionThresholdInvalid = {
@@ -1951,6 +1951,18 @@ catalog! { Key:
         zh: "decision.enabled=true 时必须配置 decision.low（models.json 已有模型，须支持工具调用）",
         en: "decision.low is required when decision.enabled=true (a models.json model that supports tool calling)",
         ja: "decision.enabled=true の場合、decision.low が必要です（models.json の既存モデル、ツール呼び出し対応）"
+    },
+    /// 3tier D4：midThreshold < threshold（序错 ⇒ mid 档永不命中；fail-closed）。
+    RtCfgDecisionMidThresholdBelowThreshold = {
+        zh: "decision.midThreshold（{}）不得小于 decision.threshold（{}）——否则 mid 档永不命中",
+        en: "decision.midThreshold ({}) must not be below decision.threshold ({}) — otherwise mid can never be hit",
+        ja: "decision.midThreshold（{}）は decision.threshold（{}）未満にできません——mid が一切ヒットしなくなります"
+    },
+    /// 3tier 2A：mid 指配的模型无工具面（同 low 的 #197 R2 判例；fail-open warning）。
+    RtCfgDecisionMidNoTools = {
+        zh: "decision.mid 指向的模型「{}」不支持工具调用（supports_tools=false）——路由禁用",
+        en: "decision.mid model \"{}\" does not support tool calling (supports_tools=false) — routing disabled",
+        ja: "decision.mid のモデル「{}」はツール呼び出し非対応（supports_tools=false）——ルーティング無効"
     },
 
     // ───────────────────── MCP 错误体（T4；`crates/core/src/mcp.rs`） ─────────────────────
@@ -3809,14 +3821,19 @@ catalog! { Key:
         ja: "高域実行モデル（provider/model；既定 = 現行主力、置換なし）"
     },
     SchemaDocDecisionMid = {
-        zh: "中档执行模型（provider/model；首版预留，暂无消费面）",
-        en: "mid-tier execution model (provider/model; reserved in v1, no consumer yet)",
-        ja: "中域実行モデル（provider/model；初版は予約、消費面なし）"
+        zh: "中档执行模型（provider/model；light 判档且过 midThreshold 置信带时的目标；未配 ⇒ light 回落主力）",
+        en: "mid-tier execution model (provider/model; target when a light verdict clears the midThreshold band; unset => light falls back to the primary)",
+        ja: "中域実行モデル（provider/model；light 判定が midThreshold 帯を越えた際のターゲット；未設定なら主力へフォールバック）"
     },
     SchemaDocDecisionLow = {
         zh: "低档执行模型（provider/model；意图路由命中后的目标，须支持工具调用）",
         en: "low-tier execution model (provider/model; intent-routing hit target, must support tool calling)",
         ja: "低域実行モデル（provider/model；意図ルーティング命中時のターゲット、ツール呼び出し対応必須）"
+    },
+    SchemaDocDecisionMidThreshold = {
+        zh: "mid 档置信带下限（light 判档须 ≥ 此值才下探 mid，缺省 0.85；不得小于 threshold）",
+        en: "mid-tier confidence band floor (a light verdict needs >= this to drop to mid, default 0.85; must not be below threshold)",
+        ja: "mid 確度帯の下限（light 判定はこの値以上で mid に低下、既定 0.85；threshold 未満は不可）"
     },
     SchemaDocTuiMode = {
         zh: "#178：全屏渲染模式（regular|fullscreen；缺省 fullscreen，DOC-6）",

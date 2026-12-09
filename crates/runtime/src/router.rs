@@ -27,7 +27,9 @@
 
 use soxbot_core::agent::classifier::ClassifyStatus;
 use soxbot_core::i18n::Key;
-use soxbot_core::provider::{JevTransport, ModelRole, ROUTE_TRIVIAL, RouteVerdict, SelectedModel};
+use soxbot_core::provider::{
+    JevTransport, ModelRole, ROUTE_LIGHT, ROUTE_TRIVIAL, RouteVerdict, SelectedModel,
+};
 
 use crate::config::DecisionConfig;
 
@@ -38,7 +40,11 @@ use crate::config::DecisionConfig;
 pub struct ModelRouter {
     transport: JevTransport,
     low: SelectedModel,
+    /// mid 档目标（3tier 2A：`decision.mid` 未配 ⇒ `None`，light 判档回落主力）。
+    mid: Option<SelectedModel>,
     threshold: f64,
+    /// 3tier D4：light→mid 下探置信带下限（`midThreshold ≥ threshold`，配置期校验）。
+    mid_threshold: f64,
     /// TUI 状态栏显示独立开关（AC-9；显示开关 ≠ 路由开关）。
     pub show_in_tui: bool,
 }
@@ -47,7 +53,15 @@ impl std::fmt::Debug for ModelRouter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModelRouter")
             .field("low", &format!("{}/{}", self.low.provider, self.low.model))
+            .field(
+                "mid",
+                &self
+                    .mid
+                    .as_ref()
+                    .map(|m| format!("{}/{}", m.provider, m.model)),
+            )
             .field("threshold", &self.threshold)
+            .field("mid_threshold", &self.mid_threshold)
             .field("show_in_tui", &self.show_in_tui)
             .field("api_key", &"<redacted>")
             .finish()
@@ -106,27 +120,59 @@ impl ModelRouter {
         }
         // 传输层凭据/端点全部取自决策模型所属 provider 段（无旁路）。
         let api_key = decision.api_key.clone().unwrap_or_default();
+        // 3tier 2A：mid 缺配 ⇒ None（light 判档回落主力，平滑升级；mid 也须工具面）。
+        let mid = match dec.mid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(spec) => {
+                let m = select(spec)?;
+                if !m.caps.supports_tools {
+                    return Err(
+                        Key::RtCfgDecisionMidNoTools.render(soxbot_core::i18n::Lang::Zh, &[spec])
+                    );
+                }
+                Some(m)
+            }
+            None => None,
+        };
         Ok(Some(Self {
             transport: JevTransport::new(&decision.base_url, api_key, dec.timeout_ms),
             low,
+            mid,
             threshold: dec.threshold,
+            mid_threshold: dec.mid_threshold,
             show_in_tui: dec.show_in_tui,
         }))
     }
 
     /// 一轮用户消息 → 路由判定（fail-open）。
     ///
-    /// 采信条件（#197 AC-2 + T5 live 裁定）：`choice == trivial`（jev 层已并检
-    /// `relevance ≥ NOUL_YES` 相关性门——两次独立请求架构）**且**
-    /// `choice_prob ≥ threshold`；其余（work / 低相关 / Unclear / Unavailable）
-    /// 一律 `None` = 回落主力——路由永不使会话变差（AC-3/AC-7）。
+    /// 采信条件（#197 AC-2 + 3tier D1/D3）：Noul 门已在 jev 层并检
+    /// （`relevance ≥ NOUL_YES`）；本层按 label 分档：
+    /// - `trivial` 且 `choice_prob ≥ threshold` ⇒ [`RouteTarget::Low`]；
+    /// - `light` 且 `choice_prob ≥ mid_threshold` ⇒ mid（未配 ⇒ 主力）；
+    ///   置信带不足 ⇒ 不下探（取主力，3A）；
+    /// - `work` / Unclear / Unavailable ⇒ [`RouteTarget::None`] = 回落主力。
+    /// 路由永不使会话变差（AC-3/AC-7）。
     #[must_use]
-    pub fn decide(&self, user_message: &str) -> Option<&SelectedModel> {
+    pub fn decide(&self, user_message: &str) -> RouteTarget<'_> {
         let v: RouteVerdict = self.transport.route(user_message);
-        let hit = matches!(v.status, ClassifyStatus::Classified)
-            && v.label == ROUTE_TRIVIAL
-            && v.choice_prob >= self.threshold;
-        if hit { Some(&self.low) } else { None }
+        self.map_verdict(&v)
+    }
+
+    /// 判定 → 目标分档（`decide`/`verdict`/journal 共用的单一真源，不二次请求；
+    /// `pub(crate)`：run.rs 消费点直接复用，避免语义漂移）。
+    pub(crate) fn map_verdict(&self, v: &RouteVerdict) -> RouteTarget<'_> {
+        if !matches!(v.status, ClassifyStatus::Classified) {
+            return RouteTarget::None;
+        }
+        match v.label.as_str() {
+            ROUTE_TRIVIAL if v.choice_prob >= self.threshold => RouteTarget::Low(&self.low),
+            ROUTE_LIGHT if v.choice_prob >= self.mid_threshold => match &self.mid {
+                Some(m) => RouteTarget::Mid(m),
+                // 2A：mid 未配 ⇒ light 判档回落主力（不误用 low 的小模型）。
+                None => RouteTarget::None,
+            },
+            _ => RouteTarget::None,
+        }
     }
 
     /// 判定并返回**完整证据**（#197 T4：journal/事件面需要 status/confidence，
@@ -149,15 +195,38 @@ impl ModelRouter {
     }
 
     /// journal 行载荷（诊断面；不含用户消息——消息文本不进 journal）。
+    /// 3tier D5：目标面 = 分档目标（未命中 = 主力）；带判定证据（error 不丢，
+    /// 调阈值不再需要 curl 复现——decision 配置轮发现面）。
     #[must_use]
-    pub fn journal_fields(&self, verdict: &RouteVerdict) -> String {
+    pub fn journal_fields(&self, verdict: &RouteVerdict, sel: &SelectedModel) -> String {
         let status = verdict.status.as_str();
         let prob = format!("{:.2}", verdict.choice_prob);
+        let tier = self.map_verdict(verdict);
+        let target = match &tier {
+            RouteTarget::Low(m) | RouteTarget::Mid(m) => format!("{}/{}", m.provider, m.model),
+            RouteTarget::None => format!("{}/{}", sel.provider, sel.model),
+        };
+        let evidence = if verdict.error.is_empty() {
+            String::new()
+        } else {
+            format!(" 证据={}", verdict.error)
+        };
         Key::JevRouteJournal.render(
             soxbot_core::i18n::Lang::Zh,
-            &[status, &prob, &self.low.model],
+            &[status, &prob, &target, &evidence],
         )
     }
+}
+
+/// 路由目标三档（3tier D1）：`None` = 回落主力（fail-open），`Low`/`Mid` =
+/// 便宜/中档执行模型。`High` 恒等主力（缺省语义，不单独建模）。
+pub enum RouteTarget<'a> {
+    /// 回落主力。
+    None,
+    /// trivial 档命中 ⇒ low 执行模型。
+    Low(&'a SelectedModel),
+    /// light 档命中且过置信带 ⇒ mid 执行模型。
+    Mid(&'a SelectedModel),
 }
 
 #[cfg(test)]
@@ -200,6 +269,7 @@ mod tests {
             low: Some("jingyuan/haiku-class".into()),
             enabled: true,
             threshold: 0.7,
+            mid_threshold: 0.85,
             timeout_ms: 2000,
             show_in_tui: true,
         }
@@ -400,8 +470,10 @@ mod tests {
             .expect("ok")
             .expect("enabled");
         let picked = router.decide("这个函数什么意思？");
-        assert!(picked.is_some(), "命中必须路由到 low");
-        assert_eq!(picked.expect("picked").model, "haiku-class");
+        assert!(matches!(picked, RouteTarget::Low(_)), "命中必须路由到 low");
+        if let RouteTarget::Low(m) = picked {
+            assert_eq!(m.model, "haiku-class");
+        }
         let _ = stub.request();
     }
 
@@ -422,7 +494,10 @@ mod tests {
         let router = ModelRouter::assemble(&d, &m, &env, false)
             .expect("ok")
             .expect("enabled");
-        assert!(router.decide("把 #151 的语义改成三态").is_none());
+        assert!(
+            matches!(router.decide("把 #151 的语义改成三态"), RouteTarget::None),
+            "work 判档必须回落主力"
+        );
     }
 
     /// TC-AC3-2：conf=0.5 < threshold=0.7（noul 高）⇒ None（采信条件第三项生效）。
@@ -443,7 +518,10 @@ mod tests {
         let router = ModelRouter::assemble(&dec(), &m, &env, false)
             .expect("ok")
             .expect("enabled");
-        assert!(router.decide("q?").is_none());
+        assert!(
+            matches!(router.decide("q?"), RouteTarget::None),
+            "conf 低于 threshold 必须回落主力"
+        );
         let _ = stub.request();
     }
 
@@ -462,6 +540,128 @@ mod tests {
             .expect("ok")
             .expect("enabled");
         let picked = router.decide("q?");
-        assert!(picked.is_none(), "不可达必须回落主力");
+        assert!(matches!(picked, RouteTarget::None), "不可达必须回落主力");
+    }
+
+    // ══════════════ 3tier D1/D3：三档分档钉板 ══════════════
+
+    /// light 判档 + conf 过 midThreshold + mid 已配 ⇒ Mid（3tier 2A）。
+    #[test]
+    fn t3t_decide_light_hits_mid() {
+        let m = models();
+        let env = env_of(&[("TEST_KEY", "v")]);
+        let mut d = dec();
+        d.mid = Some("jingyuan/haiku-class".into()); // 复用支持工具的模型当 mid
+        let stub = Stub::start(answers_json("light", 0.88, 0.95));
+        let models_json = VALID_MODELS.replace(
+            "https://api.example.com",
+            &format!("http://127.0.0.1:{}", stub.port),
+        );
+        let m = soxbot_core::provider::config::ModelsConfig::parse(
+            &models_json,
+            std::path::Path::new("models.json"),
+        )
+        .expect("parse");
+        let router = ModelRouter::assemble(&d, &m, &env, false)
+            .expect("ok")
+            .expect("enabled");
+        let tier = router.decide("给这个函数加一行日志");
+        assert!(matches!(tier, RouteTarget::Mid(_)), "light+0.88≥0.85 ⇒ Mid");
+        let _ = stub.request();
+    }
+
+    /// light 判档但 conf 落在 [threshold, midThreshold) 置信带内 ⇒ None（3A：
+    /// 不下探，模糊带一律取高档）。
+    #[test]
+    fn t3t_decide_light_conf_band_falls_back() {
+        let m = models();
+        let env = env_of(&[("TEST_KEY", "v")]);
+        let mut d = dec();
+        d.mid = Some("jingyuan/haiku-class".into());
+        let stub = Stub::start(answers_json("light", 0.75, 0.95));
+        let models_json = VALID_MODELS.replace(
+            "https://api.example.com",
+            &format!("http://127.0.0.1:{}", stub.port),
+        );
+        let m = soxbot_core::provider::config::ModelsConfig::parse(
+            &models_json,
+            std::path::Path::new("models.json"),
+        )
+        .expect("parse");
+        let router = ModelRouter::assemble(&d, &m, &env, false)
+            .expect("ok")
+            .expect("enabled");
+        assert!(
+            matches!(router.decide("q?"), RouteTarget::None),
+            "0.75 ∈ [0.7, 0.85) ⇒ 不下探，回落主力"
+        );
+        let _ = stub.request();
+    }
+
+    /// light 判档、conf 过带，但 mid 未配 ⇒ None（2A：未配回落主力，不误用 low）。
+    #[test]
+    fn t3t_decide_light_without_mid_falls_back() {
+        let m = models();
+        let env = env_of(&[("TEST_KEY", "v")]);
+        let stub = Stub::start(answers_json("light", 0.95, 0.95));
+        let models_json = VALID_MODELS.replace(
+            "https://api.example.com",
+            &format!("http://127.0.0.1:{}", stub.port),
+        );
+        let m = soxbot_core::provider::config::ModelsConfig::parse(
+            &models_json,
+            std::path::Path::new("models.json"),
+        )
+        .expect("parse");
+        let router = ModelRouter::assemble(&dec(), &m, &env, false)
+            .expect("ok")
+            .expect("enabled");
+        assert!(
+            matches!(router.decide("q?"), RouteTarget::None),
+            "mid 未配 ⇒ light 回落主力"
+        );
+        let _ = stub.request();
+    }
+
+    /// mid 指配无工具面模型 ⇒ 装配 Err（同 low 的 R2 判例；fail-open 由调用方）。
+    #[test]
+    fn t3t_assemble_mid_no_tools_fails() {
+        let m = models();
+        let env = env_of(&[("TEST_KEY", "v")]);
+        let mut d = dec();
+        d.mid = Some("jingyuan/no-tools".into());
+        let err = ModelRouter::assemble(&d, &m, &env, false).expect_err("mid 无工具必须拒绝");
+        assert!(err.contains("supports_tools=false"), "{err}");
+    }
+
+    /// journal 行：Unclear 时证据（relevance/choice）随行落盘（decision 配置轮
+    /// 发现的观测缺口——调阈值不再需要 curl 复现）。
+    #[test]
+    fn t3t_journal_includes_evidence_on_unclear() {
+        let m = models();
+        let env = env_of(&[("TEST_KEY", "v")]);
+        let stub = Stub::start(answers_json("trivial", 0.94, 0.22));
+        let models_json = VALID_MODELS.replace(
+            "https://api.example.com",
+            &format!("http://127.0.0.1:{}", stub.port),
+        );
+        let m = soxbot_core::provider::config::ModelsConfig::parse(
+            &models_json,
+            std::path::Path::new("models.json"),
+        )
+        .expect("parse");
+        let router = ModelRouter::assemble(&dec(), &m, &env, false)
+            .expect("ok")
+            .expect("enabled");
+        let v = router.verdict("你好");
+        // 主力占位（journal 未命中时 target = 主力 provider/model——只看字符串面）。
+        let main = models()
+            .select("jingyuan", "glm-5.3", &|k: &str| {
+                env_of(&[("TEST_KEY", "v")])(k)
+            })
+            .expect("select main");
+        let line = router.journal_fields(&v, &main);
+        assert!(line.contains("证据=relevance=0.22"), "{line}");
+        let _ = stub.request();
     }
 }

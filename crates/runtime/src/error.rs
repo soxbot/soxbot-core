@@ -213,6 +213,13 @@ pub enum ConfigKind {
     DecisionTimeoutZero,
     /// `decision.enabled=true` 但 `low` 缺失/空（fail-closed）。
     DecisionLowEmpty,
+    /// 3tier D4：`decision.midThreshold < decision.threshold`（序错 ⇒ mid 档永不命中；fail-closed）。
+    DecisionMidThresholdBelowThreshold {
+        /// midThreshold 实际值。
+        mid: String,
+        /// threshold 实际值。
+        threshold: String,
+    },
     /// `net.search.provider` 未知。
     NetSearchProviderUnknown {
         /// provider 名。
@@ -526,6 +533,10 @@ impl ConfigKind {
             Self::DecisionThresholdInvalid { got: _ } => Key::RtCfgDecisionThresholdInvalid,
             Self::DecisionTimeoutZero => Key::RtCfgDecisionTimeoutZero,
             Self::DecisionLowEmpty => Key::RtCfgDecisionLowEmpty,
+            Self::DecisionMidThresholdBelowThreshold {
+                mid: _,
+                threshold: _,
+            } => Key::RtCfgDecisionMidThresholdBelowThreshold,
             Self::NetSearchProviderUnknown { .. } => Key::RtCfgNetSearchProviderUnknown,
             Self::NetSearchSearxngNeedsBaseUrl => Key::RtCfgNetSearchSearxngNeedsBaseUrl,
             Self::NetSearchApiKeyRefInvalid { .. } => Key::RtCfgNetSearchApiKeyRefInvalid,
@@ -639,6 +650,9 @@ impl ConfigKind {
             }
             Self::DecisionThresholdInvalid { got } => vec![got.clone()],
             Self::DecisionTimeoutZero | Self::DecisionLowEmpty => Vec::new(),
+            Self::DecisionMidThresholdBelowThreshold { mid, threshold } => {
+                vec![mid.clone(), threshold.clone()]
+            }
             Self::NetMaxRetries { got } => vec![got.to_string()],
             Self::NetSearchProviderUnknown {
                 provider,

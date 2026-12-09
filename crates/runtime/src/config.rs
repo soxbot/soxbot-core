@@ -180,6 +180,10 @@ pub struct DecisionConfig {
     /// 采信阈值（choice 概率下限；判据：noul≥0.7 且 choice_prob≥threshold）。
     #[serde(default = "decision_default_threshold")]
     pub threshold: f64,
+    /// **3tier D4**：mid 档置信带下限（3A/4A——light 判档要求更高置信度，
+    /// 否则一律取高档）。`midThreshold >= threshold`（值域校验）。
+    #[serde(default = "decision_default_mid_threshold")]
+    pub mid_threshold: f64,
     /// 判定超时（毫秒，缺省 800；超时 ⇒ fail-open 回落主力）。
     #[serde(default = "decision_default_timeout_ms")]
     pub timeout_ms: u64,
@@ -190,6 +194,10 @@ pub struct DecisionConfig {
 
 fn decision_default_threshold() -> f64 {
     0.7
+}
+
+fn decision_default_mid_threshold() -> f64 {
+    0.85
 }
 
 fn decision_default_timeout_ms() -> u64 {
@@ -248,6 +256,7 @@ impl JevConfig {
             low: ir.cheap_model,
             enabled: ir.enabled,
             threshold: ir.threshold,
+            mid_threshold: decision_default_mid_threshold(),
             timeout_ms: ir.timeout_ms,
             show_in_tui: ir.show_in_tui,
         }
@@ -1016,6 +1025,21 @@ impl Config {
                     got: dec.threshold.to_string(),
                 }));
             }
+            // 3tier D4：midThreshold 值域 + 与 threshold 的序（序错 ⇒ mid 档永不
+            // 命中，比 fail-loud 更危险的静默失效，必须在配置期拦住）。
+            if !(0.0..=1.0).contains(&dec.mid_threshold) {
+                return Err(RuntimeError::config(ConfigKind::DecisionThresholdInvalid {
+                    got: dec.mid_threshold.to_string(),
+                }));
+            }
+            if dec.mid_threshold < dec.threshold {
+                return Err(RuntimeError::config(
+                    ConfigKind::DecisionMidThresholdBelowThreshold {
+                        mid: dec.mid_threshold.to_string(),
+                        threshold: dec.threshold.to_string(),
+                    },
+                ));
+            }
             if dec.timeout_ms == 0 {
                 return Err(RuntimeError::config(ConfigKind::DecisionTimeoutZero));
             }
@@ -1055,7 +1079,7 @@ impl Config {
             "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("councilMembers","integer"),("chainMaxSteps","integer"),("enabled","boolean"),("intercom","object")])},
             "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])},
             "jev": {"type":"object","properties": props(&[("provider","string"),("apiKeyRef","string"),("baseUrl","string"),("intentRouting","object")])},
-            "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("timeoutMs","integer"),("showInTui","boolean")])}
+            "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("midThreshold","number"),("timeoutMs","integer"),("showInTui","boolean")])}
         })
         .as_object()
         .cloned()
@@ -1136,6 +1160,7 @@ impl Config {
                     "model": {"type": "string", "description": sdoc(Key::SchemaDocDecisionModel)},
                     "high": {"type": "string", "description": sdoc(Key::SchemaDocDecisionHigh)},
                     "mid": {"type": "string", "description": sdoc(Key::SchemaDocDecisionMid)},
+                    "midThreshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.85, "description": sdoc(Key::SchemaDocDecisionMidThreshold)},
                     "low": {"type": "string", "description": sdoc(Key::SchemaDocDecisionLow)},
                     "enabled": {"type": "boolean", "default": false},
                     "threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7},
@@ -2279,14 +2304,19 @@ mod tests {
         }
     }
 
-    /// decision-model S2：值域校验三臂（threshold 超界 / timeout=0 / low 缺失）。
+    /// decision-model S2 + 3tier D4：值域校验（threshold/midThreshold 超界、
+    /// timeout=0、low 缺失、midThreshold < threshold 序错）。
     #[test]
     fn t_decision_validate_value_domain() {
-        let cases: [(&str, bool); 4] = [
+        let cases: [(&str, bool); 6] = [
             ("\"threshold\": 1.5", false),
             ("\"timeoutMs\": 0", false),
             ("\"low\": \"\"", false),
-            ("\"threshold\": 0.9", true),
+            // 0.8 < midThreshold 缺省 0.85 ⇒ 合法。
+            ("\"threshold\": 0.8", true),
+            // threshold > midThreshold 缺省 ⇒ 序错（mid 档永不命中）。
+            ("\"threshold\": 0.9", false),
+            ("\"threshold\": 0.7, \"midThreshold\": 0.6", false),
         ];
         for (snippet, ok) in cases {
             // low 只在「low 为空」用例里由 snippet 提供，避免重复字段。

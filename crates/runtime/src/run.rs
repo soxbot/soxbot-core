@@ -30,6 +30,7 @@ use soxbot_core::tools::sandbox::PathSandbox;
 
 use crate::config::Config;
 use crate::paths::RuntimePaths;
+use crate::router::RouteTarget;
 
 /// 事件类型重导出（cli 白名单内消费——不直接依赖 core）。
 pub use soxbot_core::agent::RunEvent;
@@ -2435,24 +2436,23 @@ fn apply_intent_routing(
         }
     };
     // 判定一次 + 取判定证据（T4：journal/事件面所需的 verdict 由 router 一次产出，
-    // 不二次调用——AC-5 每 run 至多一条 `intent-route` 行）。
+    // 不二次调用——AC-5 每 run 至多一条 `intent-route` 行）。3tier D1：三档分档
+    // （None=回落主力 / Low=trivial / Mid=light 且过置信带）。
     let verdict = router.verdict(goal);
-    let routed = matches!(
-        verdict.status,
-        soxbot_core::agent::classifier::ClassifyStatus::Classified
-    ) && verdict.label == soxbot_core::provider::ROUTE_TRIVIAL
-        && verdict.choice_prob >= router.threshold();
+    let tier = router.map_verdict(&verdict);
+    let routed = !matches!(tier, RouteTarget::None);
 
     let trace = IntentRouteTrace {
         routed,
         status: verdict.status,
         confidence: verdict.choice_prob,
-        journal: router.journal_fields(&verdict),
+        journal: router.journal_fields(&verdict, &sel),
         from: format!("{}/{}", sel.provider, sel.model),
-        to: if routed {
-            format!("{}/{}", router.low().provider, router.low().model)
-        } else {
-            format!("{}/{}", sel.provider, sel.model)
+        to: match &tier {
+            RouteTarget::Low(m) | RouteTarget::Mid(m) => {
+                format!("{}/{}", m.provider, m.model)
+            }
+            RouteTarget::None => format!("{}/{}", sel.provider, sel.model),
         },
     };
     // TUI 呈现面（AC-9）：`showInTui=false` ⇒ **不派发事件**（渲染逐字节不变）。
@@ -2465,7 +2465,10 @@ fn apply_intent_routing(
             confidence: verdict.choice_prob,
         });
     }
-    let chosen = if routed { router.low().clone() } else { sel };
+    let chosen = match tier {
+        RouteTarget::Low(m) | RouteTarget::Mid(m) => m.clone(),
+        RouteTarget::None => sel,
+    };
     Ok((chosen, Some(trace)))
 }
 
