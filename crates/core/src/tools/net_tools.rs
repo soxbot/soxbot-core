@@ -751,7 +751,9 @@ mod tests {
         }
         // InteractiveGate：net 走同一提示语义（Deny 分支）。
         let answered = AtomicBool::new(false);
-        let ig = crate::tools::approval::InteractiveGate::new(|_c: &str| PromptAnswer::Deny);
+        let ig = crate::tools::approval::InteractiveGate::new(
+            |_c: &crate::tools::approval::ApprovalRequest| PromptAnswer::Deny,
+        );
         let _ = answered.load(Ordering::SeqCst);
         let e5 = fetch(
             &gated,

@@ -12165,10 +12165,11 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
-            Some(Arc::new(|_cmd: &str| {
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
-            }));
+            },
+        ));
         let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked2 = Arc::clone(&invoked);
         let runner: Arc<RunFn> = Arc::new(move |goal, _at, _auto, _cancel, on_event, _ask| {
@@ -13806,10 +13807,11 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
-            Some(Arc::new(|_cmd: &str| {
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
-            }));
+            },
+        ));
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, on_event, _ask| {
             on_event(&RunEvent::TextDelta("hi！".into()));
             std::thread::sleep(Duration::from_millis(50));
@@ -13873,10 +13875,11 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
-            Some(Arc::new(|_cmd: &str| {
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
-            }));
+            },
+        ));
         // 断言面 1：发给 runner 的 goal 保真（换行保留——runner 与回显同源）。
         let goal_seen: Arc<std::sync::Mutex<Vec<String>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -13971,10 +13974,11 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
-            Some(Arc::new(|_cmd: &str| {
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
-            }));
+            },
+        ));
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, cancel, on_event, _ask| {
             for _ in 0..500 {
                 if cancel.load(std::sync::atomic::Ordering::SeqCst) {
@@ -14036,10 +14040,11 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
-            Some(Arc::new(|_cmd: &str| {
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
-            }));
+            },
+        ));
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
             on_event(&RunEvent::Finished(
                 soxbot_core::agent::RunOutcome::Succeeded,
@@ -14456,23 +14461,27 @@ mod tests {
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
-        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |cmd: &str| {
-            let _ = ask_tx.send(cmd.to_string());
-            let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
-            match rx {
-                Some(rx) => rx
-                    .recv()
-                    .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
-                None => soxbot_core::tools::approval::PromptAnswer::Deny,
-            }
-        });
+        let hook: soxbot_core::tools::approval::PromptHook =
+            Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
+                let _ = ask_tx.send(cmd.text.clone());
+                let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+                match rx {
+                    Some(rx) => rx
+                        .recv()
+                        .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
+                    None => soxbot_core::tools::approval::PromptAnswer::Deny,
+                }
+            });
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
                 args: serde_json::Value::Null,
             });
             if let Some(h) = &on_ask {
-                let _ = h("rm -rf /tmp/escalate");
+                let _ = h(&soxbot_core::tools::approval::ApprovalRequest::bash(
+                    "rm -rf /tmp/escalate",
+                    None,
+                ));
             }
             on_event(&RunEvent::ToolFinished {
                 name: "bash".into(),
@@ -14539,23 +14548,27 @@ mod tests {
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
-        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |cmd: &str| {
-            let _ = ask_tx.send(cmd.to_string());
-            let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
-            match rx {
-                Some(rx) => rx
-                    .recv()
-                    .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
-                None => soxbot_core::tools::approval::PromptAnswer::Deny,
-            }
-        });
+        let hook: soxbot_core::tools::approval::PromptHook =
+            Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
+                let _ = ask_tx.send(cmd.text.clone());
+                let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+                match rx {
+                    Some(rx) => rx
+                        .recv()
+                        .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
+                    None => soxbot_core::tools::approval::PromptAnswer::Deny,
+                }
+            });
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
                 args: serde_json::Value::Null,
             });
             if let Some(h) = &on_ask {
-                let _ = h("rm -rf /tmp/escalate");
+                let _ = h(&soxbot_core::tools::approval::ApprovalRequest::bash(
+                    "rm -rf /tmp/escalate",
+                    None,
+                ));
             }
             on_event(&RunEvent::ToolFinished {
                 name: "bash".into(),
@@ -14619,23 +14632,27 @@ mod tests {
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
-        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |cmd: &str| {
-            let _ = ask_tx.send(cmd.to_string());
-            let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
-            match rx {
-                Some(rx) => rx
-                    .recv()
-                    .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
-                None => soxbot_core::tools::approval::PromptAnswer::Deny,
-            }
-        });
+        let hook: soxbot_core::tools::approval::PromptHook =
+            Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
+                let _ = ask_tx.send(cmd.text.clone());
+                let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+                match rx {
+                    Some(rx) => rx
+                        .recv()
+                        .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
+                    None => soxbot_core::tools::approval::PromptAnswer::Deny,
+                }
+            });
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
                 args: serde_json::Value::Null,
             });
             if let Some(h) = &on_ask {
-                let _ = h("rm -rf /tmp/escalate");
+                let _ = h(&soxbot_core::tools::approval::ApprovalRequest::bash(
+                    "rm -rf /tmp/escalate",
+                    None,
+                ));
             }
             on_event(&RunEvent::Finished(
                 soxbot_core::agent::RunOutcome::Cancelled,
@@ -14721,10 +14738,11 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
-            Some(Arc::new(|_cmd: &str| {
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
-            }));
+            },
+        ));
         let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let goals2 = Arc::clone(&goals);
         let runner: Arc<RunFn> = Arc::new(move |goal, _at, _auto, _cancel, on_event, _ask| {
@@ -15845,10 +15863,11 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
-            Some(Arc::new(|_cmd: &str| {
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
-            }));
+            },
+        ));
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, cancel, on_event, _ask| {
             for _ in 0..500 {
                 if cancel.load(std::sync::atomic::Ordering::SeqCst) {
@@ -15928,10 +15947,11 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
-            Some(Arc::new(|_cmd: &str| {
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
-            }));
+            },
+        ));
         let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let goals2 = Arc::clone(&goals);
         let started2 = Arc::clone(&started);
@@ -16029,10 +16049,11 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
-            Some(Arc::new(|_cmd: &str| {
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
-            }));
+            },
+        ));
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, on_event, ask| {
             // 先 ToolStarted（真实形状：bash 审批前必有工具调用，否则
             // Thinking 态下 ApprovalRequired 为非法迁移被吞 ⇒ 死锁）。
@@ -16041,7 +16062,9 @@ mod tests {
                 args: serde_json::Value::Null,
             });
             let answer = match ask.as_deref() {
-                Some(h) => h("ls -la"),
+                Some(h) => h(&soxbot_core::tools::approval::ApprovalRequest::bash(
+                    "ls -la", None,
+                )),
                 None => soxbot_core::tools::approval::PromptAnswer::Deny,
             };
             assert_eq!(
@@ -16917,21 +16940,25 @@ mod tests {
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
-        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |cmd: &str| {
-            let _ = ask_tx.send(cmd.to_string());
-            let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
-            match rx {
-                Some(rx) => rx.recv().unwrap_or(PromptAnswer::Deny),
-                None => PromptAnswer::Deny,
-            }
-        });
+        let hook: soxbot_core::tools::approval::PromptHook =
+            Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
+                let _ = ask_tx.send(cmd.text.clone());
+                let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+                match rx {
+                    Some(rx) => rx.recv().unwrap_or(PromptAnswer::Deny),
+                    None => PromptAnswer::Deny,
+                }
+            });
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
             on_event(&RunEvent::ToolStarted {
                 name: "bash".into(),
                 args: serde_json::Value::Null,
             });
             let answer = if let Some(h) = &on_ask {
-                h("rm -rf /tmp/escalate")
+                h(&soxbot_core::tools::approval::ApprovalRequest::bash(
+                    "rm -rf /tmp/escalate",
+                    None,
+                ))
             } else {
                 PromptAnswer::Deny
             };
@@ -17446,10 +17473,11 @@ mod tests {
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
-        let on_ask: Option<soxbot_core::tools::approval::PromptHook> =
-            Some(Arc::new(|_cmd: &str| {
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
                 soxbot_core::tools::approval::PromptAnswer::AllowOnce
-            }));
+            },
+        ));
         let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invoked2 = Arc::clone(&invoked);
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
@@ -23377,14 +23405,15 @@ mod tc_tsf_defect_tests {
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
-        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |cmd: &str| {
-            let _ = ask_tx.send(cmd.to_string());
-            let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
-            match rx {
-                Some(rx) => rx.recv().unwrap_or(PromptAnswer::Deny),
-                None => PromptAnswer::Deny,
-            }
-        });
+        let hook: soxbot_core::tools::approval::PromptHook =
+            Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
+                let _ = ask_tx.send(cmd.text.clone());
+                let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+                match rx {
+                    Some(rx) => rx.recv().unwrap_or(PromptAnswer::Deny),
+                    None => PromptAnswer::Deny,
+                }
+            });
         let answers = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let answers2 = Arc::clone(&answers);
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
@@ -23393,7 +23422,10 @@ mod tc_tsf_defect_tests {
                 args: serde_json::Value::Null,
             });
             let a = if let Some(h) = &on_ask {
-                h("rm -rf /tmp/escalate")
+                h(&soxbot_core::tools::approval::ApprovalRequest::bash(
+                    "rm -rf /tmp/escalate",
+                    None,
+                ))
             } else {
                 PromptAnswer::Deny
             };

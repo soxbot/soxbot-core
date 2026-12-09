@@ -26,7 +26,7 @@ use crate::tools::sandbox::PathSandbox;
 
 use super::events::{RunEvent, RunOutcome};
 use super::report::RunReport;
-use super::verdict::{UnitVerdict, MAX_ATTEMPTS};
+use super::verdict::{MAX_ATTEMPTS, UnitVerdict};
 
 /// 单次 Run 的工具轮次硬兜底上限（仅防失控；日常对话远不可达）。
 ///
@@ -424,7 +424,11 @@ fn escalation_text(unit: &str, verdict: &UnitVerdict) -> String {
          The problem is most likely in the plan/brief that produced this unit, \
          not in the loop that retried it. Revise the brief or escalate to the human. \
          Failure history:\n{}",
-        unit, verdict.attempt, MAX_ATTEMPTS, verdict.attempt, verdict.render()
+        unit,
+        verdict.attempt,
+        MAX_ATTEMPTS,
+        verdict.attempt,
+        verdict.render()
     )
 }
 
@@ -462,7 +466,13 @@ fn settle(
     }
     let entry = attempts.entry(unit.to_string()).or_insert(0);
     *entry += 1;
-    Some(UnitVerdict::from_settlement(unit.to_string(), ok, stop, text, *entry))
+    Some(UnitVerdict::from_settlement(
+        unit.to_string(),
+        ok,
+        stop,
+        text,
+        *entry,
+    ))
 }
 
 impl<'a> AgentLoop<'a> {
@@ -1372,7 +1382,11 @@ impl<'a> AgentLoop<'a> {
                     let started_at = std::time::Instant::now();
                     let parsed = crate::agent::delegate::parse_args_v2(&args);
                     let settlement = match parsed {
-                        Err(e) => DelegateSettlement { out_text: e, ok: false, verdicts: Vec::new() },
+                        Err(e) => DelegateSettlement {
+                            out_text: e,
+                            ok: false,
+                            verdicts: Vec::new(),
+                        },
                         Ok(p) => {
                             let crate::agent::delegate::ParsedArgs {
                                 goal,
@@ -1431,15 +1445,25 @@ impl<'a> AgentLoop<'a> {
                             } else {
                                 // 同步臂（#173 M4 原逻辑 + M2 批量；字节级不变）。
                                 Self::run_delegate_sync(
-                                    self, goal, role, tasks, executed, &mut attempts,
-                                    started_at, on_event,
+                                    self,
+                                    goal,
+                                    role,
+                                    tasks,
+                                    executed,
+                                    &mut attempts,
+                                    started_at,
+                                    on_event,
                                 )
                             }
                         }
                     };
                     let duration_ms = started_at.elapsed().as_millis() as u64;
                     executed += 1;
-                    let DelegateSettlement { out_text, ok, verdicts } = settlement;
+                    let DelegateSettlement {
+                        out_text,
+                        ok,
+                        verdicts,
+                    } = settlement;
                     // #207 AC-1：失败单元的五元组落 journal（可复查证据面），
                     // 使 S 层「退回单元而非整批」可由 journal 机械断言（AC-3/AC-5）。
                     for v in &verdicts {
@@ -1712,8 +1736,10 @@ impl<'a> AgentLoop<'a> {
             } else {
                 let dispatch_tasks: Vec<crate::agent::delegate::DelegateTask> =
                     dispatch.iter().map(|(_, t)| t.clone()).collect();
-                let dispatch_ids: Vec<String> =
-                    dispatch.iter().map(|(i, _)| probe_ids[*i].clone()).collect();
+                let dispatch_ids: Vec<String> = dispatch
+                    .iter()
+                    .map(|(i, _)| probe_ids[*i].clone())
+                    .collect();
                 match self.delegate_batch_executor {
                     None => {
                         // 批量 seam 缺位：fail-closed 拒文本 + 已 Started
@@ -1752,8 +1778,7 @@ impl<'a> AgentLoop<'a> {
                             Ok(batch) => {
                                 let mut verdicts = Vec::new();
                                 for (cr, pid) in batch.results.iter().zip(&dispatch_ids) {
-                                    let duration_ms =
-                                        started_at.elapsed().as_millis() as u64;
+                                    let duration_ms = started_at.elapsed().as_millis() as u64;
                                     on_event(&RunEvent::SubagentFinished {
                                         id: if cr.child_session_id.is_empty() {
                                             pid.clone()
@@ -1825,7 +1850,11 @@ impl<'a> AgentLoop<'a> {
                 out_text.push_str(&escalation_text(pid, &v));
                 ok = false;
             }
-            return DelegateSettlement { out_text, ok, verdicts };
+            return DelegateSettlement {
+                out_text,
+                ok,
+                verdicts,
+            };
         }
         // 单任务臂（#173 M4 原逻辑 + #207 五元组）。
         let probe_id = format!("sub-{}", executed + 1);
@@ -1922,7 +1951,11 @@ impl<'a> AgentLoop<'a> {
                 }
             }
         }
-        DelegateSettlement { out_text, ok, verdicts }
+        DelegateSettlement {
+            out_text,
+            ok,
+            verdicts,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4960,9 +4993,11 @@ mod tests {
         // ★ 无外层 Mutex：LedgerGate 内部 denials 自带 Mutex；外层再包会让
         //   「顶层借用期间持锁 + executor 再 lock」死锁（首版踩坑，已修）。
         let gate = std::sync::Arc::new(crate::tools::approval::LedgerGate::wrap(Box::new(
-            crate::tools::approval::InteractiveGate::new(|_cmd: &str| {
-                crate::tools::approval::PromptAnswer::Deny
-            }),
+            crate::tools::approval::InteractiveGate::new(
+                |_cmd: &crate::tools::approval::ApprovalRequest| {
+                    crate::tools::approval::PromptAnswer::Deny
+                },
+            ),
         )));
         let gate_for_code = std::sync::Arc::clone(&gate);
         let bash_cfg = BashConfig::default();
@@ -5040,10 +5075,12 @@ mod tests {
         let sandbox_for_code = crate::tools::sandbox::PathSandbox::new(d.path()).expect("沙箱");
         // ask 档桥式 hook：**永不应答**（阻塞等 UI——模拟 UI 侧无响应）。
         let gate = std::sync::Arc::new(crate::tools::approval::LedgerGate::wrap(Box::new(
-            crate::tools::approval::InteractiveGate::new(|_cmd: &str| {
-                std::thread::sleep(std::time::Duration::from_secs(30));
-                crate::tools::approval::PromptAnswer::Deny
-            }),
+            crate::tools::approval::InteractiveGate::new(
+                |_cmd: &crate::tools::approval::ApprovalRequest| {
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    crate::tools::approval::PromptAnswer::Deny
+                },
+            ),
         )));
         // 嵌套 ctx 用 PendingGate 包装（共享 seam 的 deadline 槽——生产同构接线）。
         let deadline_cell = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -6940,9 +6977,12 @@ mod tests {
         let verdicts: Vec<(String, String, u8)> = ev
             .iter()
             .filter_map(|e| match e {
-                RunEvent::DelegateVerdict { unit, verdict, attempt, .. } => {
-                    Some((unit.clone(), verdict.clone(), *attempt))
-                }
+                RunEvent::DelegateVerdict {
+                    unit,
+                    verdict,
+                    attempt,
+                    ..
+                } => Some((unit.clone(), verdict.clone(), *attempt)),
                 _ => None,
             })
             .collect();
@@ -6960,11 +7000,14 @@ mod tests {
             })
             .collect();
         assert!(
-            summaries.iter().any(|s| s.contains("[VERDICT unit=sub-1-2 verdict=fail scope=this-unit-only attempt=1]")),
+            summaries.iter().any(|s| s
+                .contains("[VERDICT unit=sub-1-2 verdict=fail scope=this-unit-only attempt=1]")),
             "tool_result 含五元组段：{summaries:?}"
         );
         assert!(
-            summaries.iter().any(|s| s.contains("reason: B failed: compile error")),
+            summaries
+                .iter()
+                .any(|s| s.contains("reason: B failed: compile error")),
             "reason 取失败文本首行"
         );
     }
@@ -6977,10 +7020,26 @@ mod tests {
         let model = sel();
         // 4 轮：3 次失败 + 第 4 次模型仍派同 unit ⇒ 应被硬拒（不进 seam）。
         let transport = ScriptedTransport::new(vec![
-            format!("{}{}", sse_tool_call(0, Some("c1"), Some("delegate"), r#"{"goal":"g"}"#), sse_done("tool_calls")),
-            format!("{}{}", sse_tool_call(1, Some("c2"), Some("delegate"), r#"{"goal":"g"}"#), sse_done("tool_calls")),
-            format!("{}{}", sse_tool_call(2, Some("c3"), Some("delegate"), r#"{"goal":"g"}"#), sse_done("tool_calls")),
-            format!("{}{}", sse_tool_call(3, Some("c4"), Some("delegate"), r#"{"goal":"g"}"#), sse_done("tool_calls")),
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("c1"), Some("delegate"), r#"{"goal":"g"}"#),
+                sse_done("tool_calls")
+            ),
+            format!(
+                "{}{}",
+                sse_tool_call(1, Some("c2"), Some("delegate"), r#"{"goal":"g"}"#),
+                sse_done("tool_calls")
+            ),
+            format!(
+                "{}{}",
+                sse_tool_call(2, Some("c3"), Some("delegate"), r#"{"goal":"g"}"#),
+                sse_done("tool_calls")
+            ),
+            format!(
+                "{}{}",
+                sse_tool_call(3, Some("c4"), Some("delegate"), r#"{"goal":"g"}"#),
+                sse_done("tool_calls")
+            ),
             format!("{}{}", sse_content("done"), sse_done("stop")),
         ]);
         let registry = Registry::build();
@@ -6996,17 +7055,18 @@ mod tests {
         );
         let seam_calls = std::sync::Arc::new(std::sync::Mutex::new(0u32));
         let sc = std::sync::Arc::clone(&seam_calls);
-        let exec = move |_goal: &str,
-                         _role: Option<&str>,
-                         _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
-            *sc.lock().expect("锁") += 1;
-            Ok(crate::agent::delegate::DelegateOutcome {
-                child_session_id: String::new(),
-                text: "still failing".into(),
-                ok: false,
-                stop_reason: crate::agent::report::StopReason::Error,
-            })
-        };
+        let exec =
+            move |_goal: &str,
+                  _role: Option<&str>,
+                  _on_event: &mut dyn FnMut(&crate::agent::events::RunEvent)| {
+                *sc.lock().expect("锁") += 1;
+                Ok(crate::agent::delegate::DelegateOutcome {
+                    child_session_id: String::new(),
+                    text: "still failing".into(),
+                    ok: false,
+                    stop_reason: crate::agent::report::StopReason::Error,
+                })
+            };
         loop_.delegate_executor = Some(&exec);
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
@@ -7014,7 +7074,11 @@ mod tests {
         let mut on_event = move |ev: &RunEvent| sink.push(ev);
         let _report = loop_.run("go", &cancel, &mut on_event);
 
-        assert_eq!(*seam_calls.lock().expect("锁"), 3, "第 4 次派发被硬拒（不进 seam）");
+        assert_eq!(
+            *seam_calls.lock().expect("锁"),
+            3,
+            "第 4 次派发被硬拒（不进 seam）"
+        );
         let ev = ev_iter(&collector);
         let verdicts: Vec<(String, u8)> = ev
             .iter()

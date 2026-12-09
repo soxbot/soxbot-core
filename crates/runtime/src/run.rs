@@ -4667,7 +4667,7 @@ pub fn run_once_with_prompt(
     let stack = match on_ask {
         Some(hook) => ApprovalStack::new(
             soxbot_core::tools::approval::ApprovalMode::Interactive,
-            move |cmd: &str| hook(cmd),
+            move |req: &soxbot_core::tools::approval::ApprovalRequest| hook(req),
         ),
         None => ApprovalStack::new(policy.to_mode(), |_| {
             soxbot_core::tools::approval::PromptAnswer::Deny

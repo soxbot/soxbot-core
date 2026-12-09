@@ -499,17 +499,13 @@ fn cmd_run_attach_inner(
             soxbot_cli::args::SessionChoice::Auto | soxbot_cli::args::SessionChoice::New => {
                 client.session_create(p.name.as_deref().unwrap_or("cli attach"))
             }
-            soxbot_cli::args::SessionChoice::Resume(r) => {
-                client
-                    .session_get(&r.id)
-                    .and_then(|found| found.ok_or_else(|| format!("session not found: {}", r.id)))
-            }
+            soxbot_cli::args::SessionChoice::Resume(r) => client
+                .session_get(&r.id)
+                .and_then(|found| found.ok_or_else(|| format!("session not found: {}", r.id))),
             other => {
                 // wire 恒 zh（attach inner 无 lang 通道；原文案本就是中文，行为不变）。
-                return Err(soxbot_core::i18n::Key::CliAttachShapeUnsupported.render(
-                    soxbot_core::i18n::Lang::Zh,
-                    &[&format!("{other:?}")],
-                ));
+                return Err(soxbot_core::i18n::Key::CliAttachShapeUnsupported
+                    .render(soxbot_core::i18n::Lang::Zh, &[&format!("{other:?}")]));
             }
         },
         Err(e) => {
@@ -1267,7 +1263,11 @@ fn cmd_runtime(sub: RuntimeSub) {
             lifecycle::probe_socket,
             std::thread::sleep,
         ) {
-            Ok(StartOutcome::BecameDaemon { stale, lock, socket }) => {
+            Ok(StartOutcome::BecameDaemon {
+                stale,
+                lock,
+                socket,
+            }) => {
                 if stale {
                     eprintln!("{}", Key::RuntimeStaleLockTaken.get(lang));
                 }
@@ -1743,18 +1743,19 @@ fn cmd_tui(
     // `a`（本会话总是允许）**跨轮保持**：置位后 hook 直接短路，不再打扰 UI（见 `ApprovalBridge`）。
     let bridge = std::sync::Arc::new(soxbot_cli::tui_session::ApprovalBridge::new());
     let bridge_h = std::sync::Arc::clone(&bridge);
-    let hook: soxbot_core::tools::approval::PromptHook = std::sync::Arc::new(move |cmd: &str| {
-        bridge_h.decide(|| {
-            let _ = ask_tx.send(cmd.to_string());
-            ans_rx_bridge
-                .lock()
-                .map(|rx| {
-                    rx.recv()
-                        .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny)
-                })
-                .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny)
-        })
-    });
+    let hook: soxbot_core::tools::approval::PromptHook =
+        std::sync::Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
+            bridge_h.decide(|| {
+                let _ = ask_tx.send(cmd.text.clone());
+                ans_rx_bridge
+                    .lock()
+                    .map(|rx| {
+                        rx.recv()
+                            .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny)
+                    })
+                    .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny)
+            })
+        });
     // 会话级「总是允许」的只读句柄（TUI 退出前可回显；当前无消费者 ⇒ 显式忽略）。
     let _approval_bridge = bridge;
     // 仅 `ask` 才把桥交给 TUI；`auto`（缺省）/ `deny-bash` ⇒ 无桥，闸门由策略决定。
@@ -1777,9 +1778,8 @@ fn cmd_tui(
     let role_r = std::sync::Arc::clone(&role_cell);
     // **ADR-043 #186**：会话模式 cell（`/plan` `/plan off` 切换；每轮重放给 runner）。
     // resume 面：journal `last_mode` 恢复（无 Mode 行 = Normal，Task A 回放语义）。
-    let mode_cell: std::sync::Arc<
-        std::sync::Mutex<soxbot_core::session::model::SessionMode>,
-    > = std::sync::Arc::new(std::sync::Mutex::new(seeded_mode));
+    let mode_cell: std::sync::Arc<std::sync::Mutex<soxbot_core::session::model::SessionMode>> =
+        std::sync::Arc::new(std::sync::Mutex::new(seeded_mode));
     let mode_r = std::sync::Arc::clone(&mode_cell);
     let skill_roots_r = skill_roots.clone();
     // #108-T3：MCP 池（旗面构造一次；整个 TUI 会话存活——Drop reap）。

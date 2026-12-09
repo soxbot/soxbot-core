@@ -158,7 +158,70 @@ pub enum PromptAnswer {
 }
 
 /// 审批提问钩子（#94：TUI 桥接）——返回 None 的调用方保持 DenyBash 语义。
-pub type PromptHook = std::sync::Arc<dyn Fn(&str) -> PromptAnswer + Send + Sync>;
+///
+/// #211 A1：入参为类型化 [`ApprovalRequest`]（kind/text/blast_radius），
+/// UI 桥只消费 `text`（零语义变化）；`kind` 供审批辅助旁路判定（A2+）使用。
+pub type PromptHook = std::sync::Arc<dyn Fn(&ApprovalRequest) -> PromptAnswer + Send + Sync>;
+
+/// #211 A1：审批操作类型——按闸门入口分类，供审批辅助题面携带类型信息（D2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalKind {
+    /// bash 命令（`approve_bash` / `approve_bash_assessed`）。
+    Bash,
+    /// 文件系统读取（`approve_fs_read`）。
+    FsRead,
+    /// 文件系统写入（`approve_fs_write`）。
+    FsWrite,
+    /// 网络外发（`approve_net`）。
+    Net,
+}
+
+impl ApprovalKind {
+    /// 题面用的稳定标签（英文小写——与 Jev 题面语言一致，不入 i18n）。
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bash => "bash",
+            Self::FsRead => "fs_read",
+            Self::FsWrite => "fs_write",
+            Self::Net => "net",
+        }
+    }
+}
+
+/// #211 A1：审批提问的类型化请求（D2）——替代裸 `&str`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    /// 操作类型（闸门入口决定）。
+    pub kind: ApprovalKind,
+    /// 提示文本（与改造前逐字节一致：bash 命令 / URL / 路径 / 越界标注串）。
+    pub text: String,
+    /// bash 的 blast radius 分类标签（`None` = 非 bash 或未评估）——仅观测/题面上下文，
+    /// 不改变闸门判定（Lane C 硬拒仍在 `BlastRadiusGate`）。
+    pub blast_radius: Option<&'static str>,
+}
+
+impl ApprovalRequest {
+    /// 构造（非 bash 无 blast radius）。
+    #[must_use]
+    pub fn new(kind: ApprovalKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            blast_radius: None,
+        }
+    }
+
+    /// bash 请求，带 blast radius 标签。
+    #[must_use]
+    pub fn bash(text: impl Into<String>, blast_radius: Option<&'static str>) -> Self {
+        Self {
+            kind: ApprovalKind::Bash,
+            text: text.into(),
+            blast_radius,
+        }
+    }
+}
 
 /// 交互闸门：提示闭包 + 会话级 always-allow 标志（裁定 #2）。
 ///
@@ -171,7 +234,7 @@ pub struct InteractiveGate<P> {
 
 impl<P> InteractiveGate<P>
 where
-    P: Fn(&str) -> PromptAnswer,
+    P: Fn(&ApprovalRequest) -> PromptAnswer,
 {
     pub fn new(prompt: P) -> Self {
         Self {
@@ -188,14 +251,14 @@ where
 
 impl<P> crate::tools::approval::ApprovalGate for InteractiveGate<P>
 where
-    P: Fn(&str) -> PromptAnswer + Send + Sync,
+    P: Fn(&ApprovalRequest) -> PromptAnswer + Send + Sync,
 {
     fn approve_bash(&self, command: &str) -> Decision {
         use std::sync::atomic::Ordering as O;
         if self.always_allow.load(O::SeqCst) {
             return Decision::Allow; // 本会话总是允许：不再提示（裁定 #2）
         }
-        match (self.prompt)(command) {
+        match (self.prompt)(&ApprovalRequest::bash(command, None)) {
             PromptAnswer::AllowOnce => Decision::Allow,
             PromptAnswer::AlwaysAllow => {
                 self.always_allow.store(true, O::SeqCst);
@@ -213,7 +276,7 @@ where
         if self.always_allow.load(O::SeqCst) {
             return Decision::Allow;
         }
-        match (self.prompt)(url) {
+        match (self.prompt)(&ApprovalRequest::new(ApprovalKind::Net, url)) {
             PromptAnswer::AllowOnce => Decision::Allow,
             PromptAnswer::AlwaysAllow => {
                 self.always_allow.store(true, O::SeqCst);
@@ -254,7 +317,7 @@ pub struct AutoFsGate<P> {
 
 impl<P> AutoFsGate<P>
 where
-    P: Fn(&str) -> PromptAnswer,
+    P: Fn(&ApprovalRequest) -> PromptAnswer,
 {
     pub fn new(prompt: P) -> Self {
         Self {
@@ -271,7 +334,7 @@ where
 
 impl<P> ApprovalGate for AutoFsGate<P>
 where
-    P: Fn(&str) -> PromptAnswer + Send + Sync,
+    P: Fn(&ApprovalRequest) -> PromptAnswer + Send + Sync,
 {
     fn approve_bash(&self, _command: &str) -> Decision {
         Decision::Allow
@@ -286,7 +349,10 @@ where
         if self.always_allow.load(O::SeqCst) {
             return Decision::Allow;
         }
-        match (self.prompt)(&path.to_string_lossy()) {
+        match (self.prompt)(&ApprovalRequest::new(
+            ApprovalKind::FsWrite,
+            path.to_string_lossy(),
+        )) {
             PromptAnswer::AllowOnce => Decision::Allow,
             PromptAnswer::AlwaysAllow => {
                 self.always_allow.store(true, O::SeqCst);
@@ -307,7 +373,7 @@ pub struct StrictGate<P> {
 
 impl<P> StrictGate<P>
 where
-    P: Fn(&str) -> PromptAnswer,
+    P: Fn(&ApprovalRequest) -> PromptAnswer,
 {
     pub fn new(prompt: P) -> Self {
         Self {
@@ -324,14 +390,14 @@ where
 
 impl<P> ApprovalGate for StrictGate<P>
 where
-    P: Fn(&str) -> PromptAnswer + Send + Sync,
+    P: Fn(&ApprovalRequest) -> PromptAnswer + Send + Sync,
 {
     fn approve_bash(&self, command: &str) -> Decision {
         use std::sync::atomic::Ordering as O;
         if self.always_allow.load(O::SeqCst) {
             return Decision::Allow;
         }
-        match (self.prompt)(command) {
+        match (self.prompt)(&ApprovalRequest::bash(command, None)) {
             PromptAnswer::AllowOnce => Decision::Allow,
             PromptAnswer::AlwaysAllow => {
                 self.always_allow.store(true, O::SeqCst);
@@ -348,7 +414,7 @@ where
         if self.always_allow.load(O::SeqCst) {
             return Decision::Allow;
         }
-        match (self.prompt)(url) {
+        match (self.prompt)(&ApprovalRequest::new(ApprovalKind::Net, url)) {
             PromptAnswer::AllowOnce => Decision::Allow,
             PromptAnswer::AlwaysAllow => {
                 self.always_allow.store(true, O::SeqCst);
@@ -365,7 +431,10 @@ where
         if self.always_allow.load(O::SeqCst) {
             return Decision::Allow;
         }
-        match (self.prompt)(&path.to_string_lossy()) {
+        match (self.prompt)(&ApprovalRequest::new(
+            ApprovalKind::FsRead,
+            path.to_string_lossy(),
+        )) {
             PromptAnswer::AllowOnce => Decision::Allow,
             PromptAnswer::AlwaysAllow => {
                 self.always_allow.store(true, O::SeqCst);
@@ -784,7 +853,7 @@ pub struct ApprovalStack {
 impl ApprovalStack {
     pub fn new(
         mode: ApprovalMode,
-        prompt: impl Fn(&str) -> PromptAnswer + Send + Sync + 'static,
+        prompt: impl Fn(&ApprovalRequest) -> PromptAnswer + Send + Sync + 'static,
     ) -> Self {
         let inner: Box<dyn ApprovalGate> = match mode {
             ApprovalMode::Interactive => Box::new(InteractiveGate::new(prompt)),
@@ -868,7 +937,7 @@ mod tests {
     fn t196_m2_auto_fs_gate() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let asks = AtomicUsize::new(0);
-        let gate = AutoFsGate::new(|_p: &str| {
+        let gate = AutoFsGate::new(|_p: &ApprovalRequest| {
             asks.fetch_add(1, Ordering::SeqCst);
             PromptAnswer::AllowOnce
         });
@@ -891,7 +960,7 @@ mod tests {
             Decision::Allow
         ));
         // always-allow 短路：置位后写不再提问。
-        let gate2 = AutoFsGate::new(|_p: &str| PromptAnswer::AlwaysAllow);
+        let gate2 = AutoFsGate::new(|_p: &ApprovalRequest| PromptAnswer::AlwaysAllow);
         assert!(matches!(
             gate2.approve_fs_write(std::path::Path::new("c.txt")),
             Decision::Allow
@@ -908,7 +977,7 @@ mod tests {
     fn t196_m2_strict_gate() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let asks = AtomicUsize::new(0);
-        let gate = StrictGate::new(|_p: &str| {
+        let gate = StrictGate::new(|_p: &ApprovalRequest| {
             asks.fetch_add(1, Ordering::SeqCst);
             PromptAnswer::Deny
         });
@@ -924,7 +993,7 @@ mod tests {
         assert!(matches!(gate.approve_bash("ls"), Decision::Deny { .. }));
         assert_eq!(asks.load(Ordering::SeqCst), 3, "读/写/bash 各问一次");
         // always-allow：用户答 `a` 后本会话全部放行且不再提问（业主裁定 Q5）。
-        let gate2 = StrictGate::new(|_p: &str| PromptAnswer::AlwaysAllow);
+        let gate2 = StrictGate::new(|_p: &ApprovalRequest| PromptAnswer::AlwaysAllow);
         assert!(matches!(
             gate2.approve_fs_read(std::path::Path::new("y.txt")),
             Decision::Allow
@@ -932,7 +1001,7 @@ mod tests {
         assert!(gate2.always_allow_enabled());
         // AllowOnce 不置位 always-allow ⇒ 每次都问（设计如此，与 bash 语义一致）。
         let asks2 = AtomicUsize::new(0);
-        let gate3 = StrictGate::new(|_p: &str| {
+        let gate3 = StrictGate::new(|_p: &ApprovalRequest| {
             asks2.fetch_add(1, Ordering::SeqCst);
             PromptAnswer::AllowOnce
         });
@@ -942,13 +1011,17 @@ mod tests {
         assert!(!gate3.always_allow_enabled());
         // AlwaysAllow 才短路：置位后不再提问。
         let asks3 = AtomicUsize::new(0);
-        let gate4 = StrictGate::new(|_p: &str| {
+        let gate4 = StrictGate::new(|_p: &ApprovalRequest| {
             asks3.fetch_add(1, Ordering::SeqCst);
             PromptAnswer::AlwaysAllow
         });
         let _ = gate4.approve_fs_read(std::path::Path::new("w1"));
         let _ = gate4.approve_fs_read(std::path::Path::new("w2"));
-        assert_eq!(asks3.load(Ordering::SeqCst), 1, "AlwaysAllow 短路后不得再问");
+        assert_eq!(
+            asks3.load(Ordering::SeqCst),
+            1,
+            "AlwaysAllow 短路后不得再问"
+        );
     }
 
     /// #196 M2 钉板：ApprovalStack 三档装配 + 旧 AutoApprove（bypass 兼容别名）行为不变。
@@ -957,8 +1030,14 @@ mod tests {
         // bypass 别名：AutoApprove 零变化（全放行、不问）——**唯 Lane C 例外**
         //（#206 AC-1：难逆操作无论档位硬拒，bypass 语义 = 跳过 Lane B 证据要求）。
         let bypass = ApprovalStack::new(ApprovalMode::AutoApprove, |_| PromptAnswer::Deny);
-        assert!(matches!(bypass.gate().approve_fs_read(std::path::Path::new("a")), Decision::Allow));
-        assert!(matches!(bypass.gate().approve_fs_write(std::path::Path::new("a")), Decision::Allow));
+        assert!(matches!(
+            bypass.gate().approve_fs_read(std::path::Path::new("a")),
+            Decision::Allow
+        ));
+        assert!(matches!(
+            bypass.gate().approve_fs_write(std::path::Path::new("a")),
+            Decision::Allow
+        ));
         // AC-1：bypass 下 Lane C（rm -rf 出工作区）必须拒绝且原因含 L 依据。
         match bypass.gate().approve_bash("rm -rf /") {
             Decision::Deny { reason } => {
@@ -969,11 +1048,20 @@ mod tests {
         }
         // auto 档：读放行、写被拒（提示恒 Deny）。
         let auto = ApprovalStack::new(ApprovalMode::Auto, |_| PromptAnswer::Deny);
-        assert!(matches!(auto.gate().approve_fs_read(std::path::Path::new("a")), Decision::Allow));
-        assert!(matches!(auto.gate().approve_fs_write(std::path::Path::new("a")), Decision::Deny { .. }));
+        assert!(matches!(
+            auto.gate().approve_fs_read(std::path::Path::new("a")),
+            Decision::Allow
+        ));
+        assert!(matches!(
+            auto.gate().approve_fs_write(std::path::Path::new("a")),
+            Decision::Deny { .. }
+        ));
         // strict 档：读也拒。
         let strict = ApprovalStack::new(ApprovalMode::Strict, |_| PromptAnswer::Deny);
-        assert!(matches!(strict.gate().approve_fs_read(std::path::Path::new("a")), Decision::Deny { .. }));
+        assert!(matches!(
+            strict.gate().approve_fs_read(std::path::Path::new("a")),
+            Decision::Deny { .. }
+        ));
         // 模式名取词不 panic（新增三语键可达）。
         assert!(!ApprovalMode::Auto.label().is_empty());
         assert!(!ApprovalMode::Strict.label().is_empty());
@@ -1028,7 +1116,13 @@ mod tests {
     #[test]
     fn t206_ac2_lane_a_passes_in_auto() {
         let stack = ApprovalStack::new(ApprovalMode::AutoApprove, |_| PromptAnswer::Deny);
-        for cmd in ["ls", "cat src/main.rs", "git status", "git add -A", "rm build.o"] {
+        for cmd in [
+            "ls",
+            "cat src/main.rs",
+            "git status",
+            "git add -A",
+            "rm build.o",
+        ] {
             assert!(
                 matches!(stack.gate().approve_bash(cmd), Decision::Allow),
                 "{cmd} 应直放"
@@ -1046,7 +1140,10 @@ mod tests {
             crate::tools::blast_radius::classify(b),
             crate::tools::blast_radius::Lane::B
         );
-        assert!(matches!(bypass.gate().approve_bash(b), Decision::Allow), "bypass 豁免 B");
+        assert!(
+            matches!(bypass.gate().approve_bash(b), Decision::Allow),
+            "bypass 豁免 B"
+        );
         let strict = ApprovalStack::new(ApprovalMode::Strict, |_| PromptAnswer::Deny);
         assert!(
             matches!(strict.gate().approve_bash(b), Decision::Deny { .. }),
@@ -1067,7 +1164,7 @@ mod tests {
     /// #108-T8 波6：net 拒绝同样入台账（#101-T1 口径——command 字段记 URL）。
     #[test]
     fn t8_net_deny_enters_ledger() {
-        let ledger = LedgerGate::wrap(Box::new(InteractiveGate::new(|_u: &str| {
+        let ledger = LedgerGate::wrap(Box::new(InteractiveGate::new(|_u: &ApprovalRequest| {
             PromptAnswer::Deny
         })));
         let d = ledger.approve_net("evil.example", "https://evil.example/x");
@@ -1102,8 +1199,8 @@ mod tests {
     fn t8_bash_out_of_scope_annotated() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let seen_c = std::sync::Arc::clone(&seen);
-        let g = InteractiveGate::new(move |u: &str| {
-            *seen_c.lock().expect("锁") = u.to_string();
+        let g = InteractiveGate::new(move |u: &ApprovalRequest| {
+            *seen_c.lock().expect("锁") = u.text.clone();
             PromptAnswer::AllowOnce
         });
         let a = crate::tools::bash_assess::BashAssessment {
@@ -1121,7 +1218,7 @@ mod tests {
     fn t8_interactive_net_always_allow() {
         let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let asks_c = asks.clone();
-        let g = InteractiveGate::new(move |_u: &str| {
+        let g = InteractiveGate::new(move |_u: &ApprovalRequest| {
             asks_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             PromptAnswer::AlwaysAllow
         });
@@ -1193,7 +1290,7 @@ mod tests {
     /// 提示计数器（脚本化闭包用）。
     type CountedPrompt<'a> = (
         std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        Box<dyn Fn(&str) -> PromptAnswer + 'a>,
+        Box<dyn Fn(&ApprovalRequest) -> PromptAnswer + 'a>,
     );
 
     /// TC-AC5-5：AutoApprove label 含「-a」（报告声明）。
@@ -1248,8 +1345,8 @@ mod tests {
         use super::super::bash_assess::BashAssessment;
         use std::sync::Arc;
         // always_allow 置位后：assessed 直接 Allow（不再提示）。
-        let g = InteractiveGate::new(|cmd: &str| {
-            if cmd.contains("首次") {
+        let g = InteractiveGate::new(|req: &ApprovalRequest| {
+            if req.text.contains("首次") {
                 PromptAnswer::AlwaysAllow
             } else {
                 PromptAnswer::Deny
@@ -1268,8 +1365,8 @@ mod tests {
         // 越界标注路径：提示词带 [越界写] 前缀（fail-loud 用户可见）。
         let seen = Arc::new(std::sync::Mutex::new(String::new()));
         let seen2 = Arc::clone(&seen);
-        let g2 = InteractiveGate::new(move |cmd: &str| {
-            *seen2.lock().expect("seen 锁") = cmd.to_string();
+        let g2 = InteractiveGate::new(move |req: &ApprovalRequest| {
+            *seen2.lock().expect("seen 锁") = req.text.clone();
             PromptAnswer::Deny
         });
         let _ = g2.approve_bash_assessed("rm x", &out);
@@ -1361,7 +1458,7 @@ mod tests {
         let calls = std::sync::Arc::new(AtomicUsize::new(0));
         let idx2 = std::sync::Arc::clone(&idx);
         let calls2 = std::sync::Arc::clone(&calls);
-        let gate = InteractiveGate::new(move |_cmd: &str| {
+        let gate = InteractiveGate::new(move |_cmd: &ApprovalRequest| {
             calls2.fetch_add(1, Ordering::SeqCst);
             let i = idx2.fetch_add(1, Ordering::SeqCst);
             answers[i.min(answers.len() - 1)].1
@@ -1450,13 +1547,13 @@ mod tests {
         // AllowOnce ⇒ 放行；随后 Deny ⇒ 拒（提示收到的是 URL）。
         let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let seen2 = seen.clone();
-        let g = InteractiveGate::new(move |url: &str| {
-            *seen2.lock().expect("断言锁") = url.to_string();
+        let g = InteractiveGate::new(move |url: &ApprovalRequest| {
+            *seen2.lock().expect("断言锁") = url.text.clone();
             PromptAnswer::AllowOnce
         });
         assert!(matches!(g.approve_net("h", "https://x/a"), Decision::Allow));
         assert_eq!(seen.lock().expect("断言锁").as_str(), "https://x/a");
-        let g2 = InteractiveGate::new(|_u: &str| PromptAnswer::Deny);
+        let g2 = InteractiveGate::new(|_u: &ApprovalRequest| PromptAnswer::Deny);
         assert!(matches!(
             g2.approve_net("h", "https://x/b"),
             Decision::Deny { .. }
@@ -1464,7 +1561,7 @@ mod tests {
         // AlwaysAllow ⇒ 放行 + 置位；后续不再提示（第二次进提示闭包即 panic）。
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls2 = calls.clone();
-        let g3 = InteractiveGate::new(move |_u: &str| {
+        let g3 = InteractiveGate::new(move |_u: &ApprovalRequest| {
             use std::sync::atomic::Ordering as O;
             if calls2.fetch_add(1, O::SeqCst) == 0 {
                 PromptAnswer::AlwaysAllow
@@ -1504,7 +1601,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let calls = std::sync::Arc::new(AtomicUsize::new(0));
         let calls2 = std::sync::Arc::clone(&calls);
-        let stack = ApprovalStack::new(ApprovalMode::Interactive, move |_cmd: &str| {
+        let stack = ApprovalStack::new(ApprovalMode::Interactive, move |_cmd: &ApprovalRequest| {
             calls2.fetch_add(1, Ordering::SeqCst);
             PromptAnswer::AlwaysAllow
         });
@@ -1620,12 +1717,12 @@ mod tests {
             "当前以非交互模式运行且未开启 -a：bash 需人工审批，已被默认策略拒绝。请改用 fs/search 工具完成目标，或换方案；本次拒绝将进入交付契约第 3 项（未完成/风险）"
         );
         // 184 / 202
-        let g = InteractiveGate::new(|_s: &str| PromptAnswer::Deny);
+        let g = InteractiveGate::new(|_s: &ApprovalRequest| PromptAnswer::Deny);
         assert_eq!(
             deny(g.approve_bash("ls")),
             "用户在审批提示中拒绝了该命令（换方案或明确上报）"
         );
-        let g2 = InteractiveGate::new(|_s: &str| PromptAnswer::Deny);
+        let g2 = InteractiveGate::new(|_s: &ApprovalRequest| PromptAnswer::Deny);
         assert_eq!(
             deny(g2.approve_net("h", "u")),
             "用户在审批提示中拒绝了该网络外发（换方案或明确上报）"
@@ -1648,7 +1745,9 @@ mod tests {
             "只读模式（写类拒绝；判定表 T3）"
         );
         // 434（契约行：拼接结果逐字节一致）
-        let st = ApprovalStack::new(ApprovalMode::DenyBash, |_s: &str| PromptAnswer::Deny);
+        let st = ApprovalStack::new(ApprovalMode::DenyBash, |_s: &ApprovalRequest| {
+            PromptAnswer::Deny
+        });
         let _ = st.gate().approve_bash("ls");
         assert_eq!(
             st.contract_lines().join("<N>"),
@@ -1688,8 +1787,8 @@ mod tests {
     /// deadline=0 臂：直调（顶层路径零扰动）。
     mod pending_gate_tests {
         use super::*;
-        use std::sync::mpsc;
         use std::sync::Arc;
+        use std::sync::mpsc;
 
         /// 测试闸门：应答经通道（模拟 UI 桥——hook 阻塞等应答）。
         /// `never` = true ⇒ hook 永不返回（超时臂）。
@@ -1699,7 +1798,7 @@ mod tests {
         ) -> Arc<dyn ApprovalGate> {
             // Receiver: !Sync ⇒ Mutex 包（生产 ans_rx_bridge 同款手法）。
             let rx = std::sync::Mutex::new(answers_rx);
-            Arc::new(InteractiveGate::new(move |_cmd: &str| {
+            Arc::new(InteractiveGate::new(move |_cmd: &ApprovalRequest| {
                 if never {
                     // 模拟 UI 永不应答：阻塞足够久（远超测试预算；detached 线程残留
                     // 由测试进程退出回收）。
@@ -1714,10 +1813,7 @@ mod tests {
             }))
         }
 
-        fn pending(
-            inner: Arc<dyn ApprovalGate>,
-            timeout_ms: u64,
-        ) -> PendingGate {
+        fn pending(inner: Arc<dyn ApprovalGate>, timeout_ms: u64) -> PendingGate {
             let slot = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
                 crate::tools::codemode::pack_deadline(timeout_ms),
             ));
@@ -1796,5 +1892,48 @@ mod tests {
                 Decision::Deny { .. }
             ));
         }
+    }
+
+    /// #211 A1 钉板：hook 收到类型化 `ApprovalRequest`——kind 按闸门入口分类，
+    /// text 与改造前逐字节一致（两桥零语义变化的根据）。
+    #[test]
+    fn t211_a1_hook_receives_typed_request_by_entry_point() {
+        use std::sync::Arc;
+        let seen: Arc<std::sync::Mutex<Vec<(ApprovalKind, String)>>> = Arc::default();
+        let seen2 = Arc::clone(&seen);
+        let g = InteractiveGate::new(move |req: &ApprovalRequest| {
+            seen2.lock().expect("锁").push((req.kind, req.text.clone()));
+            PromptAnswer::AllowOnce
+        });
+        let _ = g.approve_bash("cargo test");
+        let _ = g.approve_net("h.example", "https://h.example/x");
+        // `InteractiveGate` 不覆写 fs 读（trait 默认 Deny 不提问）——FsRead 臂由 StrictGate 验证。
+        let seen3 = Arc::clone(&seen);
+        let g2 = StrictGate::new(move |req: &ApprovalRequest| {
+            seen3.lock().expect("锁").push((req.kind, req.text.clone()));
+            PromptAnswer::AllowOnce
+        });
+        let _ = g2.approve_fs_read(std::path::Path::new("src/a.rs"));
+        let got = seen.lock().expect("锁").clone();
+        assert_eq!(
+            got,
+            vec![
+                (ApprovalKind::Bash, "cargo test".to_string()),
+                (ApprovalKind::Net, "https://h.example/x".to_string()),
+                (ApprovalKind::FsRead, "src/a.rs".to_string()),
+            ]
+        );
+    }
+
+    /// #211 A1 钉板：`ApprovalRequest` 构造两臂——bash 带 blast radius，非 bash 为 None。
+    #[test]
+    fn t211_a1_approval_request_constructors() {
+        let b = ApprovalRequest::bash("rm -rf build", Some("workspace-write"));
+        assert_eq!(b.kind, ApprovalKind::Bash);
+        assert_eq!(b.blast_radius, Some("workspace-write"));
+        let n = ApprovalRequest::new(ApprovalKind::Net, "https://x/");
+        assert_eq!(n.kind, ApprovalKind::Net);
+        assert_eq!(n.blast_radius, None);
+        assert_eq!(ApprovalKind::FsWrite.label(), "fs_write");
     }
 }

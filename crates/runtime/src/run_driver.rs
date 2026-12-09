@@ -181,15 +181,15 @@ fn rpc_approval_hook(
     pending: Arc<ApprovalPending>,
     timeout: std::time::Duration,
 ) -> soxbot_core::tools::approval::PromptHook {
-    Arc::new(move |cmd: &str| {
+    Arc::new(move |req: &soxbot_core::tools::approval::ApprovalRequest| {
         let approval_id = format!("appr-{}", uuid::Uuid::new_v4());
         let rx = pending.register(&approval_id);
-        // 下行审批请求（事件流——多客户端可观测）。
+        // #211 A1：daemon 帧语义零变化——`tool` 仍空、`summary` 仍为提示文本。
         let _ = bus.publish_body(Body::ApprovalRequested(ApprovalRequested {
             approval_id: approval_id.clone(),
             run_id: (*run_id).clone(),
             tool: String::new(),
-            summary: cmd.to_string(),
+            summary: req.text.clone(),
         }));
         // 阻塞等应答（recv_timeout——超时 fail-closed）。
         match rx.recv_timeout(timeout) {
@@ -487,7 +487,10 @@ mod tests {
         let run_id = Arc::new(new_run_id());
         let hook = rpc_approval_hook(run_id, bus, pending, Duration::from_millis(50));
         let t0 = std::time::Instant::now();
-        let ans = hook("cargo test --locked");
+        let ans = hook(&soxbot_core::tools::approval::ApprovalRequest::bash(
+            "cargo test --locked",
+            None,
+        ));
         assert!(
             t0.elapsed() < Duration::from_secs(2),
             "hook 应在超时窗内返回，不应悬挂"
@@ -547,7 +550,10 @@ mod tests {
             pending,
             Duration::from_millis(50),
         );
-        let _ = hook("cargo test --locked");
+        let _ = hook(&soxbot_core::tools::approval::ApprovalRequest::bash(
+            "cargo test --locked",
+            None,
+        ));
         // 短超时（50ms）必然到点 ⇒ Deny；期间 ApprovalRequested 已入 bus 历史。
         let hist = bus.replay_since(0).expect("首条存在 ⇒ Some");
         assert_eq!(hist.len(), 1, "恰好一条 ApprovalRequested 下行帧");
