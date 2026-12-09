@@ -244,6 +244,11 @@ pub enum RunEvent {
         status: crate::agent::classifier::ClassifyStatus,
         confidence: f64,
     },
+    /// **意图路由装配失败（S3 fail-open）**：decision-model D3——装配期错误
+    /// （决策模型缺/role 未标/low 指错/凭据缺失）不再中止会话，改为一次性
+    /// warning 事件后禁用路由、主力模型照跑。`reason` = 装配错误原文（不含
+    /// 凭据——错误面永不回显 key，R13）。
+    IntentRoutedDisabled { reason: String },
     /// **单元退回五元组**（#207 M3）：delegate 结算失败时派发（每失败单元一条）。
     ///
     /// journal 留痕面（AC-3/AC-5 的机械断言载体：S 层「退回单元而非整批」从

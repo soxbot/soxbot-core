@@ -407,14 +407,12 @@ fn make_journal_sink(
                     "duration_ms": duration_ms,
                 }),
             )),
-            E::SteerInjected { text } => Some((
-                "steer.injected",
-                serde_json::json!({ "text": text }),
-            )),
-            E::ToolsetChanged { text } => Some((
-                "toolset.changed",
-                serde_json::json!({ "text": text }),
-            )),
+            E::SteerInjected { text } => {
+                Some(("steer.injected", serde_json::json!({ "text": text })))
+            }
+            E::ToolsetChanged { text } => {
+                Some(("toolset.changed", serde_json::json!({ "text": text })))
+            }
             _ => None,
         };
         if let Some((kind, payload)) = rec
@@ -807,11 +805,7 @@ fn execute_delegate_spawn<'scope, 'env>(
                 if !child_ok {
                     payload["errorText"] = serde_json::Value::String(child_text.clone());
                 }
-                let _ = cs.append_event(
-                    &wakeup.parent_session_id,
-                    "delegate.finished",
-                    payload,
-                );
+                let _ = cs.append_event(&wakeup.parent_session_id, "delegate.finished", payload);
             }
         }
         // P2 唤醒：结果摘要投父会话 steer 臂（下一模型请求前注入）。
@@ -2397,14 +2391,16 @@ fn load_models_for_classifier(soxbot_home: &Path) -> soxbot_core::provider::conf
         .unwrap_or_default()
 }
 
-/// #197 T3：意图路由装配 + 判定（run 入口单一真源；`run_once` /
-/// `run_once_in_session` 两调用点共用——判定一次，整 run 复用，AC-5 不重判）。
+/// #197 T3 / decision-model D2/D3：意图路由装配 + 判定（run 入口单一真源；
+/// `run_once` / `run_once_in_session` 两调用点共用——判定一次，整 run 复用，
+/// AC-5 不重判）。
 ///
-/// - 未配置 `jev` / `intentRouting` 缺段 / `enabled=false` ⇒ 原样返回（AC-1 零变化）；
+/// - 未配置 `decision` / `enabled=false` ⇒ 原样返回（AC-1 零变化）；
 /// - 派生链（`overrides.model_spec`，role preferred）**不路由**——#173 语义优先；
-/// - `ModelRouter::assemble` 失败 ⇒ fail-loud（R2：cheapModel 指错/无工具/凭据缺失
-///   是**配置错**，不得静默装作没配路由）；
-/// - `decide` 命中 `trivial` 且采信 ⇒ cheapModel（clone 替换——`SelectedModel`
+/// - **S3 fail-open**：装配期失败（决策模型缺/role 未标/low 指错/凭据缺失）⇒
+///   warning + 本轮禁用路由，主力模型照跑——**路由配置错误永不阻断会话**
+///   （D3 业主裁定 3A；与 0.8.1 的 fail-loud 相反）；
+/// - `decide` 命中 `trivial` 且采信 ⇒ `decision.low`（clone 替换——`SelectedModel`
 ///   轻量值，下游引用形态零改动）；其余（work/Unclear/Unavailable/超时）⇒ 原样
 ///   （fail-open，AC-3/AC-7：路由永不使会话变差）。
 fn apply_intent_routing(
@@ -2418,23 +2414,28 @@ fn apply_intent_routing(
     if overrides.model_spec.is_some() {
         return Ok((sel, None));
     }
-    let Some(jev) = &config.jev else {
+    let Some(dec) = &config.decision else {
         return Ok((sel, None));
     };
-    let Some(ir) = jev.intent_routing.as_ref().filter(|ir| ir.enabled) else {
+    if !dec.enabled {
         return Ok((sel, None));
-    };
+    }
     let env = |name: &str| match &overrides.api_key {
         Some(k) => Some(k.clone()),
         None => std::env::var(name).ok(),
     };
-    let Some(router) =
-        crate::router::ModelRouter::assemble(jev, ir, models, &env, config.use_keychain)?
-    else {
-        return Ok((sel, None));
+    // S3 fail-open：装配失败 = 路由不可用（warning 一次），主干会话照跑。
+    let router = match crate::router::ModelRouter::assemble(dec, models, &env, config.use_keychain)
+    {
+        Ok(Some(router)) => router,
+        Ok(None) => return Ok((sel, None)),
+        Err(e) => {
+            on_event(&RunEvent::IntentRoutedDisabled { reason: e.clone() });
+            return Ok((sel, None));
+        }
     };
     // 判定一次 + 取判定证据（T4：journal/事件面所需的 verdict 由 router 一次产出，
-    // 不二次调用 Jev——AC-5 每 run 至多一条 `intent-route` 行）。
+    // 不二次调用——AC-5 每 run 至多一条 `intent-route` 行）。
     let verdict = router.verdict(goal);
     let routed = matches!(
         verdict.status,
@@ -2449,7 +2450,7 @@ fn apply_intent_routing(
         journal: router.journal_fields(&verdict),
         from: format!("{}/{}", sel.provider, sel.model),
         to: if routed {
-            format!("{}/{}", router.cheap().provider, router.cheap().model)
+            format!("{}/{}", router.low().provider, router.low().model)
         } else {
             format!("{}/{}", sel.provider, sel.model)
         },
@@ -2464,7 +2465,7 @@ fn apply_intent_routing(
             confidence: verdict.choice_prob,
         });
     }
-    let chosen = if routed { router.cheap().clone() } else { sel };
+    let chosen = if routed { router.low().clone() } else { sel };
     Ok((chosen, Some(trace)))
 }
 
@@ -4438,6 +4439,9 @@ impl RpcProjector {
             // journal `intent-route` 行是 RPC 消费方的观测面；判定载荷含置信度等
             // 诊断面，wire 契约未定版前不上）。
             | RunEvent::IntentRouted { .. }
+            // decision-model S3：装配失败 warning 同组（进程内呈现事件，wire 不上；
+            // journal 面已由 IntentRouteTrace / run 入口留痕）。
+            | RunEvent::IntentRoutedDisabled { .. }
             // #201 S1：工具集变化通知是**进程内呈现事件**（同 Retrying 组——
             // TUI 提示行 + journal 留痕；wire 不上：toolset 全量清单已随下一请求
             // `request.tools` 自然可见，RPC 消费方无需重复载全清单）。
@@ -4861,25 +4865,21 @@ pub fn run_once_with_prompt(
                     if let Some(c) = d.constraint {
                         match store.learn(c) {
                             Ok(action) => {
-                                events.push(
-                                    soxbot_core::agent::learning_edge::ConstraintEvent {
-                                        id: v.unit.clone(),
-                                        action: action.as_str().to_string(),
-                                        reason: String::new(),
-                                    },
-                                );
+                                events.push(soxbot_core::agent::learning_edge::ConstraintEvent {
+                                    id: v.unit.clone(),
+                                    action: action.as_str().to_string(),
+                                    reason: String::new(),
+                                });
                             }
                             Err(e) => {
                                 // AC-4：配额满 = 报错面（fail-loud 不静默截断）；
                                 // 但不炸主链路——错误进 journal 事件行（学习边降级）。
                                 eprintln!("warning: constraint learn failed: {e}");
-                                events.push(
-                                    soxbot_core::agent::learning_edge::ConstraintEvent {
-                                        id: v.unit.clone(),
-                                        action: "learn-failed".to_string(),
-                                        reason: e.to_string(),
-                                    },
-                                );
+                                events.push(soxbot_core::agent::learning_edge::ConstraintEvent {
+                                    id: v.unit.clone(),
+                                    action: "learn-failed".to_string(),
+                                    reason: e.to_string(),
+                                });
                             }
                         }
                     } else if let Some(reason) = d.discard_reason {
@@ -6003,8 +6003,14 @@ mod tests {
         sink(&RunEvent::SteerInjected {
             text: "focus".into(),
         });
-        sink(&RunEvent::ToolsetChanged { text: "+advisor".into() });
-        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 0, "零丢弃");
+        sink(&RunEvent::ToolsetChanged {
+            text: "+advisor".into(),
+        });
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "零丢弃"
+        );
         let raw = std::fs::read_to_string(
             root.path()
                 .join("sessions")
@@ -6023,7 +6029,10 @@ mod tests {
         }
         // 结构断言（判卷器消费的字段名——改字段名 = 判卷器必须同步）。
         assert!(raw.contains("\"unit\":\"sub-1\""), "verdict.unit 落盘");
-        assert!(raw.contains("\"action\":\"learned\""), "lifecycle.action 落盘");
+        assert!(
+            raw.contains("\"action\":\"learned\""),
+            "lifecycle.action 落盘"
+        );
         assert!(raw.contains("\"attempt\":1"), "verdict.attempt 落盘");
     }
 
@@ -8096,8 +8105,9 @@ data: [DONE]\n\n"
         // 父 journal：spawn_started + finished；finished 的 ok=true、stopReason=completed、
         // 真 childSessionId（修复前是 \"\" + error）。
         let sessions = root.join("sessions");
-        let parent_raw = std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
-            .expect("父 journal 在盘");
+        let parent_raw =
+            std::fs::read_to_string(sessions.join(format!("{}.jsonl", out.session_id)))
+                .expect("父 journal 在盘");
         assert!(
             parent_raw.contains("delegate.spawn_started"),
             "异步启动留痕：{parent_raw}"
@@ -12689,7 +12699,9 @@ data: [DONE]\n\n";
         }
     }
 
-    fn models_cfg(primary: u16, cheap: u16, cheap_supports_tools: bool) -> String {
+    /// decision-model D1/D2：决策模型是普通 models.json 条目（`role: "decision"`），
+    /// provider/endpoint 全在 models.json——Jev stub 以 `decider` provider 的 baseUrl 挂入。
+    fn models_cfg(primary: u16, cheap: u16, jev: u16, cheap_supports_tools: bool) -> String {
         format!(
             r#"{{"providers":{{
                 "mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{}/v1","models":{{
@@ -12697,13 +12709,17 @@ data: [DONE]\n\n";
                 }}}},
                 "cheap":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{}/v1","models":{{
                     "haiku-class":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096,"supportsTools":{}}}
+                }}}},
+                "decider":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{}","models":{{
+                    "jev-latest":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096,"role":"decision"}}
                 }}}}
             }}}}"#,
-            primary, cheap, cheap_supports_tools
+            primary, cheap, cheap_supports_tools, jev
         )
     }
 
-    fn jev_cfg(jp: u16, cheap: &str) -> Config {
+    /// decision-model D2：config 只做选型 + 分层指配（无 provider/endpoint/key 字段）。
+    fn decision_cfg(low: &str) -> Config {
         Config::from_json_validated(&format!(
             r#"{{
                 "schema_version": 1,
@@ -12714,17 +12730,14 @@ data: [DONE]\n\n";
                 "approval": {{ "mode": "deny-bash" }},
                 "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
                 "logging": {{ "level": "info", "dir": "~/tmp-t197-logs" }},
-                "jev": {{
-                    "provider": "typesafe",
-                    "baseUrl": "http://127.0.0.1:{jp}",
-                    "intentRouting": {{
-                        "enabled": true,
-                        "cheapModel": "{cheap}"
-                    }}
+                "decision": {{
+                    "model": "decider/jev-latest",
+                    "low": "{low}",
+                    "enabled": true
                 }}
             }}"#
         ))
-        .expect("jev 配置")
+        .expect("decision 配置")
     }
 
     fn run_with(
@@ -12768,11 +12781,11 @@ data: [DONE]\n\n";
         let root = temp_root("hit");
         std::fs::write(
             root.join("models.json"),
-            models_cfg(s.primary_port, s.cheap_port, true),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
         )
         .expect("models");
         let out = run_with(
-            &jev_cfg(s.jev_port, "cheap/haiku-class"),
+            &decision_cfg("cheap/haiku-class"),
             &root,
             "这个函数什么意思",
         );
@@ -12808,11 +12821,11 @@ data: [DONE]\n\n";
             let root = temp_root(tag);
             std::fs::write(
                 root.join("models.json"),
-                models_cfg(s.primary_port, s.cheap_port, true),
+                models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
             )
             .expect("models");
             let out = run_with(
-                &jev_cfg(s.jev_port, "cheap/haiku-class"),
+                &decision_cfg("cheap/haiku-class"),
                 &root,
                 "把 #151 的 council 语义改成三态",
             );
@@ -12844,7 +12857,7 @@ data: [DONE]\n\n";
         let root = temp_root("noconf");
         std::fs::write(
             root.join("models.json"),
-            models_cfg(s.primary_port, s.cheap_port, true),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
         )
         .expect("models");
         let cfg = Config::from_json_validated(
@@ -12881,7 +12894,7 @@ data: [DONE]\n\n";
         );
     }
 
-    /// TC-AC3-1（入口级）：Jev 不可达（连接拒绝）⇒ fail-open 回主力，会话不炸。
+    /// TC-AC3-1（入口级）：决策模型端点不可达（连接拒绝）⇒ fail-open 回主力，会话不炸。
     #[test]
     fn t197_run_jev_down_fail_open() {
         let dead = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -12891,10 +12904,10 @@ data: [DONE]\n\n";
         let root = temp_root("down");
         std::fs::write(
             root.join("models.json"),
-            models_cfg(s.primary_port, s.cheap_port, true),
+            models_cfg(s.primary_port, s.cheap_port, dead_port, true),
         )
         .expect("models");
-        let out = run_with(&jev_cfg(dead_port, "cheap/haiku-class"), &root, "判断一下");
+        let out = run_with(&decision_cfg("cheap/haiku-class"), &root, "判断一下");
         assert!(
             out.as_ref().map(|o| o.ok).unwrap_or(false),
             "run: {:?}",
@@ -12909,19 +12922,61 @@ data: [DONE]\n\n";
         assert!(req.contains("判断一下"), "fail-open ⇒ goal 走主力");
     }
 
-    /// #197 R2（入口级 fail-loud）：cheapModel 无工具能力 ⇒ run 直接 Err（不静默降级）。
+    /// decision-model D3（S3 fail-open）：low 无工具能力 ⇒ **不再中止会话**——
+    /// 装配失败派发 `IntentRoutedDisabled` 一次，主力模型照跑（与 0.8.1 的
+    /// fail-loud 相反；错误面经 TUI 瞬时行 / journal 留痕）。
     #[test]
-    fn t197_run_cheap_no_tools_fails_loud() {
+    fn t_decision_low_no_tools_fails_open() {
         let s = stubs(jev_body("trivial", 0.93, 0.95));
         let root = temp_root("notools");
         std::fs::write(
             root.join("models.json"),
-            models_cfg(s.primary_port, s.cheap_port, false),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, false),
         )
         .expect("models");
-        let out = run_with(&jev_cfg(s.jev_port, "cheap/haiku-class"), &root, "任意");
-        let err = out.expect_err("必须 fail-loud");
-        assert!(err.contains("haiku-class"), "错误指认 cheap 模型：{err}");
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let ev_clone = std::sync::Arc::clone(&events);
+        let cfg = decision_cfg("cheap/haiku-class");
+        let paths = RuntimePaths::from_root(&root);
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("ws");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = move |e: &RunEvent| {
+            if let RunEvent::IntentRoutedDisabled { .. } = e {
+                ev_clone.lock().expect("lock").push("disabled".into());
+            }
+        };
+        let out = run_once(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "任意",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None,
+        )
+        .expect("run 不因装配失败而 Err");
+        assert!(out.ok, "D3：会话照常完成");
+        assert_eq!(
+            events.lock().expect("lock").len(),
+            1,
+            "恰一次 IntentRoutedDisabled warning"
+        );
+        // 主力端口收到请求（fail-open 的行为学证据）。
+        let req = String::from_utf8_lossy(
+            &s.llm_reqs
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("主力收到请求"),
+        )
+        .to_string();
+        assert!(req.contains("任意"), "装配失败 ⇒ goal 走主力");
     }
 
     /// AC-5 派生链豁免：`overrides.model_spec`（role preferred）⇒ 不路由（#173 语义优先）。
@@ -12931,7 +12986,7 @@ data: [DONE]\n\n";
         let root = temp_root("derived");
         std::fs::write(
             root.join("models.json"),
-            models_cfg(s.primary_port, s.cheap_port, true),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
         )
         .expect("models");
         let paths = RuntimePaths::from_root(&root);
@@ -12944,7 +12999,7 @@ data: [DONE]\n\n";
             ..Default::default()
         };
         let out = run_once(
-            &jev_cfg(s.jev_port, "cheap/haiku-class"),
+            &decision_cfg("cheap/haiku-class"),
             &paths,
             ws.as_path(),
             "这个函数什么意思",
@@ -12990,11 +13045,11 @@ data: [DONE]\n\n";
         let root = temp_root("journal-hit");
         std::fs::write(
             root.join("models.json"),
-            models_cfg(s.primary_port, s.cheap_port, true),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
         )
         .expect("models");
         let out = run_with(
-            &jev_cfg(s.jev_port, "cheap/haiku-class"),
+            &decision_cfg("cheap/haiku-class"),
             &root,
             "这个函数什么意思",
         )
@@ -13038,15 +13093,10 @@ data: [DONE]\n\n";
         let root = temp_root("journal-miss");
         std::fs::write(
             root.join("models.json"),
-            models_cfg(s.primary_port, s.cheap_port, true),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
         )
         .expect("models");
-        let out = run_with(
-            &jev_cfg(s.jev_port, "cheap/haiku-class"),
-            &root,
-            "改三态语义",
-        )
-        .expect("run");
+        let out = run_with(&decision_cfg("cheap/haiku-class"), &root, "改三态语义").expect("run");
         assert!(out.ok);
         let path = root
             .join("sessions")
@@ -13074,7 +13124,7 @@ data: [DONE]\n\n";
             let root = temp_root(&format!("tui-{tag}"));
             std::fs::write(
                 root.join("models.json"),
-                models_cfg(s.primary_port, s.cheap_port, true),
+                models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
             )
             .expect("models");
             let cfg_json = format!(
@@ -13087,17 +13137,14 @@ data: [DONE]\n\n";
                     "approval": {{ "mode": "deny-bash" }},
                     "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
                     "logging": {{ "level": "info", "dir": "~/tmp-t197-logs" }},
-                    "jev": {{
-                        "provider": "typesafe",
-                        "baseUrl": "http://127.0.0.1:{}",
-                        "intentRouting": {{
-                            "enabled": true,
-                            "cheapModel": "cheap/haiku-class",
-                            "showInTui": {}
-                        }}
+                    "decision": {{
+                        "model": "decider/jev-latest",
+                        "low": "cheap/haiku-class",
+                        "enabled": true,
+                        "showInTui": {}
                     }}
                 }}"#,
-                s.jev_port, show
+                show
             );
             let cfg = Config::from_json_validated(&cfg_json).expect("cfg");
             let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));

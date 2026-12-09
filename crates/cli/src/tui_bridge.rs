@@ -133,6 +133,9 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // ② `push_event_line_raw` 的瞬时限时行（footer 上方，3 条上限，自动过期）。
         // 与 `Retrying`/`ThinkingDegraded` 同组：判定是过程信息，不是正文。
         RunEvent::IntentRouted { .. } => UiAction::Ignored,
+        // decision-model S3：装配失败 warning——同 IntentRouted 过程信息组（Ignored；
+        // 呈现由 tui_session 瞬时行通道负责）。
+        RunEvent::IntentRoutedDisabled { .. } => UiAction::Ignored,
         // #201 S1：工具集变化——瞬时行走 `push_event_line_raw`（同 IntentRouted：
         // 不迁 7 态、不入 scrollback，呈现由 tui_session 瞬时行通道负责）。
         RunEvent::ToolsetChanged { .. } => UiAction::Ignored,

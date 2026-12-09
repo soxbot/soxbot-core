@@ -141,70 +141,117 @@ pub struct Config {
     pub delegate: DelegateConfig,
     /// **#197 T2**：TypeSafe Jev（System One）意图路由配置段（`jev.*`）。
     ///
-    /// **缺段 = 完全不挂载**（AC-1 零配置不变式，与 advisor/classifier 同判例）：
-    /// 路由模块不构造、不注入、journal 无 `intent-route` 行 ⇒ 主环行为逐字节一致。
-    /// 配置后 = **显式数据出域同意**（业主口径：「配置了就能使用，默认不配置不能使用」）。
+    /// **decision-model D4 迁移段**：0.8.1 发布形态（特殊渠道 + 自带凭据旁路）；
+    /// 读取时警告 + 自动映射到 `decision` 段，两个版本后移除（业主裁定 4A）。
     #[serde(default)]
     pub jev: Option<JevConfig>,
+    /// **decision-model D2**：决策面配置段（`decision.*`）——provider/endpoint/key
+    /// 全部回归 models.json 统一体系，config 只做决策面选型 + 高/中/低分层指配。
+    ///
+    /// **缺段 = 完全不挂载**（AC-1 零配置不变式，同 `jev` 判例）：路由模块不构造、
+    /// 不注入、journal 无 `intent-route` 行 ⇒ 主环行为逐字节一致。
+    #[serde(default)]
+    pub decision: Option<DecisionConfig>,
 }
 
-/// **#197 T2**：Jev 段（provider 选择 + 凭据 + 意图路由旋钮）。
+/// **decision-model D2**：决策面配置段（`decision.*`，camelCase）。
 ///
-/// 凭据口径与 `providers.*.apiKey` 同判例（红线 R13）：只接受 `$ENV_VAR` 引用，
-/// 明文在 [`Config::validate`] **加载期即拒**；key 不进 argv/日志。
+/// 决策模型（`model`）与执行模型（`high`/`mid`/`low`）一律 `provider/model` 形式、
+/// 一律在 models.json 登记（D1 `role` 标记）；**不存在独立凭据/端点旁路**——
+/// 凭据解析全部走 provider 段（keychain/env 同 execution 判例）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct JevConfig {
-    /// transport provider 标识（`typesafe` 缺省；预留本地无出域替代 `laya`）。
+pub struct DecisionConfig {
+    /// 决策模型（`provider/model`；models.json 中须 `role: "decision"`）。
     #[serde(default)]
-    pub provider: Option<String>,
-    /// `$ENV_VAR` 引用（R13 禁明文）；缺省 = 无鉴权（仅自建/本地 stub 有意义）。
+    pub model: Option<String>,
+    /// 高档执行模型（`provider/model`；缺省 = 现役主力，即不替换）。
     #[serde(default)]
-    pub api_key_ref: Option<String>,
-    /// endpoint 覆盖（缺省 `https://api.typesafe.ai`；自建/本地替代/测试用）。
+    pub high: Option<String>,
+    /// 中档执行模型（`provider/model`；首版预留不消费，登记面先落）。
     #[serde(default)]
-    pub base_url: Option<String>,
-    /// 意图路由段——**缺段 = 路由关闭**（AC-1）。
+    pub mid: Option<String>,
+    /// 低档执行模型（`provider/model`；即意图路由命中后的目标，原 cheapModel）。
     #[serde(default)]
-    pub intent_routing: Option<IntentRoutingConfig>,
-}
-
-/// **#197**：意图路由旋钮（`jev.intentRouting.*`）。
-///
-/// 「三态」是**路由结果**（trivial/work/Unclear）而非 choice 候选数：choice 候选集只有
-/// `trivial`/`work` 两目，Unclear 由 companion Noul 唯一判定（S2 F1 契约级修订，
-/// spike 实证 choice 永远返回某个选项）。
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IntentRoutingConfig {
-    /// 路由总开关；**缺段即关**。`false` 与缺段等价（不挂载）。
+    pub low: Option<String>,
+    /// 意图路由总开关；**缺段即关**。`false` 与缺段等价（不挂载）。
     #[serde(default)]
     pub enabled: bool,
-    /// 简单任务的目标模型（`provider/model` 或短名）；**必须具备工具能力**，
-    /// 否则启动 fail-loud（#197 R2——工具轮需工具面）。
-    #[serde(default)]
-    pub cheap_model: Option<String>,
-    /// 采信阈值（choice 概率下限；S2 判据：`noul>0.7` **且** `choice_prob>=threshold`）。
-    #[serde(default = "jev_default_threshold")]
+    /// 采信阈值（choice 概率下限；判据：noul≥0.7 且 choice_prob≥threshold）。
+    #[serde(default = "decision_default_threshold")]
     pub threshold: f64,
-    /// 判定超时（毫秒，缺省 800；超时 ⇒ fail-open 回落主力，AC-3）。
-    #[serde(default = "jev_default_timeout_ms")]
+    /// 判定超时（毫秒，缺省 800；超时 ⇒ fail-open 回落主力）。
+    #[serde(default = "decision_default_timeout_ms")]
     pub timeout_ms: u64,
-    /// TUI 状态栏显示**独立开关**（缺省 true；显示开关 ≠ 路由开关，AC-9）。
-    #[serde(default = "jev_default_show_in_tui")]
+    /// TUI 状态栏显示独立开关（缺省 true；显示开关 ≠ 路由开关）。
+    #[serde(default = "decision_default_show_in_tui")]
     pub show_in_tui: bool,
 }
 
-fn jev_default_threshold() -> f64 {
+fn decision_default_threshold() -> f64 {
     0.7
 }
 
-fn jev_default_timeout_ms() -> u64 {
+fn decision_default_timeout_ms() -> u64 {
     800
 }
 
-fn jev_default_show_in_tui() -> bool {
+fn decision_default_show_in_tui() -> bool {
     true
+}
+
+/// **decision-model D4**：旧 `jev` 段（0.8.1 形态，兼容迁移）。
+///
+/// 读取即警告 + 按 D4 映射到 [`DecisionConfig`]：`cheapModel → decision.low`、
+/// `threshold/timeoutMs/showInTui` 平移、`apiKeyRef/provider/baseUrl` 因 provider 化
+/// **弃用**（凭据改走 provider 段）。两个版本后移除本段与映射逻辑。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JevConfig {
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub api_key_ref: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// 旧意图路由旋钮段（映射平移到 `decision.*`）。
+    #[serde(default)]
+    pub intent_routing: Option<LegacyIntentRouting>,
+}
+
+/// 旧 `jev.intentRouting.*`（映射平移面；语义不变）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyIntentRouting {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub cheap_model: Option<String>,
+    #[serde(default = "decision_default_threshold")]
+    pub threshold: f64,
+    #[serde(default = "decision_default_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "decision_default_show_in_tui")]
+    pub show_in_tui: bool,
+}
+
+impl JevConfig {
+    /// D4 映射：旧段 → 新 `DecisionConfig`（缺字段走新段缺省；`apiKeyRef/provider/
+    /// baseUrl` 弃用不映射）。**纯函数**，load 后即调（警告与映射在 config 加载面）。
+    #[must_use]
+    pub fn to_decision(&self) -> DecisionConfig {
+        let ir = self.intent_routing.clone().unwrap_or_default();
+        DecisionConfig {
+            model: None,
+            high: None,
+            mid: None,
+            low: ir.cheap_model,
+            enabled: ir.enabled,
+            threshold: ir.threshold,
+            timeout_ms: ir.timeout_ms,
+            show_in_tui: ir.show_in_tui,
+        }
+    }
 }
 
 /// **ADR-033 D5**：delegate 预算/并发护栏配置段（`delegate.*`，camelCase）。
@@ -727,7 +774,6 @@ impl Config {
             })
         })
     }
-
     /// 从文件读取并解析。
     ///
     /// # Errors
@@ -736,9 +782,24 @@ impl Config {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| RuntimeError::io(IoOp::ReadConfigJson, path, e))?;
         let mut cfg = Self::from_json(&raw)?;
+        cfg.migrate_legacy_jev();
         // ADR-018：托管强制关（环境变量优先于 config 文件）。
         cfg.apply_env_overrides()?;
         Ok(cfg)
+    }
+
+    /// decision-model D4：旧 `jev` 段兼容迁移（load 面单一入口）。
+    ///
+    /// 有 `jev` 段且**未**配置 `decision` 段 ⇒ 按映射规则自动转换并就地挂上；
+    /// 两者同存 ⇒ `decision` 优先（用户已迁移），旧段忽略。**不校验**、不 fail——
+    /// 迁移面只做机械映射，旋钮非法值由 [`Self::validate`] 统一把关。
+    pub fn migrate_legacy_jev(&mut self) {
+        if self.decision.is_some() {
+            return;
+        }
+        if let Some(legacy) = &self.jev {
+            self.decision = Some(legacy.to_decision());
+        }
     }
 
     /// ADR-018：解析 `SOXBOT_NET_ENABLED` 取值。
@@ -944,30 +1005,23 @@ impl Config {
                 ));
             }
         }
-        // #197 T2：jev 段 fail-closed 校验（缺段 = 关闭 = 直接跳过，AC-1）。
-        if let Some(jev) = &self.jev {
-            // R13：凭据只接受 $ENV_VAR 引用（明文加载即拒；**不回显原文**——
-            // provider 面 `plaintext_api_key_is_refused_fail_closed` 同判例）。
-            if let Some(r) = &jev.api_key_ref
-                && !r.starts_with('$')
-            {
-                return Err(RuntimeError::config(ConfigKind::JevApiKeyRefInvalid));
+        // decision-model D2/S3：decision 段 fail-closed 校验（缺段 = 关闭 = 直接跳过）。
+        // ★ 仅值域校验（threshold/timeout/low 指配）——模型存在性/role/凭据是**装配期**
+        //   fail-open 面（S3：不中止会话），不得在 validate 里 fail-loud。
+        if let Some(dec) = &self.decision
+            && dec.enabled
+        {
+            if !(0.0..=1.0).contains(&dec.threshold) {
+                return Err(RuntimeError::config(ConfigKind::DecisionThresholdInvalid {
+                    got: dec.threshold.to_string(),
+                }));
             }
-            if let Some(ir) = &jev.intent_routing
-                && ir.enabled
-            {
-                if !(0.0..=1.0).contains(&ir.threshold) {
-                    return Err(RuntimeError::config(ConfigKind::JevThresholdInvalid {
-                        got: ir.threshold.to_string(),
-                    }));
-                }
-                if ir.timeout_ms == 0 {
-                    return Err(RuntimeError::config(ConfigKind::JevTimeoutZero));
-                }
-                let cheap = ir.cheap_model.as_deref().unwrap_or("").trim();
-                if cheap.is_empty() {
-                    return Err(RuntimeError::config(ConfigKind::JevCheapModelEmpty));
-                }
+            if dec.timeout_ms == 0 {
+                return Err(RuntimeError::config(ConfigKind::DecisionTimeoutZero));
+            }
+            let low = dec.low.as_deref().unwrap_or("").trim();
+            if low.is_empty() {
+                return Err(RuntimeError::config(ConfigKind::DecisionLowEmpty));
             }
         }
         Ok(())
@@ -1068,7 +1122,7 @@ impl Config {
                 "priceSource": {"enum": ["pricemon", "models-dev"], "default": "pricemon", "description": sdoc(Key::SchemaDocPriceSource)},
                 "currency": {"enum": ["CNY", "USD", "GBP", "EUR", "JPY", "SGD", "AUD", "KRW"], "description": sdoc(Key::SchemaDocCurrency)},
                 "jev": {"type": "object", "description": sdoc(Key::SchemaDocJev), "properties": {
-                    "provider": {"type": "string", "default": "typesafe"},
+                    "provider": {"type": "string"},
                     "apiKeyRef": {"type": "string", "description": sdoc(Key::SchemaDocApiKeyRef)},
                     "baseUrl": {"type": "string"},
                     "intentRouting": {"type": "object", "properties": {
@@ -1077,6 +1131,15 @@ impl Config {
                         "threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7},
                         "timeoutMs": {"type": "integer", "minimum": 1, "default": 800},
                         "showInTui": {"type": "boolean", "default": true}}}}},
+                "decision": {"type": "object", "description": sdoc(Key::SchemaDocDecision), "properties": {
+                    "model": {"type": "string", "description": sdoc(Key::SchemaDocDecisionModel)},
+                    "high": {"type": "string", "description": sdoc(Key::SchemaDocDecisionHigh)},
+                    "mid": {"type": "string", "description": sdoc(Key::SchemaDocDecisionMid)},
+                    "low": {"type": "string", "description": sdoc(Key::SchemaDocDecisionLow)},
+                    "enabled": {"type": "boolean", "default": false},
+                    "threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7},
+                    "timeoutMs": {"type": "integer", "minimum": 1, "default": 800},
+                    "showInTui": {"type": "boolean", "default": true}}},
                 "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash", "auto-mode", "strict"], "description": sdoc(Key::SchemaDocApprovalMode)}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
                     "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocMaxConcurrent)},
@@ -2064,36 +2127,43 @@ mod tests {
             "\"jev\": {\"intentRouting\": {\"enabled\": true, \"cheapModel\": \"jingyuan/m\"}},\"sessionDir\"",
         );
         let c = Config::from_json_validated(&json).expect("最小段合法");
-        let ir = c.jev.as_ref().expect("jev").intent_routing.as_ref().expect("ir");
+        let ir = c
+            .jev
+            .as_ref()
+            .expect("jev")
+            .intent_routing
+            .as_ref()
+            .expect("ir");
         assert!((ir.threshold - 0.7).abs() < 1e-9, "threshold 缺省 0.7");
         assert_eq!(ir.timeout_ms, 800, "timeoutMs 缺省 800（S2 F5）");
         assert!(ir.show_in_tui, "showInTui 缺省 true（S2 F2）");
     }
 
-    /// TC-AC6-1：明文 apiKeyRef ⇒ 加载即拒（R13）；错误信息不得回显 key 本体。
+    /// decision-model D2：凭据不再走 config 段（旧 `jev.apiKeyRef` 已弃用）——
+    /// 凭据统一由 models.json provider 段解析（keychain / $ENV），config 面
+    /// 不存在明文 key 字段，故 R13 不再需要在 config 侧设闸。
     #[test]
-    fn t197_jev_plaintext_key_refused() {
-        let json = GOLDEN.replace(
-            "\"sessionDir\"",
-            "\"jev\": {\"apiKeyRef\": \"sk-plaintext-0123456789abcdef\"},\"sessionDir\"",
-        );
-        let err = Config::from_json_validated(&json).expect_err("明文必须拒绝");
-        let msg = err.to_string();
-        assert!(msg.contains("apiKeyRef") || msg.contains("jev"), "{msg}");
-        assert!(
-            !msg.contains("sk-plaintext"),
-            "错误信息不得含明文：{msg}"
-        );
+    fn t_decision_has_no_credential_field() {
+        let schema = Config::json_schema();
+        let props = schema["properties"]["decision"]["properties"]
+            .as_object()
+            .expect("decision properties");
+        for forbidden in ["apiKey", "apiKeyRef", "baseUrl"] {
+            assert!(
+                !props.contains_key(forbidden),
+                "decision 段不得有凭据/端点字段：{forbidden}（D2 provider 化）"
+            );
+        }
     }
 
     /// threshold 超界（1.5 / -0.1）⇒ fail-closed 定位到字段。
     #[test]
-    fn t197_jev_threshold_out_of_range_rejected() {
+    fn t_decision_threshold_out_of_range_rejected() {
         for bad in ["1.5", "-0.1"] {
             let json = GOLDEN.replace(
                 "\"sessionDir\"",
                 &format!(
-                    "\"jev\": {{\"intentRouting\": {{\"enabled\": true, \"cheapModel\": \"jingyuan/m\", \"threshold\": {bad}}}}},\"sessionDir\""
+                    "\"decision\": {{\"enabled\": true, \"low\": \"jingyuan/m\", \"threshold\": {bad}}},\"sessionDir\""
                 ),
             );
             let err = Config::from_json_validated(&json).expect_err("超界必须拒绝");
@@ -2103,38 +2173,38 @@ mod tests {
 
     /// timeoutMs=0 ⇒ fail-closed（每轮必超时的配置没有意义，写配置即拒）。
     #[test]
-    fn t197_jev_timeout_zero_rejected() {
+    fn t_decision_timeout_zero_rejected() {
         let json = GOLDEN.replace(
             "\"sessionDir\"",
-            "\"jev\": {\"intentRouting\": {\"enabled\": true, \"cheapModel\": \"jingyuan/m\", \"timeoutMs\": 0}},\"sessionDir\"",
+            "\"decision\": {\"enabled\": true, \"low\": \"jingyuan/m\", \"timeoutMs\": 0},\"sessionDir\"",
         );
         let err = Config::from_json_validated(&json).expect_err("0 必须拒绝");
         assert!(err.to_string().contains("timeoutMs"), "{err}");
     }
 
-    /// enabled=true 但 cheapModel 缺失/空 ⇒ fail-closed（#197 R2 前置闸）。
+    /// enabled=true 但 low 缺失/空 ⇒ fail-closed。
     #[test]
-    fn t197_jev_cheap_model_required() {
+    fn t_decision_low_required() {
         for seg in [
-            "{\"intentRouting\": {\"enabled\": true}}",
-            "{\"intentRouting\": {\"enabled\": true, \"cheapModel\": \"\"}}",
-            "{\"intentRouting\": {\"enabled\": true, \"cheapModel\": \"  \"}}",
+            "{\"enabled\": true}",
+            "{\"enabled\": true, \"low\": \"\"}",
+            "{\"enabled\": true, \"low\": \"  \"}",
         ] {
             let json = GOLDEN.replace(
                 "\"sessionDir\"",
-                &format!("\"jev\": {seg},\"sessionDir\""),
+                &format!("\"decision\": {seg},\"sessionDir\""),
             );
-            let err = Config::from_json_validated(&json).expect_err("缺 cheapModel 必须拒绝");
-            assert!(err.to_string().contains("cheapModel"), "{seg}: {err}");
+            let err = Config::from_json_validated(&json).expect_err("缺 low 必须拒绝");
+            assert!(err.to_string().contains("decision.low"), "{seg}: {err}");
         }
     }
 
     /// enabled=false 时其余旋钮不校验（路由未开，旋钮值不影响行为——缺省即关）。
     #[test]
-    fn t197_jev_disabled_skips_knob_validation() {
+    fn t_decision_disabled_skips_knob_validation() {
         let json = GOLDEN.replace(
             "\"sessionDir\"",
-            "\"jev\": {\"intentRouting\": {\"enabled\": false, \"threshold\": 9.9, \"timeoutMs\": 0}},\"sessionDir\"",
+            "\"decision\": {\"enabled\": false, \"threshold\": 9.9, \"timeoutMs\": 0},\"sessionDir\"",
         );
         let c = Config::from_json_validated(&json).expect("enabled=false 时旋钮不校验");
         c.validate().expect("同上");
@@ -2154,10 +2224,114 @@ mod tests {
         let ir = schema["properties"]["jev"]["properties"]["intentRouting"]["properties"]
             .as_object()
             .expect("intentRouting properties");
-        for k in ["enabled", "cheapModel", "threshold", "timeoutMs", "showInTui"] {
+        for k in [
+            "enabled",
+            "cheapModel",
+            "threshold",
+            "timeoutMs",
+            "showInTui",
+        ] {
             assert!(ir.contains_key(k), "schema 缺 intentRouting.{k}");
         }
         let (_, warns) = Config::from_json_with_warnings(GOLDEN_JEV).expect("合法");
         assert!(warns.is_empty(), "jev 已是已知键：{warns:?}");
+    }
+
+    /// decision-model S2：`decision` 段解析 + 缺省旋钮 + schema 登记。
+    #[test]
+    fn t_decision_config_parses_with_defaults() {
+        let json = GOLDEN.replace(
+            "\"sessionDir\"",
+            "\"decision\": {\"model\": \"jingyuan/jev-latest\", \"low\": \"jingyuan/haiku-class\", \"enabled\": true},\"sessionDir\"",
+        );
+        let c = Config::from_json(&json).expect("parse");
+        let d = c.decision.as_ref().expect("decision 段");
+        assert_eq!(d.model.as_deref(), Some("jingyuan/jev-latest"));
+        assert_eq!(d.low.as_deref(), Some("jingyuan/haiku-class"));
+        assert!(d.enabled);
+        assert!((d.threshold - 0.7).abs() < f64::EPSILON, "缺省 threshold");
+        assert_eq!(d.timeout_ms, 800, "缺省 timeoutMs");
+        assert!(d.show_in_tui, "缺省 showInTui");
+        assert!(d.high.is_none() && d.mid.is_none());
+        c.validate().expect("值域合法");
+        let schema = Config::json_schema();
+        let props = schema["properties"]["decision"]["properties"]
+            .as_object()
+            .expect("decision properties");
+        for k in [
+            "model",
+            "high",
+            "mid",
+            "low",
+            "enabled",
+            "threshold",
+            "timeoutMs",
+            "showInTui",
+        ] {
+            assert!(props.contains_key(k), "schema 缺 decision.{k}");
+        }
+    }
+
+    /// decision-model S2：值域校验三臂（threshold 超界 / timeout=0 / low 缺失）。
+    #[test]
+    fn t_decision_validate_value_domain() {
+        let cases: [(&str, bool); 4] = [
+            ("\"threshold\": 1.5", false),
+            ("\"timeoutMs\": 0", false),
+            ("\"low\": \"\"", false),
+            ("\"threshold\": 0.9", true),
+        ];
+        for (snippet, ok) in cases {
+            // low 只在「low 为空」用例里由 snippet 提供，避免重复字段。
+            let extra = if snippet.starts_with("\"low\"") {
+                String::new()
+            } else {
+                "\"low\": \"p/m\", ".to_string()
+            };
+            let json = GOLDEN.replace(
+                "\"sessionDir\"",
+                &format!("\"decision\": {{ \"enabled\": true, {extra}{snippet} }},\"sessionDir\""),
+            );
+            let c = Config::from_json(&json).expect("parse");
+            assert_eq!(c.validate().is_ok(), ok, "snippet={snippet}");
+        }
+        // enabled=false ⇒ low 缺失不拦（路由关闭 = 不消费）。
+        let off = Config::from_json(&GOLDEN.replace(
+            "\"sessionDir\"",
+            "\"decision\": { \"enabled\": false },\"sessionDir\"",
+        ))
+        .expect("parse");
+        assert!(off.validate().is_ok());
+    }
+
+    /// decision-model D4：旧 jev 段 load 期自动迁移为 decision 段；decision 优先。
+    #[test]
+    fn t_legacy_jev_migration() {
+        let legacy = GOLDEN.replace(
+            "\"sessionDir\"",
+            "\"jev\": {\"apiKeyRef\": \"$OLD\", \"intentRouting\": {\"enabled\": true, \"cheapModel\": \"jingyuan/haiku-class\", \"threshold\": 0.8}},\"sessionDir\"",
+        );
+        let c = Config::from_json(&legacy).expect("parse");
+        assert!(c.decision.is_none(), "from_json 不迁移（迁移在 load 面）");
+        let mut c = c;
+        c.migrate_legacy_jev();
+        let d = c.decision.as_ref().expect("迁移后应有 decision 段");
+        assert_eq!(d.low.as_deref(), Some("jingyuan/haiku-class"));
+        assert!(d.enabled);
+        assert!((d.threshold - 0.8).abs() < f64::EPSILON);
+        assert!(d.model.is_none(), "旧段无决策模型选型");
+        c.validate().expect("迁移产物值域合法");
+
+        // decision 段已存在 ⇒ 旧段忽略。
+        let both = GOLDEN.replace(
+            "\"sessionDir\"",
+            "\"decision\": {\"enabled\": true, \"low\": \"jingyuan/haiku-class\"}, \"jev\": {\"intentRouting\": {\"enabled\": true, \"cheapModel\": \"old/m\"}},\"sessionDir\"",
+        );
+        let mut c2 = Config::from_json(&both).expect("parse");
+        c2.migrate_legacy_jev();
+        assert_eq!(
+            c2.decision.as_ref().expect("decision 优先").low.as_deref(),
+            Some("jingyuan/haiku-class")
+        );
     }
 }

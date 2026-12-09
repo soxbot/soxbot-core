@@ -1,31 +1,35 @@
-//! #197 T2：意图路由装配与采信判定（runtime 配置面 → core 判定面的桥）。
+//! #197 T2 / decision-model D2：意图路由装配与采信判定（runtime 配置面 → core 判定面的桥）。
 //!
 //! 职责两件事，**不含任何策略之外的行为**：
 //!
-//! 1. [`ModelRouter::assemble`]：config（[`JevConfig`]）→ 路由器（凭据解析 + Jev
-//!    transport 构造 + cheap 目标模型选择 + **工具能力校验**——#197 R2：`cheapModel`
-//!    无 `supports_tools` ⇒ 启动 fail-loud，绝不静默降级为无工具的 cheap 轮）；
-//! 2. [`ModelRouter::decide`]：一轮用户消息 → `Some(cheap)` 或 `None`（**fail-open**
+//! 1. [`ModelRouter::assemble`]：config（[`DecisionConfig`]）→ 路由器（决策模型 role
+//!    校验 + 低档目标模型选择 + **工具能力校验**——#197 R2：`low` 无 `supports_tools`
+//!    ⇒ 拒绝装配，绝不静默降级为无工具的便宜轮）；
+//! 2. [`ModelRouter::decide`]：一轮用户消息 → `Some(low)` 或 `None`（**fail-open**
 //!    ——任何 Unclear/Unavailable/采信不达标都回落主力 = 现状；判错的代价是
 //!    「多用一次贵模型」，与 classifier 的 fail-closed 相反，#197 D3）。
 //!
 //! # 零配置不变式（AC-1）
 //!
-//! `config.jev` 缺段 ⇒ [`ModelRouter::assemble`] 返回 `None`，调用方**不注入、
+//! `config.decision` 缺段 ⇒ [`ModelRouter::assemble`] 返回 `None`，调用方**不注入、
 //! 不构造、journal 无 `intent-route` 行**——主环行为与未引入本模块时逐字节一致。
 //!
 //! # 出域边界（AC-8）
 //!
-//! 发给 Jev 的只有**本轮用户消息文本**（不含系统提示、工具结果、会话历史）；
-//! `jev` 段配置本身即数据出域的显式同意（业主 2026-11-26 口径）。
+//! 发给决策模型的只有**本轮用户消息文本**（不含系统提示、工具结果、会话历史）；
+//! `decision` 段配置本身即数据出域的显式同意（业主 2026-11-26 口径）。
+//!
+//! # decision-model D1/D2（业主裁定 1A/2A）
+//!
+//! 决策模型不是特殊渠道：`provider`/`endpoint`/`key` 全部来自 `models.json` 的
+//! provider 段（jingyuan 有 jev、阿里有 qwen-decision，都是普通 `role: "decision"`
+//! 模型）；`config.json` 只做选型与分层指配。
 
 use soxbot_core::agent::classifier::ClassifyStatus;
 use soxbot_core::i18n::Key;
-use soxbot_core::provider::{
-    JevTransport, ROUTE_TRIVIAL, RouteVerdict, SelectedModel,
-};
+use soxbot_core::provider::{JevTransport, ModelRole, ROUTE_TRIVIAL, RouteVerdict, SelectedModel};
 
-use crate::config::{IntentRoutingConfig, JevConfig};
+use crate::config::DecisionConfig;
 
 /// 意图路由器（#197 T2）：判定 + 采信 + 目标模型三件套。
 ///
@@ -33,7 +37,7 @@ use crate::config::{IntentRoutingConfig, JevConfig};
 /// 其格式化进调试输出——调试面**不得**含凭据（R13）。
 pub struct ModelRouter {
     transport: JevTransport,
-    cheap: SelectedModel,
+    low: SelectedModel,
     threshold: f64,
     /// TUI 状态栏显示独立开关（AC-9；显示开关 ≠ 路由开关）。
     pub show_in_tui: bool,
@@ -42,7 +46,7 @@ pub struct ModelRouter {
 impl std::fmt::Debug for ModelRouter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModelRouter")
-            .field("cheap", &format!("{}/{}", self.cheap.provider, self.cheap.model))
+            .field("low", &format!("{}/{}", self.low.provider, self.low.model))
             .field("threshold", &self.threshold)
             .field("show_in_tui", &self.show_in_tui)
             .field("api_key", &"<redacted>")
@@ -54,62 +58,59 @@ impl ModelRouter {
     /// config 段 → 路由器（`None` = 未配置/路由关闭 ⇒ 调用方零注入，AC-1）。
     ///
     /// # Errors
-    /// fail-loud 三路（启动期，不静默）：
-    /// - cheap 模型不存在（provider/model 未知）；
-    /// - cheap 模型**不支持工具**（#197 R2）；
-    /// - 凭据解析失败（`$ENV` 缺失 / keychain 不可用）。
+    /// 装配期失败三路（S3 起由调用方降级为 warning + 禁用路由，不中止会话）：
+    /// - 决策/低档模型 `provider/model` 形式非法或 models.json 中不存在；
+    /// - 决策模型未标 `role: "decision"`（D1）；
+    /// - 低档模型**不支持工具**（#197 R2）。
     pub fn assemble(
-        jev: &JevConfig,
-        ir: &IntentRoutingConfig,
+        dec: &DecisionConfig,
         models: &soxbot_core::provider::config::ModelsConfig,
         env: &dyn Fn(&str) -> Option<String>,
         use_keychain: bool,
     ) -> Result<Option<Self>, String> {
-        if !ir.enabled {
+        if !dec.enabled {
             return Ok(None);
         }
-        let cheap_spec = ir.cheap_model.as_deref().unwrap_or("").trim();
-        let (prov, mdl) = match cheap_spec.split_once('/') {
-            Some((p, m)) => (p.to_string(), m.to_string()),
-            None => {
-                return Err(Key::RtCfgJevCheapModelSpecMalformed
-                    .render(soxbot_core::i18n::Lang::Zh, &[cheap_spec]));
-            }
-        };
-        let select = |p: &str, m: &str| -> Result<SelectedModel, String> {
-            if use_keychain {
+        let select = |spec: &str| -> Result<SelectedModel, String> {
+            let (prov, mdl) = match spec.split_once('/') {
+                Some((p, m)) => (p, m),
+                None => {
+                    return Err(Key::RtCfgJevCheapModelSpecMalformed
+                        .render(soxbot_core::i18n::Lang::Zh, &[spec]));
+                }
+            };
+            let out = if use_keychain {
                 let kc = soxbot_core::provider::keychain::MacKeychain;
-                models
-                    .select_with_store(p, m, env, Some(&kc))
-                    .map_err(|e| e.message(soxbot_core::i18n::Lang::Zh))
+                models.select_with_store(prov, mdl, env, Some(&kc))
             } else {
-                models.select(p, m, env).map_err(|e| e.message(soxbot_core::i18n::Lang::Zh))
-            }
+                models.select(prov, mdl, env)
+            };
+            out.map_err(|e| e.message(soxbot_core::i18n::Lang::Zh))
         };
-        let cheap = select(&prov, &mdl)?;
-        // #197 R2：工具轮需工具面——cheap 无 supports_tools ⇒ 启动 fail-loud。
-        if !cheap.caps.supports_tools {
-            let spec = format!("{prov}/{mdl}");
-            return Err(Key::RtCfgJevCheapModelNoTools
-                .render(soxbot_core::i18n::Lang::Zh, &[&spec]));
+        // D1：决策模型必须是 models.json 里标了 role="decision" 的普通模型。
+        let dec_spec = dec.model.as_deref().unwrap_or("").trim();
+        let decision = select(dec_spec)?;
+        if decision.caps.role != ModelRole::Decision {
+            return Err(
+                Key::RtCfgDecisionModelRoleMissing.render(soxbot_core::i18n::Lang::Zh, &[dec_spec])
+            );
         }
-        let base = jev.base_url.as_deref().unwrap_or("https://api.typesafe.ai");
-        let api_key = match &jev.api_key_ref {
-            Some(r) => env(r.trim_start_matches('$'))
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| {
-                    Key::RtCfgJevEnvMissing.render(
-                        soxbot_core::i18n::Lang::Zh,
-                        &[r.trim_start_matches('$')],
-                    )
-                })?,
-            None => String::new(),
-        };
+        // D2：低档目标（原 cheapModel）——工具轮需工具面（#197 R2）。
+        let low_spec = dec.low.as_deref().unwrap_or("").trim();
+        let low = select(low_spec)?;
+        if !low.caps.supports_tools {
+            let spec = format!("{}/{}", low.provider, low.model);
+            return Err(
+                Key::RtCfgJevCheapModelNoTools.render(soxbot_core::i18n::Lang::Zh, &[&spec])
+            );
+        }
+        // 传输层凭据/端点全部取自决策模型所属 provider 段（无旁路）。
+        let api_key = decision.api_key.clone().unwrap_or_default();
         Ok(Some(Self {
-            transport: JevTransport::new(base, api_key, ir.timeout_ms),
-            cheap,
-            threshold: ir.threshold,
-            show_in_tui: ir.show_in_tui,
+            transport: JevTransport::new(&decision.base_url, api_key, dec.timeout_ms),
+            low,
+            threshold: dec.threshold,
+            show_in_tui: dec.show_in_tui,
         }))
     }
 
@@ -125,15 +126,11 @@ impl ModelRouter {
         let hit = matches!(v.status, ClassifyStatus::Classified)
             && v.label == ROUTE_TRIVIAL
             && v.choice_prob >= self.threshold;
-        if hit {
-            Some(&self.cheap)
-        } else {
-            None
-        }
+        if hit { Some(&self.low) } else { None }
     }
 
     /// 判定并返回**完整证据**（#197 T4：journal/事件面需要 status/confidence，
-    /// `decide` 的 `Option` 形态承载不了——一次调用产出两者，不二次请求 Jev）。
+    /// `decide` 的 `Option` 形态承载不了——一次调用产出两者，不二次请求）。
     #[must_use]
     pub fn verdict(&self, user_message: &str) -> RouteVerdict {
         self.transport.route(user_message)
@@ -145,10 +142,10 @@ impl ModelRouter {
         self.threshold
     }
 
-    /// 路由目标（便宜模型；未命中时调用方不消费）。
+    /// 路由目标（低档模型；未命中时调用方不消费）。
     #[must_use]
-    pub fn cheap(&self) -> &SelectedModel {
-        &self.cheap
+    pub fn low(&self) -> &SelectedModel {
+        &self.low
     }
 
     /// journal 行载荷（诊断面；不含用户消息——消息文本不进 journal）。
@@ -156,14 +153,17 @@ impl ModelRouter {
     pub fn journal_fields(&self, verdict: &RouteVerdict) -> String {
         let status = verdict.status.as_str();
         let prob = format!("{:.2}", verdict.choice_prob);
-        Key::JevRouteJournal.render(soxbot_core::i18n::Lang::Zh, &[status, &prob, &self.cheap.model])
+        Key::JevRouteJournal.render(
+            soxbot_core::i18n::Lang::Zh,
+            &[status, &prob, &self.low.model],
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{IntentRoutingConfig, JevConfig};
+    use crate::config::{DecisionConfig, JevConfig};
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::thread;
@@ -176,6 +176,7 @@ mod tests {
                 "apiKey": "$TEST_KEY",
                 "models": {
                     "glm-5.3": { "reasoning": true, "contextWindow": 200000, "maxTokens": 8192, "rank": 10 },
+                    "jev-latest": { "reasoning": false, "contextWindow": 32768, "maxTokens": 4096, "role": "decision" },
                     "haiku-class": { "reasoning": false, "contextWindow": 100000, "maxTokens": 4096, "supportsTools": true, "rank": 3 },
                     "no-tools": { "reasoning": false, "contextWindow": 100000, "maxTokens": 4096, "supportsTools": false, "rank": 1 }
                 }
@@ -191,22 +192,16 @@ mod tests {
         .expect("parse")
     }
 
-    fn ir() -> IntentRoutingConfig {
-        IntentRoutingConfig {
+    fn dec() -> DecisionConfig {
+        DecisionConfig {
+            model: Some("jingyuan/jev-latest".into()),
+            high: None,
+            mid: None,
+            low: Some("jingyuan/haiku-class".into()),
             enabled: true,
-            cheap_model: Some("jingyuan/haiku-class".into()),
             threshold: 0.7,
             timeout_ms: 2000,
             show_in_tui: true,
-        }
-    }
-
-    fn jev_cfg() -> JevConfig {
-        JevConfig {
-            provider: None,
-            api_key_ref: Some("$TEST_KEY".into()),
-            base_url: None,
-            intent_routing: Some(ir()),
         }
     }
 
@@ -232,49 +227,49 @@ mod tests {
             let handle = thread::spawn(move || {
                 let mut buf_all: Vec<u8> = Vec::new();
                 for reply in replies {
-                let (mut sock, _) = match listener.accept() {
-                    Ok(s) => s,
-                    Err(_) => return buf_all,
-                };
-                // 完整读取请求（header + content-length 定长 body）再回复——只读到
-                // header 就回，会在 ureq 未发完 body 时关 socket，撞 broken pipe ⇒
-                // 偶发 Network 错（竞态；判例 = `jev.rs` Stub 完整读取循环）。
-                let mut buf: Vec<u8> = Vec::new();
-                let mut tmp = [0u8; 4096];
-                let mut header_end = 0usize;
-                let mut body_len = 0usize;
-                loop {
-                    let n = sock.read(&mut tmp).unwrap_or(0);
-                    if n == 0 {
-                        break;
+                    let (mut sock, _) = match listener.accept() {
+                        Ok(s) => s,
+                        Err(_) => return buf_all,
+                    };
+                    // 完整读取请求（header + content-length 定长 body）再回复——只读到
+                    // header 就回，会在 ureq 未发完 body 时关 socket，撞 broken pipe ⇒
+                    // 偶发 Network 错（竞态；判例 = `jev.rs` Stub 完整读取循环）。
+                    let mut buf: Vec<u8> = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let mut header_end = 0usize;
+                    let mut body_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end == 0
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = pos + 4;
+                            let head = String::from_utf8_lossy(&buf[..pos]);
+                            body_len = head
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())?
+                                })
+                                .unwrap_or(0);
+                        }
+                        if header_end > 0 && buf.len() - header_end >= body_len {
+                            break;
+                        }
                     }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if header_end == 0
-                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                    {
-                        header_end = pos + 4;
-                        let head = String::from_utf8_lossy(&buf[..pos]);
-                        body_len = head
-                            .lines()
-                            .find_map(|l| {
-                                let (k, v) = l.split_once(':')?;
-                                k.eq_ignore_ascii_case("content-length")
-                                    .then(|| v.trim().parse::<usize>().ok())?
-                            })
-                            .unwrap_or(0);
-                    }
-                    if header_end > 0 && buf.len() - header_end >= body_len {
-                        break;
-                    }
-                }
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    reply.len(),
-                    reply
-                );
-                let _ = sock.write_all(resp.as_bytes());
-                let _ = sock.flush();
-                buf_all.extend_from_slice(&buf);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        reply.len(),
+                        reply
+                    );
+                    let _ = sock.write_all(resp.as_bytes());
+                    let _ = sock.flush();
+                    buf_all.extend_from_slice(&buf);
                 }
                 buf_all
             });
@@ -303,84 +298,130 @@ mod tests {
         ]
     }
 
-    /// TC-AC1-1（配置面）：缺段 ⇒ None（路由器不构造）；enabled=false 同。
+    /// TC-AC1-1（配置面）：enabled=false ⇒ None（路由器不构造）；
+    /// 缺段（config.decision 为 None）由调用方跳过，不入本模块。
     #[test]
     fn t197_assemble_none_when_disabled() {
         let m = models();
         let env = env_of(&[("TEST_KEY", "v")]);
-        // 缺段 = config.jev 为 None 的场景由调用方跳过；这里钉 enabled=false。
-        let mut jev = jev_cfg();
-        jev.intent_routing.as_mut().expect("ir").enabled = false;
-        assert!(ModelRouter::assemble(&jev, jev.intent_routing.as_ref().expect("ir"), &m, &env, false)
-            .expect("ok")
-            .is_none());
+        let mut d = dec();
+        d.enabled = false;
+        assert!(
+            ModelRouter::assemble(&d, &m, &env, false)
+                .expect("ok")
+                .is_none()
+        );
     }
 
-    /// TC-AC6-1（凭据面）：$ENV 引用解析成功；明文 key 在 Config::validate 已拒
-    /// （本模块只收解析后的引用原文），ENV 缺失 ⇒ Err fail-loud。
+    /// D1：决策模型未标 role="decision" ⇒ Err（选型面校验）。
     #[test]
-    fn t197_assemble_env_missing_fails_loud() {
+    fn t_decision_model_role_missing_rejected() {
         let m = models();
-        let env = env_of(&[]);
-        let jev = jev_cfg();
-        let err = ModelRouter::assemble(&jev, &ir(), &m, &env, false)
-            .expect_err("缺凭据必须 fail-loud");
-        assert!(err.contains("TEST_KEY"), "{err}");
+        let env = env_of(&[("TEST_KEY", "v")]);
+        let mut d = dec();
+        d.model = Some("jingyuan/haiku-class".into());
+        let err = ModelRouter::assemble(&d, &m, &env, false).expect_err("role 未标必须拒绝");
+        assert!(err.contains("decision"), "{err}");
     }
 
-    /// #197 R2：cheap 无工具能力 ⇒ 启动 fail-loud（不许静默降级）。
+    /// D1：决策模型不存在（provider/model 未知）⇒ Err。
+    #[test]
+    fn t_decision_model_unknown_rejected() {
+        let m = models();
+        let env = env_of(&[("TEST_KEY", "v")]);
+        let mut d = dec();
+        d.model = Some("jingyuan/no-such".into());
+        assert!(ModelRouter::assemble(&d, &m, &env, false).is_err());
+    }
+
+    /// #197 R2：low 无工具能力 ⇒ Err（不许静默降级）。
     #[test]
     fn t197_assemble_no_tools_fails_loud() {
         let m = models();
         let env = env_of(&[("TEST_KEY", "v")]);
-        let mut jev = jev_cfg();
-        jev.intent_routing.as_mut().expect("ir").cheap_model = Some("jingyuan/no-tools".into());
-        let err = ModelRouter::assemble(&jev, jev.intent_routing.as_ref().expect("ir"), &m, &env, false)
-            .expect_err("无工具模型必须拒绝");
+        let mut d = dec();
+        d.low = Some("jingyuan/no-tools".into());
+        let err = ModelRouter::assemble(&d, &m, &env, false).expect_err("无工具模型必须拒绝");
         assert!(err.contains("supports_tools=false"), "{err}");
     }
 
-    /// 短名（无 provider 前缀）⇒ Err（fail-loud，不给猜测面）。
+    /// 短名（无 provider 前缀）⇒ Err（不给猜测面）。
     #[test]
     fn t197_assemble_short_name_rejected() {
         let m = models();
         let env = env_of(&[("TEST_KEY", "v")]);
-        let mut jev = jev_cfg();
-        jev.intent_routing.as_mut().expect("ir").cheap_model = Some("haiku-class".into());
-        assert!(ModelRouter::assemble(&jev, jev.intent_routing.as_ref().expect("ir"), &m, &env, false).is_err());
+        let mut d = dec();
+        d.low = Some("haiku-class".into());
+        assert!(ModelRouter::assemble(&d, &m, &env, false).is_err());
     }
 
-    /// TC-AC2-1：choice=trivial + noul=0.95 + conf=0.93 ≥ 0.7 ⇒ Some(cheap)。
+    /// D4：旧 jev 段映射——cheapModel→low、旋钮平移、apiKeyRef 弃用。
     #[test]
-    fn t197_decide_hit_routes_to_cheap() {
+    fn t_legacy_jev_maps_to_decision() {
+        let legacy = JevConfig {
+            provider: Some("typesafe".into()),
+            api_key_ref: Some("$OLD_KEY".into()),
+            base_url: Some("https://old.example.com".into()),
+            intent_routing: Some(crate::config::LegacyIntentRouting {
+                enabled: true,
+                cheap_model: Some("jingyuan/haiku-class".into()),
+                threshold: 0.8,
+                timeout_ms: 500,
+                show_in_tui: false,
+            }),
+        };
+        let d = legacy.to_decision();
+        assert_eq!(d.low.as_deref(), Some("jingyuan/haiku-class"));
+        assert!(d.enabled);
+        assert!((d.threshold - 0.8).abs() < f64::EPSILON);
+        assert_eq!(d.timeout_ms, 500);
+        assert!(!d.show_in_tui);
+        assert!(d.model.is_none(), "旧段无决策模型选型，须由用户补配");
+    }
+
+    /// TC-AC2-1：choice=trivial + noul=0.95 + conf=0.93 ≥ 0.7 ⇒ Some(low)。
+    /// 传输层凭据/端点来自决策模型 provider 段（baseUrl=stub 端口）。
+    #[test]
+    fn t197_decide_hit_routes_to_low() {
         let m = models();
         let env = env_of(&[("TEST_KEY", "v")]);
         let stub = Stub::start(answers_json("trivial", 0.93, 0.95));
-        let mut jev = jev_cfg();
-        jev.base_url = Some(format!("http://127.0.0.1:{}", stub.port));
-        let router = ModelRouter::assemble(&jev, &ir(), &m, &env, false)
+        // 把 jev-latest 挂到本地 stub：重写 models.json 内容里的 baseUrl。
+        let models_json = VALID_MODELS.replace(
+            "https://api.example.com",
+            &format!("http://127.0.0.1:{}", stub.port),
+        );
+        let m = soxbot_core::provider::config::ModelsConfig::parse(
+            &models_json,
+            std::path::Path::new("models.json"),
+        )
+        .expect("parse stub models");
+        let router = ModelRouter::assemble(&dec(), &m, &env, false)
             .expect("ok")
             .expect("enabled");
         let picked = router.decide("这个函数什么意思？");
-        assert!(picked.is_some(), "命中必须路由到 cheap");
+        assert!(picked.is_some(), "命中必须路由到 low");
         assert_eq!(picked.expect("picked").model, "haiku-class");
         let _ = stub.request();
     }
 
-    /// TC-AC3-1：choice=work（即使 noul/conf 双高）⇒ None 回落主力。
-    ///
-    /// 判定面纯本地（不采信即结束），无需网络——用不可达端点确保「若误采信
-    /// 就会连网失败」，反证 work 分支不依赖网络应答。
+    /// TC-AC3-1：choice=work（即使 noul/conf 双高）⇒ None 回落主力（纯本地判定）。
     #[test]
     fn t197_decide_work_falls_back() {
         let m = models();
         let env = env_of(&[("TEST_KEY", "v")]);
-        let mut jev = jev_cfg();
-        jev.base_url = Some("http://127.0.0.1:1".into());
-        let router = ModelRouter::assemble(&jev, &ir(), &m, &env, false)
+        let mut d = dec();
+        // 不可达端点：若误采信就会连网失败，反证 work 分支不依赖网络应答。
+        d.model = Some("jingyuan/jev-latest".into());
+        let models_json = VALID_MODELS.replace("https://api.example.com", "http://127.0.0.1:1");
+        let m = soxbot_core::provider::config::ModelsConfig::parse(
+            &models_json,
+            std::path::Path::new("models.json"),
+        )
+        .expect("parse");
+        let router = ModelRouter::assemble(&d, &m, &env, false)
             .expect("ok")
             .expect("enabled");
-        // 不可达 ⇒ Unavailable ⇒ None（AC-3 的 Unavailable 分支）。
         assert!(router.decide("把 #151 的语义改成三态").is_none());
     }
 
@@ -390,23 +431,34 @@ mod tests {
         let m = models();
         let env = env_of(&[("TEST_KEY", "v")]);
         let stub = Stub::start(answers_json("trivial", 0.5, 0.95));
-        let mut jev = jev_cfg();
-        jev.base_url = Some(format!("http://127.0.0.1:{}", stub.port));
-        let router = ModelRouter::assemble(&jev, &ir(), &m, &env, false)
+        let models_json = VALID_MODELS.replace(
+            "https://api.example.com",
+            &format!("http://127.0.0.1:{}", stub.port),
+        );
+        let m = soxbot_core::provider::config::ModelsConfig::parse(
+            &models_json,
+            std::path::Path::new("models.json"),
+        )
+        .expect("parse");
+        let router = ModelRouter::assemble(&dec(), &m, &env, false)
             .expect("ok")
             .expect("enabled");
         assert!(router.decide("q?").is_none());
         let _ = stub.request();
     }
 
-    /// TC-AC7-1：Jev 端点不可达 ⇒ None（静默回落；不 panic 不阻塞）。
+    /// TC-AC7-1：决策模型端点不可达 ⇒ None（静默回落；不 panic 不阻塞）。
     #[test]
     fn t197_decide_unreachable_falls_back() {
         let m = models();
         let env = env_of(&[("TEST_KEY", "v")]);
-        let mut jev = jev_cfg();
-        jev.base_url = Some("http://127.0.0.1:1".into());
-        let router = ModelRouter::assemble(&jev, &ir(), &m, &env, false)
+        let models_json = VALID_MODELS.replace("https://api.example.com", "http://127.0.0.1:1");
+        let m = soxbot_core::provider::config::ModelsConfig::parse(
+            &models_json,
+            std::path::Path::new("models.json"),
+        )
+        .expect("parse");
+        let router = ModelRouter::assemble(&dec(), &m, &env, false)
             .expect("ok")
             .expect("enabled");
         let picked = router.decide("q?");

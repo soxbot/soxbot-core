@@ -2013,6 +2013,14 @@ pub(crate) fn push_event_line_raw(
             push_event_line(events, EV_OK, msg);
             return;
         }
+        // decision-model S3（fail-open）：装配失败 warning 瞬时行（同 IntentRouted
+        // 判例——不迁 7 态、不入 scrollback；正文 = 装配错误原文，不含凭据）。
+        RunEvent::IntentRoutedDisabled { reason } => {
+            use soxbot_core::i18n::Key;
+            let msg = Key::TuiEvIntentRoutedDisabled.render(lang, &[reason]);
+            push_event_line(events, EV_OK, msg);
+            return;
+        }
         // #201 S4：准入拒绝瞬时行（不迁 7 态、不入 scrollback——过程信息；
         // 同 ToolsetChanged 判例。正文 = 结算文本，与史中 Failed 同串）。
         RunEvent::PreStepRejected { text, .. } => {
@@ -2329,19 +2337,16 @@ fn run_eval_smoke() -> Result<String, String> {
         }
     }
     let Some(runner) = runner else {
-        return Err(soxbot_core::i18n::Key::EvalRunnerMissing.render(
-            soxbot_core::i18n::Lang::Zh,
-            &[],
-        ));
+        return Err(
+            soxbot_core::i18n::Key::EvalRunnerMissing.render(soxbot_core::i18n::Lang::Zh, &[])
+        );
     };
     let out = std::process::Command::new(&runner)
         .arg("smoke")
         .output()
         .map_err(|e| {
-            soxbot_core::i18n::Key::EvalSpawnFailed.render(
-                soxbot_core::i18n::Lang::Zh,
-                &[&e.to_string()],
-            )
+            soxbot_core::i18n::Key::EvalSpawnFailed
+                .render(soxbot_core::i18n::Lang::Zh, &[&e.to_string()])
         })?;
     if out.status.success() {
         Ok(runner.display().to_string())
@@ -2365,8 +2370,7 @@ fn verify_capability(id: &str) -> (bool, String) {
     let Some(c) = soxbot_core::capabilities::find(id) else {
         return (
             false,
-            soxbot_core::i18n::Key::CapVerifyUnknown
-                .render(soxbot_core::i18n::Lang::Zh, &[]),
+            soxbot_core::i18n::Key::CapVerifyUnknown.render(soxbot_core::i18n::Lang::Zh, &[]),
         );
     };
     // 注册表级审计（与矩阵脚本同源判据）。
@@ -2374,10 +2378,8 @@ fn verify_capability(id: &str) -> (bool, String) {
     if let Some(v) = violations.iter().find(|v| v.contains(c.id)) {
         return (
             false,
-            soxbot_core::i18n::Key::CapVerifyAuditFail.render(
-                soxbot_core::i18n::Lang::Zh,
-                &[v.as_str()],
-            ),
+            soxbot_core::i18n::Key::CapVerifyAuditFail
+                .render(soxbot_core::i18n::Lang::Zh, &[v.as_str()]),
         );
     }
     // 双面存在性（声明 ≠ 实现；与 check-capability-matrix.sh 同判据）。
@@ -2388,24 +2390,22 @@ fn verify_capability(id: &str) -> (bool, String) {
         if !known {
             return (
                 false,
-                soxbot_core::i18n::Key::CapVerifySlashUnwired.render(
-                    soxbot_core::i18n::Lang::Zh,
-                    &[verb],
-                ),
+                soxbot_core::i18n::Key::CapVerifySlashUnwired
+                    .render(soxbot_core::i18n::Lang::Zh, &[verb]),
             );
         }
     }
     if let Some(tool) = c.tool {
-        let known = soxbot_core::tools::registry::TOOL_TABLE.iter().any(|t| t.name == tool)
+        let known = soxbot_core::tools::registry::TOOL_TABLE
+            .iter()
+            .any(|t| t.name == tool)
             || soxbot_core::agent::delegate::DELEGATE_TOOL_NAME == tool
             || soxbot_core::agent::advisor::ADVISOR_TOOL_NAME == tool;
         if !known {
             return (
                 false,
-                soxbot_core::i18n::Key::CapVerifyToolUnwired.render(
-                    soxbot_core::i18n::Lang::Zh,
-                    &[tool],
-                ),
+                soxbot_core::i18n::Key::CapVerifyToolUnwired
+                    .render(soxbot_core::i18n::Lang::Zh, &[tool]),
             );
         }
     }
@@ -2417,10 +2417,22 @@ fn verify_capability(id: &str) -> (bool, String) {
         // ① schema 面：五态映射 fail-closed（全臂钉死）。
         use soxbot_core::agent::verdict::Verdict;
         let arms = [
-            (soxbot_core::agent::report::StopReason::Completed, Verdict::Pass),
-            (soxbot_core::agent::report::StopReason::Aborted, Verdict::Blocked),
-            (soxbot_core::agent::report::StopReason::Refusal, Verdict::Blocked),
-            (soxbot_core::agent::report::StopReason::MaxTokens, Verdict::Fail),
+            (
+                soxbot_core::agent::report::StopReason::Completed,
+                Verdict::Pass,
+            ),
+            (
+                soxbot_core::agent::report::StopReason::Aborted,
+                Verdict::Blocked,
+            ),
+            (
+                soxbot_core::agent::report::StopReason::Refusal,
+                Verdict::Blocked,
+            ),
+            (
+                soxbot_core::agent::report::StopReason::MaxTokens,
+                Verdict::Fail,
+            ),
             (soxbot_core::agent::report::StopReason::Error, Verdict::Fail),
         ];
         for (stop, want) in arms {
@@ -2429,10 +2441,8 @@ fn verify_capability(id: &str) -> (bool, String) {
                 let (g, w) = (format!("{got:?}"), format!("{want:?}"));
                 return (
                     false,
-                    soxbot_core::i18n::Key::CapVerifySchemaDrift.render(
-                        soxbot_core::i18n::Lang::Zh,
-                        &[&format!("{stop:?}"), &g, &w],
-                    ),
+                    soxbot_core::i18n::Key::CapVerifySchemaDrift
+                        .render(soxbot_core::i18n::Lang::Zh, &[&format!("{stop:?}"), &g, &w]),
                 );
             }
         }
@@ -2450,10 +2460,8 @@ fn verify_capability(id: &str) -> (bool, String) {
         if !shape_ok {
             return (
                 false,
-                soxbot_core::i18n::Key::CapVerifyVerdictDrift.render(
-                    soxbot_core::i18n::Lang::Zh,
-                    &[r.as_str()],
-                ),
+                soxbot_core::i18n::Key::CapVerifyVerdictDrift
+                    .render(soxbot_core::i18n::Lang::Zh, &[r.as_str()]),
             );
         }
         return (
@@ -2471,7 +2479,10 @@ fn verify_capability(id: &str) -> (bool, String) {
         // ① 蒸馏面：失败结算产出约束；Pass 不产出。
         let pass = UnitVerdict::from_settlement("p".into(), true, StopReason::Completed, "ok", 1);
         if distill(&pass, "delegate").constraint.is_some() {
-            return (false, "distill produced a constraint from a PASS settlement".into());
+            return (
+                false,
+                "distill produced a constraint from a PASS settlement".into(),
+            );
         }
         let fail = UnitVerdict::from_settlement(
             "verify-lc-probe".into(),
@@ -2481,7 +2492,10 @@ fn verify_capability(id: &str) -> (bool, String) {
             1,
         );
         let Some(cstr) = distill(&fail, "delegate").constraint else {
-            return (false, "distill produced no constraint from a FAIL settlement".into());
+            return (
+                false,
+                "distill produced no constraint from a FAIL settlement".into(),
+            );
         };
         // ② 库面：learn → quota 满报错 → miss 衰减淘汰。
         let mut store = ConstraintStore::in_memory();
@@ -2520,13 +2534,19 @@ fn verify_capability(id: &str) -> (bool, String) {
         .constraint
         .expect("overflow constraint");
         if store.learn(overflow).is_ok() {
-            return (false, "quota exceeded but learn succeeded (AC-4 broken)".into());
+            return (
+                false,
+                "quota exceeded but learn succeeded (AC-4 broken)".into(),
+            );
         }
         for round in 0..MISS_LIMIT {
             let action = store.miss(&cstr.id);
             let last = round + 1 == MISS_LIMIT;
             if last && action != soxbot_core::agent::learning_edge::ConstraintAction::Expired {
-                return (false, "MISS_LIMIT-th miss did not expire (AC-3 broken)".into());
+                return (
+                    false,
+                    "MISS_LIMIT-th miss did not expire (AC-3 broken)".into(),
+                );
             }
         }
         if store.active().iter().any(|c| c.id == cstr.id) {
@@ -4631,13 +4651,16 @@ fn logs_summary(paths: &RuntimePaths) -> String {
     let mut out = logs_dir_summary(&dir);
     let lc_path = paths.root().join("constraints.json");
     if !lc_path.exists() {
-        out.push_str(&soxbot_core::i18n::Key::TuiLogsNoConstraints
-            .render(crate::tui_style::lang(), &[]));
+        out.push_str(
+            &soxbot_core::i18n::Key::TuiLogsNoConstraints.render(crate::tui_style::lang(), &[]),
+        );
     } else {
         match soxbot_core::agent::learning_edge::ConstraintStore::open(lc_path) {
             Ok(store) => {
-                out.push_str(&soxbot_core::i18n::Key::TuiLogsConstraints
-                    .render(crate::tui_style::lang(), &[&(store.len()).to_string()]));
+                out.push_str(
+                    &soxbot_core::i18n::Key::TuiLogsConstraints
+                        .render(crate::tui_style::lang(), &[&(store.len()).to_string()]),
+                );
                 if !store.is_empty() {
                     out.push('\n');
                     out.push_str(&store.history());
@@ -8358,9 +8381,7 @@ pub fn run_tui(
                                     let sid2 = sid.clone();
                                     if let Err(e) = store
                                         .as_ref()
-                                        .ok_or_else(|| {
-                                            std::io::Error::other("store unavailable")
-                                        })
+                                        .ok_or_else(|| std::io::Error::other("store unavailable"))
                                         .and_then(|st| {
                                             st.append_mode_persisted(&sid2, next)
                                                 .map_err(std::io::Error::other)
@@ -9361,10 +9382,10 @@ pub fn run_tui(
                             SA::Cap => {
                                 use soxbot_core::capabilities::{CAPABILITIES, CostTier};
                                 let lang = crate::tui_style::lang();
-                                sb.push(&soxbot_core::i18n::Key::TuiCapHeader.render(
-                                    lang,
-                                    &[&CAPABILITIES.len().to_string()],
-                                ));
+                                sb.push(
+                                    &soxbot_core::i18n::Key::TuiCapHeader
+                                        .render(lang, &[&CAPABILITIES.len().to_string()]),
+                                );
                                 for c in CAPABILITIES {
                                     let cost = match c.cost {
                                         CostTier::Free => "free",
@@ -9379,10 +9400,10 @@ pub fn run_tui(
                                         c.id, slash, tool, cost, human, c.summary
                                     ));
                                 }
-                                sb.push(&soxbot_core::i18n::Key::TuiCapFooter.render(
-                                    lang,
-                                    &["/verify <id>"],
-                                ));
+                                sb.push(
+                                    &soxbot_core::i18n::Key::TuiCapFooter
+                                        .render(lang, &["/verify <id>"]),
+                                );
                             }
                             // **#203（Epic #202 M1）**：/verify <id>——跑该能力的自检。
                             // **无自检 ⇒ FAIL 而非 SKIP**（fail-closed：防「新能力默认通过」）。
@@ -9391,16 +9412,16 @@ pub fn run_tui(
                                 let lang = crate::tui_style::lang();
                                 let id = args.trim();
                                 if id.is_empty() {
-                                    sb.push(&soxbot_core::i18n::Key::TuiVerifyUsage.render(
-                                        lang,
-                                        &[
-                                            &CAPABILITIES
+                                    sb.push(
+                                        &soxbot_core::i18n::Key::TuiVerifyUsage.render(
+                                            lang,
+                                            &[&CAPABILITIES
                                                 .iter()
                                                 .map(|c| c.id)
                                                 .collect::<Vec<_>>()
-                                                .join(" "),
-                                        ],
-                                    ));
+                                                .join(" ")],
+                                        ),
+                                    );
                                 } else if id == "all" {
                                     for c in CAPABILITIES {
                                         let (ok, detail) = verify_capability(c.id);
@@ -9424,8 +9445,10 @@ pub fn run_tui(
                                         }
                                         None => {
                                             // 未知 id：**FAIL 而非 SKIP**（fail-closed）。
-                                            sb.push(&soxbot_core::i18n::Key::TuiVerifyUnknown
-                                                .render(lang, &[id]));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiVerifyUnknown
+                                                    .render(lang, &[id]),
+                                            );
                                         }
                                     }
                                 }
@@ -9438,19 +9461,23 @@ pub fn run_tui(
                                 let sub = args.trim();
                                 if !sub.is_empty() && sub != "smoke" {
                                     // 非 smoke 子命令：如实拒绝（batch 烧费，grade 需目录）。
-                                    sb.push(&soxbot_core::i18n::Key::TuiEvalUsage.render(
-                                        lang,
-                                        &["evals/Cargo.toml"],
-                                    ));
+                                    sb.push(
+                                        &soxbot_core::i18n::Key::TuiEvalUsage
+                                            .render(lang, &["evals/Cargo.toml"]),
+                                    );
                                 } else {
                                     match run_eval_smoke() {
                                         Ok(runner) => {
-                                            sb.push(&soxbot_core::i18n::Key::TuiEvalPass
-                                                .render(lang, &[&runner]));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiEvalPass
+                                                    .render(lang, &[&runner]),
+                                            );
                                         }
                                         Err(e) => {
-                                            sb.push(&soxbot_core::i18n::Key::TuiEvalFail
-                                                .render(lang, &[&e]));
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TuiEvalFail
+                                                    .render(lang, &[&e]),
+                                            );
                                         }
                                     }
                                 }

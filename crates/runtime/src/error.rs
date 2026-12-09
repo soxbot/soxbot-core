@@ -204,18 +204,15 @@ pub enum ConfigKind {
         /// 合法值域说明。
         domain: String,
     },
-    /// `jev.intentRouting.threshold` 超界（#197 T2；0.0..=1.0 之外 fail-closed）。
-    JevThresholdInvalid {
+    /// `decision.threshold` 超界（decision-model D2；0.0..=1.0 之外 fail-closed）。
+    DecisionThresholdInvalid {
         /// 实际值。
         got: String,
     },
-    /// `jev.intentRouting.timeoutMs` 为 0（#197 T2；每轮必超时，fail-closed）。
-    JevTimeoutZero,
-    /// `jev.intentRouting.enabled=true` 但 `cheapModel` 缺失/空（#197 T2；fail-closed）。
-    JevCheapModelEmpty,
-    /// `jev.apiKeyRef` 非 `$ENV_VAR` 形式（#197 T2 / R13 明文拒载；**不回显原文**——
-    /// R13 判例：明文内容不得出现在任何错误信息里，一个字节都不泄漏）。
-    JevApiKeyRefInvalid,
+    /// `decision.timeoutMs` 为 0（每轮必超时，fail-closed）。
+    DecisionTimeoutZero,
+    /// `decision.enabled=true` 但 `low` 缺失/空（fail-closed）。
+    DecisionLowEmpty,
     /// `net.search.provider` 未知。
     NetSearchProviderUnknown {
         /// provider 名。
@@ -526,10 +523,9 @@ impl ConfigKind {
             Self::NetDenyDomainInvalid { .. } => Key::RtCfgNetDenyDomainInvalid,
             Self::ExposureValueUnknown { .. } => Key::RtCfgExposureValueUnknown,
             Self::CompactValueInvalid { .. } => Key::RtCfgCompactValueInvalid,
-            Self::JevThresholdInvalid { .. } => Key::RtCfgJevThresholdInvalid,
-            Self::JevTimeoutZero => Key::RtCfgJevTimeoutZero,
-            Self::JevCheapModelEmpty => Key::RtCfgJevCheapModelEmpty,
-            Self::JevApiKeyRefInvalid { .. } => Key::RtCfgJevApiKeyRefInvalid,
+            Self::DecisionThresholdInvalid { got: _ } => Key::RtCfgDecisionThresholdInvalid,
+            Self::DecisionTimeoutZero => Key::RtCfgDecisionTimeoutZero,
+            Self::DecisionLowEmpty => Key::RtCfgDecisionLowEmpty,
             Self::NetSearchProviderUnknown { .. } => Key::RtCfgNetSearchProviderUnknown,
             Self::NetSearchSearxngNeedsBaseUrl => Key::RtCfgNetSearchSearxngNeedsBaseUrl,
             Self::NetSearchApiKeyRefInvalid { .. } => Key::RtCfgNetSearchApiKeyRefInvalid,
@@ -641,10 +637,8 @@ impl ConfigKind {
             Self::CompactValueInvalid { field, got, domain } => {
                 vec![field.clone(), got.clone(), domain.clone()]
             }
-            Self::JevThresholdInvalid { got } => vec![got.clone()],
-            Self::JevTimeoutZero | Self::JevCheapModelEmpty | Self::JevApiKeyRefInvalid => {
-                Vec::new()
-            }
+            Self::DecisionThresholdInvalid { got } => vec![got.clone()],
+            Self::DecisionTimeoutZero | Self::DecisionLowEmpty => Vec::new(),
             Self::NetMaxRetries { got } => vec![got.to_string()],
             Self::NetSearchProviderUnknown {
                 provider,
