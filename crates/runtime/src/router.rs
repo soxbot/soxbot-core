@@ -42,6 +42,9 @@ pub struct ModelRouter {
     low: SelectedModel,
     /// mid 档目标（3tier 2A：`decision.mid` 未配 ⇒ `None`，light 判档回落主力）。
     mid: Option<SelectedModel>,
+    /// 显式主力（3tier D2 补遗：`decision.high` 未配 ⇒ `None` = CLI/session 选型；
+    /// 配了 ⇒ work 档与一切回落档落到它）。
+    high: Option<SelectedModel>,
     threshold: f64,
     /// 3tier D4：light→mid 下探置信带下限（`midThreshold ≥ threshold`，配置期校验）。
     mid_threshold: f64,
@@ -57,6 +60,13 @@ impl std::fmt::Debug for ModelRouter {
                 "mid",
                 &self
                     .mid
+                    .as_ref()
+                    .map(|m| format!("{}/{}", m.provider, m.model)),
+            )
+            .field(
+                "high",
+                &self
+                    .high
                     .as_ref()
                     .map(|m| format!("{}/{}", m.provider, m.model)),
             )
@@ -133,10 +143,25 @@ impl ModelRouter {
             }
             None => None,
         };
+        // 3tier D2 补遗：显式 high（未配 = CLI/session 选型不变；配了 = work 档与
+        // 一切回落档的目标；与 low/mid 同判 R2 工具面）。
+        let high = match dec.high.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(spec) => {
+                let h = select(spec)?;
+                if !h.caps.supports_tools {
+                    return Err(
+                        Key::RtCfgDecisionHighNoTools.render(soxbot_core::i18n::Lang::Zh, &[spec])
+                    );
+                }
+                Some(h)
+            }
+            None => None,
+        };
         Ok(Some(Self {
             transport: JevTransport::new(&decision.base_url, api_key, dec.timeout_ms),
             low,
             mid,
+            high,
             threshold: dec.threshold,
             mid_threshold: dec.mid_threshold,
             show_in_tui: dec.show_in_tui,
@@ -194,6 +219,14 @@ impl ModelRouter {
         &self.low
     }
 
+    /// 本 run 的有效主力（3tier D2 补遗）：显式 `decision.high` 优先，未配 = 调用方
+    /// 选型 `sel`。work 档与一切回落档（Unclear/Unavailable/置信带不足/mid 未配）
+    /// 的目标都经此解析——单一出口，不散落两处。
+    #[must_use]
+    pub fn primary<'a>(&'a self, sel: &'a SelectedModel) -> &'a SelectedModel {
+        self.high.as_ref().unwrap_or(sel)
+    }
+
     /// journal 行载荷（诊断面；不含用户消息——消息文本不进 journal）。
     /// 3tier D5：目标面 = 分档目标（未命中 = 主力）；带判定证据（error 不丢，
     /// 调阈值不再需要 curl 复现——decision 配置轮发现面）。
@@ -204,7 +237,9 @@ impl ModelRouter {
         let tier = self.map_verdict(verdict);
         let target = match &tier {
             RouteTarget::Low(m) | RouteTarget::Mid(m) => format!("{}/{}", m.provider, m.model),
-            RouteTarget::None => format!("{}/{}", sel.provider, sel.model),
+            RouteTarget::None => {
+                format!("{}/{}", self.primary(sel).provider, self.primary(sel).model)
+            }
         };
         let evidence = if verdict.error.is_empty() {
             String::new()
@@ -631,6 +666,50 @@ mod tests {
         let mut d = dec();
         d.mid = Some("jingyuan/no-tools".into());
         let err = ModelRouter::assemble(&d, &m, &env, false).expect_err("mid 无工具必须拒绝");
+        assert!(err.contains("supports_tools=false"), "{err}");
+    }
+
+    /// 3tier D2 补遗：显式 high ⇒ primary() = high（work 档与一切回落档的目标）；
+    /// 未配 high ⇒ primary() = 调用方选型（CLI/session 选型不变）。
+    #[test]
+    fn t3t_primary_resolves_explicit_high() {
+        let m = models();
+        let env = env_of(&[("TEST_KEY", "v")]);
+        let mut d = dec();
+        d.high = Some("jingyuan/haiku-class".into());
+        let router = ModelRouter::assemble(&d, &m, &env, false)
+            .expect("ok")
+            .expect("enabled");
+        let sel = models()
+            .select("jingyuan", "glm-5.3", &|k: &str| {
+                env_of(&[("TEST_KEY", "v")])(k)
+            })
+            .expect("select main");
+        let p = router.primary(&sel);
+        assert_eq!(
+            format!("{}/{}", p.provider, p.model),
+            "jingyuan/haiku-class",
+            "显式 high ⇒ work 档目标 = high"
+        );
+        // 未配 high：primary() = sel 逐字段不变。
+        let mut d2 = dec();
+        d2.high = None;
+        let r2 = ModelRouter::assemble(&d2, &m, &env, false)
+            .expect("ok")
+            .expect("enabled");
+        let p2 = r2.primary(&sel);
+        assert_eq!(p2.provider, sel.provider, "未配 high ⇒ provider = sel");
+        assert_eq!(p2.model, sel.model, "未配 high ⇒ model = sel");
+    }
+
+    /// high 指配无工具面模型 ⇒ 装配 Err（同 mid/low 判例；fail-open 由调用方）。
+    #[test]
+    fn t3t_assemble_high_no_tools_fails() {
+        let m = models();
+        let env = env_of(&[("TEST_KEY", "v")]);
+        let mut d = dec();
+        d.high = Some("jingyuan/no-tools".into());
+        let err = ModelRouter::assemble(&d, &m, &env, false).expect_err("high 无工具必须拒绝");
         assert!(err.contains("supports_tools=false"), "{err}");
     }
 

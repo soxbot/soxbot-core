@@ -1964,6 +1964,12 @@ catalog! { Key:
         en: "decision.mid model \"{}\" does not support tool calling (supports_tools=false) — routing disabled",
         ja: "decision.mid のモデル「{}」はツール呼び出し非対応（supports_tools=false）——ルーティング無効"
     },
+    /// 3tier D2 补遗：显式 high 指配的模型无工具面（同 mid/low 判例；fail-open warning）。
+    RtCfgDecisionHighNoTools = {
+        zh: "decision.high 指向的模型「{}」不支持工具调用（supports_tools=false）——路由禁用",
+        en: "decision.high model \"{}\" does not support tool calling (supports_tools=false) — routing disabled",
+        ja: "decision.high のモデル「{}」はツール呼び出し非対応（supports_tools=false）——ルーティング無効"
+    },
 
     // ───────────────────── MCP 错误体（T4；`crates/core/src/mcp.rs`） ─────────────────────
     /// MCP 子进程 spawn 失败（`{}` = 路径，`{}` = 底层 io 原因；均原样）。
@@ -3816,9 +3822,9 @@ catalog! { Key:
         ja: "判定モデル（provider/model；models.json で role=\"decision\" 登録必須）"
     },
     SchemaDocDecisionHigh = {
-        zh: "高档执行模型（provider/model；缺省 = 现役主力，不替换）",
-        en: "high-tier execution model (provider/model; default = current primary, no replacement)",
-        ja: "高域実行モデル（provider/model；既定 = 現行主力、置換なし）"
+        zh: "高档执行模型（provider/model；缺省 = 现役主力不替换；显式指配 = work 档与一切回落档的目标，须支持工具调用）",
+        en: "high-tier execution model (provider/model; default = current primary, no replacement; when set, it is the target for work verdicts and all fallback paths, must support tool calling)",
+        ja: "高域実行モデル（provider/model；既定 = 現行主力で置換なし；設定時は work 判定とすべてのフォールバック先、ツール呼び出し対応必須）"
     },
     SchemaDocDecisionMid = {
         zh: "中档执行模型（provider/model；light 判档且过 midThreshold 置信带时的目标；未配 ⇒ light 回落主力）",

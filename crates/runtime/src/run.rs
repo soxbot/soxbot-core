@@ -2452,7 +2452,10 @@ fn apply_intent_routing(
             RouteTarget::Low(m) | RouteTarget::Mid(m) => {
                 format!("{}/{}", m.provider, m.model)
             }
-            RouteTarget::None => format!("{}/{}", sel.provider, sel.model),
+            RouteTarget::None => {
+                let p = router.primary(&sel);
+                format!("{}/{}", p.provider, p.model)
+            }
         },
     };
     // TUI 呈现面（AC-9）：`showInTui=false` ⇒ **不派发事件**（渲染逐字节不变）。
@@ -2467,7 +2470,8 @@ fn apply_intent_routing(
     }
     let chosen = match tier {
         RouteTarget::Low(m) | RouteTarget::Mid(m) => m.clone(),
-        RouteTarget::None => sel,
+        // 3tier D2 补遗：显式 high ⇒ work 档与一切回落档落到它；未配 = CLI/session 选型。
+        RouteTarget::None => router.primary(&sel).clone(),
     };
     Ok((chosen, Some(trace)))
 }
