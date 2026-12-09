@@ -1054,7 +1054,8 @@ impl Config {
             "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])},
             "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("councilMembers","integer"),("chainMaxSteps","integer"),("enabled","boolean"),("intercom","object")])},
             "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])},
-            "jev": {"type":"object","properties": props(&[("provider","string"),("apiKeyRef","string"),("baseUrl","string"),("intentRouting","object")])}
+            "jev": {"type":"object","properties": props(&[("provider","string"),("apiKeyRef","string"),("baseUrl","string"),("intentRouting","object")])},
+            "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("timeoutMs","integer"),("showInTui","boolean")])}
         })
         .as_object()
         .cloned()
@@ -2208,6 +2209,12 @@ mod tests {
         );
         let c = Config::from_json_validated(&json).expect("enabled=false 时旋钮不校验");
         c.validate().expect("同上");
+    }
+
+    /// `decision` 是已知键（不产生「未知顶层键」告警）。
+    #[test]
+    fn t_decision_is_known_key() {
+        assert!(Config::known_keys().contains_key("decision"));
     }
 
     /// `jev` 是已知键 + 进 schema（不产生「未知顶层键」告警）。
