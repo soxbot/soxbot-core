@@ -26,9 +26,9 @@
 
 | id | slice（可观察成果） | blocked_by | acceptance | touches | size | status |
 | --- | --- | --- | --- | --- | --- | --- |
-| T1 | 题面三目化：`ROUTE_OPTIONS` 扩为三目，题面指令/注释/常量文档更新；解析面 label 值域随常量走 | — | wire 测试更新（候选集三目）；全 workspace 测试绿 | `crates/core/src/provider/jev.rs` + wire 测试 | S | open |
-| T2 | tracer bullet：三档路由 path——`map_route` 三分支（low/mid/主力），light 双条件（D3/D4），mid 未配回落主力；`midThreshold` 键全链（config 解析 + known_keys + json_schema + value_domain 校验） | T1 | 单测：三分支判定矩阵（trivial/light/work × prob/relevance 边界）；mid=None 回归等价钉板 | `crates/runtime/src/{config,router}.rs` | M | open |
-| T3 | 观测面：journal `intent-route` 行加 `tier` + `error` 字段；TUI 行同步 | T2 | journal 断言：tier 字段值正确、error 含拦截证据（relevance/choice）；TUI 行含档位 | `crates/runtime/src/run.rs`、TUI 行文案 | S | open |
+| T1 | 题面三目化：`ROUTE_OPTIONS` 扩为三目，题面指令/注释/常量文档更新；解析面 label 值域随常量走 | — | wire 测试更新（候选集三目）；全 workspace 测试绿 | `crates/core/src/provider/jev.rs` + wire 测试 | S | done (`3d18872`) |
+| T2 | tracer bullet：三档路由 path——`map_route` 三分支（low/mid/主力），light 双条件（D3/D4），mid 未配回落主力；`midThreshold` 键全链（config 解析 + known_keys + json_schema + value_domain 校验） | T1 | 单测：三分支判定矩阵（trivial/light/work × prob/relevance 边界）；mid=None 回归等价钉板 | `crates/runtime/src/{config,router}.rs` | M | done (`3d18872`) |
+| T3 | 观测面：journal `intent-route` 行加 `tier` + `error` 字段；TUI 行同步 | T2 | journal 断言：tier 字段值正确、error 含拦截证据（relevance/choice）；TUI 行含档位 | `crates/runtime/src/run.rs`、TUI 行文案 | S | done (`3d18872`；TUI 行 target 面已随三档变化） |
 | T4 | live 标定：真实端点跑三目判例集（寒暄/单文件小改/跨仓重构/off-topic 各≥3 例），判例与阈值结论入档 `docs/design/modules/decision-routing.md`；区分度不足时记录并暂停发版 | T2 | 判例表落档；threshold/midThreshold 缺省值经数据确认或标注「沿用，待数据」 | 无代码（判例文档 + 必要时题面微调） | M | open |
 | T5 | 收口：`decision.md` schema 键表加 midThreshold + 三档语义；`decision-routing.md` 设计补 D11（三档裁定）；文档索引同步；fastlane 记账 | T3, T4 | 文档无死链；`scripts/gate.sh` 相关门禁绿 | `docs/schema/config/decision.md`、`docs/design/modules/decision-routing.md`、`fastlane.md` | S | open |
 
