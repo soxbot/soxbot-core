@@ -24,7 +24,7 @@
 
 | id | slice（可观察成果） | blocked_by | acceptance | touches | size | status |
 | --- | --- | --- | --- | --- | --- | --- |
-| S1 | models.json 加载层支持 `role: "decision"` 字段（解析+校验+单测） | — | 单测：role 字段解析/非法值报错/缺省 false；`cargo test -p core models` 绿 | `crates/core` models 加载/类型 | S | todo |
+| ✅ S1 | models.json 加载层支持 `role: "decision"` 字段（解析+校验+单测） | — | 单测三臂全绿；全 workspace 0 失败；classify=unit,coverage,ci-check,i18n 全过 | `crates/core` models 加载/类型 | S | done |
 | S2 | tracer bullet：`config.decision` 段解析 + 装配器按 D2 语义取 low 为执行目标（decision.model 仅校验 role），端到端跑通一轮路由 | S1 | 集成测试：decision 段装配成功→路由按 low 替换；`decision.model` 无 role 标记→warning+禁用 | `crates/core` config/schema、`crates/runtime/src/router.rs`、`run.rs` | M | todo |
 | S3 | 装配期 fail-open：key 缺失/模型不存在/role 未标不再启动报错，改 journal+TUI 一次性 warning，路由禁用主力照跑 | S2 | 测试：三类装配失败各自产出 warning 行 + active 模型不替换；会话正常建立 | `crates/runtime/src/router.rs`、`run.rs`、journal/TUI 观测面 | M | todo |
 | S4 | 传输层去旁路：JevTransport 凭据/endpoint 全部取自 provider 段，删除 `apiKeyRef`/独立 endpoint 解析；wire 抓包测试钉板更新 | S2 | wire 测试绿：header 凭据来自 provider 段、请求体三键不变、`_provider_` 断言更新 | `crates/core/src/provider/jev.rs`、wire 测试 | M | todo |
