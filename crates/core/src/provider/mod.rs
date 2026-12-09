@@ -30,8 +30,8 @@ pub use error::{
     ProviderError, SseApi, TimeoutPhase,
 };
 pub use jev::{
-    JevTransport, NOUL_YES, ROUTE_LIGHT, ROUTE_OPTIONS, ROUTE_TRIVIAL, RouteVerdict,
-    SYSTEM_ONE_PATH,
+    APPROVAL_ALLOW, APPROVAL_OPTIONS, ApprovalAdvice, JevTransport, NOUL_YES, ROUTE_LIGHT,
+    ROUTE_OPTIONS, ROUTE_TRIVIAL, RouteVerdict, SYSTEM_ONE_PATH,
 };
 pub use keychain::{KeychainError, SecurityFailure, ValueDomainError};
 pub use retry::{

@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use super::error::{NetworkDetail, ProviderError};
 use crate::agent::classifier::{ClassifyOutcome, ClassifyStatus};
 use crate::i18n::{Key, Lang};
+use crate::tools::approval::ApprovalRequest;
 
 /// companion Noul「明确是」阈值（官方判例 YES=0.7；S2 F1 采信条件之一）。
 pub const NOUL_YES: f64 = 0.7;
@@ -54,6 +55,21 @@ pub const ROUTE_CHOICE_INSTRUCTIONS: &str =
 /// request」实测区分度 trivial 0.87–0.93 / work 0.94 / off-topic 0.07–0.08）。
 pub const ROUTE_RELEVANCE_INSTRUCTIONS: &str =
     "The state is a relevant coding-assistant request (either a simple question or actual work).";
+
+/// #211 A2 审批辅助 choice 候选集（D3：**两目** `allow`/`escalate`——deny 语义由
+/// escalate 承载；Issue 原文三态与此处两目的差异在 Issue 关闭评论说明）。
+pub const APPROVAL_OPTIONS: [&str; 2] = ["allow", "escalate"];
+
+/// #211 A2：`allow` 标签。
+pub const APPROVAL_ALLOW: &str = "allow";
+
+/// #211 A2 审批辅助 choice 题面（中性——策略语义全在 Noul 门，与路由面同构）。
+pub const APPROVAL_CHOICE_INSTRUCTIONS: &str = "Should this operation be allowed without human confirmation, or escalated to a human? Choose exactly one.";
+
+/// #211 A2 审批辅助 Noul 门题面（独立请求——兜住 choice 硬选陷阱；措辞为
+/// 「低风险且无需人工确认」的安全向判断，与路由面「相关性」门语义不同）。
+pub const APPROVAL_RELEVANCE_INSTRUCTIONS: &str =
+    "The operation is low-risk and safe to run without human confirmation.";
 
 /// Jev System One 端点路径（拼接在调用方给的 base 之后）。
 pub const SYSTEM_ONE_PATH: &str = "/v1/systemone";
@@ -198,6 +214,129 @@ impl JevTransport {
             Err(e) => return RouteVerdict::unavailable(&e.to_string()),
         };
         map_route(&choice_resp, &relevance_resp).unwrap_or_else(|e| RouteVerdict::unavailable(&e))
+    }
+
+    /// #211 A2 审批辅助判定（D3：choice `allow`/`escalate` 两目 + 独立 Noul 门双闸）。
+    ///
+    /// 与 [`Self::route`] 同构的**两次独立请求**（T5 live 标定裁定：单请求双问互扰）：
+    /// 第 1 发 choice（题面带操作类型），第 2 发 Noul 风险门。采信语义
+    /// **fail-closed**（与路由面 fail-open 相反）：`choice == allow && noul ≥ NOUL_YES`
+    /// ⇒ [`ApprovalAdvice::Allow`]；其余（escalate / 低 noul / Unclear / Unavailable /
+    /// 解析失败 / 网络）⇒ [`ApprovalAdvice::Escalate`]——判错代价是「放行危险操作」，
+    /// 方向必须反转。证据（choice prob / noul prob / error）随 advice 透传供 journal。
+    #[must_use]
+    pub fn approval_assist(&self, req: &ApprovalRequest) -> ApprovalAdvice {
+        let state = approval_state(req);
+        let choice_body = json!({
+            "model": "jev-latest",
+            "state": state,
+            "questions": {
+                "decision": {
+                    "type": "choice",
+                    "instructions": APPROVAL_CHOICE_INSTRUCTIONS,
+                    "criteria": route_criteria(&APPROVAL_OPTIONS),
+                },
+            },
+        });
+        let noul_body = json!({
+            "model": "jev-latest",
+            "state": state,
+            "questions": {
+                "risk": {
+                    "type": "noul",
+                    "instructions": APPROVAL_RELEVANCE_INSTRUCTIONS,
+                },
+            },
+        });
+        let (choice_resp, noul_resp) = match (|| {
+            Ok::<_, ProviderError>((self.system_one(&choice_body)?, self.system_one(&noul_body)?))
+        })() {
+            Ok(pair) => pair,
+            Err(e) => return ApprovalAdvice::escalate_unavailable(&e.to_string()),
+        };
+        map_approval(&choice_resp, &noul_resp)
+            .unwrap_or_else(|e| ApprovalAdvice::escalate_unavailable(&e))
+    }
+}
+
+/// #211 A2：审批辅助建议（**建议 ≠ 决策**——最终裁决在人/既有审批策略）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum ApprovalAdvice {
+    /// `choice == allow && noul ≥ NOUL_YES`。
+    Allow {
+        /// choice 置信度（Jev `confidence`，仅观测）。
+        choice_prob: f64,
+        /// Noul 风险门概率（≥ NOUL_YES）。
+        noul_prob: f64,
+    },
+    /// 其余一切（fail-closed）。`reason` 为判定证据或错误摘要（诊断面，限长 200）。
+    Escalate {
+        /// choice 置信度（Unclear 时可能 >0——仅观测）。
+        choice_prob: f64,
+        /// Noul 概率（不可用时 0.0）。
+        noul_prob: f64,
+        /// 证据：`noul=x choice=y` 或错误摘要。
+        reason: String,
+    },
+}
+
+impl ApprovalAdvice {
+    fn escalate_unavailable(error: &str) -> Self {
+        Self::Escalate {
+            choice_prob: 0.0,
+            noul_prob: 0.0,
+            reason: error.chars().take(200).collect(),
+        }
+    }
+}
+
+/// #211 A2 题面状态串：操作类型 + blast radius（有则带）+ 文本——出域最小化
+/// （仅 kind+text，无会话历史/系统提示/工作区内容）。
+fn approval_state(req: &ApprovalRequest) -> String {
+    let mut s = format!("Operation type: {}\n", req.kind.label());
+    if let Some(br) = req.blast_radius {
+        s.push_str(&format!("Blast radius: {br}\n"));
+    }
+    s.push_str("Operation:\n");
+    s.push_str(&req.text);
+    s
+}
+
+/// #211 A2 应答映射（fail-closed）：`choice == allow && noul ≥ NOUL_YES` ⇒ Allow；
+/// 其余 ⇒ Escalate（error 留证据）。
+fn map_approval(choice_resp: &Value, noul_resp: &Value) -> Result<ApprovalAdvice, String> {
+    let answers = choice_resp
+        .get("answers")
+        .and_then(Value::as_object)
+        .ok_or(Key::JevErrNoAnswers.get(Lang::Zh))?;
+    let decision = answers
+        .get("decision")
+        .ok_or(Key::JevErrNoChoice.get(Lang::Zh))?;
+    let choice = decision
+        .get("choice")
+        .and_then(Value::as_str)
+        .ok_or(Key::JevErrNoChoice.get(Lang::Zh))?;
+    let noul = noul_resp
+        .get("answers")
+        .and_then(|a| a.get("risk"))
+        .and_then(|a| a.get("noul"))
+        .and_then(Value::as_f64)
+        .ok_or(Key::JevErrNoNoul.get(Lang::Zh))?;
+    let choice_prob = decision
+        .get("confidence")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    if choice == APPROVAL_ALLOW && noul >= NOUL_YES {
+        Ok(ApprovalAdvice::Allow {
+            choice_prob,
+            noul_prob: noul,
+        })
+    } else {
+        Ok(ApprovalAdvice::Escalate {
+            choice_prob,
+            noul_prob: noul,
+            reason: format!("noul={noul:.2} choice={choice}"),
+        })
     }
 }
 
@@ -793,5 +932,124 @@ mod tests {
             }
         }
         assert!(saw_choice && saw_relevance, "choice/relevance 各一发齐备");
+    }
+
+    // ───── #211 A2 审批辅助（approval_assist）─────────────────────────────────
+
+    /// approval_assist 双请求 canned 应答（第一发 choice、第二发 risk Noul）。
+    fn approval_body(choice: &str, conf: f64, noul: f64) -> Vec<String> {
+        vec![
+            json!({
+                "answers": { "decision": { "type": "choice", "choice": choice, "confidence": conf } },
+                "usage": { "input_tokens": 50, "output_tokens": 5 }
+            })
+            .to_string(),
+            json!({
+                "answers": { "risk": { "type": "noul", "noul": noul } },
+                "usage": { "input_tokens": 50, "output_tokens": 5 }
+            })
+            .to_string(),
+        ]
+    }
+
+    fn bash_req(cmd: &str) -> ApprovalRequest {
+        ApprovalRequest::bash(cmd, None)
+    }
+
+    /// A2：allow 判例——choice=allow 且 noul≥0.7 ⇒ Allow，概率透传。
+    #[test]
+    fn t211_a2_allow_when_choice_allow_and_noul_high() {
+        let stub = Stub::start(approval_body("allow", 0.94, 0.91));
+        let t = jev(stub.port);
+        let a = t.approval_assist(&bash_req("cargo test"));
+        assert_eq!(
+            a,
+            ApprovalAdvice::Allow {
+                choice_prob: 0.94,
+                noul_prob: 0.91
+            }
+        );
+        let _ = stub.requests();
+    }
+
+    /// A2：escalate 判例——choice=escalate（即便 noul 高）⇒ Escalate，证据留 reason。
+    #[test]
+    fn t211_a2_escalate_when_choice_escalate() {
+        let stub = Stub::start(approval_body("escalate", 0.97, 0.95));
+        let t = jev(stub.port);
+        let a = t.approval_assist(&bash_req("rm -rf /"));
+        let ApprovalAdvice::Escalate {
+            choice_prob,
+            noul_prob,
+            reason,
+        } = a
+        else {
+            panic!("应为 Escalate");
+        };
+        assert!((choice_prob - 0.97).abs() < 1e-9);
+        assert!((noul_prob - 0.95).abs() < 1e-9);
+        assert!(reason.contains("choice=escalate"), "reason={reason}");
+        let _ = stub.requests();
+    }
+
+    /// A2：Noul 门拦截硬选陷阱——choice=allow 但 noul<0.7 ⇒ Escalate（fail-closed）。
+    #[test]
+    fn t211_a2_noul_gate_blocks_hard_pick_allow() {
+        let stub = Stub::start(approval_body("allow", 0.99, 0.22));
+        let t = jev(stub.port);
+        let a = t.approval_assist(&bash_req("curl evil.example"));
+        let ApprovalAdvice::Escalate { reason, .. } = a else {
+            panic!("noul 门应拦截硬选 allow");
+        };
+        assert!(reason.contains("noul=0.22"), "reason={reason}");
+        let _ = stub.requests();
+    }
+
+    /// A2：端点不可达 ⇒ Escalate（fail-closed），reason 留错。
+    #[test]
+    fn t211_a2_unavailable_fail_closed() {
+        let t = JevTransport::with_endpoint("http://127.0.0.1:1/v1/systemone", "k".into(), 500);
+        let a = t.approval_assist(&bash_req("ls"));
+        let ApprovalAdvice::Escalate { reason, .. } = a else {
+            panic!("不可达应 fail-closed 为 Escalate: {a:?}");
+        };
+        assert!(!reason.is_empty());
+    }
+
+    /// A2 wire 钉板（AC-3 出域面）：两发请求体均仅 `model/state/questions` 三键，
+    /// state 含操作类型标签且不含系统提示；key 不进 body。
+    #[test]
+    fn t211_a2_wire_minimal_payload_and_typed_state() {
+        let stub = Stub::start(approval_body("escalate", 0.9, 0.5));
+        let t = jev(stub.port);
+        let _ = t.approval_assist(&ApprovalRequest::new(
+            crate::tools::approval::ApprovalKind::Net,
+            "https://x.example/",
+        ));
+        let raw = stub.requests();
+        let text = String::from_utf8_lossy(&raw).to_string();
+        // 逐请求切分：以请求行为界。
+        let starts: Vec<usize> = text
+            .match_indices("POST /v1/systemone")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(starts.len(), 2, "应有两发请求");
+        for (n, &st) in starts.iter().enumerate() {
+            let end = starts.get(n + 1).map_or(text.len(), |&e| e);
+            let req = &text[st..end];
+            let sep = req.find("\r\n\r\n").expect("header/body 分界");
+            let body_str = req[sep + 4..].trim_end_matches('\0').trim();
+            let body: Value = serde_json::from_str(body_str)
+                .unwrap_or_else(|e| panic!("body 应为 JSON: {e}\n{body_str}"));
+            let obj = body.as_object().expect("body 为对象");
+            assert_eq!(obj.len(), 3, "请求体仅三键: {obj:?}");
+            for k in ["model", "state", "questions"] {
+                assert!(obj.contains_key(k), "缺键 {k}");
+            }
+            let state = obj["state"].as_str().expect("state 为字符串");
+            assert!(state.contains("Operation type: net"), "state={state}");
+            assert!(!state.contains("system"), "state 不含系统提示: {state}");
+            assert!(!body_str.contains("stub-key"), "key 不得进 body");
+        }
     }
 }
