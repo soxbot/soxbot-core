@@ -91,6 +91,10 @@ pub struct ModelDef {
     /// anthropic 思考协议（`thinkingMode`；选填，缺省 `budget` = 老行为零变化）。
     /// 模型声明的事实，本仓不按模型名猜；非法值 ⇒ 加载期 fail-loud。
     pub thinking_mode: super::thinking::ThinkingMode,
+    /// 模型角色（#211 系 / decision-model 方案 D1；选填缺省 `Execution`）。
+    /// `Decision` = 决策面模型（意图路由 / 审批辅助等判定型消费面专用）；
+    /// 装配 decision 消费面时校验此标记（S3 fail-open：未标 ⇒ warning+禁用，不拦加载）。
+    pub role: ModelRole,
 }
 
 impl ModelDef {
@@ -98,6 +102,38 @@ impl ModelDef {
     #[must_use]
     pub fn image_auto_resize_or(&self, global: bool) -> bool {
         self.image_auto_resize.unwrap_or(global)
+    }
+}
+
+/// 模型角色（decision-model 方案 D1）：声明该模型服务哪类消费面。
+/// 缺省 = `Execution`（执行面，与既有全部模型零迁移）；未知值 fail-loud。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelRole {
+    /// 执行面：chat / 工具轮 / compact（现役全部模型的隐式角色）。
+    #[default]
+    Execution,
+    /// 决策面：意图路由、审批辅助等判定型消费面（jev / qwen-decision 等）。
+    Decision,
+}
+
+impl ModelRole {
+    /// 解析（选填缺省 Execution；未知值返回 None 由加载层 fail-loud）。
+    #[must_use]
+    pub fn parse(s: &str) -> Option<ModelRole> {
+        match s {
+            "execution" => Some(ModelRole::Execution),
+            "decision" => Some(ModelRole::Decision),
+            _ => None,
+        }
+    }
+
+    /// wire/诊断用规范字符串（`parse` 的逆；与 models.json 键值同形）。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModelRole::Execution => "execution",
+            ModelRole::Decision => "decision",
+        }
     }
 }
 
@@ -156,6 +192,9 @@ struct ModelDe {
     /// 选填：`budget`（缺省）| `adaptive`。
     #[serde(default)]
     thinking_mode: Option<String>,
+    /// 选填：`execution`（缺省）| `decision`（decision-model D1）。
+    #[serde(default)]
+    role: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -290,6 +329,22 @@ impl ModelsConfig {
                                     }
                                 },
                             };
+                            let role = match m.role.as_deref() {
+                                None => ModelRole::default(),
+                                Some(raw) => match ModelRole::parse(raw) {
+                                    Some(r) => r,
+                                    None => {
+                                        return Err(ProviderError::Config {
+                                            kind: ConfigErrorKind::InvalidRole {
+                                                provider: name.clone(),
+                                                model: id.clone(),
+                                                value: raw.to_string(),
+                                            },
+                                            path: ConfigPath::File(path.to_path_buf()),
+                                        });
+                                    }
+                                },
+                            };
                             out.insert(
                                 id,
                                 ModelDef {
@@ -304,6 +359,7 @@ impl ModelsConfig {
                                         .and_then(|i| i.auto_resize),
                                     rank: m.rank,
                                     thinking_mode,
+                                    role,
                                 },
                             );
                         }
@@ -537,6 +593,48 @@ mod tests {
             .expect("claude");
         assert_eq!(cl.api, Api::AnthropicMessages);
         assert!(!cl.caps.supports_tools, "显式 false 必须生效");
+    }
+
+    /// decision-model D1/S1：role 解析——缺省 Execution、显式 decision 生效、非法值 fail-loud。
+    #[test]
+    fn role_field_defaults_execution_and_rejects_unknown() {
+        // a) 缺省 = Execution（零迁移）。
+        let cfg = parse_ok(VALID);
+        let sel = cfg
+            .select(
+                "jingyuan",
+                "glm-5.3",
+                &env_of(&[("JINGYUAN_KEY", "sk-test")]),
+            )
+            .expect("缺省 role");
+        assert_eq!(sel.caps.role, ModelRole::Execution);
+        // b) 显式 "decision" 生效。
+        let json = r#"{
+            "providers": { "jingyuan": {
+                "api": "openai-completions",
+                "baseUrl": "https://api.example.com",
+                "apiKey": "$JINGYUAN_KEY",
+                "models": { "jev-latest": { "reasoning": false, "contextWindow": 32768, "maxTokens": 4096, "role": "decision" } }
+            } }
+        }"#;
+        let cfg = parse_ok(json);
+        let sel = cfg
+            .select("jingyuan", "jev-latest", &env_of(&[("JINGYUAN_KEY", "sk-test")]))
+            .expect("decision 模型");
+        assert_eq!(sel.caps.role, ModelRole::Decision);
+        // c) 非法值 fail-loud（不静默回退，与 thinkingMode 同风格）。
+        let bad = r#"{
+            "providers": { "jingyuan": {
+                "api": "openai-completions",
+                "baseUrl": "https://api.example.com",
+                "models": { "m": { "reasoning": false, "contextWindow": 32768, "maxTokens": 4096, "role": "judge" } }
+            } }
+        }"#;
+        let err = ModelsConfig::parse(bad, Path::new("test.json")).unwrap_err();
+        assert!(
+            matches!(err, ProviderError::Config { kind: ConfigErrorKind::InvalidRole { .. }, .. }),
+            "非法 role 必须 InvalidRole，实际：{err:?}"
+        );
     }
 
     /// 红线 R13：apiKey 非 `$ENV` 形式（明文）⇒ CredentialRefused，加载即拒绝。

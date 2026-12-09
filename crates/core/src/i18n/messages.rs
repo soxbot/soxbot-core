@@ -1694,6 +1694,12 @@ catalog! { Key:
         en: "invalid model config ({}): model \"{}/{}\" thinkingMode=\"{}\" is invalid; allowed: budget | adaptive",
         ja: "モデル設定が無効（{}）：provider「{}」のモデル「{}」 thinkingMode=「{}」は不正です。使用可能な値：budget | adaptive"
     },
+    /// models.json：`role` 非法（值域 execution|decision；decision-model D1）。
+    ProvErrConfigInvalidRole = {
+        zh: "模型配置无效（{}）：provider「{}」的模型「{}」 role=「{}」非法，可用值：execution | decision",
+        en: "invalid model config ({}): model \"{}/{}\" role=\"{}\" is invalid; allowed: execution | decision",
+        ja: "モデル設定が無効（{}）：provider「{}」のモデル「{}」 role=「{}」は不正です。使用可能な値：execution | decision"
+    },
     /// models.json：azure-openai 缺 `apiVersion`（#176 T3 fail-loud）。
     ProvErrConfigMissingApiVersion = {
         zh: "模型配置无效（{}）：provider「{}」的 api=\"azure-openai\" 必须显式声明 apiVersion（如 \"2024-10-21\"）",

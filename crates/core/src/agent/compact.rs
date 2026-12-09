@@ -519,6 +519,7 @@ mod tests {
                 image_auto_resize: None,
                 rank: None,
                 thinking_mode: Default::default(),
+                role: Default::default(),
             },
         }
     }

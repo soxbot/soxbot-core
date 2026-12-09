@@ -125,6 +125,12 @@ pub enum ConfigErrorKind {
         model: String,
         value: String,
     },
+    /// `role` 非法（值域 = `execution` | `decision`；decision-model D1；fail-loud）。
+    InvalidRole {
+        provider: String,
+        model: String,
+        value: String,
+    },
     /// 缺 `baseUrl`。
     MissingBaseUrl { provider: String },
     /// 无 `models`。
@@ -255,6 +261,11 @@ impl ProviderError {
                         value,
                     } => Key::ProvErrConfigInvalidThinkingMode
                         .render(lang, &[&p, provider, model, value]),
+                    ConfigErrorKind::InvalidRole {
+                        provider,
+                        model,
+                        value,
+                    } => Key::ProvErrConfigInvalidRole.render(lang, &[&p, provider, model, value]),
                     ConfigErrorKind::MissingBaseUrl { provider } => {
                         Key::ProvErrConfigMissingBaseUrl.render(lang, &[&p, provider])
                     }
