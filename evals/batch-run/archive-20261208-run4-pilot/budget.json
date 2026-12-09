@@ -1,0 +1,8 @@
+{
+  "authorized_at": "2026-12-08T00:00:00+08:00",
+  "note": "用途: #209 L2 后续采数（闸面就绪待授权）——金额软熔断 cost_cap_cny 已入库（实测成本累计≥cap即停，已跑保留判卷；价格源不可用 fail-closed 拒跑）; 组C触发面 tool_def 描述强化（权衡/方案权衡语义前置）同批入库; 下跑建议: 试点8 runs + cost_cap_cny=2.0; authorized=false = 待业主明示授权后置 true",
+  "authorized": false,
+  "max_runs": 8,
+  "model": "jingyuan/glm-5.3",
+  "cost_cap_cny": 2.0
+}

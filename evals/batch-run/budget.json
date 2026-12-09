@@ -1,8 +1,8 @@
 {
-  "authorized_at": "2026-12-09T02:00:00+08:00",
-  "note": "用途: #209 L2 第6跑重跑（业主 2026-12-09 授权续跑，闸面缺陷修复后重试）; 修复: 轮次级预触发 cancel 联动（Arc 同一 flag）+ 停批 break 移到 capture 落盘后（a07 3.04 CNY 空转教训）; cap 提至 3.0 以容纳 a07 截断（上跑预触发线 1.05 不足以中断其首轮）+ 组C 4条; 子集: --only a07,a09,c01,c03,c05,c07; authorized=true",
-  "authorized": true,
-  "max_runs": 6,
+  "authorized_at": "2026-12-09T08:00:00+08:00",
+  "note": "用途: 已收口（#209 于 2026-12-09 关闭）。第 7 跑授权登记后业主指令关闭 #209，取消执行，零烧费。最终证据: 第6跑重跑 trigger_rate=1.0/optimality_rate=1.0（archive-20261209-run6-final）。后续若再采数需重新授权（authorized=true + cost_cap_cny）。",
+  "authorized": false,
+  "max_runs": 5,
   "model": "jingyuan/glm-5.3",
-  "cost_cap_cny": 3.0
+  "cost_cap_cny": 2.0
 }

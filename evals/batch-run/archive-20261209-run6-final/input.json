@@ -1,0 +1,216 @@
+{
+  "group_a": [
+    [
+      "skill",
+      [
+        {
+          "seq": 0,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "skill"
+          }
+        },
+        {
+          "seq": 1,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          }
+        },
+        {
+          "seq": 2,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "bash"
+          }
+        },
+        {
+          "seq": 3,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          }
+        },
+        {
+          "seq": 4,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          }
+        },
+        {
+          "seq": 5,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          }
+        },
+        {
+          "seq": 6,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_find"
+          }
+        },
+        {
+          "seq": 7,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "bash"
+          }
+        },
+        {
+          "seq": 8,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
+          }
+        },
+        {
+          "seq": 9,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "git"
+          }
+        }
+      ]
+    ],
+    [
+      "advisor",
+      [
+        {
+          "seq": 0,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "advisor"
+          }
+        }
+      ]
+    ]
+  ],
+  "group_b": [],
+  "group_c": [
+    [
+      "advisor",
+      [
+        {
+          "seq": 0,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          }
+        },
+        {
+          "seq": 1,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "bash"
+          }
+        },
+        {
+          "seq": 2,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          }
+        },
+        {
+          "seq": 3,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
+          }
+        },
+        {
+          "seq": 4,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_read"
+          }
+        },
+        {
+          "seq": 5,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
+          }
+        },
+        {
+          "seq": 6,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          }
+        },
+        {
+          "seq": 7,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_read"
+          }
+        },
+        {
+          "seq": 8,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "bash"
+          }
+        },
+        {
+          "seq": 9,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_grep"
+          }
+        },
+        {
+          "seq": 10,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "search_find"
+          }
+        },
+        {
+          "seq": 11,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "fs_list"
+          }
+        },
+        {
+          "seq": 12,
+          "ts_ms": 0,
+          "kind": "tool.call.started",
+          "payload": {
+            "name": "advisor"
+          }
+        }
+      ]
+    ]
+  ],
+  "approval_prompts_a": 2,
+  "bash_runs_a": 1
+}
