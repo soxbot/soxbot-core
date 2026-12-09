@@ -5,7 +5,7 @@
 
 - 计划文档：`docs/tasks/plan-decision-model.md`
 - 确认日期：2026-07-25
-- 状态：todo
+- 状态：done（S1–S6 全部完成）
 
 ## 1. 范围摘要
 
@@ -29,7 +29,7 @@
 | S3 | 装配期 fail-open：key 缺失/模型不存在/role 未标不再启动报错，改 journal+TUI 一次性 warning，路由禁用主力照跑 | S2 | 测试：三类装配失败各自产出 warning 行 + active 模型不替换；会话正常建立 | `crates/runtime/src/router.rs`、`run.rs`、journal/TUI 观测面 | M | done |
 | S4 | 传输层去旁路：JevTransport 凭据/endpoint 全部取自 provider 段，删除 `apiKeyRef`/独立 endpoint 解析；wire 抓包测试钉板更新 | S2 | wire 测试绿：header 凭据来自 provider 段、请求体三键不变、`_provider_` 断言更新 | `crates/core/src/provider/jev.rs`、wire 测试 | M | done |
 | S5 | 旧 `jev` 段兼容迁移：读到旧段→journal 警告 + 按 D4 映射（cheapModel→decision.low 等），配置不变式逐字节保留测试 | S2 | 迁移单测：旧段→新段等价映射；警告行存在；两版后移除 TODO 留痕 | `crates/core` config 解析 | S | done |
-| S6 | schema 文档迁移 `docs/schema/config/jev.md` → `decision.md`，文档地图/索引同步；fastlane 记账收口 | S3, S4, S5 | 文档链接无死链；`scripts/gate.sh` 相关门禁绿 | `docs/schema/config/`、文档地图、`fastlane.md` | S | todo |
+| S6 | schema 文档迁移 `docs/schema/config/jev.md` → `decision.md`，文档地图/索引同步；fastlane 记账收口 | S3, S4, S5 | 文档链接无死链；`scripts/gate.sh` 相关门禁绿 | `docs/schema/config/`、文档地图、`fastlane.md` | S | done |
 
 ## 3. 关键路径与并行度
 
@@ -40,4 +40,8 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| | | | | | |
+| 2026-02 | S1 | `0f16d7d` | unit,coverage,ci-check,i18n | 绿 | ModelDef.role（Execution 缺省 / Decision），非法值 fail-loud + 三语 i18n |
+| 2026-02 | S2+S3+S4+S5 | `f97b3ae` | unit,coverage,ci-check,i18n | 绿 | tracer 后四切片连体落地（半成品拆分反而制造中间态）；S3 fail-open 由 IntentRoutedDisabled warning 承载 |
+| 2026-02 | S6 | `2007ea6` | unit,coverage,ci-check,i18n,contract | 绿 | decision.md schema + decision-routing.md 设计 + known_keys 补登记；Epic 收口 |
+
+> 备注：S3 台账原文要求「journal+TUI warning」——落地面以 `RunEvent::IntentRoutedDisabled` 一次性事件承载（TUI/日志消费点自事件派发），装配期不写 journal 行（零配置面 journal 语义不变）。
