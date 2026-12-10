@@ -18,7 +18,7 @@ use crate::dispatch::EventBus;
 use crate::paths::RuntimePaths;
 use crate::queue::RunGate;
 use crate::run_driver::{RunDriver, RunDriverHandle};
-use crate::server::{serve_until_shared_at, ServerIdentity};
+use crate::server::{ServerIdentity, serve_until_shared_at};
 use crate::steer::SteerQueue;
 
 /// 生产装配并阻塞运行 daemon serve 循环（SIGTERM / ctrl_c 停机）。
@@ -31,6 +31,21 @@ use crate::steer::SteerQueue;
 /// 信号注册失败（环境不支持 ⇒ daemon 无法受控停机，早失败）。
 pub fn serve_forever(lock: crate::lock::ExclusiveLock) -> Result<(), crate::error::RuntimeError> {
     let paths = Arc::new(RuntimePaths::resolve()?);
+    serve_forever_at(paths, lock)
+}
+
+/// [`serve_forever`] 的装配体（路径由调用方注入——可测性抽取：进程内测试用临时
+/// root 直接驱动生产装配，无需改环境变量；`serve_forever` 仅负责 `resolve()`）。
+///
+/// # Errors
+/// 同 [`serve_forever`]。
+///
+/// # Panics
+/// 同 [`serve_forever`]。
+fn serve_forever_at(
+    paths: Arc<RuntimePaths>,
+    lock: crate::lock::ExclusiveLock,
+) -> Result<(), crate::error::RuntimeError> {
     let config = Arc::new(Config::load(&paths.root().join("config.json"))?);
 
     // 工作区 = daemon 启动时的 cwd（RunStart 的工具执行根；attach 客户端侧 cwd
@@ -49,8 +64,7 @@ pub fn serve_forever(lock: crate::lock::ExclusiveLock) -> Result<(), crate::erro
     let cancel_reg = Arc::new(CancelRegistry::new());
     let bus = Arc::new(EventBus::new());
 
-    let driver =
-        RunDriver::from_config(Arc::clone(&config), Arc::clone(&paths), workspace, skills);
+    let driver = RunDriver::from_config(Arc::clone(&config), Arc::clone(&paths), workspace, skills);
     let driver = RunDriver {
         steer_inbox: Some(Arc::clone(&steer)),
         ..driver
@@ -65,10 +79,12 @@ pub fn serve_forever(lock: crate::lock::ExclusiveLock) -> Result<(), crate::erro
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .map_err(|e| crate::error::RuntimeError::io_bare(
-            crate::error::IoOp::BindUnixSocket,
-            std::io::Error::other(e.to_string()),
-        ))?;
+        .map_err(|e| {
+            crate::error::RuntimeError::io_bare(
+                crate::error::IoOp::BindUnixSocket,
+                std::io::Error::other(e.to_string()),
+            )
+        })?;
 
     rt.block_on(async move {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -84,7 +100,7 @@ pub fn serve_forever(lock: crate::lock::ExclusiveLock) -> Result<(), crate::erro
             let _ = shutdown_tx.send(true);
         });
         let serve = serve_until_shared_at(
-            crate::paths::RuntimePaths::resolve()?.socket(),
+            paths.socket(),
             Arc::new(ServerIdentity::m1a("daemon")),
             gate,
             cancel_reg,
@@ -100,4 +116,92 @@ pub fn serve_forever(lock: crate::lock::ExclusiveLock) -> Result<(), crate::erro
         drop(lock);
         result
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::serve_forever_at;
+    use crate::paths::RuntimePaths;
+    use std::sync::Arc;
+
+    /// 临时 root + 最小 config.json（必填字段对齐 schema required，同 server.rs test_paths 口径）。
+    fn test_root(tag: &str) -> Arc<RuntimePaths> {
+        let d = std::env::temp_dir().join(format!(
+            "rt-d-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).expect("mkdir");
+        std::fs::write(
+            d.join("config.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "defaultProvider": "openai",
+                "defaultModel": "gpt-test",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "sessions",
+                "approval": {"mode": "ask"},
+                "concurrency": {"max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo"},
+                "logging": {"level": "info", "dir": "logs"}
+            })
+            .to_string(),
+        )
+        .expect("write config");
+        Arc::new(RuntimePaths::from_root(d))
+    }
+
+    /// 锁文件缺失（父目录不可创建）⇒ fail-loud，装配体不被调用。
+    #[test]
+    fn serve_forever_at_missing_config_fails_loud() {
+        let paths = test_root("nocfg");
+        std::fs::remove_file(paths.root().join("config.json")).expect("rm config");
+        let lock =
+            match crate::lock::try_acquire(&paths.root().join("daemon.lock")).expect("lock io") {
+                crate::lock::LockOutcome::Acquired(l)
+                | crate::lock::LockOutcome::StaleTakenOver(l) => l,
+                crate::lock::LockOutcome::Held => panic!("锁不应被占"),
+            };
+        // Config::load 缺文件 ⇒ Err（R3 fail-loud：环境故障显式暴露，不静默降级）。
+        let r = serve_forever_at(Arc::clone(&paths), lock);
+        assert!(r.is_err(), "缺 config.json 必须失败，实得 Ok");
+    }
+
+    /// 生产装配全路径：config 装载 → RunDriver 构造 → serve 循环 bind socket →
+    /// SIGTERM 哨兵触发 graceful 停机 ⇒ Ok 返回 + flock 释放。
+    #[test]
+    fn serve_forever_at_serves_then_sigterm_ok() {
+        let paths = test_root("sigterm");
+        let lock_path = paths.root().join("daemon.lock");
+        let lock = match crate::lock::try_acquire(&lock_path).expect("lock io") {
+            crate::lock::LockOutcome::Acquired(l) | crate::lock::LockOutcome::StaleTakenOver(l) => {
+                l
+            }
+            crate::lock::LockOutcome::Held => panic!("锁不应被占"),
+        };
+        let socket = paths.socket();
+        let pid = std::process::id();
+        // 哨兵线程：等 socket 就绪后向自身发 SIGTERM（触发 serve_forever_at 的信号哨兵）。
+        let ready_sock = socket.clone();
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                if ready_sock.exists() {
+                    // 让 accept 循环先进入 select!（bind 完成 ≠ 已在 select 等待）。
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let _ = std::process::Command::new("kill")
+                        .args(["-TERM", &pid.to_string()])
+                        .status();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        });
+        let r = serve_forever_at(paths, lock);
+        assert!(r.is_ok(), "SIGTERM 停机应 Ok 返回，实得 {r:?}");
+        // flock 已释放：可再次取得（残留锁文件 ⇒ StaleTakenOver 是 E2 正确语义，两臂皆可）。
+        let again = crate::lock::try_acquire(&lock_path).expect("lock io 2");
+        assert!(again.acquired(), "serve 返回后锁必须已释放，实得 {again:?}");
+    }
 }
