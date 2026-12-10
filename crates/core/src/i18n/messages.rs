@@ -1450,12 +1450,6 @@ catalog! { Key:
         en: "stop/restart/logs for `{}` belong to the full daemon task (no lifecycle API yet): nothing was executed.",
         ja: "`{}` の stop/restart/logs は daemon 全機能タスクです（lifecycle に対応 API がありません）——今回は実行していません。"
     },
-    /// TUI 启动：socket 残留不可达（不接管）。
-    BootstrapSocketNotReady = {
-        zh: "runtime socket 残留但不可达（对方正在启动，或已崩溃未清理）——请稍后重试，或删除该 socket 后再试",
-        en: "the runtime socket is stale and unreachable (the peer is still starting, or crashed without cleanup): retry later, or delete the socket and retry",
-        ja: "runtime socket が残存しているが到達不可（相手が起動中、またはクラッシュ後に未整理）——しばらくして再試行するか、socket を削除してから再試行してください"
-    },
     /// TUI 启动：自动拉起 runtime 成功（当前本地模式）。
     TuiRuntimeStartedLocal = {
         zh: "（runtime 已自动拉起：锁已取得；服务循环属 T10，当前 TUI 以本地模式运行）",

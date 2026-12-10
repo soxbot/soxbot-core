@@ -48,6 +48,14 @@ fn serve_forever_at(
 ) -> Result<(), crate::error::RuntimeError> {
     let config = Arc::new(Config::load(&paths.root().join("config.json"))?);
 
+    // 启动清扫（2026-12-10 业主裁定「stale 自愈」）：残留 TUI peer socket
+    // （上次 TUI 被杀未清理）探活不达即删——持锁者是唯一正当清扫者；
+    // I/O 面 best-effort，不阻塞启动。
+    let swept = crate::intercom::cleanup_stale_peer_sockets(&paths.root().join("runtime"));
+    if swept > 0 {
+        eprintln!("soxbot runtime: 已清扫 {swept} 个残留 TUI socket");
+    }
+
     // 工作区 = daemon 启动时的 cwd（RunStart 的工具执行根；attach 客户端侧 cwd
     // 语义属 CLI-8 T2 讨论——daemon 单工作区首版，诚实留痕）。
     let workspace =

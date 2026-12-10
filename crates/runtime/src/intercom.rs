@@ -134,6 +134,35 @@ pub enum PeerAlive {
     Dead,
 }
 
+/// 清扫残留 TUI peer socket(`runtime/tui-*.sock`):探活不达即删(与
+/// [`scan_peers`] 同口径——stale 注册会当场剔除,socket 文件本体也该同步
+/// 收拾,否则死进程残留文件永久堆积)。
+///
+/// 时机：daemon 启动时(`serve_forever_at`)——持锁者是唯一正当清扫者。
+/// 返回删除数(诊断面);I/O 失败 best-effort 忽略(不阻塞启动)。
+/// 非本会话命名形态(`tui-*.sock` 外)一律不碰。
+#[must_use]
+pub fn cleanup_stale_peer_sockets(runtime_dir: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(runtime_dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for e in rd.flatten() {
+        let p = e.path();
+        let is_tui_sock = p.file_name().is_some_and(|n| {
+            let n = n.to_string_lossy();
+            n.starts_with("tui-") && n.ends_with(".sock")
+        });
+        if !is_tui_sock || probe_peer(&p).is_alive() {
+            continue;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 impl PeerAlive {
     #[must_use]
     pub fn is_alive(self) -> bool {
@@ -690,6 +719,45 @@ mod tests {
         let _ = tx_b.send(true);
         let _ = h_a.join();
         let _ = h_b.join();
+    }
+
+    /// 启动清扫（2026-12-10 业主裁定「stale 自愈」）：残留 `tui-*.sock` 探活不达
+    /// 即删；活 socket 与非本会话命名形态不碰；目录缺失返 0 不炸。
+    #[test]
+    fn cleanup_stale_peer_sockets_sweeps_dead_only() {
+        let dir = tmp_root();
+        let rt_dir = dir.path().join("runtime");
+        std::fs::create_dir_all(&rt_dir).expect("mkdir");
+        // ① stale：普通文件冒充死 socket。
+        let stale = rt_dir.join("tui-999999.sock");
+        std::fs::write(&stale, b"dead").expect("write");
+        // ② 活 socket：真 serve。
+        let live = rt_dir.join("tui-888888.sock");
+        let (h, tx) = spawn_serve(&live);
+        for _ in 0..100 {
+            if live.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(live.exists(), "serve 应已 bind");
+        // ③ 非本会话命名形态：不碰。
+        let other = rt_dir.join("runtime.sock");
+        std::fs::write(&other, b"daemon socket").expect("write");
+        let removed = cleanup_stale_peer_sockets(&rt_dir);
+        assert_eq!(removed, 1, "只删 1 个 stale");
+        assert!(!stale.exists(), "stale 已删");
+        assert!(live.exists(), "活 socket 不碰");
+        assert!(other.exists(), "非 tui-*.sock 命名不碰");
+        // 幂等：再扫无剩余 stale。
+        assert_eq!(cleanup_stale_peer_sockets(&rt_dir), 0);
+        // 目录缺失 ⇒ 0 不炸。
+        assert_eq!(
+            cleanup_stale_peer_sockets(&dir.path().join("no-such-dir")),
+            0
+        );
+        let _ = tx.send(true);
+        let _ = h.join();
     }
 
     /// AC-M3-1b:损坏 JSON / 空 session_id ⇒ 条目剔除不炸(fail-open,扫描自愈口径)。

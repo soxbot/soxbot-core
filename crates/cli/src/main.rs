@@ -1534,10 +1534,6 @@ fn cmd_tui(
         BootstrapAction::Enter => {
             eprintln!("{}", Key::TuiRuntimeAttached.get(lang));
         }
-        BootstrapAction::NotReady(key) => {
-            eprintln!("soxbot: {}", key.get(lang));
-            std::process::exit(1);
-        }
     }
     // #106-T6：--role 启动校验 fail-closed（未知角色不进 TUI）——置于终端初始化**之前**（fail-fast：不开 raw mode 就拒绝）。
     if let Some(name) = &role

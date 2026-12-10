@@ -1090,6 +1090,20 @@ pub async fn serve_until_intercom(
 }
 
 /// [`serve_until`] / [`serve_until_intercom`] 的公共实现（唯一 accept 循环体）。
+/// socket 文件守卫：Drop 时 best-effort unlink（2026-12-10 业主裁定「stale 自愈」）。
+///
+/// 覆盖两臂：**graceful 停机**（SIGTERM / ctrl_c ⇒ serve 循环 Ok 返回 → Drop）
+/// 与 **panic unwind**（Drop 在 unwind 中同样执行）。SIGKILL / 断电不可覆盖——
+/// 由下次启动 lifecycle E5（`finish_daemon_start` 清残留）兜底，客户端侧
+/// bootstrap 不再硬报错，链路自洽。
+struct SocketFileGuard(std::path::PathBuf);
+
+impl Drop for SocketFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 async fn serve_with(
     socket_path: impl Into<PathBuf>,
     identity: Arc<ServerIdentity>,
@@ -1112,6 +1126,8 @@ async fn serve_with(
     let socket_path = socket_path.into();
     let listener = UnixListener::bind(&socket_path)
         .map_err(|e| RuntimeError::io(IoOp::BindUnixSocket, &socket_path, e))?;
+    // bind 成功即挂守卫：停机 / panic 都会 unlink socket 文件（不留残留）。
+    let _socket_guard = SocketFileGuard(socket_path.clone());
     let mut shutdown = shutdown;
     loop {
         tokio::select! {
@@ -1208,6 +1224,8 @@ pub async fn serve_until_shared_at(
     let socket_path = socket_path.into();
     let listener = UnixListener::bind(&socket_path)
         .map_err(|e| RuntimeError::io(IoOp::BindUnixSocket, &socket_path, e))?;
+    // 同 serve_with：bind 成功即挂守卫（daemon 生产路径的停机/panic unlink 臂）。
+    let _socket_guard = SocketFileGuard(socket_path.clone());
     let mut shutdown = shutdown;
     loop {
         tokio::select! {
@@ -1247,6 +1265,36 @@ mod tests {
 
     fn server() -> ServerEndpoint {
         ServerEndpoint::released("rt-test", vec!["protocol.v1".into(), "session".into()])
+    }
+
+    /// SocketFileGuard：Drop 即 unlink（graceful 停机臂 + panic unwind 臂共用的实现核）。
+    #[test]
+    fn socket_file_guard_removes_file_on_drop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("runtime.sock");
+        std::fs::write(&sock, b"live socket").expect("冒充 socket 文件");
+        {
+            let _g = SocketFileGuard(sock.clone());
+            assert!(sock.exists(), "持有期间文件应在");
+        }
+        assert!(!sock.exists(), "Drop 后 socket 文件应被清理");
+        // 双 Drop 幂等：文件已不存在 ⇒ unlink Err 被吞（best-effort，不 panic）。
+        drop(SocketFileGuard(sock.clone()));
+        assert!(!sock.exists());
+    }
+
+    /// panic unwind 臂：守卫在 unwind 中仍执行 Drop（方案 3 的 panic 兼底）。
+    #[test]
+    fn socket_file_guard_removes_file_on_panic_unwind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("runtime.sock");
+        std::fs::write(&sock, b"live socket").expect("冒充 socket 文件");
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = SocketFileGuard(sock.clone());
+            panic!("模拟 daemon panic");
+        }));
+        assert!(r.is_err(), "panic 应被捕获");
+        assert!(!sock.exists(), "unwind 必须执行 Drop ⇒ socket 文件被清理");
     }
 
     /// #171 T1：测试用空队列（每调用独立实例——测试间天然隔离）。

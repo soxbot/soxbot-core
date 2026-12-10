@@ -751,3 +751,4 @@
 | 2026-07-26 | feat(runtime): #211 A3–A6 审批辅助旁路接线——不阻塞提问、TUI 建议行、approvalAssist 子段守卫、会话内重复识别 | `269eb9d` | unit,coverage,ci-check,conformance |
 | 2026-07-26 | fix(runtime): #211 A4 补遗——审批建议落 journal（approval-assist 行带判定证据）；approvalAssist.timeoutMs 生效；showInTui=false 不再丢弃建议（269eb9d 复核发现的三处缺口） | `aeb4de2` | unit,coverage,ci-check,standard |
 | 2026-12-10 | release(0.9.0): 发布门启动——业主明示触发 + 批次范围裁定全量进批（144 commits/15 批次）；Release Note 初稿 + 版本号 0.8.1→0.9.0（410b6b8）；release-gate.sh 五步后台执行中 + 独立评审子代理 25fab72b 进行中 | `410b6b8` | release-gate,review |
+| 2026-12-10 | fix(cli/runtime): stale socket 自愈链路收口——TUI bootstrap NotReady 不再硬报错、改走 lifecycle::start（E5 清残留 + E4 重试窗口）；serve 双路径挂 SocketFileGuard（graceful 停机/panic unwind 均 unlink socket）；daemon 启动清扫残留 tui-*.sock；BootstrapSocketNotReady i18n key 移除（三语同步） | `64253b7` | unit,coverage,ci-check |
