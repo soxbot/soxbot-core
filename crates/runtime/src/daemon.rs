@@ -42,6 +42,21 @@ pub fn serve_forever(lock: crate::lock::ExclusiveLock) -> Result<(), crate::erro
 ///
 /// # Panics
 /// 同 [`serve_forever`]。
+///
+/// 启动清扫（可测性抽取，0.9.0 delta 评审 N5）：封装「清扫 + 提示行」——清扫数
+/// 返回给调用方，提示行走 i18n 表（F1 整改口径；lang 沿 config.lang 判定链）。
+fn sweep_stale_peer_sockets(paths: &RuntimePaths, lang_override: Option<&str>) -> usize {
+    let swept = crate::intercom::cleanup_stale_peer_sockets(&paths.root().join("runtime"));
+    if swept > 0 {
+        let lang = soxbot_core::i18n::resolve_lang(lang_override).lang;
+        eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::RuntimeStalePeerSwept.render(lang, &[&swept.to_string()])
+        );
+    }
+    swept
+}
+
 fn serve_forever_at(
     paths: Arc<RuntimePaths>,
     lock: crate::lock::ExclusiveLock,
@@ -51,15 +66,8 @@ fn serve_forever_at(
     // 启动清扫（2026-12-10 业主裁定「stale 自愈」）：残留 TUI peer socket
     // （上次 TUI 被杀未清理）探活不达即删——持锁者是唯一正当清扫者；
     // I/O 面 best-effort，不阻塞启动。
-    let swept = crate::intercom::cleanup_stale_peer_sockets(&paths.root().join("runtime"));
-    if swept > 0 {
-        // F1（0.9.0 评审）：界面文案走 i18n 表（三语；Epic #169 §4.2 棘轮）。
-        let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
-        eprintln!(
-            "{}",
-            soxbot_core::i18n::Key::RuntimeStalePeerSwept.render(lang, &[&swept.to_string()])
-        );
-    }
+    // 清扫数由 sweep_stale_peer_sockets 内部消费（提示行）；此处丢弃即可。
+    let _swept = sweep_stale_peer_sockets(&paths, config.lang.as_deref());
 
     // 工作区 = daemon 启动时的 cwd（RunStart 的工具执行根；attach 客户端侧 cwd
     // 语义属 CLI-8 T2 讨论——daemon 单工作区首版，诚实留痕）。
@@ -133,7 +141,7 @@ fn serve_forever_at(
 
 #[cfg(test)]
 mod tests {
-    use super::serve_forever_at;
+    use super::{serve_forever_at, sweep_stale_peer_sockets};
     use crate::paths::RuntimePaths;
     use std::sync::Arc;
 
@@ -164,6 +172,22 @@ mod tests {
         )
         .expect("write config");
         Arc::new(RuntimePaths::from_root(d))
+    }
+
+    /// N5（0.9.0 delta 评审）：启动清扫可测性抽取的直接测试——stale 命中返回计数；
+    /// 无残留返回 0；目录缺失不炸（提示行分支与清扫同 fn，region 覆盖由此达）。
+    #[test]
+    fn sweep_stale_peer_sockets_counts_dead_only() {
+        let paths = test_root("sweep");
+        std::fs::create_dir_all(paths.root().join("runtime")).expect("mkdir");
+        let stale = paths.root().join("runtime").join("tui-777777.sock");
+        std::fs::write(&stale, b"dead").expect("冒充死 socket");
+        assert_eq!(sweep_stale_peer_sockets(&paths, None), 1, "清扫 1 个 stale");
+        assert!(!stale.exists(), "stale 已删");
+        assert_eq!(sweep_stale_peer_sockets(&paths, None), 0, "幂等：再扫 0");
+        // 目录缺失 ⇒ 0 不炸。
+        let empty = test_root("sweep-empty");
+        assert_eq!(sweep_stale_peer_sockets(&empty, None), 0);
     }
 
     /// 锁文件缺失（父目录不可创建）⇒ fail-loud，装配体不被调用。

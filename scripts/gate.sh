@@ -31,7 +31,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}" || exit 2
 
-GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard locale-robust mapping"
+GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard locale-robust mapping i18n"
+# `i18n`（0.9.0 发布门 delta 评审建议 + 业主裁定 2026-12-10）：裸中文基线棘轮纳入全量集——
+#   首报 F1 根因：i18n 棘轮只在轻轨 classify 机械选择时执行，`gate all` 不覆盖 ⇒
+#   同根因两次失守（3d188722 / 08c87fd1）⇒ 结构性缺口收口。
 # 注（#127 裁定，2026-10-05）：`contract-check` **不在** GATES_ALL —— 业主裁定「**不加**」。
 #   理由：AGENTS.md §1「轻轨**不新增门禁**」；且轻轨路径已闭合（`classify-change.sh` 命中不可逆面
 #   ⇒ `contract_check=1` ⇒ 按 Checkpoint 必跑 `scripts/check-contract-compat.sh`；#127 已修 fail-open）。
@@ -43,7 +46,7 @@ GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard locale-rob
 #    新基线 94.54% 定阈值 94。行覆盖降级为打印证据（无阈值）。业主批准留痕于 Issue #181）——
 COV_REGION_THRESHOLD=94   # 区域覆盖率下限 %（主判据，stable/nightly 均强制；#181）
 COV_BRANCH_THRESHOLD=90   # 分支覆盖率下限 %（仅 nightly：本门禁在 nightly 下加 --branch）
-EXPECTED_GATE_COUNT=10
+EXPECTED_GATE_COUNT=11
 
 PASSED=0
 FAILED=0
@@ -105,9 +108,10 @@ usage() {
   ci-check     7 类已知 CI 路径不存在（R1）+ allow 清单检查
   standard     全局标准副本与仓库真源无漂移（Issue #8；scripts/check-standard-drift.sh）
   locale-robust 脚本中「$VAR 紧邻非 ASCII 字符」零命中 + 负例非恒真（Issue #43；scripts/check-locale-robust.sh）
+  i18n         裸中文界面文案基线棘轮 0 行（Epic #169 §4.2；scripts/check-i18n-hardcoded.py）
 
   （轻轨注，Issue #87 方案 C）negative（全量负例回放 scripts/negative-tests.sh）**不是本脚本的子命令**：
-    轻轨轨道由 classify-change.sh 对 scripts/** 变更条件触发（**不进** all 集合，GATE 全量计数维持 10）；
+    轻轨轨道由 classify-change.sh 对 scripts/** 变更条件触发（**不进** all 集合，GATE 全量计数维持 11）；
     发布门第 4 步另有全量 TC 回放；该套件有干净树守卫 ⇒ 触发时须在已提交树上跑。
 
 判据表（唯一真相源）: Issue #4 §4.3；测量规格: Epic #3 §4.11
@@ -128,6 +132,7 @@ gate_criteria() {
   standard) printf '映射表 + 漂移检查脚本可运行（scripts/standard-map.txt + scripts/check-standard-drift.sh）+ 静态守卫 scripts/check-no-global-writes.sh（#57）' ;;
   locale-robust) printf 'scripts/check-locale-robust.sh 可运行且 violations=0（扫描器含自身、负例通过）' ;;
   mapping) printf 'AC↔TC 映射机械核验：每个 AC ≥1 用例 + 编号一致 + 负例自检（T11 #84，AC-9-2）' ;;
+  i18n) printf 'scripts/check-i18n-hardcoded.py 可运行且裸中文界面文案 = 0（基线棘轮，Epic #169 §4.2；0.9.0 评审后纳入 GATES_ALL）' ;;
   *) printf '未登记的判据' ;;
   esac
 }
@@ -796,6 +801,20 @@ run_mapping() {
   bash "${SCRIPT_DIR}/check-ac-tc-mapping.sh"
 }
 
+probe_i18n() {
+  local s="${SCRIPT_DIR}/check-i18n-hardcoded.py"
+  if [ ! -f "$s" ]; then
+    printf '门禁脚本缺失：scripts/check-i18n-hardcoded.py（Epic #169 §4.2；裸中文基线棘轮）\n'
+    return 1
+  fi
+  printf '门禁脚本就绪：scripts/check-i18n-hardcoded.py（受管 .rs 扫描 + 基线棘轮 fail-closed）\n'
+  return 0
+}
+
+run_i18n() {
+  python3 "${SCRIPT_DIR}/check-i18n-hardcoded.py"
+}
+
 execute_gate() {
   local gate="$1" fn_id probe_out probe_rc
   fn_id="${gate//-/_}"
@@ -867,7 +886,7 @@ all)
   run_all
   exit $?
   ;;
-unit | coverage | conformance | smoke | perf | e2e | ci-check | standard | locale-robust)
+unit | coverage | conformance | smoke | perf | e2e | ci-check | standard | locale-robust | mapping | i18n)
   run_one "$1"
   exit $?
   ;;

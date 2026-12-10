@@ -35,7 +35,7 @@ git diff --shortstat v0.8.1 HEAD # 163 files changed, 30763 insertions(+), 2195 
 | 13 | **TUI layout M1–M5** | `bacad7b7` `bfcb6738` `184c88e0` `7729fe1a` `d08e7462` `0bcc177b` | 行数预算收口（FrameBudget 唯一求和入口）→ 输入框下区成组 → bash 调用入状态区树 → 正文保底折叠/小屏规则 → 文档区按实测帧行数让位 → 评审补丁（淡出真源/空转重绘/并发配对） |
 | 14 | **TUI backlog #5/#6/#8/#9** | `ed4de30c` `b992bf25` | 键位收口（模型循环/思考档位循环/提问跳转 + 半页单行滚动槽）→ 双击选词/三击选行/拖边自动滚动 + UAX#29 按词移动 |
 | 15 | **#2 media-render spike 收尾（T7/T8）** | `095b653b` `3f71be59` | spike 报告落库（M1–M4 复算、M2 正式采集、M5a/M5b、规则 3 业主判定）；spikes/ 不入 workspace |
-| 16 | **88b1f755 门禁三项修复 + stale socket 自愈链路（08c87fd1 + 评审整改）** | `88b1f755` `08c87fd1` | daemon 可测性抽取 + SIGTERM 进程内测试；TUI bootstrap NotReady 不再硬报错（走 lifecycle::start 自愈）；SocketFileGuard 停机/panic unlink；残留 tui-*.sock 清扫；F1–F5 评审整改（i18n 两处入表 + flaky 测试有界重试 + 本文件状态行/统计更正） |
+| 16 | **88b1f755 门禁三项修复 + stale socket 自愈链路（08c87fd1 + 评审整改）** | `88b1f755` `08c87fd1` `90ebdec` `87a47a2` `857856b` `0863aef` | daemon 可测性抽取 + SIGTERM 进程内测试；TUI bootstrap NotReady 不再硬报错（走 lifecycle::start 自愈）；SocketFileGuard 停机/panic unlink；残留 tui-*.sock 清扫；F1–F5 评审整改（i18n 两处入表 + flaky 测试有界重试 + 本文件状态行/统计更正）；i18n 纳入 GATES_ALL（n6 业主裁定）+ cargo fmt 全量统一（fmt 终态） |
 
 **新增/更新文档**：`docs/schema/config/decision.md`（新增，替代 jev.md）、`docs/design/modules/decision-routing.md`（替代 jev-intent-routing.md，含三档 live 标定判例表）、`docs/tasks/plan-decision-model.md`、`plan-3tier-routing.md`、`plan-approval-assist.md`、`backlog-decision-model.md`、`backlog-3tier-routing.md`、`backlog-approval-assist.md`、`docs/tasks/release-0.9.0.md`（本文件）、`docs/research/` DSH 沉淀。
 

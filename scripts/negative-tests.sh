@@ -190,7 +190,7 @@ set_size() { # $1=空格分隔集合 → 元素个数（空串 ⇒ 0）
 # （Issue #87 TW-1 T5 注入式重设计）T13 conformance 目录式迁移后，基线已无 not_implemented
 # 门禁 ⇒ 原「取 NI 集合首项打桩」的注入面消失。本函数在 worktree 内重建可注入面——精确复刻
 # 「门禁**声明了**但**判据缺失/被移除**」的真实分期事故形态：
-#   ① GATES_ALL 追加 synth-ni（声明进集合）；② EXPECTED_GATE_COUNT 10→11（分期配套改动，
+#   ① GATES_ALL 追加 synth-ni（声明进集合）；② EXPECTED_GATE_COUNT 11→12（分期配套改动，
 #     模拟合法分期提交；缺此步 run_all 会先撞「内部一致性 fail-closed」而污染 delta 场景）；
 #   ③ 注入 probe_synth_ni/run_synth_ni：probe 探测**不存在的判据文件**
 #     scripts/synth-gate-criteria.txt ⇒ NOT IMPLEMENTED（gate_criteria 落未登记 `*)` 分支，
@@ -221,8 +221,8 @@ run_synth_ni() {
 
 SYNTH_NI_PROBES
   awk -v snip="$snip" '
-    !d1 && /^GATES_ALL=/ { sub(/locale-robust mapping"$/, "locale-robust mapping synth-ni\""); d1 = 1 }
-    !d2 && /^EXPECTED_GATE_COUNT=10$/ { sub(/=10$/, "=11"); d2 = 1 }
+    !d1 && /^GATES_ALL=/ { sub(/mapping i18n"$/, "mapping i18n synth-ni\""); d1 = 1 }
+    !d2 && /^EXPECTED_GATE_COUNT=11$/ { sub(/=11$/, "=12"); d2 = 1 }
     !d3 && /^execute_gate\(\) \{/ {
       while ((getline l < snip) > 0) print l
       close(snip)
@@ -240,9 +240,9 @@ SYNTH_NI_PROBES
   probe_hits="$(LC_ALL=C grep -c '^probe_synth_ni() {' "$file" || true)"
   run_hits="$(LC_ALL=C grep -c '^run_synth_ni() {' "$file" || true)"
   printf '        · 合成 NI 门禁注入 gate.sh：sha256 %s → %s（声明 + 分期配套 + 判据体三处改点）\n' "${before_sha:0:12}" "${after_sha:0:12}"
-  printf '        · 自证：EXPECTED_GATE_COUNT=%s（期望 11）｜ GATES_ALL 尾项=%s（期望 synth-ni）｜ probe_synth_ni=%s 处 / run_synth_ni=%s 处（各期望 1）\n' \
+  printf '        · 自证：EXPECTED_GATE_COUNT=%s（期望 12）｜ GATES_ALL 尾项=%s（期望 synth-ni）｜ probe_synth_ni=%s 处 / run_synth_ni=%s 处（各期望 1）\n' \
     "$decl" "${gates##* }" "$probe_hits" "$run_hits"
-  if [ "$decl" != "11" ] || [ "${gates##* }" != "synth-ni" ]; then
+  if [ "$decl" != "12" ] || [ "${gates##* }" != "synth-ni" ]; then
     printf 'ERROR: 合成 NI 门禁注入未生效（声明 / 分期配套改点漂移）→ fail-closed\n' >&2
     return 1
   fi
@@ -4731,14 +4731,14 @@ g9_branches="$(LC_ALL=C grep -cE "^  [a-z0-9-]+\)" "${G9_GATE}" || true)"
 g9_p="$([ "${g9_branches}" -eq "${g9_n}" ] && printf 'independent' || printf 'mismatch')" 
 printf '        · 声明 EXPECTED_GATE_COUNT=%s ｜ GATES_ALL 实际 %s 个 ｜ 集合=[%s] ｜ 缺判据分支的门禁 %s 个（期望 0）｜ ★独立来源对照：gate_criteria 分支数 %s vs GATES_ALL 词数 %s ⇒ %s（期望 independent）\n' \
   "${g9_decl}" "${g9_n}" "${g9_set}" "${g9_crit_missing}" "${g9_branches}" "${g9_n}" "${g9_p}"
-if [ "${g9_decl}" = "10" ] && [ "${g9_n}" = "${g9_decl}" ] &&
-  [ "${g9_set}" = "ci-check conformance coverage e2e locale-robust mapping perf smoke standard unit" ] &&
+if [ "${g9_decl}" = "11" ] && [ "${g9_n}" = "${g9_decl}" ] &&
+  [ "${g9_set}" = "ci-check conformance coverage e2e i18n locale-robust mapping perf smoke standard unit" ] &&
   [ "${g9_crit_missing}" -eq 0 ] && [ "${g9_branches}" -eq "${g9_n}" ] && [ "${g9_p}" = "independent" ]; then
-  ok "${CASE}：\`EXPECTED_GATE_COUNT=${g9_decl}\` **未改**且与 \`GATES_ALL\` 实际词数 **自洽**（${g9_n} 个）；门禁集合与登记一致（unit/coverage/conformance/smoke/perf/e2e/ci-check/standard/locale-robust/mapping）；**每个门禁都有 \`gate_criteria\` 分支**（缺 0 个）⇒ 新增/删除/改名门禁而忘记同步常量**必被抓住**；★**独立来源对照成立**：gate_criteria 分支数 == GATES_ALL 词数（两个独立来源互证 ⇒ 新增门禁而未登记判据即红，非弱自证）（★活三元组 \`6/0/3\` 与 NI 集合的实测证据见 §5.10 + 每次 \`gate.sh all\` 运行的 \`GATE SUMMARY\`）"
+  ok "${CASE}：\`EXPECTED_GATE_COUNT=${g9_decl}\` **未改**且与 \`GATES_ALL\` 实际词数 **自洽**（${g9_n} 个）；门禁集合与登记一致（unit/coverage/conformance/smoke/perf/e2e/ci-check/standard/locale-robust/mapping/i18n）；**每个门禁都有 \`gate_criteria\` 分支**（缺 0 个）⇒ 新增/删除/改名门禁而忘记同步常量**必被抓住**；★**独立来源对照成立**：gate_criteria 分支数 == GATES_ALL 词数（两个独立来源互证 ⇒ 新增门禁而未登记判据即红，非弱自证）（★活三元组 \`6/0/3\` 与 NI 集合的实测证据见 §5.10 + 每次 \`gate.sh all\` 运行的 \`GATE SUMMARY\`）"
 else
-  ko "${CASE} 失败 → 声明=${g9_decl}（期望 10）实际=${g9_n} 集合=[${g9_set}] 缺判据=${g9_crit_missing}（期望 0）计数器对照=${g9_p}（期望 independent）"
+  ko "${CASE} 失败 → 声明=${g9_decl}（期望 11）实际=${g9_n} 集合=[${g9_set}] 缺判据=${g9_crit_missing}（期望 0）计数器对照=${g9_p}（期望 independent）"
 fi
-printf '用例：TC-G-9（Issue #69 AC-7 门禁常量未改：EXPECTED_GATE_COUNT=10 与 GATES_ALL 词数自洽 + 门禁集合未改（含 #84 mapping）+ 每门禁均有 gate_criteria 分支 + 计数器判别力对照）\n'
+printf '用例：TC-G-9（Issue #69 AC-7 门禁常量未改：EXPECTED_GATE_COUNT=11 与 GATES_ALL 词数自洽 + 门禁集合未改（含 #84 mapping + 0.9.0 评审后纳入 i18n）+ 每门禁均有 gate_criteria 分支 + 计数器判别力对照）\n'
 
 # ---------------------------------------------- TC-G-4b（TG-4b）：覆盖率判据负例解耦
 # 判据 = coverage_enforce_thresholds()（Issue #69 TG-4a 新增）。本组以**受控 JSON** 驱动判据，
