@@ -12,8 +12,8 @@
 ## 1. 批次范围
 
 ```console
-git log --oneline v0.8.1..HEAD   # 149 commits
-git diff --shortstat v0.8.1 HEAD # 163 files changed, 30763 insertions(+), 2195 deletions(-)
+git log --oneline v0.8.1..HEAD   # 154 commits
+git diff --shortstat v0.8.1 HEAD # 178 files changed, 31201 insertions(+), 2413 deletions(-)
 ```
 
 按 Epic/批次归并：
@@ -54,11 +54,15 @@ git diff --shortstat v0.8.1 HEAD # 163 files changed, 30763 insertions(+), 2195 
 bash scripts/release-gate.sh --version 0.9.0
 ```
 
-`RELEASE GATE SUMMARY` 原文：
+`RELEASE GATE SUMMARY` 原文（2026-12-10 终跑，树净已提交树；日志 `/tmp/gate-0.9.0-final3.log`）：
 
 ```text
-（执行后回填）
+GATE SUMMARY  passed=11 failed=0 not_implemented=0（全量门禁含本批新纳入的 i18n 棘轮，EXPECTED_GATE_COUNT 10→11）
+RELEASE GATE SUMMARY  version=0.9.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 ```
+
+配套证据：负例回放 214/214 全绿（含漂移史第 37 次审计表回写后 TC-G-1 复绿）；终值统计 154 commits / 178 files（`git rev-list --count v0.8.1..HEAD`，终值以打 tag 前实时值为准）。
 
 **`not_implemented` 处置**（必填，二选一）：
 
