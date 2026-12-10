@@ -107,14 +107,18 @@ impl CodeToolConfig {
         let mut max_output = d.max_output;
         let mut timeout_ms = d.timeout_ms;
         if let Some(x) = obj.get("maxOutput") {
-            let n = x.as_u64().ok_or_else(|| invalid_params("codeTool.maxOutput must be a non-negative integer"))?;
+            let n = x.as_u64().ok_or_else(|| {
+                invalid_params("codeTool.maxOutput must be a non-negative integer")
+            })?;
             if n > 0 {
                 max_output = usize::try_from(n)
                     .map_err(|_| invalid_params("codeTool.maxOutput out of range"))?;
             }
         }
         if let Some(x) = obj.get("timeoutMs") {
-            let n = x.as_u64().ok_or_else(|| invalid_params("codeTool.timeoutMs must be a non-negative integer"))?;
+            let n = x.as_u64().ok_or_else(|| {
+                invalid_params("codeTool.timeoutMs must be a non-negative integer")
+            })?;
             if n > 0 {
                 timeout_ms = n;
             }
@@ -191,7 +195,8 @@ pub fn parse_args(args: &serde_json::Value, cfg: &CodeToolConfig) -> Result<Reso
 /// move 进 `Arc`，闭包体内借用构造 `ToolContext`——闸门与 registry 与顶层**同一
 /// 实例**）。★ 无 Send/Sync 约束（非 parallel feature）：沙箱单线程同步执行，
 /// 闭包仅在注册线程被调。
-pub type Executor = std::sync::Arc<dyn Fn(&str, &serde_json::Value) -> Result<ToolOutput, ToolError>>;
+pub type Executor =
+    std::sync::Arc<dyn Fn(&str, &serde_json::Value) -> Result<ToolOutput, ToolError>>;
 
 /// 脚本执行产物。
 struct ScriptOutcome {
@@ -257,10 +262,7 @@ impl std::fmt::Debug for CodeSeam {
 }
 
 /// `code` 工具执行核（agent 循环拦截臂调用）。
-pub fn execute(
-    args: &serde_json::Value,
-    seam: &CodeSeam,
-) -> Result<ToolOutput, ToolError> {
+pub fn execute(args: &serde_json::Value, seam: &CodeSeam) -> Result<ToolOutput, ToolError> {
     let resolved = parse_args(args, &seam.config)?;
     // AC-3 超时臂：脚本预算（timeoutMs）同时是**嵌套审批挂起**的兜底预算——
     // QuickJS 中断处理器只在 JS 指令簇间被询，嵌套调用阻塞在 native 侧（UI 应答）
@@ -314,7 +316,8 @@ fn run_script(resolved: &Resolved, executor: &Executor) -> Result<ScriptOutcome,
     // ★ 实现提成泛型函数 `setup_and_run`（'js 显式绑定）：borrowed executor 捕获在
     //   Func 闭包内——IntoJsFunc 约束 'js（非 'static，rquickjs into_func.rs 判据），
     //   借用只在 ctx.with 栈帧内存活，结构上无逃逸。
-    let run = ctx.with(|ctx| setup_and_run(ctx, resolved, executor, &console, &out_value, &hit_timeout));
+    let run =
+        ctx.with(|ctx| setup_and_run(ctx, resolved, executor, &console, &out_value, &hit_timeout));
 
     if let Err(_e) = run {
         // 超时中断优先归类（中断处理器置位 ⇒ CodeTimeout，fail-closed）。
@@ -481,11 +484,7 @@ mod tests {
             max_output: 500,
             timeout_ms: 4000,
         };
-        let r = parse_args(
-            &serde_json::json!({"script": "return 1"}),
-            &cfg,
-        )
-        .expect("ok");
+        let r = parse_args(&serde_json::json!({"script": "return 1"}), &cfg).expect("ok");
         assert_eq!(r.max_output, 500);
         assert_eq!(r.timeout_ms, 4000);
         let r2 = parse_args(
@@ -582,11 +581,8 @@ mod tests {
     /// TC-CT4：语法错 / 运行时异常 ⇒ CodeScriptFailed（异常文本透传）。
     #[test]
     fn tc_ct4_syntax_and_runtime_errors() {
-        let e1 = execute(
-            &serde_json::json!({"script": "return (("}),
-            &fake_seam(&[]),
-        )
-        .expect_err("语法错");
+        let e1 = execute(&serde_json::json!({"script": "return (("}), &fake_seam(&[]))
+            .expect_err("语法错");
         assert_eq!(e1.code, ToolErrorCode::CodeScriptFailed);
 
         let e2 = execute(
@@ -608,11 +604,8 @@ mod tests {
             },
             fake_executor(&[]),
         );
-        let e = execute(
-            &serde_json::json!({"script": "while(true){}"}),
-            &seam,
-        )
-        .expect_err("必须超时");
+        let e =
+            execute(&serde_json::json!({"script": "while(true){}"}), &seam).expect_err("必须超时");
         assert_eq!(e.code, ToolErrorCode::CodeTimeout);
     }
 
@@ -651,7 +644,11 @@ mod tests {
             &fake_seam(&[]),
         )
         .expect("ok");
-        assert!(out.text.contains("…[truncated 900 chars]"), "got: {}", out.text);
+        assert!(
+            out.text.contains("…[truncated 900 chars]"),
+            "got: {}",
+            out.text
+        );
     }
 
     /// TC-CT3：console 不进返回值（AC-5；收集面在宿主侧——返回值无 console 内容）。

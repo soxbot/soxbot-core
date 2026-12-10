@@ -560,9 +560,7 @@ pub fn route_request(
             } else {
                 store.list().map(|all| {
                     all.into_iter()
-                        .filter(|m| {
-                            m.status == soxbot_core::session::model::SessionStatus::Active
-                        })
+                        .filter(|m| m.status == soxbot_core::session::model::SessionStatus::Active)
                         .collect::<Vec<_>>()
                 })
             };
@@ -614,8 +612,7 @@ pub fn route_request(
             Ok(view) => Envelope {
                 seq: 0,
                 body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(
-                    store,
-                    &view.meta,
+                    store, &view.meta,
                 ))),
             },
             Err(_) => error_response(
@@ -632,8 +629,7 @@ pub fn route_request(
                 Ok(view) => Envelope {
                     seq: 0,
                     body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(
-                        store,
-                        &view.meta,
+                        store, &view.meta,
                     ))),
                 },
                 Err(_) => error_response(
@@ -1487,12 +1483,18 @@ mod tests {
         use crate::run_driver::decision_from_wire;
         use soxbot_core::tools::approval::PromptAnswer;
         use soxbot_protocol::v1::ApprovalDecision;
-        assert_eq!(decision_from_wire(ApprovalDecision::Allow), PromptAnswer::AllowOnce);
+        assert_eq!(
+            decision_from_wire(ApprovalDecision::Allow),
+            PromptAnswer::AllowOnce
+        );
         assert_eq!(
             decision_from_wire(ApprovalDecision::AllowSession),
             PromptAnswer::AlwaysAllow
         );
-        assert_eq!(decision_from_wire(ApprovalDecision::Deny), PromptAnswer::Deny);
+        assert_eq!(
+            decision_from_wire(ApprovalDecision::Deny),
+            PromptAnswer::Deny
+        );
         // UNSPECIFIED（i32 0）⇒ Deny（危险默认 fail-closed）。
         assert_eq!(
             decision_from_wire(ApprovalDecision::try_from(0i32).unwrap_or(ApprovalDecision::Deny)),
@@ -2133,11 +2135,9 @@ mod tests {
         for i in 1..=3u64 {
             let _ = bus.publish(soxbot_protocol::v1::Envelope {
                 seq: 0,
-                body: Some(envelope::Body::Warning(
-                    soxbot_protocol::v1::Warning {
-                        message: format!("ev{i}"),
-                    },
-                )),
+                body: Some(envelope::Body::Warning(soxbot_protocol::v1::Warning {
+                    message: format!("ev{i}"),
+                })),
             });
         }
         // since=1 ⇒ 回放 2、3。
@@ -2204,11 +2204,9 @@ mod tests {
         for i in 1..=5u64 {
             let _ = bus.publish(soxbot_protocol::v1::Envelope {
                 seq: 0,
-                body: Some(envelope::Body::Warning(
-                    soxbot_protocol::v1::Warning {
-                        message: format!("ev{i}"),
-                    },
-                )),
+                body: Some(envelope::Body::Warning(soxbot_protocol::v1::Warning {
+                    message: format!("ev{i}"),
+                })),
             });
         }
         // 窗口 = seq 4..5；since=0 ⇒ 请求起点早于窗口起点（first=4 > 0+1）⇒ 缺口。
@@ -2343,9 +2341,11 @@ mod tests {
         let got = route_request(
             &Envelope {
                 seq: 0,
-                body: Some(envelope::Body::SessionGet(soxbot_protocol::v1::SessionGet {
-                    session_id: new_id.clone(),
-                })),
+                body: Some(envelope::Body::SessionGet(
+                    soxbot_protocol::v1::SessionGet {
+                        session_id: new_id.clone(),
+                    },
+                )),
             },
             0,
             0,
@@ -2390,14 +2390,18 @@ mod tests {
         }
 
         for (label, body) in [
-            ("get", envelope::Body::SessionGet(soxbot_protocol::v1::SessionGet {
-                session_id: "ghost".into(),
-            })),
-            ("resume", envelope::Body::SessionResume(
-                soxbot_protocol::v1::SessionResume {
+            (
+                "get",
+                envelope::Body::SessionGet(soxbot_protocol::v1::SessionGet {
                     session_id: "ghost".into(),
-                },
-            )),
+                }),
+            ),
+            (
+                "resume",
+                envelope::Body::SessionResume(soxbot_protocol::v1::SessionResume {
+                    session_id: "ghost".into(),
+                }),
+            ),
         ] {
             let resp = route_request(
                 &Envelope {
@@ -3861,7 +3865,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let mut c = c.expect("1s 内 socket 必须就绪");
-        write_frame(&mut c, &handshake_frame("1.0")).await.expect("握手");
+        write_frame(&mut c, &handshake_frame("1.0"))
+            .await
+            .expect("握手");
         let mut decoder = FrameDecoder::new();
         let mut buf = [0u8; 8192];
         let _ack = loop {
@@ -3870,8 +3876,8 @@ mod tests {
             }
         };
         // 预置会话（直写测试 store——daemon 装配的 store 打开同一 root）。
-        let store = soxbot_core::session::SessionStore::open(root.sessions_dir(), None)
-            .expect("store");
+        let store =
+            soxbot_core::session::SessionStore::open(root.sessions_dir(), None).expect("store");
         let meta = store.create_session("t1-e2e").expect("建会话");
         // RunStart（带 driver）⇒ 受理 ack 回显（fail-loud 三臂全过）。
         write_frame(
@@ -3905,7 +3911,6 @@ mod tests {
             .expect("任务不 panic")
             .expect("serve Ok");
     }
-
 }
 
 #[cfg(test)]
@@ -4514,7 +4519,9 @@ mod m3_pipelining_tests {
             session_id: "sess-a".into(),
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
-        let rejected = active.try_register(second).expect("第二个 run 被拒绝 ⇒ Some");
+        let rejected = active
+            .try_register(second)
+            .expect("第二个 run 被拒绝 ⇒ Some");
         assert_eq!(rejected.run_id, "run-2", "归还调用方（拒绝不静默吞）");
         assert_eq!(active.active_run_id().as_deref(), Some("run-1"));
         active.take();

@@ -11,8 +11,8 @@
 
 pub mod cancel;
 pub mod config;
-pub mod daemon;
 pub mod config_ops;
+pub mod daemon;
 pub mod dispatch;
 pub mod doctor;
 pub mod error;

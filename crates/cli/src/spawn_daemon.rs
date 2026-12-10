@@ -49,9 +49,12 @@ impl SpawnedDaemon {
 ///
 /// `project` 透传 `-p`（daemon 工作区根）。stdout piped 吞（轮询靠 socket 真连，
 /// 不依赖输出行）；stderr 继承（daemon 启动失败时 fail-loud 信息可见）。
-pub fn spawn_and_wait(socket: &Path, project: &Path, ready_timeout: Duration) -> Result<SpawnedDaemon, SpawnError> {
-    let exe = std::env::current_exe()
-        .map_err(|e| SpawnError(format!("current_exe: {e}")))?;
+pub fn spawn_and_wait(
+    socket: &Path,
+    project: &Path,
+    ready_timeout: Duration,
+) -> Result<SpawnedDaemon, SpawnError> {
+    let exe = std::env::current_exe().map_err(|e| SpawnError(format!("current_exe: {e}")))?;
     let mut child = Command::new(exe)
         .arg("runtime")
         .arg("start")
@@ -90,10 +93,10 @@ pub fn spawn_and_wait(socket: &Path, project: &Path, ready_timeout: Duration) ->
                 let _ = out.read_to_end(&mut stdout_buf);
                 owned = String::from_utf8_lossy(&stdout_buf).into_owned();
             }
-            return Err(SpawnError(soxbot_core::i18n::Key::CliSpawnEarlyExit.render(
-                soxbot_core::i18n::Lang::Zh,
-                &[&format!("{status}"), &owned],
-            )));
+            return Err(SpawnError(
+                soxbot_core::i18n::Key::CliSpawnEarlyExit
+                    .render(soxbot_core::i18n::Lang::Zh, &[&format!("{status}"), &owned]),
+            ));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -117,9 +120,16 @@ mod tests {
         )
         .err()
         .expect("daemon 早退应报错");
-        assert!(start.elapsed() < Duration::from_secs(2), "应立即失败而非空等");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "应立即失败而非空等"
+        );
         assert!(!err.0.is_empty(), "诊断信息不应为空");
-        assert!(err.0.contains("提前退出") || err.0.contains("未在"), "诊断应说明退出原因：{}", err.0);
+        assert!(
+            err.0.contains("提前退出") || err.0.contains("未在"),
+            "诊断应说明退出原因：{}",
+            err.0
+        );
     }
 
     /// TC-DRC-AC1-2 臂2：Drop 守卫——句柄丢弃 ⇒ 子进程被 kill+wait 回收（无孤儿）。

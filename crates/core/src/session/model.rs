@@ -469,7 +469,10 @@ mod tests {
                 format!("\"{s}\"")
             );
         }
-        assert!(SessionMode::parse("yolo").is_err(), "未知模式必须报错不猜测");
+        assert!(
+            SessionMode::parse("yolo").is_err(),
+            "未知模式必须报错不猜测"
+        );
     }
 
     #[test]

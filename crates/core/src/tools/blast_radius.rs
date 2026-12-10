@@ -99,7 +99,8 @@ fn lane_c_hit(command: &str) -> Option<(&'static str, crate::i18n::Key)> {
         let hit = match pattern {
             LaneCPattern::PushForce => {
                 lower.contains("push")
-                    && (lower.contains("--force") || lower.contains(" -f ")
+                    && (lower.contains("--force")
+                        || lower.contains(" -f ")
                         || lower.ends_with(" -f"))
             }
             LaneCPattern::RemoteDelete => lower.contains("push") && lower.contains("--delete"),
@@ -109,9 +110,12 @@ fn lane_c_hit(command: &str) -> Option<(&'static str, crate::i18n::Key)> {
                     && rm_target_outside(lower.as_str())
             }
             LaneCPattern::PipeToShell => {
-                lower.contains("| sh") || lower.contains("|sh")
-                    || lower.contains("| bash") || lower.contains("|bash")
-                    || lower.contains("| zsh") || lower.contains("|zsh")
+                lower.contains("| sh")
+                    || lower.contains("|sh")
+                    || lower.contains("| bash")
+                    || lower.contains("|bash")
+                    || lower.contains("| zsh")
+                    || lower.contains("|zsh")
             }
             LaneCPattern::CredentialWrite => {
                 lower.contains("git config") && lower.contains("credential")
@@ -132,13 +136,17 @@ fn lane_c_hit(command: &str) -> Option<(&'static str, crate::i18n::Key)> {
 /// `rm` 目标越界判定（复用 `bash_assess` 字符串口径：绝对路径/`~`/`$`/`..`）。
 fn rm_target_outside(cmd: &str) -> bool {
     let tokens: Vec<&str> = cmd.split_whitespace().collect();
-    tokens.iter().skip(1).find(|t| !t.starts_with('-')).is_some_and(|t| {
-        let t = t.trim_matches(|c| c == '"' || c == '\'');
-        t.starts_with('/')
-            || t.starts_with('~')
-            || t.starts_with('$')
-            || t.split('/').any(|p| p == "..")
-    })
+    tokens
+        .iter()
+        .skip(1)
+        .find(|t| !t.starts_with('-'))
+        .is_some_and(|t| {
+            let t = t.trim_matches(|c| c == '"' || c == '\'');
+            t.starts_with('/')
+                || t.starts_with('~')
+                || t.starts_with('$')
+                || t.split('/').any(|p| p == "..")
+        })
 }
 
 /// 爆炸半径分类（Code Node：纯静态模式匹配，签名无模型输入——AC-7）。
@@ -160,11 +168,7 @@ pub fn classify(command: &str) -> Lane {
         return Lane::B;
     }
     // 已知写类：越界 / 展开不可静态判定 ⇒ B；界内 ⇒ A。
-    if a.out_of_scope {
-        Lane::B
-    } else {
-        Lane::A
-    }
+    if a.out_of_scope { Lane::B } else { Lane::A }
 }
 
 /// Lane C 命中时的具体可逆性依据（L1–L6；车道名由 i18n 模板承载，不重复）。
@@ -172,9 +176,8 @@ pub fn classify(command: &str) -> Lane {
 /// `check-lane-c.sh` 白名单比对同源）；语种策略单一真源：审批面恒 `Lang::Zh`。
 #[must_use]
 pub fn lane_c_reason(command: &str) -> Option<String> {
-    lane_c_hit(command).map(|(label, why)| {
-        format!("{label}：{}", why.render(crate::i18n::Lang::Zh, &[]))
-    })
+    lane_c_hit(command)
+        .map(|(label, why)| format!("{label}：{}", why.render(crate::i18n::Lang::Zh, &[])))
 }
 
 #[cfg(test)]

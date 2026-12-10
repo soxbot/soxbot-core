@@ -2738,7 +2738,9 @@ data: [DONE]\n\n";
 data: {\"choices\":[{\"delta\":{\"reasoning\":\" answer\"}}]}\n\n";
         let mut evs = Vec::new();
         for line in frames.lines() {
-            let Some(p) = line.strip_prefix("data: ") else { continue };
+            let Some(p) = line.strip_prefix("data: ") else {
+                continue;
+            };
             if p == "[DONE]" {
                 continue;
             }
@@ -2751,7 +2753,10 @@ data: {\"choices\":[{\"delta\":{\"reasoning\":\" answer\"}}]}\n\n";
                 _ => None,
             })
             .collect();
-        assert_eq!(reasoning, "The answer", "新键名 `reasoning` 必须产出思考增量");
+        assert_eq!(
+            reasoning, "The answer",
+            "新键名 `reasoning` 必须产出思考增量"
+        );
 
         // 双键并存：只产出一次（优先 reasoning_content），不重复
         let both = super::parse_openai_events(
@@ -2766,7 +2771,8 @@ data: {\"choices\":[{\"delta\":{\"reasoning\":\" answer\"}}]}\n\n";
     }
 
     #[test]
-    fn openai_stream_end_to_end_with_mock() {        let mock = Mock::start(OPENAI_SSE);
+    fn openai_stream_end_to_end_with_mock() {
+        let mock = Mock::start(OPENAI_SSE);
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
         let stream = transport.stream(&s, &req(), true).expect("应建立流");

@@ -140,7 +140,9 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         id: "policy",
         summary: "This session's approval policy: decides whether side-effecting actions need human approval.",
         when_to_use: &["the user explicitly asks to loosen or tighten approval"],
-        when_not_to_use: &["the model judges an action low-risk on its own — only humans change this"],
+        when_not_to_use: &[
+            "the model judges an action low-risk on its own — only humans change this",
+        ],
         cost: CostTier::Free,
         blast_radius: BlastRadius::HardToReverse,
         slash: Some("/policy"),
@@ -153,8 +155,14 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
     CapabilitySpec {
         id: "advisor",
         summary: "Take one read-only second opinion from another model (no code changes, no actions).",
-        when_to_use: &["a design fork with inconclusive local evidence", "self-checking blind spots before a review"],
-        when_not_to_use: &["a deterministic criterion already exists (that is a gate's job)", "the same question was already asked without new evidence"],
+        when_to_use: &[
+            "a design fork with inconclusive local evidence",
+            "self-checking blind spots before a review",
+        ],
+        when_not_to_use: &[
+            "a deterministic criterion already exists (that is a gate's job)",
+            "the same question was already asked without new evidence",
+        ],
         cost: CostTier::Expensive,
         blast_radius: BlastRadius::Reversible,
         slash: Some("/advisor"),
@@ -167,8 +175,14 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
     CapabilitySpec {
         id: "delegate",
         summary: "Spawn a subagent with an isolated context for a self-contained subtask and collect its settlement.",
-        when_to_use: &["the subtask is self-contained (inputs and outputs are definable)", "context isolation avoids polluting the main thread"],
-        when_not_to_use: &["the subtask depends on main-thread intermediate state (not splittable)", "two or three quick steps (spawning costs more than it saves)"],
+        when_to_use: &[
+            "the subtask is self-contained (inputs and outputs are definable)",
+            "context isolation avoids polluting the main thread",
+        ],
+        when_not_to_use: &[
+            "the subtask depends on main-thread intermediate state (not splittable)",
+            "two or three quick steps (spawning costs more than it saves)",
+        ],
         cost: CostTier::Expensive,
         blast_radius: BlastRadius::WideReversible,
         slash: Some("/spawn"),
@@ -181,8 +195,14 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
     CapabilitySpec {
         id: "skill",
         summary: "Read one method-guidance body on demand (the second tier of progressive disclosure).",
-        when_to_use: &["the task matches a skill's description", "concrete domain steps are needed, not generic advice"],
-        when_not_to_use: &["simple edits (no guidance needed)", "using a skill for its own sake when descriptions do not match"],
+        when_to_use: &[
+            "the task matches a skill's description",
+            "concrete domain steps are needed, not generic advice",
+        ],
+        when_not_to_use: &[
+            "simple edits (no guidance needed)",
+            "using a skill for its own sake when descriptions do not match",
+        ],
         cost: CostTier::Cheap,
         blast_radius: BlastRadius::Reversible,
         slash: Some("/skill"),
@@ -196,7 +216,10 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         id: "subagent_send",
         summary: "Send a message into an existing subagent (steer while running; resume when idle).",
         when_to_use: &["a running subagent needs redirection without respawning"],
-        when_not_to_use: &["no subagent has been spawned", "fresh context is needed (respawn instead)"],
+        when_not_to_use: &[
+            "no subagent has been spawned",
+            "fresh context is needed (respawn instead)",
+        ],
         cost: CostTier::Cheap,
         blast_radius: BlastRadius::WideReversible,
         slash: Some("/send"),
@@ -224,7 +247,10 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
         id: "council",
         summary: "Run one review round from several independent perspectives in parallel and synthesize (preserve conflicts, do not force agreement).",
         when_to_use: &["choosing among candidate designs where criteria are subjective"],
-        when_not_to_use: &["deterministic criteria exist", "one perspective suffices (parallel cost multiplies)"],
+        when_not_to_use: &[
+            "deterministic criteria exist",
+            "one perspective suffices (parallel cost multiplies)",
+        ],
         cost: CostTier::Expensive,
         blast_radius: BlastRadius::Reversible,
         slash: Some("/council"),
@@ -285,8 +311,13 @@ pub static CAPABILITIES: &[CapabilitySpec] = &[
     CapabilitySpec {
         id: "handover",
         summary: "Hand this session's task, with its context digest, over to a peer session.",
-        when_to_use: &["this session can no longer continue well (context exhausted or wrong role)"],
-        when_not_to_use: &["only a single question is needed", "this session can still continue"],
+        when_to_use: &[
+            "this session can no longer continue well (context exhausted or wrong role)",
+        ],
+        when_not_to_use: &[
+            "only a single question is needed",
+            "this session can still continue",
+        ],
         cost: CostTier::Cheap,
         blast_radius: BlastRadius::HardToReverse,
         slash: Some("/handover"),
@@ -328,10 +359,7 @@ pub fn audit() -> Vec<String> {
         }
         if c.human_only {
             if let Some(t) = c.tool {
-                out.push(Key::CapAuditHumanOnlyTool.render(
-                    Lang::Zh,
-                    &[c.id, &format!("{t:?}")],
-                ));
+                out.push(Key::CapAuditHumanOnlyTool.render(Lang::Zh, &[c.id, &format!("{t:?}")]));
             }
         } else {
             if c.slash.is_none() {
@@ -397,7 +425,11 @@ pub fn card_text() -> String {
             }
         );
         let _ = write!(out, "\n    {}", escape(c.summary));
-        let _ = write!(out, "\n    <use_when>{}</use_when>", escape(&c.when_to_use.join("；")));
+        let _ = write!(
+            out,
+            "\n    <use_when>{}</use_when>",
+            escape(&c.when_to_use.join("；"))
+        );
         let _ = write!(
             out,
             "\n    <skip_when>{}</skip_when>",
@@ -460,16 +492,26 @@ mod tests {
         // 合规双面 ⇒ 零违规。
         assert_eq!(probe(&base), Vec::<&str>::new());
         // AC-3 负例：只有工具面 ⇒ 报缺显式面。
-        let tool_only = CapabilitySpec { slash: None, ..base };
+        let tool_only = CapabilitySpec {
+            slash: None,
+            ..base
+        };
         assert_eq!(probe(&tool_only), vec!["缺显式面"]);
         // AC-2 负例：只有显式面 ⇒ 报缺工具面。
         let slash_only = CapabilitySpec { tool: None, ..base };
         assert_eq!(probe(&slash_only), vec!["缺工具面"]);
         // AC-4 负例：human_only 却带工具面 ⇒ 报权限提升风险。
-        let priv_esc = CapabilitySpec { human_only: true, ..base };
+        let priv_esc = CapabilitySpec {
+            human_only: true,
+            ..base
+        };
         assert_eq!(probe(&priv_esc), vec!["human_only 带工具面"]);
         // human_only 且无工具面 ⇒ 合规（policy 形态）。
-        let human_ok = CapabilitySpec { human_only: true, tool: None, ..base };
+        let human_ok = CapabilitySpec {
+            human_only: true,
+            tool: None,
+            ..base
+        };
         assert_eq!(probe(&human_ok), Vec::<&str>::new());
     }
 

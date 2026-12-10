@@ -1035,10 +1035,7 @@ The following capabilities are the actions available in this session. Each state
         assert!(seg.content.contains("DO NOT modify any file"));
         assert!(seg.content.contains("bash"));
         assert!(plan.final_text.contains("Session mode: PLAN"));
-        assert_eq!(
-            seg.kind.label(),
-            ("6+", "session mode notice")
-        );
+        assert_eq!(seg.kind.label(), ("6+", "session mode notice"));
     }
 
     /// 层 6：易变，置末尾，不计入前缀。

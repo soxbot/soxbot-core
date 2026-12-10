@@ -144,10 +144,7 @@ impl<'a> ToolContext<'a> {
 
     /// ADR-043：附会话模式（构建式——`Normal` = 既有调用点行为不变）。
     #[must_use]
-    pub fn with_mode(
-        mut self,
-        mode: crate::session::model::SessionMode,
-    ) -> Self {
+    pub fn with_mode(mut self, mode: crate::session::model::SessionMode) -> Self {
         self.mode = mode;
         self
     }
@@ -504,12 +501,7 @@ fn exec_fs_read_rich(
         args,
     )?;
     fs_gate_check(ctx, &params.path, false)?;
-    fs_tools::read_rich_with(
-        ctx.sandbox,
-        params,
-        ctx.image_auto_resize,
-        ctx.lang,
-    )
+    fs_tools::read_rich_with(ctx.sandbox, params, ctx.image_auto_resize, ctx.lang)
 }
 
 fn exec_fs_write(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
@@ -775,20 +767,14 @@ pub fn execute(
         if group == "bash" {
             // bash：双层白名单判定（层一 assess_bash + 层二 flag 否定）。
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            if let Err(denial) =
-                crate::tools::bash_assess::plan_bash_allowed(cmd)
-            {
+            if let Err(denial) = crate::tools::bash_assess::plan_bash_allowed(cmd) {
                 return Err(ToolError::new(
                     ToolErrorCode::ToolNotAllowed,
                     ToolErrorKind::ModeBashDenied {
                         name: name.to_string(),
                         denial: match denial {
-                            crate::tools::bash_assess::PlanBashDenial::WriteClass => {
-                                "write_class"
-                            }
-                            crate::tools::bash_assess::PlanBashDenial::FlagLevel => {
-                                "flag_level"
-                            }
+                            crate::tools::bash_assess::PlanBashDenial::WriteClass => "write_class",
+                            crate::tools::bash_assess::PlanBashDenial::FlagLevel => "flag_level",
                         }
                         .to_string(),
                     },
@@ -1733,9 +1719,7 @@ mod tests {
         let (_d, s) = fixture();
         let cfg = BashConfig::default();
         let gate = AllowAllGate;
-        fn plan<'a>(
-            c: ToolContext<'a>,
-        ) -> ToolContext<'a> {
+        fn plan<'a>(c: ToolContext<'a>) -> ToolContext<'a> {
             c.with_mode(crate::session::model::SessionMode::Plan)
         }
         // 写组：fs 写面（ADR-044 后 bash 不再整组禁——走白名单判定，见 ADR-044 测试）。

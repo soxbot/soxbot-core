@@ -347,7 +347,9 @@ fn has_flag_level_write(command: &str) -> bool {
     // 词首前缀扫 token：`-o` / `-o<arg>`（含 `-o=` 粘连）+ 长形式 `--output` / `--output=`。
     // 注：grep `-o`（only-matching）读类用法会被一并误拒——沿用「宁可误拒」既定口径。
     if lower.split_whitespace().any(|t| {
-        (t.starts_with("-o") && !t.starts_with("--")) || t == "--output" || t.starts_with("--output=")
+        (t.starts_with("-o") && !t.starts_with("--"))
+            || t == "--output"
+            || t.starts_with("--output=")
     }) {
         return true;
     }
@@ -446,7 +448,11 @@ mod tests {
             "someunknownutil --flag",
             "echo \"unclosed",
         ] {
-            assert_eq!(plan_bash_allowed(cmd), Err(PlanBashDenial::WriteClass), "{cmd}");
+            assert_eq!(
+                plan_bash_allowed(cmd),
+                Err(PlanBashDenial::WriteClass),
+                "{cmd}"
+            );
         }
         // AC-3：层二 flag 级写面拒（层一误放行的真实缺口）。
         for cmd in [
@@ -468,8 +474,14 @@ mod tests {
             );
         }
         // xargs 一律层一拒（不在 READ_COMMANDS，fail-closed 白名单口径）。
-        assert_eq!(plan_bash_allowed("ls | xargs rm"), Err(PlanBashDenial::WriteClass));
-        assert_eq!(plan_bash_allowed("ls | xargs wc -l"), Err(PlanBashDenial::WriteClass));
+        assert_eq!(
+            plan_bash_allowed("ls | xargs rm"),
+            Err(PlanBashDenial::WriteClass)
+        );
+        assert_eq!(
+            plan_bash_allowed("ls | xargs wc -l"),
+            Err(PlanBashDenial::WriteClass)
+        );
         // 层二不误伤：awk 无 system( / 普通 sort。
         assert!(plan_bash_allowed("awk '{print $1}' f.txt").is_ok());
         assert!(plan_bash_allowed("sort in.txt").is_ok());

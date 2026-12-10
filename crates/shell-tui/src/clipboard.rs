@@ -77,7 +77,9 @@ impl ClipboardEnv {
         let remote = present("SSH_CONNECTION")
             || present("SSH_CLIENT")
             || present("MOSH_CONNECTION")
-            || std::env::var("PI_CLIPBOARD_OSC52").map(|s| s == "1").unwrap_or(false);
+            || std::env::var("PI_CLIPBOARD_OSC52")
+                .map(|s| s == "1")
+                .unwrap_or(false);
         Self {
             platform: Platform::current(),
             termux: present("TERMUX_VERSION"),
@@ -93,9 +95,10 @@ impl ClipboardEnv {
     #[must_use]
     pub fn is_wsl(&self) -> bool {
         self.wsl_env_marker
-            || self.proc_version.as_deref().is_some_and(|s| {
-                s.contains("microsoft") || s.to_ascii_lowercase().contains("wsl")
-            })
+            || self
+                .proc_version
+                .as_deref()
+                .is_some_and(|s| s.contains("microsoft") || s.to_ascii_lowercase().contains("wsl"))
     }
 }
 
@@ -242,7 +245,10 @@ pub fn plan(text: &str, env: &ClipboardEnv, runner: &dyn ClipboardRunner) -> Cli
 
     // 1) 原生命令链（本仓无 NAPI 原生 API，直接走 pi 的命令回退面）。
     for (cmd, args) in platform_commands(env) {
-        if runner.run(cmd, &args, Some(text), DEFAULT_TIMEOUT).is_some() {
+        if runner
+            .run(cmd, &args, Some(text), DEFAULT_TIMEOUT)
+            .is_some()
+        {
             copied = true;
             break;
         }
@@ -261,10 +267,7 @@ pub fn plan(text: &str, env: &ClipboardEnv, runner: &dyn ClipboardRunner) -> Cli
         }
     }
 
-    let headless = env.platform == Platform::Other
-        && !env.display
-        && !env.wayland
-        && !env.termux;
+    let headless = env.platform == Platform::Other && !env.display && !env.wayland && !env.termux;
     if !copied {
         if env.remote || headless {
             return match osc52(text) {
@@ -315,8 +318,7 @@ fn fail_reason(env: &ClipboardEnv) -> FailReason {
 
 /// WSL 经 PowerShell `Set-Clipboard` 写 Windows 剪贴板（照 pi：UTF-8 临时文件 + `wslpath`）。
 fn copy_via_windows_clipboard(text: &str, runner: &dyn ClipboardRunner) -> bool {
-    let tmp =
-        std::env::temp_dir().join(format!("soxbot-wsl-clip-{}.txt", unique_id()));
+    let tmp = std::env::temp_dir().join(format!("soxbot-wsl-clip-{}.txt", unique_id()));
     let written = {
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
@@ -361,7 +363,12 @@ fn copy_via_windows_clipboard(text: &str, runner: &dyn ClipboardRunner) -> bool 
         win_path.replace('\'', "''")
     );
     runner
-        .run("powershell.exe", &["-NoProfile", "-Command", &script], None, DEFAULT_TIMEOUT)
+        .run(
+            "powershell.exe",
+            &["-NoProfile", "-Command", &script],
+            None,
+            DEFAULT_TIMEOUT,
+        )
         .is_some()
 }
 
@@ -372,7 +379,11 @@ fn unique_id() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
-    format!("{}-{}", std::process::id(), nanos ^ COUNTER.fetch_add(1, Ordering::Relaxed))
+    format!(
+        "{}-{}",
+        std::process::id(),
+        nanos ^ COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 // ─── 生产入口 + 测试注入（thread-local；缺省 = 环境检测 + RealRunner） ───
@@ -594,7 +605,12 @@ mod tests {
     /// 命令不存在 ⇒ `None`（spawn 错误吞掉为失败，不 panic）。
     #[test]
     fn real_runner_spawn_error_is_none() {
-        let out = RealRunner.run("soxbot-no-such-binary-xyz", &[], None, Duration::from_secs(5));
+        let out = RealRunner.run(
+            "soxbot-no-such-binary-xyz",
+            &[],
+            None,
+            Duration::from_secs(5),
+        );
         assert_eq!(out, None);
     }
 
@@ -603,7 +619,10 @@ mod tests {
     fn real_runner_timeout_kills() {
         let start = std::time::Instant::now();
         let out = RealRunner.run("sleep", &["10"], None, Duration::from_millis(50));
-        assert!(start.elapsed() < Duration::from_secs(5), "超时杀不得等满命令时长");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "超时杀不得等满命令时长"
+        );
         assert_eq!(out, None);
     }
 
@@ -628,7 +647,10 @@ mod tests {
             wsl_env_marker: true,
             ..ClipboardEnv::default()
         };
-        let r = Rc::new(RecordingRunner::new(vec![Some(b"C:\\tmp\\x.txt\n".to_vec()), None]));
+        let r = Rc::new(RecordingRunner::new(vec![
+            Some(b"C:\\tmp\\x.txt\n".to_vec()),
+            None,
+        ]));
         let res = plan("text", &env, r.as_ref());
         match res {
             ClipboardResult::Osc52 { seq } => assert!(seq.starts_with("\u{1b}]52;c;")),

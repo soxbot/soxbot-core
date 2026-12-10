@@ -15,8 +15,11 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver};
 
 use soxbot_protocol::frame::{self, FrameDecoder};
-use soxbot_protocol::v1::{self, ApprovalAnswer, ApprovalDecision, Handshake, RunStart, SessionCreate, SessionGet, SessionList};
 use soxbot_protocol::v1::envelope::Body;
+use soxbot_protocol::v1::{
+    self, ApprovalAnswer, ApprovalDecision, Handshake, RunStart, SessionCreate, SessionGet,
+    SessionList,
+};
 
 /// 事件通道载荷：读线程解出的下行帧。
 enum DownEvent {
@@ -37,9 +40,7 @@ impl AttachClient {
     pub fn connect(socket: &std::path::Path) -> Result<Self, String> {
         let stream = UnixStream::connect(socket)
             .map_err(|e| format!("connect {}: {e}", socket.display()))?;
-        stream
-            .set_nonblocking(false)
-            .map_err(|e| e.to_string())?;
+        stream.set_nonblocking(false).map_err(|e| e.to_string())?;
         let dup = stream.try_clone().map_err(|e| e.to_string())?;
 
         let (tx, rx) = mpsc::channel();
@@ -61,7 +62,11 @@ impl AttachClient {
             seq: 0, // 客户端请求面 seq 从 1 起（服务端 SeqCheck 容忍首请求 1）
             body: Some(Body::Handshake(Handshake {
                 protocol_version: "1.0".to_string(),
-                capabilities: vec!["protocol.v1".to_string(), "session".to_string(), "run.queue".to_string()],
+                capabilities: vec![
+                    "protocol.v1".to_string(),
+                    "session".to_string(),
+                    "run.queue".to_string(),
+                ],
                 client_id: "soxbot-cli-attach".to_string(),
             })),
         };
@@ -130,11 +135,9 @@ impl AttachClient {
             include_archived: false,
         }))?;
         match reply.body {
-            Some(Body::SessionMetaPage(page)) => Ok(page
-                .items
-                .iter()
-                .map(|m| m.session_id.clone())
-                .collect()),
+            Some(Body::SessionMetaPage(page)) => {
+                Ok(page.items.iter().map(|m| m.session_id.clone()).collect())
+            }
             other => Err(format!("session.list reply unexpected body: {other:?}")),
         }
     }
@@ -149,9 +152,7 @@ impl AttachClient {
             Ok(DownEvent::Frame(env)) => Ok(Some(*env)),
             Ok(DownEvent::Eof(msg)) => Err(msg),
             Err(std::sync::mpsc::TryRecvError::Empty) => Ok(None),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err("reader closed".to_string())
-            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("reader closed".to_string()),
         }
     }
 
@@ -174,7 +175,9 @@ impl AttachClient {
         loop {
             match self.events.recv() {
                 Ok(DownEvent::Frame(env)) => {
-                    let Some(body) = env.body.as_ref() else { continue };
+                    let Some(body) = env.body.as_ref() else {
+                        continue;
+                    };
                     match body {
                         Body::RunStateChanged(st) => match st.status() {
                             v1::RunStatus::Succeeded => return Ok(st.detail.clone()),
@@ -183,7 +186,7 @@ impl AttachClient {
                                     "run failed".to_string()
                                 } else {
                                     st.detail.clone()
-                                })
+                                });
                             }
                             v1::RunStatus::Cancelled => return Err("cancelled".to_string()),
                             _ => {}
@@ -233,10 +236,7 @@ impl AttachClient {
 }
 
 /// 读线程主循环：解帧 → 转发；EOF/错误 ⇒ 终止通道（主线程侧以 Eof 收口）。
-fn run_reader(
-    mut reader: BufReader<UnixStream>,
-    tx: mpsc::Sender<DownEvent>,
-) {
+fn run_reader(mut reader: BufReader<UnixStream>, tx: mpsc::Sender<DownEvent>) {
     let mut decoder = FrameDecoder::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -319,7 +319,11 @@ pub enum AttachDecision {
 /// `auto` ⇒ socket 可达才 attach；`attach` ⇒ 不可达由调用方 fail-loud；
 /// `spawn` ⇒ 由调用方先起 daemon 再 attach（T3）。
 #[must_use]
-pub fn decide(socket_exists: bool, mode: crate::args::RuntimeAttachMode, url: Option<&str>) -> AttachDecision {
+pub fn decide(
+    socket_exists: bool,
+    mode: crate::args::RuntimeAttachMode,
+    url: Option<&str>,
+) -> AttachDecision {
     match (mode, url) {
         (crate::args::RuntimeAttachMode::Auto, _) if socket_exists => AttachDecision::AttachDefault,
         (crate::args::RuntimeAttachMode::Auto, _) => AttachDecision::Local,
@@ -367,9 +371,7 @@ pub fn project_watch_line(env: &v1::Envelope) -> Option<String> {
                 Some(format!("{base}✘ {}\n", t.error))
             }
         }
-        Body::ApprovalRequested(a) => {
-            Some(format!("{P}? [{}] {}\n", a.tool, a.summary))
-        }
+        Body::ApprovalRequested(a) => Some(format!("{P}? [{}] {}\n", a.tool, a.summary)),
         Body::RunStateChanged(s) => Some(format!(
             "{P}▶ run {}: {:?}{}\n",
             s.run_id,

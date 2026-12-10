@@ -459,12 +459,14 @@ mod tests {
             .collect();
         assert_eq!(
             on_disk,
-            vec![soxbot_core::prompt::roles_dir(paths.root())
-                .join(ROLE_EXAMPLE_NAME)
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .to_string()],
+            vec![
+                soxbot_core::prompt::roles_dir(paths.root())
+                    .join(ROLE_EXAMPLE_NAME)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            ],
             "盘上不得生成角色文件（只有 EXAMPLE.toml 示例）：{on_disk:?}"
         );
         // 内置角色恒可用（C 项承诺：开箱即用）。

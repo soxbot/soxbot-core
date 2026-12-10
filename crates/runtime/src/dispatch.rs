@@ -244,12 +244,7 @@ impl EventBus {
         if first > since_seq.saturating_add(1) {
             return None; // 缺口：请求起点早于窗口起点 ⇒ fail-closed。
         }
-        Some(
-            hist.iter()
-                .filter(|e| e.seq > since_seq)
-                .cloned()
-                .collect(),
-        )
+        Some(hist.iter().filter(|e| e.seq > since_seq).cloned().collect())
     }
 }
 

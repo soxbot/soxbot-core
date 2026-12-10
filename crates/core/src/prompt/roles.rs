@@ -58,10 +58,26 @@ pub fn roles_dir(home: &Path) -> std::path::PathBuf {
 /// `[model]` 档位）。全部 `can_delegate = false`：**内置角色是「干活的」不是「派活的」**——
 /// 派生深度=1 结构性防环之外再收一道角色面（子代理不再生子代理）。
 const BUILTIN_ROLES: &[(&str, &str, &str)] = &[
-    ("researcher", include_str!("../../roles/researcher.md"), include_str!("../../roles/researcher.toml")),
-    ("planner", include_str!("../../roles/planner.md"), include_str!("../../roles/planner.toml")),
-    ("worker", include_str!("../../roles/worker.md"), include_str!("../../roles/worker.toml")),
-    ("reviewer", include_str!("../../roles/reviewer.md"), include_str!("../../roles/reviewer.toml")),
+    (
+        "researcher",
+        include_str!("../../roles/researcher.md"),
+        include_str!("../../roles/researcher.toml"),
+    ),
+    (
+        "planner",
+        include_str!("../../roles/planner.md"),
+        include_str!("../../roles/planner.toml"),
+    ),
+    (
+        "worker",
+        include_str!("../../roles/worker.md"),
+        include_str!("../../roles/worker.toml"),
+    ),
+    (
+        "reviewer",
+        include_str!("../../roles/reviewer.md"),
+        include_str!("../../roles/reviewer.toml"),
+    ),
 ];
 
 /// 内置角色是否有同名**用户文件**（存在性判定只认 `.md`——角色 = 两文件，但
@@ -176,9 +192,7 @@ impl RoleError {
         use crate::i18n::Key;
         match self {
             Self::NameInvalid { name } => Key::RolNameInvalid.render(lang, &[name]),
-            Self::DelegateUndeclared { name } => {
-                Key::RolDelegateUndeclared.render(lang, &[name])
-            }
+            Self::DelegateUndeclared { name } => Key::RolDelegateUndeclared.render(lang, &[name]),
             Self::NotFound {
                 name,
                 available,
@@ -291,9 +305,7 @@ fn read_sidecar_text(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BUILTIN_ROLES
             .iter()
             .find(|(n, _, _)| *n == name)
-            .map(|(n, _, sidecar)| {
-                ((*sidecar).to_string(), format!("builtin/{n}.toml"))
-            })),
+            .map(|(n, _, sidecar)| ((*sidecar).to_string(), format!("builtin/{n}.toml")))),
         Err(e) => Err(RoleError::ReadFailed {
             root: path.display().to_string(),
             source: e.to_string(),
@@ -681,7 +693,10 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         let names = list_roles(home.path());
         for expected in ["researcher", "planner", "worker", "reviewer"] {
-            assert!(names.contains(&expected.to_string()), "缺内置角色 {expected}");
+            assert!(
+                names.contains(&expected.to_string()),
+                "缺内置角色 {expected}"
+            );
             // 提示词：非空且可载入（用户目录为空 ⇒ 命中内置回退臂）。
             let prompt = load_role(home.path(), expected).expect("内置角色可载入");
             assert!(
@@ -716,7 +731,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("建 roles");
         // 1) 只覆盖 .md ⇒ 提示词用用户的，sidecar 仍回落内置。
         std::fs::write(dir.join("worker.md"), "CUSTOM WORKER PROMPT").expect("写");
-        assert_eq!(load_role(home.path(), "worker").expect("用户优先"), "CUSTOM WORKER PROMPT");
+        assert_eq!(
+            load_role(home.path(), "worker").expect("用户优先"),
+            "CUSTOM WORKER PROMPT"
+        );
         assert!(
             !load_role_can_delegate(home.path(), "worker").expect("sidecar 回落内置显式 false")
         );
@@ -1189,7 +1207,9 @@ mod t173_m4_tests {
             "tools_allow = [\"fs\"]\n",
         )
         .expect("写");
-        assert!(role_or_global_can_delegate(home.path(), Some("quiet"), true).expect("无字段 + 开"));
+        assert!(
+            role_or_global_can_delegate(home.path(), Some("quiet"), true).expect("无字段 + 开")
+        );
         // 显式 true ⇒ 开（即便全局关——角色点头的最短路径）。
         std::fs::write(
             roles_dir(home.path()).join("yes.toml"),

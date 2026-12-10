@@ -502,9 +502,7 @@ impl SessionStore {
         let meta = self.meta_of(session_id)?;
         let runs = self.runs_of(session_id)?;
         // **#209 S1**：读也过同一把路径锁——回放中的撕裂尾修复会截断并发写者的半行。
-        let messages = with_journal(&self.journal_path(session_id), |j| {
-            Ok(j.messages().clone())
-        })?;
+        let messages = with_journal(&self.journal_path(session_id), |j| Ok(j.messages().clone()))?;
         Ok(SessionView {
             meta,
             messages,
@@ -947,10 +945,7 @@ impl SessionStore {
             let messages = j.messages();
             let Some((cut_seq, kept_from_seq, summary)) = j.last_compact() else {
                 // 无压缩标记 ⇒ 原样返回（与 load_messages 一致）。
-                return messages
-                    .iter()
-                    .map(|m| self.record_to_message(m))
-                    .collect();
+                return messages.iter().map(|m| self.record_to_message(m)).collect();
             };
             let kept: Vec<&MessageRecord> =
                 messages.iter().filter(|m| m.seq >= kept_from_seq).collect();
@@ -1028,8 +1023,7 @@ impl SessionStore {
     pub fn last_compact_info(&self, session_id: &str) -> Result<Option<CompactInfo>, SessionError> {
         // **#209 S1**：读同锁（撕裂尾修复面）。
         Ok(with_journal(&self.journal_path(session_id), |j| {
-            Ok(j
-                .last_compact()
+            Ok(j.last_compact()
                 .map(|(cut_seq, kept_from_seq, summary)| CompactInfo {
                     cut_seq,
                     kept_from_seq,
@@ -1048,9 +1042,7 @@ impl SessionStore {
         session_id: &str,
         mode: super::model::SessionMode,
     ) -> Result<u64, SessionError> {
-        with_journal(&self.journal_path(session_id), |j| {
-            j.append_mode(mode)
-        })
+        with_journal(&self.journal_path(session_id), |j| j.append_mode(mode))
     }
 
     /// [`MessageRecord`] → [`ChatMessage`]：含图时**还原保序块**并校验 sha256。

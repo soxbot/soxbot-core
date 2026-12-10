@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
-use soxbot_core::session::model::{JournalLine, Role};
 use soxbot_core::session::SessionStore;
+use soxbot_core::session::model::{JournalLine, Role};
 
 fn tmp() -> tempfile::TempDir {
     tempfile::tempdir().expect("tempdir")
@@ -72,11 +72,7 @@ fn s1_concurrent_append_event_keeps_seq_continuous() {
     let store = SessionStore::open(d.path(), None).expect("重开");
     assert_seq_continuous(&store, &sid);
     let view = store.get(&sid).expect("get 必须可读");
-    assert_eq!(
-        view.messages.len(),
-        0,
-        "纯事件写入不产生消息（sanity）"
-    );
+    assert_eq!(view.messages.len(), 0, "纯事件写入不产生消息（sanity）");
 }
 
 /// **S1 AC-① 混合面**：并发消息 + 事件 + Run 状态（W4 路径同锁面），
@@ -177,4 +173,3 @@ fn s2_fanout_workers_write_parent_journal_seq_continuous() {
     let store = SessionStore::open(d.path(), None).expect("重开");
     assert_seq_continuous(&store, &parent);
 }
-

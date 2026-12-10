@@ -27,8 +27,8 @@ pub mod delegate;
 pub mod events;
 pub mod learning_edge;
 pub mod report;
-pub mod verdict;
 pub mod run;
+pub mod verdict;
 
 pub use admission::{GateDecision, PreStepHook, PreStepRegistry};
 pub use contract::{build_contract, format_contract};

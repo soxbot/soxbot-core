@@ -417,7 +417,10 @@ fn run_daemon_start_locked(home: &std::path::Path, lc_all: Option<&str>) -> Stri
     if let Some(mut se) = child.stderr.take() {
         let _ = std::io::Read::read_to_string(&mut se, &mut out);
     }
-    assert!(ready, "daemon serve 循环应在 10s 内 bind socket；输出：{out}");
+    assert!(
+        ready,
+        "daemon serve 循环应在 10s 内 bind socket；输出：{out}"
+    );
     out
 }
 
@@ -431,7 +434,10 @@ fn runtime_start_becomes_daemon_and_serves() {
     // 文案断言面（zh 缺省 locale；语义断言复用 helper 的 spawn/轮询/kill 流程）。
     let out = run_daemon_start_locked(tmp.path(), None);
     assert!(out.contains("锁已取得"), "start 应打印锁面行：{out}");
-    assert!(out.contains("runtime.sock"), "锁面行应含 socket 路径：{out}");
+    assert!(
+        out.contains("runtime.sock"),
+        "锁面行应含 socket 路径：{out}"
+    );
 }
 
 /// 默认 TUI 在无 tty 环境 ⇒ 终端初始化失败 exit 1（真机交互走查 → T13）。
@@ -799,9 +805,7 @@ fn attach_client_end_to_end_session_and_run() {
         .expect("session.create 应承接（#193 T1）");
     assert!(!session_id.is_empty(), "session_id 非空");
 
-    let got = client
-        .session_get(&session_id)
-        .expect("session.get 应承接");
+    let got = client.session_get(&session_id).expect("session.get 应承接");
     assert_eq!(got.as_deref(), Some(session_id.as_str()), "回显同一会话");
 
     // RunStart：缺省 config 无可用 provider ⇒ 终态 failed（诚实回流，非 UNSUPPORTED）。
@@ -845,8 +849,8 @@ fn attach_client_session_list_roundtrip() {
     }
     assert!(socket.exists(), "daemon 未在 10s 内 bind socket");
 
-    let mut client = soxbot_cli::attach::AttachClient::connect(&socket)
-        .expect("attach connect 应成功");
+    let mut client =
+        soxbot_cli::attach::AttachClient::connect(&socket).expect("attach connect 应成功");
     let before = client.session_list().expect("session.list 应承接");
     assert!(
         !before.iter().any(|s| s == "e2e-list 会话"),
@@ -893,7 +897,11 @@ fn spawn_mode_e2e_attaches_and_reaps_daemon() {
         .stderr(std::process::Stdio::piped())
         .output()
         .expect("spawn 模式客户端应能运行");
-    assert_eq!(out.status.code(), Some(1), "缺 provider 的 run 应 fail-loud exit 1：{out:?}");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "缺 provider 的 run 应 fail-loud exit 1：{out:?}"
+    );
 
     // 守卫语义：客户端退出后 daemon 子进程必须已被回收——socket 文件消失
     // （daemon kill 后 flock 释放；socket 文件由 daemon 清理或进程死亡不复可用）。
@@ -910,7 +918,10 @@ fn spawn_mode_e2e_attaches_and_reaps_daemon() {
             Ok(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
         }
     }
-    assert!(reaped, "客户端退出后 daemon 子进程应已被守卫终止（socket 不可连）");
+    assert!(
+        reaped,
+        "客户端退出后 daemon 子进程应已被守卫终止（socket 不可连）"
+    );
 }
 
 // ───────────────────────── #195 M7 T2：AttachWatch 端到端钉板 ─────────────────────────
@@ -946,8 +957,8 @@ fn attach_watch_e2e_streams_and_reports_eof() {
     assert!(socket.exists(), "daemon 未在 10s 内 bind socket");
 
     // AC-2：enter（连接 + 路由面验证）成功。
-    let mut watch = soxbot_cli::attach::AttachWatch::enter(&socket)
-        .expect("AttachWatch::enter 应成功");
+    let mut watch =
+        soxbot_cli::attach::AttachWatch::enter(&socket).expect("AttachWatch::enter 应成功");
     let mut client = soxbot_cli::attach::AttachClient::connect(&socket)
         .expect("第二连接（发起 run 的客户端）应成功");
     let sid = client
@@ -961,10 +972,12 @@ fn attach_watch_e2e_streams_and_reports_eof() {
     while std::time::Instant::now() < deadline {
         match watch.drain() {
             Ok(events) => {
-                if events.iter().any(|ev| matches!(
-                    ev,
-                    soxbot_cli::attach::WatchEvent::Line(l) if l.contains("[attach] ▶ run")
-                )) {
+                if events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        soxbot_cli::attach::WatchEvent::Line(l) if l.contains("[attach] ▶ run")
+                    )
+                }) {
                     saw_state = true;
                     break;
                 }
@@ -1100,10 +1113,9 @@ fn attach_watch_approval_answer_roundtrip() {
     }
     assert!(socket.exists(), "daemon 未在 10s 内 bind socket");
 
-    let mut watch = soxbot_cli::attach::AttachWatch::enter(&socket)
-        .expect("AttachWatch::enter 应成功");
-    let mut client = soxbot_cli::attach::AttachClient::connect(&socket)
-        .expect("第二连接应成功");
+    let mut watch =
+        soxbot_cli::attach::AttachWatch::enter(&socket).expect("AttachWatch::enter 应成功");
+    let mut client = soxbot_cli::attach::AttachClient::connect(&socket).expect("第二连接应成功");
     let sid = client
         .session_create("approval-e2e")
         .expect("session.create 应承接");
@@ -1118,7 +1130,10 @@ fn attach_watch_approval_answer_roundtrip() {
         match watch.drain() {
             Ok(events) => {
                 for ev in &events {
-                    if let soxbot_cli::attach::WatchEvent::Approval { approval_id: id, .. } = ev {
+                    if let soxbot_cli::attach::WatchEvent::Approval {
+                        approval_id: id, ..
+                    } = ev
+                    {
                         approval_id = Some(id.clone());
                     }
                 }

@@ -114,7 +114,8 @@ mod tests {
         assert_eq!(d.name, ADVISOR_TOOL_NAME);
         // #173：工具描述属 prompt 面 ⇒ 英文（判定锚点同步为英文）。
         assert!(
-            d.description.contains("weighing or choosing between approaches"),
+            d.description
+                .contains("weighing or choosing between approaches"),
             "描述须含权衡触发语义（#209 L2 第4跑：组C 0/4 未触发——'Suggested moments' 弱引导不足）：{}",
             d.description
         );

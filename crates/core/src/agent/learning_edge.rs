@@ -69,12 +69,7 @@ impl LearnedConstraint {
     pub fn history_line(&self) -> String {
         format!(
             "{} [hits={} misses={} born={}ms] ({}): {}",
-            self.id,
-            self.hits,
-            self.consecutive_misses,
-            self.born_ms,
-            self.pattern.tool,
-            self.text
+            self.id, self.hits, self.consecutive_misses, self.born_ms, self.pattern.tool, self.text
         )
     }
 }
@@ -141,27 +136,33 @@ pub enum ConstraintError {
         source: String,
     },
     /// 存量文件损坏（不静默清空）。
-    Corrupt {
-        path: PathBuf,
-        source: String,
-    },
+    Corrupt { path: PathBuf, source: String },
     /// 配额满（AC-4：报错非截断）。
-    QuotaExceeded {
-        quota: usize,
-    },
+    QuotaExceeded { quota: usize },
 }
 
 impl fmt::Display for ConstraintError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ConstraintError::Io { path, op, source } => {
-                write!(f, "constraint store {op} failed at {}: {source}", path.display())
+                write!(
+                    f,
+                    "constraint store {op} failed at {}: {source}",
+                    path.display()
+                )
             }
             ConstraintError::Corrupt { path, source } => {
-                write!(f, "constraint store corrupt at {}: {source}", path.display())
+                write!(
+                    f,
+                    "constraint store corrupt at {}: {source}",
+                    path.display()
+                )
             }
             ConstraintError::QuotaExceeded { quota } => {
-                write!(f, "constraint quota exceeded ({quota}); consolidate or clear via /logs review")
+                write!(
+                    f,
+                    "constraint quota exceeded ({quota}); consolidate or clear via /logs review"
+                )
             }
         }
     }
@@ -196,10 +197,8 @@ impl ConstraintStore {
                     path: path.clone(),
                     source: e.to_string(),
                 })?;
-            let map: BTreeMap<String, LearnedConstraint> = list
-                .into_iter()
-                .map(|c| (c.id.clone(), c))
-                .collect();
+            let map: BTreeMap<String, LearnedConstraint> =
+                list.into_iter().map(|c| (c.id.clone(), c)).collect();
             map
         } else {
             BTreeMap::new()
@@ -474,11 +473,8 @@ pub struct ConstraintEvent {
 ///
 /// 形态选 `Fn`（非 `FnMut`）：与 `steer_source` 同款——core 侧持 `&dyn Fn` 不引入
 /// 可变借用的生命周期纠缠；实现方内部用 `RefCell` 承载状态。
-pub type ConstraintSink<'a> = dyn Fn(
-    &[crate::agent::verdict::UnitVerdict],
-    &str,
-) -> Vec<ConstraintEvent>
-    + 'a;
+pub type ConstraintSink<'a> =
+    dyn Fn(&[crate::agent::verdict::UnitVerdict], &str) -> Vec<ConstraintEvent> + 'a;
 
 /// 约束区渲染（brief 注入段；稳定格式供 `/view-prompt` 与测试双消费）。
 ///
@@ -497,7 +493,10 @@ pub fn constraints_section(cs: &[&LearnedConstraint]) -> String {
     let mut out =
         String::from("# Learned constraints (from past failed runs; obey unless outdated)\n");
     for c in cs {
-        out.push_str(&format!("- {} (tool={}): {}\n", c.id, c.pattern.tool, c.text));
+        out.push_str(&format!(
+            "- {} (tool={}): {}\n",
+            c.id, c.pattern.tool, c.text
+        ));
     }
     out
 }
@@ -513,8 +512,7 @@ mod tests {
         store.learn(c).expect("learn");
         // 前两次 miss：Missed
         for i in 1..=2 {
-            let (hits, misses) =
-                store.record_settle(&[fail_verdict("encoding again")], "delegate");
+            let (hits, misses) = store.record_settle(&[fail_verdict("encoding again")], "delegate");
             assert!(hits.is_empty());
             assert_eq!(misses.len(), 1);
             assert_eq!(misses[0].1, ConstraintAction::Missed, "round {i}");
@@ -523,7 +521,10 @@ mod tests {
         let (hits, misses) = store.record_settle(&[fail_verdict("encoding again")], "delegate");
         assert!(hits.is_empty());
         assert_eq!(misses[0].1, ConstraintAction::Expired);
-        assert!(store.is_empty(), "constraint removed after K consecutive misses");
+        assert!(
+            store.is_empty(),
+            "constraint removed after K consecutive misses"
+        );
     }
 
     /// TC-L1-2：Pass ⇒ 形态匹配约束记 hit（衰减清零），不 miss。
@@ -535,7 +536,8 @@ mod tests {
         store.learn(c).expect("learn");
         let cid = store.active()[0].id.clone();
         store.miss(&cid); // 先记 1 次 miss
-        let pass = UnitVerdict::from_settlement("sub-1".into(), true, StopReason::Completed, "ok", 1);
+        let pass =
+            UnitVerdict::from_settlement("sub-1".into(), true, StopReason::Completed, "ok", 1);
         let (hits, misses) = store.record_settle(&[pass], "delegate");
         assert_eq!(hits.len(), 1);
         assert!(misses.is_empty());
@@ -552,16 +554,14 @@ mod tests {
             .constraint
             .expect("distills");
         store.learn(c).expect("learn");
-        let first = UnitVerdict::from_settlement(
-            "sub-1".into(),
-            false,
-            StopReason::Error,
-            "encoding",
-            0,
-        );
+        let first =
+            UnitVerdict::from_settlement("sub-1".into(), false, StopReason::Error, "encoding", 0);
         let (hits, misses) = store.record_settle(&[first], "delegate");
         assert!(hits.is_empty());
-        assert!(misses.is_empty(), "attempt=0 failure is not a repeat violation");
+        assert!(
+            misses.is_empty(),
+            "attempt=0 failure is not a repeat violation"
+        );
     }
 
     /// TC-L1-4：形态不匹配（tool 不同）不记 miss。
@@ -585,42 +585,26 @@ mod tests {
             .constraint
             .expect("distills");
         store.learn(c).expect("learn");
-        let blocked = UnitVerdict::from_settlement(
-            "sub-1".into(),
-            false,
-            StopReason::Aborted,
-            "blocked",
-            2,
-        );
+        let blocked =
+            UnitVerdict::from_settlement("sub-1".into(), false, StopReason::Aborted, "blocked", 2);
         let (_, misses) = store.record_settle(&[blocked], "delegate");
         assert_eq!(misses.len(), 1);
         assert_eq!(misses[0].1, ConstraintAction::Missed);
     }
 
     use super::*;
-    use crate::agent::verdict::{UnitVerdict, Verdict};
     use crate::agent::report::StopReason;
+    use crate::agent::verdict::{UnitVerdict, Verdict};
 
     fn fail_verdict(reason: &str) -> UnitVerdict {
-        UnitVerdict::from_settlement(
-            "sub-1".into(),
-            false,
-            StopReason::Error,
-            reason,
-            1,
-        )
+        UnitVerdict::from_settlement("sub-1".into(), false, StopReason::Error, reason, 1)
     }
 
     /// TC-1-1：accepted（Pass）不蒸馏——学习边只从失败单元学习。
     #[test]
     fn t1_pass_settlement_yields_no_constraint() {
-        let v = UnitVerdict::from_settlement(
-            "sub-1".into(),
-            true,
-            StopReason::Completed,
-            "done",
-            1,
-        );
+        let v =
+            UnitVerdict::from_settlement("sub-1".into(), true, StopReason::Completed, "done", 1);
         let d = distill(&v, "delegate");
         assert!(d.constraint.is_none());
     }
@@ -751,7 +735,9 @@ mod tests {
         {
             let mut store = ConstraintStore::open(path.clone()).unwrap();
             let v = fail_verdict("persist me");
-            store.learn(distill(&v, "delegate").constraint.unwrap()).unwrap();
+            store
+                .learn(distill(&v, "delegate").constraint.unwrap())
+                .unwrap();
             store.save().unwrap();
         }
         {
@@ -780,9 +766,24 @@ mod tests {
     /// TaskPattern 匹配：空 tool = 任意；否则精确匹配。
     #[test]
     fn t13_pattern_matching() {
-        assert!(TaskPattern { tool: String::new() }.matches("bash"));
-        assert!(TaskPattern { tool: "bash".into() }.matches("bash"));
-        assert!(!TaskPattern { tool: "bash".into() }.matches("delegate"));
+        assert!(
+            TaskPattern {
+                tool: String::new()
+            }
+            .matches("bash")
+        );
+        assert!(
+            TaskPattern {
+                tool: "bash".into()
+            }
+            .matches("bash")
+        );
+        assert!(
+            !TaskPattern {
+                tool: "bash".into()
+            }
+            .matches("delegate")
+        );
     }
 
     /// `remove`：存在 ⇒ true 且移除；不存在 ⇒ false（`/constraints` 人工移除通道）。
@@ -807,7 +808,9 @@ mod tests {
             let mut store = ConstraintStore::open(path.clone()).unwrap();
             for i in 0..3 {
                 let v = fail_verdict(&format!("failure {i}"));
-                store.learn(distill(&v, "delegate").constraint.unwrap()).unwrap();
+                store
+                    .learn(distill(&v, "delegate").constraint.unwrap())
+                    .unwrap();
             }
             store.save().unwrap();
         }
@@ -815,7 +818,11 @@ mod tests {
         let store = ConstraintStore::open(path).unwrap();
         assert_eq!(store.len(), 3);
         let sec = constraints_section(&store.active());
-        let ids: Vec<&str> = sec.lines().filter(|l| l.starts_with("- lc-")).map(|l| &l["- ".len().."lc-".len()+ "-".len()+2]).collect();
+        let ids: Vec<&str> = sec
+            .lines()
+            .filter(|l| l.starts_with("- lc-"))
+            .map(|l| &l["- ".len().."lc-".len() + "-".len() + 2])
+            .collect();
         assert_eq!(ids.len(), 3);
         let mut sorted = ids.clone();
         sorted.sort();
@@ -837,7 +844,9 @@ mod tests {
         let mut store = ConstraintStore::in_memory();
         for i in 0..CONSTRAINT_QUOTA {
             let v = fail_verdict(&format!("boundary failure {i}"));
-            store.learn(distill(&v, "delegate").constraint.unwrap()).unwrap();
+            store
+                .learn(distill(&v, "delegate").constraint.unwrap())
+                .unwrap();
         }
         // 同源（已存在 id）不受配额拦截——强化路径优先于配额。
         let existing = {
@@ -865,7 +874,9 @@ mod tests {
         store.miss(&id);
         // 同源再蒸馏 ⇒ misses 清零（离淘汰差一步也不会误杀）。
         let v2 = fail_verdict("boom");
-        store.learn(distill(&v2, "delegate").constraint.unwrap()).unwrap();
+        store
+            .learn(distill(&v2, "delegate").constraint.unwrap())
+            .unwrap();
         let got = store.active().pop().unwrap();
         assert_eq!(got.consecutive_misses, 0);
         assert_eq!(got.hits, 1);
@@ -888,6 +899,11 @@ mod tests {
         );
         let d2 = distill(&b, "delegate");
         assert!(d2.constraint.is_some());
-        assert!(d2.constraint.unwrap().source_verdict.contains("verdict=blocked"));
+        assert!(
+            d2.constraint
+                .unwrap()
+                .source_verdict
+                .contains("verdict=blocked")
+        );
     }
 }

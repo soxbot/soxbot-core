@@ -68,10 +68,10 @@ pub const BALANCE_BODY_KEYS: [&str; 12] = [
     "payment_required",
     "exceeded your current quota",
     // 中文方言（\u 转义：i18n 棘轮只放行文案表内的 CJK 字面量，见 Epic #169 §4.2）。
-    "\u{6b20}\u{8d39}",             // 欠费
+    "\u{6b20}\u{8d39}",                 // 欠费
     "\u{4f59}\u{989d}\u{4e0d}\u{8db3}", // 余额不足
     "\u{8d26}\u{6237}\u{4f59}\u{989d}", // 账户余额
-    "\u{5145}\u{503c}",             // 充值
+    "\u{5145}\u{503c}",                 // 充值
 ];
 
 /// 429 限流类 body 关键词表（命中 ⇒ Retry）。
@@ -83,7 +83,7 @@ pub const RATE_LIMIT_BODY_KEYS: [&str; 8] = [
     "requests per",
     "tokens per",
     // 中文方言（\u 转义：同上）。
-    "\u{901f}\u{7387}\u{9650}\u{5236}",             // 速率限制
+    "\u{901f}\u{7387}\u{9650}\u{5236}",                 // 速率限制
     "\u{8bf7}\u{6c42}\u{8fc7}\u{4e8e}\u{9891}\u{7e41}", // 请求过于频繁
 ];
 
@@ -140,7 +140,12 @@ impl RetryPolicy {
     /// - `got_payload`：本轮已收有效载荷（调用侧守卫的防御性复述——true 时
     ///   恒 `Fail`，不重发：AC-7b）。
     #[must_use]
-    pub fn decide(&self, err: &ProviderError, attempts_used: u32, got_payload: bool) -> RetryEffect {
+    pub fn decide(
+        &self,
+        err: &ProviderError,
+        attempts_used: u32,
+        got_payload: bool,
+    ) -> RetryEffect {
         // 防御性双保险：已收载荷不重发（调用侧守卫已先行短路，此处兜底）。
         if got_payload {
             return RetryEffect::Fail;
@@ -152,9 +157,7 @@ impl RetryPolicy {
         match err {
             // ── 暂停类（用户可行动；重试无意义）──
             // 余额/配额耗尽：429 body 命中余额词，或显式 402。
-            ProviderError::Api {
-                status: 402, ..
-            } => RetryEffect::Pause {
+            ProviderError::Api { status: 402, .. } => RetryEffect::Pause {
                 kind: PauseKind::InsufficientBalance,
             },
             ProviderError::Api {
@@ -166,15 +169,16 @@ impl RetryPolicy {
             // 401/403 凭据被拒：重发必败（工程修正——业主原话把 401/403 归入
             // 「退避后重试」，方案讨论 D 已裁定归 Pause）。
             ProviderError::Api {
-                status: 401 | 403,
-                ..
+                status: 401 | 403, ..
             } => RetryEffect::Pause {
                 kind: PauseKind::Credential,
             },
             // ── 确定性失败（重发必败/无意义）──
             // 400/413：请求本身有错。不盲重试（同请求重发得同错误）；诊断交付。
             // 其余 4xx（404/405/422 等）：同样确定性，fail-loud。
-            ProviderError::Api { status: 400..=499, .. } => RetryEffect::Fail,
+            ProviderError::Api {
+                status: 400..=499, ..
+            } => RetryEffect::Fail,
             // T_total：剩余预算不足，退避也到不了点（#152 §6.5 既有裁决）。
             ProviderError::Timeout {
                 phase: TimeoutPhase::Total,
@@ -326,7 +330,10 @@ mod tests {
         // 限流类与未知方言 ⇒ Retry（fail-safe 宁可多试）。
         for body in ["rate limit exceeded, retry after 3s", "服务器繁忙"] {
             assert!(
-                matches!(p.decide(&api(429, body, None), 0, false), RetryEffect::Retry { .. }),
+                matches!(
+                    p.decide(&api(429, body, None), 0, false),
+                    RetryEffect::Retry { .. }
+                ),
                 "限流类应重试：{body}"
             );
         }

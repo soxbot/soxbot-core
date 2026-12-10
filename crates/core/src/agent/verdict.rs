@@ -175,7 +175,10 @@ impl UnitVerdict {
                 "\nscope note: non-default scope requires an explanation of how the failure propagates in the reason"
             ));
         }
-        out.push_str(&format!("\nreason: {}\nevidence:\n{}", self.reason, self.evidence));
+        out.push_str(&format!(
+            "\nreason: {}\nevidence:\n{}",
+            self.reason, self.evidence
+        ));
         out
     }
 }
@@ -201,10 +204,22 @@ mod tests {
     #[test]
     fn t2_stop_reason_mapping_fail_closed() {
         // #201 D2 不变量：ok ⇔ Completed。五态映射全钉死（TC-2-1 同族）。
-        assert_eq!(Verdict::from_stop_reason(StopReason::Completed), Verdict::Pass);
-        assert_eq!(Verdict::from_stop_reason(StopReason::Aborted), Verdict::Blocked);
-        assert_eq!(Verdict::from_stop_reason(StopReason::Refusal), Verdict::Blocked);
-        assert_eq!(Verdict::from_stop_reason(StopReason::MaxTokens), Verdict::Fail);
+        assert_eq!(
+            Verdict::from_stop_reason(StopReason::Completed),
+            Verdict::Pass
+        );
+        assert_eq!(
+            Verdict::from_stop_reason(StopReason::Aborted),
+            Verdict::Blocked
+        );
+        assert_eq!(
+            Verdict::from_stop_reason(StopReason::Refusal),
+            Verdict::Blocked
+        );
+        assert_eq!(
+            Verdict::from_stop_reason(StopReason::MaxTokens),
+            Verdict::Fail
+        );
         assert_eq!(Verdict::from_stop_reason(StopReason::Error), Verdict::Fail);
     }
 
@@ -227,7 +242,9 @@ mod tests {
             2,
         );
         let r = v.render();
-        assert!(r.starts_with("[VERDICT unit=sub-1-2 verdict=fail scope=this-unit-only attempt=2]"));
+        assert!(
+            r.starts_with("[VERDICT unit=sub-1-2 verdict=fail scope=this-unit-only attempt=2]")
+        );
         assert!(r.contains("reason: boom at line 3"));
         assert!(r.contains("evidence:\nboom at line 3"));
     }

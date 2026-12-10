@@ -619,7 +619,11 @@ mod tests {
         }"#;
         let cfg = parse_ok(json);
         let sel = cfg
-            .select("jingyuan", "jev-latest", &env_of(&[("JINGYUAN_KEY", "sk-test")]))
+            .select(
+                "jingyuan",
+                "jev-latest",
+                &env_of(&[("JINGYUAN_KEY", "sk-test")]),
+            )
             .expect("decision 模型");
         assert_eq!(sel.caps.role, ModelRole::Decision);
         // c) 非法值 fail-loud（不静默回退，与 thinkingMode 同风格）。
@@ -632,7 +636,13 @@ mod tests {
         }"#;
         let err = ModelsConfig::parse(bad, Path::new("test.json")).unwrap_err();
         assert!(
-            matches!(err, ProviderError::Config { kind: ConfigErrorKind::InvalidRole { .. }, .. }),
+            matches!(
+                err,
+                ProviderError::Config {
+                    kind: ConfigErrorKind::InvalidRole { .. },
+                    ..
+                }
+            ),
             "非法 role 必须 InvalidRole，实际：{err:?}"
         );
     }

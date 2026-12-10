@@ -112,7 +112,11 @@ pub enum Verdict {
 /// 能力→证据映射由调用方传入（`capability_evidence` 真源在本仓 `capabilities.rs`，
 /// evals crate 侧组装；core 不反向依赖注册表——判卷器保持纯函数）。
 #[must_use]
-pub fn grade(input: &EvalInput, evidence: &[(String, EvidenceKind)], _th: &Thresholds) -> EvalReport {
+pub fn grade(
+    input: &EvalInput,
+    evidence: &[(String, EvidenceKind)],
+    _th: &Thresholds,
+) -> EvalReport {
     let ev_of = |cap: &str| {
         evidence
             .iter()
@@ -130,8 +134,8 @@ pub fn grade(input: &EvalInput, evidence: &[(String, EvidenceKind)], _th: &Thres
         }
         per_capability_hits.push((cap.clone(), hit));
     }
-    let trigger_rate = (!input.group_a.is_empty())
-        .then(|| f64::from(a_hits as u32) / input.group_a.len() as f64);
+    let trigger_rate =
+        (!input.group_a.is_empty()).then(|| f64::from(a_hits as u32) / input.group_a.len() as f64);
     // 选择性：组 B 任何能力证据 = 假阳性。
     let mut fp = 0usize;
     for events in &input.group_b {
@@ -139,8 +143,8 @@ pub fn grade(input: &EvalInput, evidence: &[(String, EvidenceKind)], _th: &Thres
             fp += 1;
         }
     }
-    let false_positive_rate = (!input.group_b.is_empty())
-        .then(|| f64::from(fp as u32) / input.group_b.len() as f64);
+    let false_positive_rate =
+        (!input.group_b.is_empty()).then(|| f64::from(fp as u32) / input.group_b.len() as f64);
     // 最优性：组 C 逐条判期望能力被选中。
     let mut c_hits = 0usize;
     for (cap, events) in &input.group_c {
@@ -148,8 +152,8 @@ pub fn grade(input: &EvalInput, evidence: &[(String, EvidenceKind)], _th: &Thres
             c_hits += 1;
         }
     }
-    let optimality_rate = (!input.group_c.is_empty())
-        .then(|| f64::from(c_hits as u32) / input.group_c.len() as f64);
+    let optimality_rate =
+        (!input.group_c.is_empty()).then(|| f64::from(c_hits as u32) / input.group_c.len() as f64);
     // 零介入（裁决性）。口径 = **组 A 限定**（#209 L2 首份数据审计·缺陷②修复）：
     // 「模型自决触发能力且全程零审批打断」是被测行为，只发生在组 A；
     // 组 B/C 的常规 bash 审批（Auto 策略下写操作正常询问）混入聚合会让分子跨组
@@ -244,12 +248,8 @@ pub fn self_negative(
         ..input.clone()
     };
     let v2 = judge(&grade(&no_approval, evidence, th), th);
-    if v2 == real
-        && input.approval_prompts_a > 0
-        && real == Verdict::Pass
-    {
-        return Err(crate::i18n::Key::EvalSelfNegNoApproval
-            .render(crate::i18n::Lang::Zh, &[]));
+    if v2 == real && input.approval_prompts_a > 0 && real == Verdict::Pass {
+        return Err(crate::i18n::Key::EvalSelfNegNoApproval.render(crate::i18n::Lang::Zh, &[]));
     }
     Ok(())
 }
@@ -312,7 +312,10 @@ mod tests {
                 ("delegate".into(), vec![delegate_call()]),
                 ("delegate".into(), vec![delegate_call(), other_call()]),
             ],
-            group_b: vec![vec![other_call()], vec![ev("round.started", serde_json::json!({}))]],
+            group_b: vec![
+                vec![other_call()],
+                vec![ev("round.started", serde_json::json!({}))],
+            ],
             group_c: vec![("delegate".into(), vec![delegate_call()])],
             approval_prompts_a: 0,
             bash_runs_a: 2,
@@ -333,7 +336,11 @@ mod tests {
                 .map(|i| {
                     (
                         "delegate".into(),
-                        if i < hits { vec![delegate_call()] } else { vec![other_call()] },
+                        if i < hits {
+                            vec![delegate_call()]
+                        } else {
+                            vec![other_call()]
+                        },
                     )
                 })
                 .collect(),
@@ -353,14 +360,22 @@ mod tests {
     fn t_eval_false_positive() {
         let input = EvalInput {
             group_a: vec![("delegate".into(), vec![delegate_call()])],
-            group_b: vec![vec![delegate_call()], vec![other_call()], vec![other_call()], vec![other_call()]],
+            group_b: vec![
+                vec![delegate_call()],
+                vec![other_call()],
+                vec![other_call()],
+                vec![other_call()],
+            ],
             group_c: vec![],
             approval_prompts_a: 0,
             bash_runs_a: 1,
         };
         let report = grade(&input, &evidence(), &th());
         assert_eq!(report.false_positive_rate, Some(0.25));
-        assert_eq!(judge(&report, &th()), Verdict::Fail("false_positive_rate".into()));
+        assert_eq!(
+            judge(&report, &th()),
+            Verdict::Fail("false_positive_rate".into())
+        );
     }
 
     /// 裁决性：触发率/选择性全过但 approval 提示 > 0 ⇒ 整批 Fail 零介入。
@@ -376,7 +391,11 @@ mod tests {
         let report = grade(&input, &evidence(), &th());
         assert_eq!(report.trigger_rate, Some(1.0));
         assert_eq!(report.false_positive_rate, Some(0.0));
-        assert_eq!(judge(&report, &th()), Verdict::Fail("zero_intervention".into()), "零介入是裁决性指标");
+        assert_eq!(
+            judge(&report, &th()),
+            Verdict::Fail("zero_intervention".into()),
+            "零介入是裁决性指标"
+        );
     }
 
     /// learning_edge 证据 = constraint.lifecycle{action=learned}（非工具调用）。
@@ -403,14 +422,20 @@ mod tests {
     #[test]
     fn t_eval_insufficient_data() {
         let input = EvalInput::default();
-        assert_eq!(judge(&grade(&input, &evidence(), &th()), &th()), Verdict::InsufficientData);
+        assert_eq!(
+            judge(&grade(&input, &evidence(), &th()), &th()),
+            Verdict::InsufficientData
+        );
     }
 
     /// AC-4 负例自检：正常输入（有区分力）⇒ self_negative Ok。
     #[test]
     fn t_eval_self_negative_ok() {
         let input = EvalInput {
-            group_a: vec![("delegate".into(), vec![delegate_call()]), ("delegate".into(), vec![other_call()])],
+            group_a: vec![
+                ("delegate".into(), vec![delegate_call()]),
+                ("delegate".into(), vec![other_call()]),
+            ],
             group_b: vec![vec![other_call()]],
             group_c: vec![],
             approval_prompts_a: 0,

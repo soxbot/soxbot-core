@@ -393,11 +393,7 @@ impl SessionJournal {
     pub fn append_mode(&mut self, mode: SessionMode) -> Result<u64, SessionError> {
         let seq = self.next_seq;
         let ts_ms = now_ms();
-        let line = JournalLine::Mode {
-            seq,
-            ts_ms,
-            mode,
-        };
+        let line = JournalLine::Mode { seq, ts_ms, mode };
         self.write_and_remember(line)?;
         self.sync()?;
         Ok(seq)
