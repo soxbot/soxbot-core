@@ -23,6 +23,7 @@ pub mod price;
 pub mod prompt;
 pub mod provider;
 pub mod session;
+pub mod tasks;
 pub mod templates;
 pub mod tools;
 

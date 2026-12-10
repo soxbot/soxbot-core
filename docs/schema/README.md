@@ -20,6 +20,7 @@
 | `config/prompt-templates.md` | **已落地**：prompt 模板（#177 T1：markdown 即模板 + `$ARGS` + 填入输入框语义；优先级第四级） |
 | `config/keybindings-json.md` | **已落地**：`keybindings.json` 键位自定义（#177 T2：键串→动作；覆盖先行、默认表兜底；fail-closed） |
 | `config/decision.md` | **已落地**：决策模型段（decision-model：models.json `role: "decision"` + `decision.{model,high,mid,low}` 分层；旧 `jev` 段自动迁移；装配期 fail-open） |
+| `config/tasks-board.md` | **已落地**：看板 task 文件 Schema（agent-autonomy-loop S1：`.soxbot/tasks/T-xxxx.md` frontmatter 键 / 三轴词表 / ID 计数器 / acceptance 守卫；镜像自 `core/src/tasks/`） |
 
 ## 硬性要求
 

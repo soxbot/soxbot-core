@@ -53,6 +53,9 @@ pub enum SlashAction {
     // ── ADR-033（OQ-3「两者」的手动面；TUI 手动发起子代理）──
     /// 手动派生子代理（`[role:]goal`；role 存在性校验在上层，parse 保持纯逻辑）。
     Spawn,
+    // ── agent-autonomy-loop S1（看板）──
+    /// 看板视图（`/tasks`；无参 = 渲染整板）。
+    Tasks,
     // ── #150（技能命令面；业主裁定形状=甲）──
     /// 显式调用技能（`name` = **裸名**，不含 `skill:` 前缀与 `/`）。
     ///
@@ -170,6 +173,7 @@ impl SlashAction {
             SlashAction::Detach => "/detach",
             SlashAction::Cap => "/cap",
             SlashAction::Verify => "/verify",
+            SlashAction::Tasks => "/tasks",
             SlashAction::Eval => "/eval",
             SlashAction::Advisor => "/advisor",
             // 技能命令**无固定字面量**（形状 = 裸名或 `skill:`，取决于用户输入）
@@ -341,7 +345,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-pub const COMMANDS: [&str; 46] = [
+pub const COMMANDS: [&str; 47] = [
     "/new",
     "/policy",
     "/resume",
@@ -388,6 +392,7 @@ pub const COMMANDS: [&str; 46] = [
     "/detach",
     "/cap",
     "/verify",
+    "/tasks",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -486,6 +491,7 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/detach" => SlashAction::Detach,
         "/cap" => SlashAction::Cap,
         "/verify" => SlashAction::Verify,
+        "/tasks" => SlashAction::Tasks,
         "/eval" => SlashAction::Eval,
         other => return Ok(skill_or_unknown(other, args)),
     };
@@ -765,6 +771,7 @@ mod tests {
             // #203：双面能力注册表的人行面
             (SlashAction::Cap, "/cap"),
             (SlashAction::Verify, "/verify"),
+            (SlashAction::Tasks, "/tasks"),
             (SlashAction::Eval, "/eval"),
         ];
         for (action, lit) in want {
@@ -774,7 +781,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 46);
+        assert_eq!(COMMANDS.len(), 47);
         // `as_str` 非命令表臂（Advisor / Skill / SkillCopy / Unknown——回显路径）。
         assert_eq!(SlashAction::Advisor.as_str(), "/advisor");
         assert_eq!(

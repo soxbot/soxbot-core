@@ -9511,6 +9511,75 @@ pub fn run_tui(
                                     }
                                 }
                             }
+                            SA::Tasks => {
+                                // agent-autonomy-loop S1：看板视图（程序渲染，非手维护）。
+                                let lang = crate::tui_style::lang();
+                                let store = soxbot_core::tasks::TaskStore::at_workspace(&workspace);
+                                match store.load_all() {
+                                    Ok(tasks) => {
+                                        let n = tasks.len();
+                                        if n == 0 {
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TaskBoardEmpty.render(
+                                                    lang,
+                                                    &[&workspace.display().to_string()],
+                                                ),
+                                            );
+                                        } else {
+                                            let status_label =
+                                                |s: soxbot_core::tasks::TaskStatus| match s {
+                                                    soxbot_core::tasks::TaskStatus::Backlog => {
+                                                        "backlog"
+                                                    }
+                                                    soxbot_core::tasks::TaskStatus::Todo => "todo",
+                                                    soxbot_core::tasks::TaskStatus::Doing => {
+                                                        "doing"
+                                                    }
+                                                    soxbot_core::tasks::TaskStatus::Blocked => {
+                                                        "blocked"
+                                                    }
+                                                    soxbot_core::tasks::TaskStatus::Review => {
+                                                        "review"
+                                                    }
+                                                    soxbot_core::tasks::TaskStatus::Done => "done",
+                                                };
+                                            sb.push(
+                                                &soxbot_core::i18n::Key::TaskBoardHeader.render(
+                                                    lang,
+                                                    &[
+                                                        &(n).to_string(),
+                                                        &store.root().display().to_string(),
+                                                    ],
+                                                ),
+                                            );
+                                            for st in soxbot_core::tasks::TaskStatus::ALL {
+                                                let in_st: Vec<&soxbot_core::tasks::Task> = tasks
+                                                    .iter()
+                                                    .filter(|t| t.status == st)
+                                                    .collect();
+                                                if in_st.is_empty() {
+                                                    continue;
+                                                }
+                                                sb.push(&format!("[{}]\n", status_label(st)));
+                                                for t in in_st {
+                                                    sb.push(
+                                                        &soxbot_core::i18n::Key::TaskBoardRow
+                                                            .render(lang, &[&t.headline()]),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TaskParseFail.render(
+                                                lang,
+                                                &[&"board".to_string(), &e.to_string()],
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(raw)) => {

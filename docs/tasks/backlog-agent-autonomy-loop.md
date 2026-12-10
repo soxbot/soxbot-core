@@ -21,7 +21,7 @@
 
 | id | slice（可观察成果） | blocked_by | acceptance | touches | size | status |
 | --- | --- | --- | --- | --- | --- | --- |
-| S1 | 看板最小闭环：`crates/core/src/tasks/`（store.rs：frontmatter 解析/校验/CRUD + index 计数器；mod.rs：TaskStore::load/save/create/status 流转——`acceptance` 缺省禁入 `todo`）；`/tasks` 视图 + `/task new|status` 命令（slash.rs）；CLI 非 TUI 可用 | — | TC：frontmatter round-trip、非法 status/type 拒绝、无 acceptance 禁 todo、index 自增、`/tasks` 渲染；单测绿 + `cargo test --workspace` 绿 | `crates/core/src/tasks/`（新模块）、`crates/core/src/lib.rs`（注册）、`crates/core/src/custom_commands.rs` 或 slash.rs | L | todo |
+| S1 | 看板最小闭环：`crates/core/src/tasks/`（store.rs：frontmatter 解析/校验/CRUD + index 计数器；mod.rs：TaskStore::load/save/create/status 流转——`acceptance` 缺省禁入 `todo`）；`/tasks` 视图 + `/task new|status` 命令（slash.rs）；CLI 非 TUI 可用 | — | TC：frontmatter round-trip、非法 status/type 拒绝、无 acceptance 禁 todo、index 自增、`/tasks` 渲染；单测绿 + `cargo test --workspace` 绿 | `crates/core/src/tasks/`（新模块）、`crates/core/src/lib.rs`（注册）、`crates/core/src/custom_commands.rs` 或 slash.rs | L | doing |
 | S2 | 会话锚定与交接：会话锚定主 task（frontmatter 记锚定会话）；会话退出前生成强制交接摘要（锚定/已完成/剩余/下一步）；新会话从看板接续 | S1 | TC：锚定写入/接续读取 round-trip；退出时摘要必产出（有锚定 task 时）；单测绿 | `crates/core/src/session/`、`crates/core/src/tasks/` | M | todo |
 | S3 | 分级检查与 token 基线：L0（每迭代受影响面便宜集，沿用 classify 范式）/ L1（收口全量）/ L2（发布）三档；L0 成本上限，超限视为门禁故障（降级记账 + 收口补跑，不违反 R3）；perf.sh 扩 token 口径（复用 price.rs 四档单价） | S2 | TC：分级选择正确、L0 超限降级路径、token 口径输出；单测绿 + perf.sh 可跑出 token 行 | `scripts/perf.sh`、`crates/core/src/agent/`（hook 点） | M | todo |
 | S4 | 守护续跑：journal 检查点 + 运行级续跑 ≤3（指数退避）→ 安全点切 fallback profile → 仍败暂停等业主；请求级 10 次重试（provider/retry.rs）不重造 | — | TC：中断注入 → 续跑恢复 → 状态与 journal 一致；≤3 耗尽 → 暂停；单测绿 | `crates/core/src/agent/`、`crates/core/src/session/journal.rs` | M | todo |
@@ -44,4 +44,4 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| | S1 | | | | |
+| 2026-12-10 | S1 | `4c0b7bbe` | unit,coverage,ci-check,i18n,capability-matrix,contract | 通过 | 库 API + `/tasks` 视图闭环；`/task new|status` 命令面留 S1 增量 |
