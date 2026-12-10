@@ -1,0 +1,47 @@
+# Backlog: 自主迭代闭环（`plan-agent-autonomy-loop` 拆解）
+
+> **Plan**: `docs/tasks/plan-agent-autonomy-loop.md`（socratic-plan 访谈 3 轮 16 项决策全收敛，业主已确认）
+> **Status**: active
+> **Created**: 2026-12-10
+
+## 范围摘要
+
+- **Goal**: 让 soxbot 成为「路径清晰、少干预、检查廉价」的自主迭代 harness：看板为真相源，会话锚定主 task，`/loop` `/goal` 驱动 task 树收敛，守护机制保障 API 中断不散架，profile/fallback 实现模型自由，分级检查 + token 基线守住效率。
+- **Acceptance**: 方案稿 7 条验收判据（plan §Acceptance criteria 1–7）逐条落地，各自有机械验收。
+- **Out of scope**: GitHub/GitLab/Azure DevOps/Jira 适配器；蜂群/多代理编排（M4/M5）；M1a 真云验收批次（并行线）；模型侧优化。
+
+## 拍板细节（plan 三个 open items，业主已授权拍板）
+
+- 目录名：`.soxbot/tasks/`（默认，可按项目配置覆盖到 `~/.soxbot/workspaces/<proj>/tasks/`）
+- task ID：`T-0001` 起四位序号，每项目独立计数，计数器在 `.soxbot/tasks/index` 维护
+- frontmatter 键名：`id:` / `title:` / `type:`（类型轴）/ `status:`（状态轴）/ `parent:`（层级轴，可空）/ `blocks:`（依赖轴，可空）/ `acceptance:`（缺省不许进 `todo`）
+- 词表（封闭）：类型 `feature|bug|chore|spike`；状态 `backlog → todo → doing → blocked → review → done`；层级以 `parent` 链表达（roadmap → epic → task）
+
+## 任务台账（纵切片）
+
+| id | slice（可观察成果） | blocked_by | acceptance | touches | size | status |
+| --- | --- | --- | --- | --- | --- | --- |
+| S1 | 看板最小闭环：`crates/core/src/tasks/`（store.rs：frontmatter 解析/校验/CRUD + index 计数器；mod.rs：TaskStore::load/save/create/status 流转——`acceptance` 缺省禁入 `todo`）；`/tasks` 视图 + `/task new|status` 命令（slash.rs）；CLI 非 TUI 可用 | — | TC：frontmatter round-trip、非法 status/type 拒绝、无 acceptance 禁 todo、index 自增、`/tasks` 渲染；单测绿 + `cargo test --workspace` 绿 | `crates/core/src/tasks/`（新模块）、`crates/core/src/lib.rs`（注册）、`crates/core/src/custom_commands.rs` 或 slash.rs | L | todo |
+| S2 | 会话锚定与交接：会话锚定主 task（frontmatter 记锚定会话）；会话退出前生成强制交接摘要（锚定/已完成/剩余/下一步）；新会话从看板接续 | S1 | TC：锚定写入/接续读取 round-trip；退出时摘要必产出（有锚定 task 时）；单测绿 | `crates/core/src/session/`、`crates/core/src/tasks/` | M | todo |
+| S3 | 分级检查与 token 基线：L0（每迭代受影响面便宜集，沿用 classify 范式）/ L1（收口全量）/ L2（发布）三档；L0 成本上限，超限视为门禁故障（降级记账 + 收口补跑，不违反 R3）；perf.sh 扩 token 口径（复用 price.rs 四档单价） | S2 | TC：分级选择正确、L0 超限降级路径、token 口径输出；单测绿 + perf.sh 可跑出 token 行 | `scripts/perf.sh`、`crates/core/src/agent/`（hook 点） | M | todo |
+| S4 | 守护续跑：journal 检查点 + 运行级续跑 ≤3（指数退避）→ 安全点切 fallback profile → 仍败暂停等业主；请求级 10 次重试（provider/retry.rs）不重造 | — | TC：中断注入 → 续跑恢复 → 状态与 journal 一致；≤3 耗尽 → 暂停；单测绿 | `crates/core/src/agent/`、`crates/core/src/session/journal.rs` | M | todo |
+| S5 | profile/fallback + models sync：profile 声明（provider+model+参数+`fallback` 链）、Task 级覆盖全局；仅安全点沿链向下切（禁自动升级）；`soxbot models sync` 从聚合平台拉目录生成 models.json 候选片段，人工审阅合并 | — | TC：fallback 链只降级、Task 覆盖全局、sync 生成片段可 diff、无网络时 fail-closed；单测绿 | `crates/core/src/provider/config.rs`、`crates/core/src/provider/`（profile 子模块）、CLI 子命令 | M | todo |
+| S6 | `/loop` `/goal` 引擎：`/goal` 锚定一组 task + 预算（迭代数/token/时长）；`/loop` 每迭代：选下一个可做 task → 执行 → L0 验证 → 看板流转；停止 = 全部 done 或预算耗尽（机械判定，不靠模型自评） | S1 S2 S3 S4 S5 | TC：机械停止条件、预算耗尽停、acceptance 全绿才 done、`/loop` 全链路集成测试 | `crates/core/src/slash.rs`、新 loop 模块、`crates/runtime/` | L | todo |
+
+## 关键路径与并行度
+
+- **关键路径**（最长 blocked_by 链）：S1 → S2 → S3 → S6
+- **可并行**：S4、S5 无前置，可与 S1 同时开工（不同模块区，无文件冲突）
+- S6 是汇点，依赖 S1–S5 全部
+
+## 与 plan 的关系
+
+- 本台账是 `plan-agent-autonomy-loop.md` 的**本地执行真相源**（R5）；fastlane 逐 commit 记账，两者不合并。
+- 每完成一条：§2 状态改 `done` + 执行记录表追加一行 + fastlane 记一行。
+- 每切片一分支：`feat/agent-autonomy-loop-s<N>`，完成后合回 `main`（业主已批准）。
+
+## 执行记录
+
+| 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| | S1 | | | | |
