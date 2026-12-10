@@ -1,6 +1,6 @@
 # Release Note — 0.9.0（编排模式补强 + DSH 采纳 + 决策模型三档化 + 审批辅助 + footer 成本 + TUI layout）
 
-> **状态：发布门通过（failed=0）+ 独立评审完成**（业主明示触发——「A. 走发布门打 0.9.0」+ 批次范围裁定「A. 全量进批」）。
+> **状态：发布门机械五步重跑中（F1–F5 评审整改后）**——独立评审首报「需修改」（1 blocker + 2 major，见 §4 引用），整改中，**未打 tag**（业主明示触发——「A. 走发布门打 0.9.0」+ 批次范围裁定「A. 全量进批」）。
 
 - 版本：`0.9.0`（Cargo.toml 已抬升 0.8.1 → 0.9.0，见 §7）
 - 用户友好版：`0-9-0`
@@ -12,8 +12,8 @@
 ## 1. 批次范围
 
 ```console
-git log --oneline v0.8.1..HEAD   # 144 commits
-git diff --shortstat v0.8.1 HEAD # 155 files changed, 30245 insertions(+), 2147 deletions(-)
+git log --oneline v0.8.1..HEAD   # 147 commits（F5 整改后随批刷新）
+git diff --shortstat v0.8.1 HEAD # 164 files changed（以打 tag 前终值为准）
 ```
 
 按 Epic/批次归并：
@@ -35,6 +35,7 @@ git diff --shortstat v0.8.1 HEAD # 155 files changed, 30245 insertions(+), 2147 
 | 13 | **TUI layout M1–M5** | `bacad7b7` `bfcb6738` `184c88e0` `7729fe1a` `d08e7462` `0bcc177b` | 行数预算收口（FrameBudget 唯一求和入口）→ 输入框下区成组 → bash 调用入状态区树 → 正文保底折叠/小屏规则 → 文档区按实测帧行数让位 → 评审补丁（淡出真源/空转重绘/并发配对） |
 | 14 | **TUI backlog #5/#6/#8/#9** | `ed4de30c` `b992bf25` | 键位收口（模型循环/思考档位循环/提问跳转 + 半页单行滚动槽）→ 双击选词/三击选行/拖边自动滚动 + UAX#29 按词移动 |
 | 15 | **#2 media-render spike 收尾（T7/T8）** | `095b653b` `3f71be59` | spike 报告落库（M1–M4 复算、M2 正式采集、M5a/M5b、规则 3 业主判定）；spikes/ 不入 workspace |
+| 16 | **88b1f755 门禁三项修复 + stale socket 自愈链路（08c87fd1 + 评审整改）** | `88b1f755` `08c87fd1` | daemon 可测性抽取 + SIGTERM 进程内测试；TUI bootstrap NotReady 不再硬报错（走 lifecycle::start 自愈）；SocketFileGuard 停机/panic unlink；残留 tui-*.sock 清扫；F1–F5 评审整改（i18n 两处入表 + flaky 测试有界重试 + 本文件状态行/统计更正） |
 
 **新增/更新文档**：`docs/schema/config/decision.md`（新增，替代 jev.md）、`docs/design/modules/decision-routing.md`（替代 jev-intent-routing.md，含三档 live 标定判例表）、`docs/tasks/plan-decision-model.md`、`plan-3tier-routing.md`、`plan-approval-assist.md`、`backlog-decision-model.md`、`backlog-3tier-routing.md`、`backlog-approval-assist.md`、`docs/tasks/release-0.9.0.md`（本文件）、`docs/research/` DSH 沉淀。
 
@@ -71,6 +72,8 @@ bash scripts/release-gate.sh --version 0.9.0
 > **不得**把 `not_implemented` 读作"通过"。接受与否必须由业主在此**明示**。
 
 ## 4. 独立评审（MANUAL 步）
+
+- 首报（2026-12-10，子代理 run `194092df`）：**需修改**（1 blocker F1 / 2 major F2·F3 / 5 minor / 3 nit），报告落盘 [`release-0.9.0-review.md`](release-0.9.0-review.md)；F1（i18n 棘轮）F2（flaky 测试）F3（本文件预记）F4（台账漂移）F5（批次统计）已整改，F6–F10 待业主裁定后置。
 
 | 项 | 内容 |
 | --- | --- |

@@ -53,7 +53,12 @@ fn serve_forever_at(
     // I/O 面 best-effort，不阻塞启动。
     let swept = crate::intercom::cleanup_stale_peer_sockets(&paths.root().join("runtime"));
     if swept > 0 {
-        eprintln!("soxbot runtime: 已清扫 {swept} 个残留 TUI socket");
+        // F1（0.9.0 评审）：界面文案走 i18n 表（三语；Epic #169 §4.2 棘轮）。
+        let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+        eprintln!(
+            "{}",
+            soxbot_core::i18n::Key::RuntimeStalePeerSwept.render(lang, &[&swept.to_string()])
+        );
     }
 
     // 工作区 = daemon 启动时的 cwd（RunStart 的工具执行根；attach 客户端侧 cwd
@@ -209,7 +214,24 @@ mod tests {
         let r = serve_forever_at(paths, lock);
         assert!(r.is_ok(), "SIGTERM 停机应 Ok 返回，实得 {r:?}");
         // flock 已释放：可再次取得（残留锁文件 ⇒ StaleTakenOver 是 E2 正确语义，两臂皆可）。
-        let again = crate::lock::try_acquire(&lock_path).expect("lock io 2");
-        assert!(again.acquired(), "serve 返回后锁必须已释放，实得 {again:?}");
+        // F2（0.9.0 评审）：macOS 下 close fd → 立即重取偶现瞬时 Held（内核 flock
+        // 释放传播竞争，lock.rs #112-P4c 同因先例）⇒ 有界重试容忍瞬时态；
+        // 持续 Held（真持有者未退）仍判失败——语义不弱化。
+        let mut again = crate::lock::LockOutcome::Held;
+        for _ in 0..10 {
+            match crate::lock::try_acquire(&lock_path).expect("lock io 2") {
+                crate::lock::LockOutcome::Held => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                ok => {
+                    again = ok;
+                    break;
+                }
+            }
+        }
+        assert!(
+            again.acquired(),
+            "serve 返回后锁必须已释放（有界重试后仍 Held 判失败），实得 {again:?}"
+        );
     }
 }

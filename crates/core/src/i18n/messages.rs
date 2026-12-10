@@ -1928,6 +1928,19 @@ catalog! { Key:
         en: "state={} prob={} target={}{}",
         ja: "状態={} 確率={} 対象={}{}"
     },
+    /// #197 T2：`intent-route` journal 行的证据片段（F1 0.9.0 评审：标签入表；
+    /// 空 error 时调用方不取本键，不会出现孤立标签）。
+    JevRouteEvidence = {
+        zh: " 证据={}",
+        en: " evidence={}",
+        ja: " 証拠={}"
+    },
+    /// F1（0.9.0 评审）：daemon 启动清扫残留 TUI socket 的提示行。
+    RuntimeStalePeerSwept = {
+        zh: "soxbot runtime: 已清扫 {} 个残留 TUI socket",
+        en: "soxbot runtime: swept {} stale TUI socket(s)",
+        ja: "soxbot runtime: 残存 TUI socket {} 件を掃除しました"
+    },
     /// decision-model D2：`decision.threshold` 超界（0.0..=1.0 之外；fail-closed）。
     RtCfgDecisionThresholdInvalid = {
         zh: "decision.threshold 的值「{}」非法——合法：0.0 ..= 1.0",

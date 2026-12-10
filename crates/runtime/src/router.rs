@@ -269,7 +269,11 @@ impl ModelRouter {
         let evidence = if verdict.error.is_empty() {
             String::new()
         } else {
-            format!(" 证据={}", verdict.error)
+            // F1（0.9.0 评审）：证据标签入文案表（棘轮：裸中文 0 行）。
+            soxbot_core::i18n::Key::JevRouteEvidence.render(
+                soxbot_core::i18n::Lang::Zh,
+                &[&verdict.error],
+            )
         };
         Key::JevRouteJournal.render(
             soxbot_core::i18n::Lang::Zh,
