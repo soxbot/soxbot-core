@@ -44,4 +44,4 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-10 | S1 | `4c0b7bbe` | unit,coverage,ci-check,i18n,capability-matrix,contract | 通过 | 库 API + `/tasks` 视图闭环；`/task new|status` 命令面留 S1 增量 |
+| 2026-12-10 | S1 | `d86c09e8` | unit,coverage,ci-check,i18n,capability-matrix,contract | 通过 | 库 API + `/tasks` 视图闭环；`/task new|status` 命令面留 S1 增量 |
