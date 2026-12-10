@@ -12,8 +12,8 @@
 ## 1. 批次范围
 
 ```console
-git log --oneline v0.8.1..HEAD   # 147 commits（F5 整改后随批刷新）
-git diff --shortstat v0.8.1 HEAD # 164 files changed（以打 tag 前终值为准）
+git log --oneline v0.8.1..HEAD   # 149 commits
+git diff --shortstat v0.8.1 HEAD # 163 files changed, 30763 insertions(+), 2195 deletions(-)
 ```
 
 按 Epic/批次归并：
