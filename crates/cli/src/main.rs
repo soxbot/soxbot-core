@@ -516,6 +516,56 @@ fn cmd_run_attach_inner(
     client.run(&session_id, goal).map(|_| ())
 }
 
+/// True when `goal` is a task-board command that the `-p` surface runs locally.
+///
+/// Scope 1 (owner decision): only `/tasks` and `/task`. The first whitespace-delimited
+/// word must be exactly one of those two, so `/tasksx` and `/tasklist` are not matched.
+/// Returns the argument text that follows the command word (empty for a bare command).
+fn local_task_request(goal: &str) -> Option<String> {
+    let trimmed = goal.trim_start();
+    let (word, rest) = trimmed
+        .split_once(char::is_whitespace)
+        .unwrap_or((trimmed, ""));
+    if word == "/tasks" || word == "/task" {
+        Some(rest.trim().to_string())
+    } else {
+        None
+    }
+}
+
+/// Local `/tasks` and `/task` handling for the `-p` surface (no model, no network).
+///
+/// Mirrors the TUI branch in `tui_session.rs`: parsing lives in `soxbot_core::tasks`
+/// (pure logic), I/O goes only through `TaskStore`. Output is printed to stdout.
+/// Returns the process exit code: 0 on success, 1 on any failure.
+fn cmd_task_local(raw: &str) -> i32 {
+    let lang = config_lang_probe();
+    let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let store = soxbot_core::tasks::TaskStore::at_workspace(&workspace);
+    let request = match soxbot_core::tasks::parse_task_request(raw) {
+        Ok(r) => r,
+        Err(e) => {
+            println!("{}", Key::TaskCmdBad.render(lang, &[&e.to_string()]));
+            println!("{}", Key::TaskCmdUsage.render(lang, &[]));
+            return 1;
+        }
+    };
+    match soxbot_core::tasks::run_request(&store, request, lang) {
+        soxbot_core::tasks::TaskOutcome::Done(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            0
+        }
+        soxbot_core::tasks::TaskOutcome::Failed(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            1
+        }
+    }
+}
+
 fn cmd_run_print(
     goal: &str,
     policy: soxbot_runtime::ApprovalPolicy,
@@ -532,6 +582,17 @@ fn cmd_run_print(
     runtime: soxbot_cli::args::RuntimeFlags,
     warnings: Vec<soxbot_cli::args::ParseWarning>,
 ) {
+    // agent-autonomy-loop S1 增量：`-p` 面对 `/tasks` 与 `/task` 本地分流（范围 1）。
+    // 仅这两条命令在本地执行：不读 stdin、不装配 runtime、不加载模型、不联网。
+    // 其余输入（含其它 `/` 开头者）行为不变，照旧交给模型。
+    // 放在一切副作用之前：早于 prompt 覆盖解析、stdin 读取与 RuntimePaths 解析。
+    if let Some(rest) = local_task_request(goal) {
+        let code = cmd_task_local(&rest);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return;
+    }
     // #124 CLI-5：系统提示面覆盖（text|path 的 IO 在 CLI 侧；失败 fail-loud）。
     let prompt_ov = resolve_prompt_overrides_or_exit(&prompt);
     // #132 T4.3：stdin 只在**非 TTY**时读（TTY ⇒ 不读，绝不阻塞交互——AC-8）。
