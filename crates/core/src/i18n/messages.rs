@@ -5746,10 +5746,14 @@ catalog! { Key:
     TaskNotFound = { zh: "task {} 不存在", en: "task {} does not exist", ja: "task {} は存在しません" },
     TaskIoFail = { zh: "task 文件 {} 读写失败：{}", en: "task file {} I/O failed: {}", ja: "task ファイル {} の入出力に失敗: {}" },
     TaskBoardHeader = { zh: "看板（{} 个 task；{}）\n", en: "Board ({} tasks; {})\n", ja: "看板（{} 件の task; {}）\n" },
-    TaskBoardRow = { zh: "  {} [{}] {}\n", en: "  {} [{}] {}\n", ja: "  {} [{}] {}\n" },
+    TaskBoardRow = { zh: "  {}\n", en: "  {}\n", ja: "  {}\n" },
     TaskBoardEmpty = { zh: "看板为空（{}）。用 /task new <标题> 创建第一个 task。\n", en: "Board is empty ({}). Use /task new <title> to create the first task.\n", ja: "看板は空です（{}）。/task new <title> で最初の task を作成してください。\n" },
     TaskCreated = { zh: "已创建 task {}\n", en: "Created task {}\n", ja: "task {} を作成しました\n" },
     TaskStatusSet = { zh: "task {} 状态 {} → {}\n", en: "task {} status {} → {}\n", ja: "task {} の状態 {} → {}\n" },
+    /// 看板 / task 命令面（S1 增量：`/task new|status`）。
+    TaskCmdUsage = { zh: "用法：/task new <标题> [--type feature|bug|chore|spike] [--parent T-0001] [--acceptance a, b]\n      /task status <id> <status>\n      /task list\n", en: "Usage: /task new <title> [--type feature|bug|chore|spike] [--parent T-0001] [--acceptance a, b]\n      /task status <id> <status>\n      /task list\n", ja: "使い方：/task new <title> [--type feature|bug|chore|spike] [--parent T-0001] [--acceptance a, b]\n      /task status <id> <status>\n      /task list\n" },
+    TaskCmdBad = { zh: "命令参数无效：{}。请核对：/task\n", en: "Invalid command arguments: {}. Check: /task\n", ja: "コマンド引数が無効です：{}。確認：/task\n" },
+    TaskCmdBadId = { zh: "task id「{}」格式无效（应为 T-0001 形状）\n", en: "task id \"{}\" is malformed (expected T-0001)\n", ja: "task id「{}」の形式が無効です（T-0001 形）\n" },
 }
 
 #[cfg(test)]

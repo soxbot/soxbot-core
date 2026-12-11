@@ -522,6 +522,11 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Verify one capability's selftest (no selftest => FAIL)",
             ja: "いずれかのケイパビリティのセルフテストを検証（無い場合 ⇒ 失敗）",
         },
+        "/task" => Str {
+            zh: "新建 task / 流转状态",
+            en: "Create a task / change its status",
+            ja: "task の作成 / 状態変更",
+        },
         "/tasks" => Str {
             zh: "看板视图（task 树）",
             en: "Kanban board (task tree)",

@@ -4,10 +4,12 @@
 //! Layout: `model.rs` (vocab + frontmatter parse/serialise, pure) and
 //! `store.rs` (CRUD + counter, the only I/O surface).
 
+pub mod cmd;
 pub mod model;
 pub mod store;
 
-pub use model::{Task, TaskError, TaskStatus, TaskType, serialise};
+pub use cmd::{CmdError, TaskOutcome, TaskRequest, parse_task_request, run_request};
+pub use model::{Task, TaskError, TaskStatus, TaskType, is_valid_id, serialise};
 pub use store::{TaskStore, default_root};
 
 #[cfg(test)]

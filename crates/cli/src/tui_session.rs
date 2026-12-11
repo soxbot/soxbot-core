@@ -9580,6 +9580,35 @@ pub fn run_tui(
                                     }
                                 }
                             }
+                            SA::Task => {
+                                // agent-autonomy-loop S1 增量：`/task new|status|list` 写入命令面。
+                                // 解析与执行都在 core（`parse_task_request` / `run_request`），
+                                // 与 `-p` 面共用同一实现；此处只负责渲染与回环。
+                                let lang = crate::tui_style::lang();
+                                let store = soxbot_core::tasks::TaskStore::at_workspace(&workspace);
+                                let outcome = match soxbot_core::tasks::parse_task_request(&args) {
+                                    Ok(request) => {
+                                        soxbot_core::tasks::run_request(&store, request, lang)
+                                    }
+                                    Err(e) => {
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TaskCmdBad
+                                                .render(lang, &[&e.to_string()]),
+                                        );
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TaskCmdUsage.render(lang, &[]),
+                                        );
+                                        continue 'outer;
+                                    }
+                                };
+                                let lines = match outcome {
+                                    soxbot_core::tasks::TaskOutcome::Done(lines) => lines,
+                                    soxbot_core::tasks::TaskOutcome::Failed(lines) => lines,
+                                };
+                                for line in lines {
+                                    sb.push(&line);
+                                }
+                            }
                         }
                     }
                     Ok(soxbot_shell_tui::slash::ParsedInput::Text(raw)) => {
