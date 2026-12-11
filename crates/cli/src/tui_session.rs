@@ -1220,6 +1220,48 @@ pub enum TuiExit {
     Error(String),
 }
 
+/// **S2 退出强制交接**的阶段：`Running` = 后台生成中；`Failed(err)` = 生成失败，
+/// 等待用户选择（Enter 重试 / Esc 放弃并退出）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExitHandoffPhase {
+    Running,
+    Failed(String),
+}
+
+/// **S2 退出强制交接**的判定（纯函数，可单测）：本会话锚定了 task ⇒ 返回其 id；
+/// 无会话 / 看板不可读 / 未锚定 ⇒ `None`（不拦截退出）。
+fn exit_handoff_task(session_id: Option<&str>, workspace: &std::path::Path) -> Option<String> {
+    let sid = session_id?;
+    let tasks = soxbot_core::tasks::TaskStore::new(soxbot_core::tasks::default_root(workspace));
+    tasks.anchored_of(sid).ok().flatten().map(|t| t.id)
+}
+
+/// **S2 退出强制交接**的退出决策（纯函数，可单测）：常规退出入口统一走这里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExitDecision {
+    /// 直接退出（无锚定 task）。
+    Break,
+    /// 首次退出且有锚定 task：起后台摘要，不放行。
+    Start(String),
+    /// 生成中再按退出：如实提示，继续等待。
+    Wait(String),
+    /// 失败态再按退出：视为显式放弃，留痕后退出（宽松）。
+    Abandon(String),
+}
+fn exit_decision(
+    exit_handoff: &Option<(String, ExitHandoffPhase)>,
+    anchored: Option<String>,
+) -> ExitDecision {
+    match exit_handoff {
+        None => match anchored {
+            Some(tid) => ExitDecision::Start(tid),
+            None => ExitDecision::Break,
+        },
+        Some((tid, ExitHandoffPhase::Running)) => ExitDecision::Wait(tid.clone()),
+        Some((tid, ExitHandoffPhase::Failed(_))) => ExitDecision::Abandon(tid.clone()),
+    }
+}
+
 /// 活动区里**尚未落盘**的工具块（#136 TUI-4）。
 ///
 /// 为何要「活块」：本仓 regular 模式把完整行 commit 进**终端原生 scrollback**，
@@ -5249,6 +5291,37 @@ pub fn run_tui(
     // 根因：旧实现同步调用 compact_now（含 LLM 请求）锁住 poll_key ⇒ 输入卡死。
     let (compact_tx, compact_rx) =
         std::sync::mpsc::channel::<Result<soxbot_core::agent::compact::CompactResult, String>>();
+    // agent-autonomy-loop S2：/task handoff 后台生成通道（与 compact 同构：后台线程
+    // 跑模型请求，结果回传，主循环非阻塞轮询——不锁 poll_key）。
+    // Ok/Err 都携带 task id，回显时按 lang 渲染。
+    let (handoff_tx, handoff_rx) =
+        std::sync::mpsc::channel::<Result<(String, String), (String, String)>>();
+    // **S2 退出强制交接**（plan Q11=A：宽松 + 强制交接）：本会话锚定了 task 时，常规退出
+    // （/quit、空行 Ctrl+C / Ctrl+D）先在后台生成摘要，完成或用户显式放弃后才真正退出。
+    // 对话框内的 Ctrl+C（取消对话框语义）不拦截。
+    let mut exit_handoff: Option<(String, ExitHandoffPhase)> = None;
+    let start_exit_handoff =
+        |task_id: String,
+         config: &Arc<Config>,
+         paths: &Arc<RuntimePaths>,
+         workspace: &Arc<std::path::Path>,
+         tx: &std::sync::mpsc::Sender<Result<(String, String), (String, String)>>,
+         sid: &str| {
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (cfg, p, ws, tx, id_t) = (
+                Arc::clone(config),
+                Arc::clone(paths),
+                Arc::clone(workspace),
+                tx.clone(),
+                task_id,
+            );
+            let sid_t = sid.to_string();
+            std::thread::spawn(move || {
+                let root = soxbot_core::tasks::default_root(&ws);
+                let r = soxbot_runtime::run::handoff_now(&cfg, &p, &sid_t, &root, &id_t, &cancel);
+                let _ = tx.send(r.map(|s| (id_t.clone(), s)).map_err(|e| (id_t, e)));
+            });
+        };
     // 审批桥（ask_rx/ans_tx）由调用方注入：生产 = main.rs 的 y/a/n 键桥；测试 = 直答钩子。
 
     // **#198 T4**：价格源后台线程——TTL 预热 + 定时续期，主循环只读缓存零阻塞
@@ -5402,6 +5475,49 @@ pub fn run_tui(
     };
 
     'outer: loop {
+        // S2 退出强制交接：常规退出入口（/quit、空行 Ctrl+C / Ctrl+D）统一经此门——
+        // 决策由纯函数 `exit_decision` 给出，这里只做执行（起线程 / 提示 / 放行）。
+        macro_rules! exit_gate {
+            () => {{
+                let sid = session_cell.lock().ok().and_then(|g| g.clone());
+                let anchored = exit_handoff_task(sid.as_deref(), &workspace);
+                match exit_decision(&exit_handoff, anchored) {
+                    ExitDecision::Break => break 'outer,
+                    ExitDecision::Start(tid) => {
+                        sb.push(
+                            &soxbot_core::i18n::Key::TaskExitHandoffStart
+                                .render(crate::tui_style::lang(), &[&tid]),
+                        );
+                        start_exit_handoff(
+                            tid.clone(),
+                            &config,
+                            &paths,
+                            &workspace,
+                            &handoff_tx,
+                            sid.as_deref().unwrap_or_default(),
+                        );
+                        exit_handoff = Some((tid, ExitHandoffPhase::Running));
+                        frame_dirty = true;
+                        continue 'outer;
+                    }
+                    ExitDecision::Wait(tid) => {
+                        sb.push(
+                            &soxbot_core::i18n::Key::TaskExitHandoffStart
+                                .render(crate::tui_style::lang(), &[&tid]),
+                        );
+                        frame_dirty = true;
+                        continue 'outer;
+                    }
+                    ExitDecision::Abandon(tid) => {
+                        sb.push(
+                            &soxbot_core::i18n::Key::TaskExitHandoffNone
+                                .render(crate::tui_style::lang(), &[&tid]),
+                        );
+                        break 'outer;
+                    }
+                }
+            }};
+        }
         // #136 TUI-4：本帧终端列（活块渲染 + 落盘同源宽度，避免两处各取一次不一致）。
         let size = backend.size();
         // 0) 键盘优先——输入延迟不受输出轮次影响（根因修复）。
@@ -6040,6 +6156,52 @@ pub fn run_tui(
             compact_running = None;
             frame_dirty = true;
         }
+        // 1.6) agent-autonomy-loop S2：/task handoff 结果轮询（与 compact_rx 同口径）。
+        // 成功 ⇒ 写入 task 正文并回显；失败 ⇒ 回显原因（task 文件未动）。
+        if let Ok(res) = handoff_rx.try_recv() {
+            let lang = crate::tui_style::lang();
+            // 结果里的 task id（成功/失败两臂都带）；退出交接态按 id 匹配。
+            let res_id = match &res {
+                Ok((id, _)) | Err((id, _)) => id.as_str(),
+            };
+            let is_exit = matches!(
+                &exit_handoff,
+                Some((id, ExitHandoffPhase::Running)) if id == res_id
+            );
+            match res {
+                Ok((id, summary)) => {
+                    let outcome = soxbot_core::tasks::write_handoff(
+                        &soxbot_core::tasks::TaskStore::at_workspace(&workspace),
+                        &id,
+                        &summary,
+                        lang,
+                    );
+                    if let soxbot_core::tasks::TaskOutcome::Done(lines)
+                    | soxbot_core::tasks::TaskOutcome::Failed(lines) = outcome
+                    {
+                        for line in lines {
+                            sb.push(&line);
+                        }
+                    }
+                    // S2 退出强制交接：摘要已落盘 ⇒ 退出放行。
+                    if is_exit {
+                        break 'outer;
+                    }
+                }
+                Err((id, e)) => {
+                    if is_exit {
+                        // 强制可见：失败不静默——提示 Enter 重试 / Esc 放弃（宽松：可放弃）。
+                        exit_handoff = Some((id.clone(), ExitHandoffPhase::Failed(e.clone())));
+                        sb.push(
+                            &soxbot_core::i18n::Key::TaskExitHandoffFail.render(lang, &[&id, &e]),
+                        );
+                    } else {
+                        sb.push(&soxbot_core::i18n::Key::TaskHandoffFail.render(lang, &[&id, &e]))
+                    }
+                }
+            }
+            frame_dirty = true;
+        }
         // 2) 审批提问 → approval 态
         while let Ok(q) = ask_rx.try_recv() {
             // 文案单一真源 = `shell_tui::approval::approval_prompt_line`（两行式；
@@ -6097,6 +6259,38 @@ pub fn run_tui(
         // 搜索框永远画不出来（`Key::Other` 的空闲帧也被吞）。正确做法是把**已吞的真键**
         // 换成 `Key::Other` 交给下面的分派（编辑器不动作），但**照常走完渲染**。
         let mut dispatch_key = key;
+        // **S2 退出强制交接 · 失败态**：此态下只接受 Enter（重试）/ Esc（放弃并退出），
+        // 优先级高于搜索/输入等分支（用户面对的是明确的二选一提示）。
+        if let Some((tid, ExitHandoffPhase::Failed(_))) = exit_handoff.clone() {
+            match key {
+                Key::Enter => {
+                    sb.push(
+                        &soxbot_core::i18n::Key::TaskExitHandoffStart
+                            .render(crate::tui_style::lang(), &[&tid]),
+                    );
+                    let sid = session_cell.lock().ok().and_then(|g| g.clone());
+                    start_exit_handoff(
+                        tid.clone(),
+                        &config,
+                        &paths,
+                        &workspace,
+                        &handoff_tx,
+                        sid.as_deref().unwrap_or_default(),
+                    );
+                    exit_handoff = Some((tid, ExitHandoffPhase::Running));
+                    frame_dirty = true;
+                    continue 'outer;
+                }
+                Key::Esc => {
+                    sb.push(
+                        &soxbot_core::i18n::Key::TaskExitHandoffNone
+                            .render(crate::tui_style::lang(), &[&tid]),
+                    );
+                    break 'outer;
+                }
+                _ => {}
+            }
+        }
         if fullscreen && matches!(key, Key::CtrlShiftF) {
             search = match search {
                 Some(_) => None,
@@ -6511,14 +6705,15 @@ pub fn run_tui(
                 selection.clear(); // 复制后清选区（pi 同）⇒ 再按 CtrlC 走清空/退出，不粘连
                 frame_dirty = true;
             }
-            Key::CtrlC if line.text().is_empty() => break 'outer,
+            // S2：空行退出经退出门（有锚定 task ⇒ 先出交接摘要）。
+            Key::CtrlC if line.text().is_empty() => exit_gate!(),
             Key::CtrlC => {
                 line.clear();
                 frame_dirty = true;
             }
             // **M1/F2**：`ctrl+d` = pi `tui.input.exit`——空编辑器退出；
             // 非空 = 前向删字符（emacs `DeleteForward` 语义，§3 对齐口径）。
-            Key::CtrlD if line.text().is_empty() => break 'outer,
+            Key::CtrlD if line.text().is_empty() => exit_gate!(),
             Key::CtrlD => {
                 let _ = line.delete_forward();
                 frame_dirty = true;
@@ -7345,7 +7540,7 @@ pub fn run_tui(
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(
                         soxbot_shell_tui::slash::SlashAction::Quit,
                         _,
-                    )) => break 'outer,
+                    )) => exit_gate!(),
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(
                         soxbot_shell_tui::slash::SlashAction::Reload,
                         _,
@@ -9562,9 +9757,15 @@ pub fn run_tui(
                                                 }
                                                 sb.push(&format!("[{}]\n", status_label(st)));
                                                 for t in in_st {
+                                                    // S2：已锚定的 task 行首加 `*`（与 /task list 同口径）。
+                                                    let head = if t.anchored_by.is_some() {
+                                                        format!("* {}", t.headline())
+                                                    } else {
+                                                        t.headline()
+                                                    };
                                                     sb.push(
                                                         &soxbot_core::i18n::Key::TaskBoardRow
-                                                            .render(lang, &[&t.headline()]),
+                                                            .render(lang, &[&head]),
                                                     );
                                                 }
                                             }
@@ -9584,12 +9785,27 @@ pub fn run_tui(
                                 // agent-autonomy-loop S1 增量：`/task new|status|list` 写入命令面。
                                 // 解析与执行都在 core（`parse_task_request` / `run_request`），
                                 // 与 `-p` 面共用同一实现；此处只负责渲染与回环。
+                                // S2：`anchor|unanchor|handoff|resume` 需要当前会话 id；
+                                // `handoff` 的模型调用走后台线程（与 /compact 同构）。
                                 let lang = crate::tui_style::lang();
                                 let store = soxbot_core::tasks::TaskStore::at_workspace(&workspace);
+                                let sid = session_cell
+                                    .lock()
+                                    .unwrap_or_else(|_| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiLockSessCell
+                                                .get(crate::tui_style::lang())
+                                        )
+                                    })
+                                    .clone();
                                 let outcome = match soxbot_core::tasks::parse_task_request(&args) {
-                                    Ok(request) => {
-                                        soxbot_core::tasks::run_request(&store, request, lang)
-                                    }
+                                    Ok(request) => soxbot_core::tasks::run_request(
+                                        &store,
+                                        request,
+                                        lang,
+                                        sid.as_deref(),
+                                    ),
                                     Err(e) => {
                                         sb.push(
                                             &soxbot_core::i18n::Key::TaskCmdBad
@@ -9601,12 +9817,38 @@ pub fn run_tui(
                                         continue 'outer;
                                     }
                                 };
-                                let lines = match outcome {
-                                    soxbot_core::tasks::TaskOutcome::Done(lines) => lines,
-                                    soxbot_core::tasks::TaskOutcome::Failed(lines) => lines,
-                                };
-                                for line in lines {
-                                    sb.push(&line);
+                                match outcome {
+                                    soxbot_core::tasks::TaskOutcome::Done(lines)
+                                    | soxbot_core::tasks::TaskOutcome::Failed(lines) => {
+                                        for line in lines {
+                                            sb.push(&line);
+                                        }
+                                    }
+                                    soxbot_core::tasks::TaskOutcome::NeedsHandoff { id } => {
+                                        // 后台生成：与 /compact 同构（cancel 旗标可被 Esc 复用）。
+                                        let cancel =
+                                            Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                        let cancel_t = Arc::clone(&cancel);
+                                        let cfg = Arc::clone(&config);
+                                        let p = Arc::clone(&paths);
+                                        let ws = Arc::clone(&workspace);
+                                        let tx = handoff_tx.clone();
+                                        let id_t = id.clone();
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TaskHandoffStart
+                                                .render(lang, &[&id]),
+                                        );
+                                        let sid_t = sid.clone().unwrap_or_default();
+                                        std::thread::spawn(move || {
+                                            let root = soxbot_core::tasks::default_root(&ws);
+                                            let r = soxbot_runtime::run::handoff_now(
+                                                &cfg, &p, &sid_t, &root, &id_t, &cancel_t,
+                                            );
+                                            let _ = tx.send(
+                                                r.map(|s| (id_t.clone(), s)).map_err(|e| (id_t, e)),
+                                            );
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -21022,6 +21264,600 @@ mod tests {
             c.fullscreen_copy_on_select = Some(true);
         });
         assert!(backend.dumped().is_some(), "双击复制链路必须正常收尾");
+    }
+
+    /// **agent-autonomy-loop S2（TUI 接线回归守卫）**：`/task anchor` 在
+    /// 无活跃会话时拒绝并回显原因（不写盘）。
+    #[test]
+    fn s2_task_anchor_refused_without_session() {
+        let (config, paths, _workspace, info, _deps_tmp) = deps();
+        let ws = tempfile::tempdir().unwrap();
+        let store = soxbot_core::tasks::TaskStore::at_workspace(ws.path());
+        store
+            .create(
+                "S2 锚定测试",
+                soxbot_core::tasks::model::TaskType::Feature,
+                vec![],
+                None,
+                vec![],
+            )
+            .expect("T-0001 就绪");
+        let keys: Vec<Key> = text_keys("/task anchor T-0001")
+            .into_iter()
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_goal, _at, _p, _c, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            std::sync::Arc::from(ws.path().to_path_buf()),
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert!(
+            backend.frames_contain("无活动会话"),
+            "无会话时 /task anchor 应回显拒绝原因（无活跃会话）"
+        );
+        assert!(
+            store
+                .load("T-0001")
+                .expect("task 在场")
+                .anchored_by
+                .is_none(),
+            "拒绝路径不得写盘"
+        );
+    }
+
+    /// **S2**：有会话 id 时 `/task anchor` 成功写盘，且 `/task list` 行带 `*` 锚定标记。
+    #[test]
+    fn s2_task_anchor_writes_and_lists_marker() {
+        let (config, paths, _workspace, info, _deps_tmp) = deps();
+        let ws = tempfile::tempdir().unwrap();
+        let store = soxbot_core::tasks::TaskStore::at_workspace(ws.path());
+        store
+            .create(
+                "锚定可见性",
+                soxbot_core::tasks::model::TaskType::Feature,
+                vec![],
+                None,
+                vec![],
+            )
+            .expect("T-0001 就绪");
+        let keys: Vec<Key> = text_keys("/task anchor T-0001")
+            .into_iter()
+            .chain([Key::Enter])
+            .chain(text_keys("/task list"))
+            .into_iter()
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_goal, _at, _p, _c, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: "sess-s2-a".to_string(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            // 会话 id 预置（S2：锚定者 = 本会话；真实路径由首轮对话回填 cell）
+            std::sync::Arc::new(std::sync::Mutex::new(Some("sess-s2-a".to_string()))),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            std::sync::Arc::from(ws.path().to_path_buf()),
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert_eq!(
+            store
+                .load("T-0001")
+                .expect("task 在场")
+                .anchored_by
+                .as_deref(),
+            Some("sess-s2-a"),
+            "锚定应写入 frontmatter"
+        );
+        assert!(
+            backend.frames_contain("* T-0001 [feature] 锚定可见性"),
+            "/task list 应显示锚定标记 *（id+type+title 前缀）"
+        );
+    }
+
+    /// **S2**：`/task resume` 回显最近交接摘要（body 直出到活动区）。
+    #[test]
+    fn s2_task_resume_shows_latest_handoff_body() {
+        let (config, paths, _workspace, info, _deps_tmp) = deps();
+        let ws = tempfile::tempdir().unwrap();
+        let store = soxbot_core::tasks::TaskStore::at_workspace(ws.path());
+        let t = store
+            .create(
+                "接续读取",
+                soxbot_core::tasks::model::TaskType::Feature,
+                vec![],
+                None,
+                vec![],
+            )
+            .expect("T-0001 就绪");
+        store.anchor(&t.id, "sess-old").expect("旧会话锚定");
+        soxbot_core::tasks::cmd::write_handoff(
+            &store,
+            &t.id,
+            "## Anchored\n- 接续读取\n## Done\n- 无\n## Remaining\n- 全部\n## Next\n- 开工",
+            crate::tui_style::lang(),
+        );
+        let keys: Vec<Key> = text_keys("/task resume")
+            .into_iter()
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_goal, _at, _p, _c, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                compact_cost_tokens: 0,
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            std::sync::Arc::from(ws.path().to_path_buf()),
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert!(
+            backend.frames_contain("最近交接摘要"),
+            "/task resume 应回显交接摘要头部"
+        );
+        assert!(
+            backend.frames_contain("全部"),
+            "/task resume 应回显摘要正文（Remaining 段）"
+        );
+    }
+
+    /// **S2**：`/task handoff` 在 runner 返回会话 id 但后台生成失败时，
+    /// 失败原因经 handoff 通道回到主循环并回显（task 文件未动）。
+    /// 失败注入方式：`handoff_now` 走真实装配，`deps()` 的 models.json
+    /// 指向 fake.example.com ⇒ 网络错误 ⇒ `Err` 路径。为避免真实网络调用，
+    /// 本守卫改测「无锚定时 handoff 被拒绝」的前置失败臂（不发起模型调用）。
+    #[test]
+    fn s2_task_handoff_refused_without_anchor() {
+        let (config, paths, _workspace, info, _deps_tmp) = deps();
+        let ws = tempfile::tempdir().unwrap();
+        let store = soxbot_core::tasks::TaskStore::at_workspace(ws.path());
+        store
+            .create(
+                "handoff 前置",
+                soxbot_core::tasks::model::TaskType::Feature,
+                vec![],
+                None,
+                vec![],
+            )
+            .expect("T-0001 就绪");
+        let keys: Vec<Key> = text_keys("/task handoff")
+            .into_iter()
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_goal, _at, _p, _c, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: "sess-s2-h".to_string(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            // 会话 id 预置（S2：有会话但未锚定 ⇒ handoff 前置拒绝）
+            std::sync::Arc::new(std::sync::Mutex::new(Some("sess-s2-h".to_string()))),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            std::sync::Arc::from(ws.path().to_path_buf()),
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert!(
+            backend.frames_contain("未锚定"),
+            "无锚定时 /task handoff 应回显拒绝原因"
+        );
+    }
+
+    /// **S2 端到端**：`/task handoff` 完整链路——前置通过 ⇒ 后台线程调
+    /// `handoff_now`（本地 mock 模型返回四段摘要）⇒ 结果经 handoff 通道回主循环
+    /// ⇒ 回显「交接摘要已写入」且 task 正文落盘。材料来自 `paths.root()/sessions`
+    /// 下的真实会话转写。
+    #[test]
+    fn s2_task_handoff_end_to_end_writes_summary() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            let mut n = 1usize;
+            while n > 0 && !(buf.len() > 200 && buf.windows(4).any(|w| w == b"\r\n\r\n")) {
+                n = sock.read(&mut tmp).unwrap_or(0);
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"## Anchored\\n- T-0001 handoff 端到端\\n## Done\\n- 锚定已落地\\n## Remaining\\n- 提交\\n## Next\\n- 跑门禁\\n\"},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+            let _ = sock.write_all(sse.as_bytes());
+            let _ = sock.flush();
+        });
+        let (config, paths, _workspace, info, _deps_tmp) = deps();
+        // 把 deps() 的 models.json 改指向本地 mock（保留 jingyuan/glm-5.3 的选择）。
+        std::fs::write(
+            paths.root().join("models.json"),
+            format!(
+                r#"{{"providers":{{"jingyuan":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"glm-5.3":{{"contextWindow":32000,"maxTokens":4096}},"glm-4.7":{{"contextWindow":32000,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        // 会话转写：handoff_now 读 paths.root()/sessions。
+        let sessions =
+            soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+                .expect("开库");
+        let meta = sessions.create_session("S2 e2e").expect("建会话");
+        sessions
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::Assistant,
+                "锚定规则已落地",
+            )
+            .expect("写历史");
+        drop(sessions);
+        let ws = tempfile::tempdir().unwrap();
+        let store = soxbot_core::tasks::TaskStore::at_workspace(ws.path());
+        let t = store
+            .create(
+                "handoff 端到端",
+                soxbot_core::tasks::model::TaskType::Feature,
+                vec![],
+                None,
+                vec![],
+            )
+            .expect("T-0001 就绪");
+        store.anchor(&t.id, &meta.id).expect("锚定");
+        let keys: Vec<Key> = text_keys("/task handoff")
+            .into_iter()
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let sid = meta.id.clone();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _c, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: sid.clone(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let _ = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(Some(meta.id.clone()))),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            std::sync::Arc::from(ws.path().to_path_buf()),
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert!(
+            backend.frames_contain("交接摘要已写入"),
+            "handoff 成功应回显写入；frames={:?}",
+            backend.frames.lock().unwrap().len()
+        );
+        let body = store.load(&t.id).expect("reload").body;
+        assert!(body.starts_with("## Anchored"), "正文应写入：{body}");
+        assert!(body.contains("跑门禁"), "正文应含 Next 段：{body}");
+        server.join().expect("mock");
+    }
+
+    // ── S2 退出强制交接 ──────────────────────────────────────────────
+
+    /// 纯函数：无会话 ⇒ 不拦截。
+    #[test]
+    fn s2_exit_task_none_without_session() {
+        let ws = tempfile::tempdir().unwrap();
+        assert!(exit_handoff_task(None, ws.path()).is_none());
+    }
+
+    /// 纯函数：会话未锚定 ⇒ 不拦截。
+    #[test]
+    fn s2_exit_task_none_without_anchor() {
+        let ws = tempfile::tempdir().unwrap();
+        let sessions =
+            soxbot_core::session::SessionStore::open(ws.path().join("sessions"), None).unwrap();
+        let meta = sessions.create_session("未锚定").unwrap();
+        assert!(exit_handoff_task(Some(&meta.id), ws.path()).is_none());
+    }
+
+    /// 纯函数：会话锚定了 task ⇒ 返回该 task id。
+    #[test]
+    fn s2_exit_task_returns_anchored_id() {
+        let ws = tempfile::tempdir().unwrap();
+        let store = soxbot_core::tasks::TaskStore::at_workspace(ws.path());
+        let t = store
+            .create(
+                "退出拦截",
+                soxbot_core::tasks::model::TaskType::Feature,
+                vec![],
+                None,
+                vec![],
+            )
+            .unwrap();
+        store.anchor(&t.id, "sess-x").unwrap();
+        assert_eq!(
+            exit_handoff_task(Some("sess-x"), ws.path()).as_deref(),
+            Some(t.id.as_str())
+        );
+    }
+
+    /// 纯决策：三态推进。
+    #[test]
+    fn s2_exit_decision_states() {
+        let anchored = Some("T-0001".to_string());
+        // 首次退出且有锚定 ⇒ Start。
+        assert_eq!(
+            exit_decision(&None, anchored.clone()),
+            ExitDecision::Start("T-0001".into())
+        );
+        // 无锚定 ⇒ Break。
+        assert_eq!(exit_decision(&None, None), ExitDecision::Break);
+        // 生成中再按 ⇒ Wait。
+        let running = Some(("T-0001".into(), ExitHandoffPhase::Running));
+        assert_eq!(
+            exit_decision(&running, anchored.clone()),
+            ExitDecision::Wait("T-0001".into())
+        );
+        // 失败态再按 ⇒ Abandon。
+        let failed = Some(("T-0001".into(), ExitHandoffPhase::Failed("boom".into())));
+        assert_eq!(
+            exit_decision(&failed, anchored),
+            ExitDecision::Abandon("T-0001".into())
+        );
+    }
+
+    /// **S2 端到端（退出门）**：锚定会话 `/quit` ⇒ 被拦截起后台摘要（mock 模型）⇒
+    /// 「正在生成」提示出现且摘要落盘；无锚定的会话 `/quit` ⇒ 直接退出不拦截。
+    #[test]
+    fn s2_exit_gate_blocks_quit_until_handoff_written() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            let mut n = 1usize;
+            while n > 0 && !(buf.len() > 200 && buf.windows(4).any(|w| w == b"\r\n\r\n")) {
+                n = sock.read(&mut tmp).unwrap_or(0);
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"## Anchored\\n- T-0001 退出交接\\n## Done\\n- 拦截已落地\\n## Remaining\\n- None\\n## Next\\n- 提交\\n\"},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+            let _ = sock.write_all(sse.as_bytes());
+            let _ = sock.flush();
+        });
+        let (config, paths, _workspace, info, _deps_tmp) = deps();
+        std::fs::write(
+            paths.root().join("models.json"),
+            format!(
+                r#"{{"providers":{{"jingyuan":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"glm-5.3":{{"contextWindow":32000,"maxTokens":4096}},"glm-4.7":{{"contextWindow":32000,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let sessions =
+            soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+                .expect("开库");
+        let meta = sessions.create_session("S2 exit").expect("建会话");
+        sessions
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::Assistant,
+                "退出前必出摘要",
+            )
+            .expect("写历史");
+        drop(sessions);
+        let ws = tempfile::tempdir().unwrap();
+        let store = soxbot_core::tasks::TaskStore::at_workspace(ws.path());
+        let t = store
+            .create(
+                "退出交接",
+                soxbot_core::tasks::model::TaskType::Feature,
+                vec![],
+                None,
+                vec![],
+            )
+            .expect("T-0001 就绪");
+        store.anchor(&t.id, &meta.id).expect("锚定");
+        let keys: Vec<Key> = text_keys("/quit").into_iter().chain([Key::Enter]).collect();
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let sid = meta.id.clone();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _c, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: sid.clone(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(Some(meta.id.clone()))),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            std::sync::Arc::from(ws.path().to_path_buf()),
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit, "退出门最终应放行退出");
+        assert!(
+            backend.frames_contain("正在为锚定的 task"),
+            "退出应被拦截并提示生成中；frames={:?}",
+            backend.frames.lock().unwrap().len()
+        );
+        let body = store.load(&t.id).expect("reload").body;
+        assert!(body.starts_with("## Anchored"), "退出前摘要应落盘：{body}");
+        server.join().expect("mock");
+    }
+
+    /// **S2 退出门（负例）**：会话未锚定 ⇒ `/quit` 直接退出，无拦截提示、无模型请求。
+    #[test]
+    fn s2_exit_gate_passes_through_without_anchor() {
+        let (config, paths, _workspace, info, _deps_tmp) = deps();
+        let ws = tempfile::tempdir().unwrap();
+        let sessions =
+            soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+                .expect("开库");
+        let meta = sessions.create_session("未锚定退出").expect("建会话");
+        drop(sessions);
+        let keys: Vec<Key> = text_keys("/quit").into_iter().chain([Key::Enter]).collect();
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let sid = meta.id.clone();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _c, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: sid.clone(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(Some(meta.id.clone()))),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            std::sync::Arc::from(ws.path().to_path_buf()),
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            !backend.frames_contain("正在为锚定的 task"),
+            "无锚定 ⇒ 不应有交接提示"
+        );
     }
 }
 // ── #124 CLI-4：会话面旗的消费侧（`SessionPlan` → 实际要跑的会话）────────────────

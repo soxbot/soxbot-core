@@ -3,13 +3,15 @@
 //! Board root: `.soxbot/tasks/` (repo-relative; the workspace root). Counter
 //! file: `index` inside the root, holding the last used serial number.
 //! Rule (plan Q8=A): a task without `acceptance` may not enter `todo`.
+//! Rules (S2): one session anchors at most one task; one task is anchored by
+//! at most one session.
 //! All I/O failures are fail-closed via `TaskError`.
 
 use std::path::{Path, PathBuf};
 
 use crate::i18n::Key;
 use crate::tasks::model::{
-    Task, TaskError, TaskStatus, format_id, is_valid_id, parse_task, serialise,
+    Task, TaskError, TaskStatus, fm, format_id, is_valid_id, parse_task, serialise,
 };
 
 /// Counter file name inside the board root.
@@ -149,6 +151,7 @@ impl TaskStore {
             parent,
             blocks,
             acceptance,
+            anchored_by: None,
             body: String::new(),
         };
         std::fs::create_dir_all(&self.root).map_err(|e| TaskError::io(self.root.display(), e))?;
@@ -172,6 +175,90 @@ impl TaskStore {
         task.status = to;
         self.save(&task)?;
         task.status = from; // caller-facing: report transition
+        Ok(task)
+    }
+
+    /// Anchor `id` to session `session_id` (S2). Two mechanical rules:
+    ///
+    /// 1. One session anchors at most one task: if `session_id` already anchors
+    ///    another task, the request is refused (unanchor first).
+    /// 2. One task is anchored by at most one session: if `id` is anchored by a
+    ///    different session, the request is refused.
+    ///
+    /// Re-anchoring the same (task, session) pair is idempotent. A `done` task
+    /// can not be anchored. Errors use the i18n `Task*` family (zh rendering;
+    /// the command layer re-renders by lang).
+    pub fn anchor(&self, id: &str, session_id: &str) -> Result<Task, TaskError> {
+        if !is_valid_id(id) {
+            return Err(TaskError::not_found(id));
+        }
+        if !crate::tasks::model::is_valid_session_id(session_id) {
+            return Err(TaskError::field(
+                "session",
+                Key::TaskAnchorBadSession,
+                &[session_id],
+            ));
+        }
+        let mut task = self.load(id)?;
+        if task.status.is_terminal() {
+            return Err(TaskError::field("status", Key::TaskAnchorDoneTask, &[id]));
+        }
+        if let Some(other) = self.anchored_of(session_id)? {
+            if other.id != task.id {
+                return Err(TaskError::field(
+                    "session",
+                    Key::TaskAnchorSessionBusy,
+                    &[session_id, &other.id],
+                ));
+            }
+        }
+        if let Some(owner) = &task.anchored_by {
+            if owner != session_id {
+                return Err(TaskError::field(
+                    fm::ANCHORED_BY,
+                    Key::TaskAnchorBusy,
+                    &[id, owner],
+                ));
+            }
+            return Ok(task); // idempotent
+        }
+        task.anchored_by = Some(session_id.to_string());
+        self.save(&task)?;
+        Ok(task)
+    }
+
+    /// Remove the anchoring of `id`. Only the anchoring session (or an unanchored
+    /// task) may do this; `session_id` must be the current owner otherwise.
+    pub fn unanchor(&self, id: &str, session_id: &str) -> Result<Task, TaskError> {
+        let task = self.load(id)?;
+        match &task.anchored_by {
+            Some(owner) if owner != session_id => Err(TaskError::field(
+                fm::ANCHORED_BY,
+                Key::TaskAnchorBusy,
+                &[id, owner],
+            )),
+            _ => {
+                let mut task = task;
+                task.anchored_by = None;
+                self.save(&task)?;
+                Ok(task)
+            }
+        }
+    }
+
+    /// The task anchored by `session_id`, if any (rule 1 lookup).
+    pub fn anchored_of(&self, session_id: &str) -> Result<Option<Task>, TaskError> {
+        Ok(self
+            .load_all()?
+            .into_iter()
+            .find(|t| t.anchored_by.as_deref() == Some(session_id)))
+    }
+
+    /// Replace a task's body (S2: handoff summary is written into the body).
+    pub fn set_body(&self, id: &str, body: &str) -> Result<Task, TaskError> {
+        let mut task = self.load(id)?;
+        task.body = body.trim().to_string();
+        self.save(&task)?;
         Ok(task)
     }
 }

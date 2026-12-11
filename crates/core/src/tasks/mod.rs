@@ -1,14 +1,17 @@
 //! Kanban board (agent-autonomy-loop S1): the task tree is the single source
 //! of truth (plan Q6=A: default `.soxbot/tasks/` in-repo, configurable).
 //!
-//! Layout: `model.rs` (vocab + frontmatter parse/serialise, pure) and
-//! `store.rs` (CRUD + counter, the only I/O surface).
+//! Layout: `model.rs` (vocab + frontmatter parse/serialise, pure),
+//! `store.rs` (CRUD + counter + anchoring, the only I/O surface),
+//! `cmd.rs` (`/task` request parsing + orchestration, pure) and
+//! `handoff.rs` (S2 model-written handoff summary, pure + one transport call).
 
 pub mod cmd;
+pub mod handoff;
 pub mod model;
 pub mod store;
 
-pub use cmd::{CmdError, TaskOutcome, TaskRequest, parse_task_request, run_request};
+pub use cmd::{CmdError, TaskOutcome, TaskRequest, parse_task_request, run_request, write_handoff};
 pub use model::{Task, TaskError, TaskStatus, TaskType, is_valid_id, serialise};
 pub use store::{TaskStore, default_root};
 
@@ -208,6 +211,7 @@ mod tests {
             parent: None,
             blocks: vec![],
             acceptance: vec![],
+            anchored_by: None,
             body: String::new(),
         };
         assert!(s.save(&probe).is_err());
@@ -234,5 +238,55 @@ mod tests {
             .expect("c");
         fs::write(s.path_of("T-0002"), "no frontmatter here").expect("write");
         assert!(s.load_all().is_err());
+    }
+
+    /// TC-S2-1: anchor write → reload round-trips through the frontmatter
+    /// (`anchored_by` persisted; file name and id untouched).
+    #[test]
+    fn tc_s2_anchor_roundtrip() {
+        let (_d, root) = tmp_root();
+        let s = TaskStore::new(root);
+        let t = s
+            .create("s2", TaskType::Feature, vec!["a".into()], None, vec![])
+            .expect("c");
+        let anchored = s.anchor(&t.id, "sess-1").expect("anchor");
+        assert_eq!(anchored.anchored_by.as_deref(), Some("sess-1"));
+        let text = fs::read_to_string(s.path_of(&t.id)).expect("read");
+        assert!(text.contains("anchored_by: sess-1\n"), "{text}");
+        let loaded = s.load(&t.id).expect("load");
+        assert_eq!(loaded.anchored_by.as_deref(), Some("sess-1"));
+        assert_eq!(
+            s.anchored_of("sess-1").expect("query").map(|t| t.id),
+            Some(t.id.clone())
+        );
+        s.unanchor(&t.id, "sess-1").expect("unanchor");
+        assert!(
+            !fs::read_to_string(s.path_of(&t.id))
+                .expect("read")
+                .contains("anchored_by")
+        );
+        assert!(s.anchored_of("sess-1").expect("query").is_none());
+    }
+
+    /// TC-S2-2: a new store instance (fresh session) reads the anchoring and
+    /// the handoff body written by the previous session.
+    #[test]
+    fn tc_s2_resume_reads_previous_session_state() {
+        let (_d, root) = tmp_root();
+        let first = TaskStore::new(root.clone());
+        let t = first
+            .create("s2", TaskType::Feature, vec![], None, vec![])
+            .expect("c");
+        first.anchor(&t.id, "sess-old").expect("anchor");
+        first
+            .set_body(&t.id, "## Anchored\n- T-0001")
+            .expect("body");
+        let fresh = TaskStore::new(root);
+        let got = fresh
+            .anchored_of("sess-old")
+            .expect("query")
+            .expect("anchored");
+        assert_eq!(got.id, t.id);
+        assert_eq!(got.body, "## Anchored\n- T-0001");
     }
 }

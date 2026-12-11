@@ -523,9 +523,9 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             ja: "いずれかのケイパビリティのセルフテストを検証（無い場合 ⇒ 失敗）",
         },
         "/task" => Str {
-            zh: "新建 task / 流转状态",
-            en: "Create a task / change its status",
-            ja: "task の作成 / 状態変更",
+            zh: "新建 / 流转 / 锚定 / 交接 / 接续 task",
+            en: "Create / move / anchor / hand off / resume a task",
+            ja: "task の作成 / 状態変更 / アンカー / 引き継ぎ / 再開",
         },
         "/tasks" => Str {
             zh: "看板视图（task 树）",

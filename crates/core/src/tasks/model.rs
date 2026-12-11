@@ -1,8 +1,9 @@
 //! Kanban task model (agent-autonomy-loop S1): tri-axis vocab + frontmatter parse/serialise.
 //!
 //! One file per task (`T-0001.md`). Frontmatter keys: `id`, `title`, `type`,
-//! `status`, `parent`, `blocks`, `acceptance`. Closed vocabularies (plan Q8=A):
-//! type = feature|bug|chore|spike; status = backlog|todo|doing|blocked|review|done.
+//! `status`, `parent`, `blocks`, `acceptance`, `anchored_by` (S2). Closed
+//! vocabularies (plan Q8=A): type = feature|bug|chore|spike; status =
+//! backlog|todo|doing|blocked|review|done.
 //! Pure functions; no disk I/O here. Errors use the i18n `Task*` family.
 
 use std::fmt;
@@ -117,6 +118,10 @@ impl fmt::Display for TaskStatus {
 pub struct TaskError {
     pub field: String,
     pub reason: String,
+    /// The message key and arguments `reason` was rendered from (S2). Lets the
+    /// command layer re-render in the active language; `None` for errors built
+    /// with a pre-rendered reason.
+    pub(crate) key: Option<(Key, Vec<String>)>,
 }
 
 impl TaskError {
@@ -124,12 +129,25 @@ impl TaskError {
         Self {
             field: field.into(),
             reason: key.render(Lang::Zh, args),
+            key: Some((key, args.iter().map(|s| s.to_string()).collect())),
         }
     }
 
     /// Custom field-localised error (store-level guards).
     pub(crate) fn field(field: impl Into<String>, key: Key, args: &[&str]) -> Self {
         Self::new(field, key, args)
+    }
+
+    /// Re-render the reason in `lang` (falls back to the stored zh reason).
+    #[must_use]
+    pub fn reason_in(&self, lang: Lang) -> String {
+        match &self.key {
+            Some((key, args)) => {
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                key.render(lang, &refs)
+            }
+            None => self.reason.clone(),
+        }
     }
 
     /// I/O failure (path + OS error).
@@ -174,6 +192,9 @@ pub struct Task {
     pub blocks: Vec<String>,
     /// Acceptance criteria (empty = may not enter `todo`).
     pub acceptance: Vec<String>,
+    /// Session anchoring (S2): the id of the session that anchored this task.
+    /// At most one session per task and at most one task per session.
+    pub anchored_by: Option<String>,
     /// Markdown body after the frontmatter.
     pub body: String,
 }
@@ -188,6 +209,15 @@ pub mod fm {
     pub const PARENT: &str = "parent";
     pub const BLOCKS: &str = "blocks";
     pub const ACCEPTANCE: &str = "acceptance";
+    /// S2: anchoring session id (empty = unanchored).
+    pub const ANCHORED_BY: &str = "anchored_by";
+}
+
+/// Valid session id for anchoring: non-empty, no whitespace, no control chars,
+/// at most 128 bytes (a line-safe token; the frontmatter value is single-line).
+#[must_use]
+pub fn is_valid_session_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.chars().all(|c| !c.is_whitespace() && !c.is_control())
 }
 
 /// Valid task id shape: `T-` + 4 digits.
@@ -278,6 +308,7 @@ pub fn parse_task(text: &str) -> Result<Task, TaskError> {
     let mut parent: Option<String> = None;
     let mut blocks: Vec<String> = Vec::new();
     let mut acceptance: Vec<String> = Vec::new();
+    let mut anchored_by: Option<String> = None;
     for raw in fm_text.lines() {
         let line = raw.trim_end();
         if line.trim().is_empty() {
@@ -332,6 +363,16 @@ pub fn parse_task(text: &str) -> Result<Task, TaskError> {
             }
             fm::BLOCKS => blocks.extend(inline_list(v)),
             fm::ACCEPTANCE => acceptance.extend(inline_list(v)),
+            fm::ANCHORED_BY => {
+                if !is_valid_session_id(v) {
+                    return Err(TaskError::new(
+                        fm::ANCHORED_BY,
+                        Key::TaskParseFail,
+                        &["<file>", "bad session id"],
+                    ));
+                }
+                anchored_by = Some(v.to_string());
+            }
             other => {
                 return Err(TaskError::new(
                     "frontmatter",
@@ -361,6 +402,7 @@ pub fn parse_task(text: &str) -> Result<Task, TaskError> {
         parent,
         blocks,
         acceptance,
+        anchored_by,
         body: body.trim().to_string(),
     })
 }
@@ -386,6 +428,11 @@ pub fn serialise(task: &Task) -> String {
         fm::ACCEPTANCE,
         task.acceptance.join(", ")
     ));
+    // S2: written only when anchored, so S1-era files stay byte-identical
+    // unless a session has anchored the task.
+    if let Some(sid) = &task.anchored_by {
+        out.push_str(&format!("{}: {}\n", fm::ANCHORED_BY, sid));
+    }
     out.push_str(fm::DELIM);
     out.push('\n');
     if !task.body.is_empty() {
@@ -502,5 +549,39 @@ mod tests {
         let t = parse_task(text).expect("parse");
         assert!(t.body.is_empty());
         assert_eq!(serialise(&t), text);
+    }
+
+    /// S2: `anchored_by` round-trips; S1 files (no key) stay byte-identical.
+    #[test]
+    fn tc_s2_anchored_by_roundtrip() {
+        let text = "---\nid: T-0004\ntitle: t\ntype: chore\nstatus: doing\nparent: \nblocks: []\nacceptance: [a]\nanchored_by: sess-abc\n---\n\nbody\n";
+        let t = parse_task(text).expect("parse");
+        assert_eq!(t.anchored_by.as_deref(), Some("sess-abc"));
+        assert_eq!(serialise(&t), text);
+        // Unanchored task: no key emitted.
+        let un = Task {
+            anchored_by: None,
+            ..t.clone()
+        };
+        assert!(!serialise(&un).contains("anchored_by"));
+    }
+
+    /// S2: malformed anchoring session id is rejected (fail-closed).
+    #[test]
+    fn tc_s2_bad_session_id_rejected() {
+        for bad in [
+            "anchored_by: ",
+            "anchored_by: two words",
+            "anchored_by: x\ty",
+        ] {
+            let text = format!(
+                "---\nid: T-0005\ntitle: t\ntype: chore\nstatus: backlog\nparent: \nblocks: []\nacceptance: []\n{bad}\n---\n"
+            );
+            let e = parse_task(&text).expect_err("must fail");
+            assert_eq!(e.field, "anchored_by", "{bad}");
+        }
+        assert!(is_valid_session_id("sess-1234_ab"));
+        assert!(!is_valid_session_id(""));
+        assert!(!is_valid_session_id(&"x".repeat(129)));
     }
 }

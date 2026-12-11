@@ -538,7 +538,12 @@ fn local_task_request(goal: &str) -> Option<String> {
 /// Mirrors the TUI branch in `tui_session.rs`: parsing lives in `soxbot_core::tasks`
 /// (pure logic), I/O goes only through `TaskStore`. Output is printed to stdout.
 /// Returns the process exit code: 0 on success, 1 on any failure.
-fn cmd_task_local(raw: &str) -> i32 {
+///
+/// `session` (S2): the id of the session the `-p` run belongs to, taken from
+/// `--session <id>`; `None` without that flag. `anchor` / `unanchor` need it;
+/// `handoff` is refused here (it needs the session transcript and a model call —
+/// run it in the TUI); `resume` works without it.
+fn cmd_task_local(raw: &str, session: Option<&str>) -> i32 {
     let lang = config_lang_probe();
     let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let store = soxbot_core::tasks::TaskStore::at_workspace(&workspace);
@@ -550,7 +555,11 @@ fn cmd_task_local(raw: &str) -> i32 {
             return 1;
         }
     };
-    match soxbot_core::tasks::run_request(&store, request, lang) {
+    if matches!(request, soxbot_core::tasks::TaskRequest::Handoff) {
+        println!("{}", Key::TaskHandoffNoSession.get(lang));
+        return 1;
+    }
+    match soxbot_core::tasks::run_request(&store, request, lang, session) {
         soxbot_core::tasks::TaskOutcome::Done(lines) => {
             for line in lines {
                 println!("{line}");
@@ -563,6 +572,8 @@ fn cmd_task_local(raw: &str) -> i32 {
             }
             1
         }
+        // Unreachable: `Handoff` is refused above; kept exhaustive on purpose.
+        soxbot_core::tasks::TaskOutcome::NeedsHandoff { .. } => 1,
     }
 }
 
@@ -586,8 +597,15 @@ fn cmd_run_print(
     // 仅这两条命令在本地执行：不读 stdin、不装配 runtime、不加载模型、不联网。
     // 其余输入（含其它 `/` 开头者）行为不变，照旧交给模型。
     // 放在一切副作用之前：早于 prompt 覆盖解析、stdin 读取与 RuntimePaths 解析。
+    // S2：锚定类子命令的会话 id 取自 `--session <id>`（`session.plan()` 是纯解析，
+    // 无副作用，可在此提前调用；无该旗标 ⇒ `None`）。
     if let Some(rest) = local_task_request(goal) {
-        let code = cmd_task_local(&rest);
+        let sid = session.plan().ok().and_then(|p| match p.choice {
+            soxbot_cli::args::SessionChoice::Resume(r)
+            | soxbot_cli::args::SessionChoice::Fork(r) => Some(r.id),
+            _ => None,
+        });
+        let code = cmd_task_local(&rest, sid.as_deref());
         if code != 0 {
             std::process::exit(code);
         }

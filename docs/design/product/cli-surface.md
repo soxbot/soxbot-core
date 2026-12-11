@@ -151,6 +151,18 @@
 > `crates/cli/src/main.rs` 的 `local_task_request`；执行逻辑与 TUI 共用
 > `soxbot_core::tasks::run_request`。
 
+> **`-p` 面的 S2 锚定边界（agent-autonomy-loop S2）**：`/task anchor|unanchor|resume` 同样本地执行；
+> 锚定所需的会话 id 取自 `--session <id>` 旗标（无该旗标 ⇒ `anchor`/`unanchor` 失败退出 1，`resume` 不需要）。
+> `/task handoff` 在 `-p` 面**拒绝**（退出 1）：交接摘要需要会话转写与模型调用，属 TUI 面能力；
+> `-p` 面不为此装配模型（范围 1 的边界不变）。
+
+> **TUI 面的退出强制交接（agent-autonomy-loop S2，plan Q11=A「宽松 + 强制交接」）**：
+> 会话锚定了 task 时，常规退出（`/quit`、空行 `Ctrl+C` / `Ctrl+D`）**先在后台生成交接摘要**（四段：
+> Anchored / Done / Remaining / Next），摘要落盘后才放行退出；生成中再按退出 ⇒ 如实提示「仍在生成」；
+> 生成失败 ⇒ 提示 `Enter` 重试 / `Esc` 放弃并退出（**宽松**：放弃不阻止退出，但回显留痕，task 留在看板，
+> 下次可用 `/task handoff` 补写）。对话框内的 `Ctrl+C`（取消对话框语义）不拦截。
+> 摘要由模型生成，写入 task 文件正文（frontmatter 之下）；`/task resume` 读取最近交接摘要接续。
+
 > 优先级：**CLI > 项目 `.soxbot/` > 用户 `~/.soxbot/` > 内置默认**。
 > **无 `--orchestration`**：编排配置归 GUI（见 [multi-agent.md](multi-agent.md) §5）。
 > **与 Epic #3 §2.3 字面的差异**（期次表注）：Epic #3 §2.3 的**参数面**字面例外**仅 3 项**，而其 **§2.2** 能力面把**角色 / 技能 / MCP → M1c**。本表**按能力面优先**：`--role` / `--skill` / `--no-skills` / `--no-mcp` → **M1c**（共 4 个参数**超出 §2.3 字面**）。该差异**显式登记**（由 Issue #32 的 **AC-6d** 机械断言），**不静默取任一侧**；「§2.3 例外清单同步为能力面口径」已登记于 **Epic #3**。依据：Epic #3 §2.2 + 业主 2026-09-14 裁定 **B**。

@@ -3776,12 +3776,13 @@ pub fn run_once_in_session(
 ///
 /// `system_prompt` / `goal` 传空串（与自动触发同口径——估算略低，不影响切割点）。
 #[allow(clippy::too_many_arguments)]
-pub fn compact_now(
+/// Select the default model per `config` and build its transport — the shared
+/// head of the one-shot model calls (`compact_now`, `handoff_now`).
+/// Keychain and models.json failures are fail-loud (localised via `rtzh`).
+fn select_and_transport(
     config: &Config,
     paths: &RuntimePaths,
-    session_id: &str,
-    cancel: &AtomicBool,
-) -> Result<soxbot_core::agent::compact::CompactResult, String> {
+) -> Result<(SelectedModel, Box<dyn ChatTransport>), String> {
     let models = ModelsConfig::load(&paths.root().join("models.json")).map_err(|e| {
         rtzh(
             soxbot_core::i18n::Key::RtRunModelsLoadFailed,
@@ -3837,6 +3838,54 @@ pub fn compact_now(
             ));
         }
     };
+    Ok((sel, transport))
+}
+
+/// **agent-autonomy-loop S2**：为锚定 task 生成模型交接摘要并写入 task 正文。
+///
+/// 材料 = task 元数据（含上一次交接摘要）+ 本会话转写尾部（仅 user/assistant
+/// 正文，与 `/handover` payload 同口径）。一次无工具模型请求；四段校验
+/// （Anchored / Done / Remaining / Next）失败 ⇒ `Err`，task 文件不变（不写占位）。
+pub fn handoff_now(
+    config: &Config,
+    paths: &RuntimePaths,
+    session_id: &str,
+    task_root: &Path,
+    task_id: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let (sel, transport) = select_and_transport(config, paths)?;
+    let tasks = soxbot_core::tasks::TaskStore::new(task_root.to_path_buf());
+    let task = tasks.load(task_id).map_err(|e| {
+        soxbot_core::i18n::Key::TaskParseFail.render(Lang::Zh, &[task_id, &e.reason_in(Lang::Zh)])
+    })?;
+    // 转写读取 fail-closed：读不到会话 ⇒ 报错（不以空材料生成「看似有效」的摘要）。
+    let sessions_dir = paths.root().join("sessions");
+    let history = soxbot_core::session::SessionStore::open(&sessions_dir, None)
+        .and_then(|store| store.load_assembled_history(session_id))
+        .map_err(|e| {
+            rtzh(
+                soxbot_core::i18n::Key::RtRunSessionOpenFailed,
+                &[&e.to_string()],
+            )
+        })?;
+    let transcript = soxbot_core::tasks::handoff::transcript(&history);
+    let prompt = soxbot_core::tasks::handoff::material(&task, &transcript);
+    let summary = soxbot_core::tasks::handoff::generate(transport.as_ref(), &sel, &prompt, cancel)
+        .map_err(|e| e.to_string())?;
+    tasks.set_body(task_id, &summary).map_err(|e| {
+        soxbot_core::i18n::Key::TaskHandoffFail.render(Lang::Zh, &[task_id, &e.reason_in(Lang::Zh)])
+    })?;
+    Ok(summary)
+}
+
+pub fn compact_now(
+    config: &Config,
+    paths: &RuntimePaths,
+    session_id: &str,
+    cancel: &AtomicBool,
+) -> Result<soxbot_core::agent::compact::CompactResult, String> {
+    let (sel, transport) = select_and_transport(config, paths)?;
     let sessions_dir = paths.root().join("sessions");
     let store = std::sync::Arc::new(
         soxbot_core::session::SessionStore::open(&sessions_dir, None).map_err(|e| {
@@ -10347,6 +10396,138 @@ data: [DONE]\n\n";
         assert_eq!(snap.message_count, 1, "装配后消息数（全量摘要 + 空保留段）");
         assert!(snap.est_tokens > 0, "估算应非零");
         server.join().expect("mock");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **agent-autonomy-loop S2**：`handoff_now` 端到端——mock 模型返回四段摘要
+    /// ⇒ 返回值四段齐全、task 正文已写入；材料含本会话 user/assistant 正文
+    /// （mock 回显收到的 prompt 以便断言材料确实带上了转写）。
+    #[test]
+    fn s2_handoff_now_generates_and_writes_body() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_t = std::sync::Arc::clone(&seen);
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            let mut n = 1usize;
+            while n > 0 && !(buf.len() > 200 && buf.windows(4).any(|w| w == b"\r\n\r\n")) {
+                n = sock.read(&mut tmp).unwrap_or(0);
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            *seen_t.lock().unwrap() = String::from_utf8_lossy(&buf).into_owned();
+            let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"## Anchored\\n- T-0001 S2 handoff\\n## Done\\n- nothing yet\\n\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"## Remaining\\n- everything\\n## Next\\n- run gates\\n\"},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+            let _ = sock.write_all(sse.as_bytes());
+            let _ = sock.flush();
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-s2h-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let store =
+            soxbot_core::session::SessionStore::open(root.join("sessions"), None).expect("开库");
+        let meta = store.create_session("S2 handoff").expect("建会话");
+        store
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::User,
+                "把 T-0001 的锚定规则做掉",
+            )
+            .expect("写历史");
+        store
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::Assistant,
+                "已实现 store.anchor 两条规则",
+            )
+            .expect("写历史");
+        drop(store);
+        let tasks = soxbot_core::tasks::TaskStore::new(root.join("tasks"));
+        let task = tasks
+            .create(
+                "S2 handoff",
+                soxbot_core::tasks::model::TaskType::Feature,
+                vec![],
+                None,
+                vec![],
+            )
+            .expect("建 task");
+        tasks.anchor(&task.id, &meta.id).expect("锚定");
+        let cfg = Config::from_json_validated(
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "ask" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+            }"#,
+        )
+        .expect("配置");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let summary = handoff_now(
+            &cfg,
+            &paths,
+            &meta.id,
+            &root.join("tasks"),
+            &task.id,
+            &cancel,
+        )
+        .expect("handoff 应成功");
+        assert!(summary.starts_with("## Anchored"), "{summary}");
+        assert!(summary.contains("## Next"), "{summary}");
+        let reloaded = tasks.load(&task.id).expect("reload");
+        assert_eq!(reloaded.body, summary.trim(), "正文应写入 task 文件");
+        // 材料必须带上转写（user/assistant 正文）与 task 元数据。
+        let req = seen.lock().unwrap().clone();
+        assert!(
+            req.contains("已实现 store.anchor 两条规则"),
+            "prompt 应含转写：{req}"
+        );
+        assert!(req.contains("S2 handoff"), "prompt 应含 task 标题：{req}");
+        server.join().expect("mock");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **S2**：`handoff_now` 失败臂——模型选择失败（providers 为空）⇒ `Err`，
+    /// task 不被触碰（不发起模型请求）。
+    #[test]
+    fn s2_handoff_now_fail_closed_arms() {
+        let root = std::env::temp_dir().join(format!("soxbot-s2hf-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(root.join("models.json"), "{\"providers\":{}}").expect("写 models.json");
+        let cfg = Config::from_json_validated(
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "ask" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+            }"#,
+        )
+        .expect("配置");
+        let paths = RuntimePaths::from_root(&root);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let e = handoff_now(&cfg, &paths, "s", &root.join("tasks"), "T-0001", &cancel)
+            .expect_err("无模型应失败");
+        assert!(!e.is_empty(), "错误信息非空");
         std::fs::remove_dir_all(&root).ok();
     }
 
