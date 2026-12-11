@@ -5735,6 +5735,21 @@ catalog! { Key:
     TuiLogsNoDir = { zh: "（日志目录不存在：{}——未产生运行日志）\n", en: "(log dir not found: {} — no run logs yet)\n", ja: "（ログディレクトリなし: {} — 実行ログはまだありません）\n" },
     TuiLogsNoConstraints = { zh: "（学习边约束库不存在——尚无蒸馏约束）\n", en: "(constraint store not found — no learned constraints yet)\n", ja: "（制約ストアなし — 学習済み制約はまだありません）\n" },
     TuiLogsConstraints = { zh: "学习边约束（{} 条生效；lc-<id> [hits/misses] 命中史）：\n", en: "Learned constraints ({} active; lc-<id> [hits/misses] history):\n", ja: "学習制約（{} 件有効; lc-<id> [hits/misses] 履歴）:\n" },
+    /// 看板 / task 错误面（agent-autonomy-loop S1）。
+    TaskParseFail = { zh: "task 文件 {} 解析失败：{}", en: "failed to parse task file {}: {}", ja: "task ファイル {} の解析に失敗: {}" },
+    TaskBadType = { zh: "type「{}」不在词表 [feature|bug|chore|spike] 内", en: "type \"{}\" not in [feature|bug|chore|spike]", ja: "type「{}」は語彙外です" },
+    TaskBadStatus = { zh: "status「{}」不在词表 [backlog|todo|doing|blocked|review|done] 内", en: "status \"{}\" not in [backlog|todo|doing|blocked|review|done]", ja: "status「{}」は語彙外です" },
+    TaskParentNotFound = { zh: "parent「{}」不存在", en: "parent \"{}\" does not exist", ja: "parent「{}」が存在しません" },
+    TaskBlocksRefNotFound = { zh: "blocks 引用的 task「{}」不存在", en: "blocks references missing task \"{}\"", ja: "blocks が存在しない task「{}」を参照しています" },
+    TaskAcceptanceMissing = { zh: "task {} 无 acceptance，不许进 todo", en: "task {} has no acceptance; cannot move to todo", ja: "task {} に acceptance がないため todo に進めません" },
+    TaskIndexCorrupt = { zh: "task 计数器文件 {} 已损坏", en: "task counter file {} is corrupt", ja: "task カウンタファイル {} が破損しています" },
+    TaskNotFound = { zh: "task {} 不存在", en: "task {} does not exist", ja: "task {} は存在しません" },
+    TaskIoFail = { zh: "task 文件 {} 读写失败：{}", en: "task file {} I/O failed: {}", ja: "task ファイル {} の入出力に失敗: {}" },
+    TaskBoardHeader = { zh: "看板（{} 个 task；{}）\n", en: "Board ({} tasks; {})\n", ja: "看板（{} 件の task; {}）\n" },
+    TaskBoardRow = { zh: "  {} [{}] {}\n", en: "  {} [{}] {}\n", ja: "  {} [{}] {}\n" },
+    TaskBoardEmpty = { zh: "看板为空（{}）。用 /task new <标题> 创建第一个 task。\n", en: "Board is empty ({}). Use /task new <title> to create the first task.\n", ja: "看板は空です（{}）。/task new <title> で最初の task を作成してください。\n" },
+    TaskCreated = { zh: "已创建 task {}\n", en: "Created task {}\n", ja: "task {} を作成しました\n" },
+    TaskStatusSet = { zh: "task {} 状态 {} → {}\n", en: "task {} status {} → {}\n", ja: "task {} の状態 {} → {}\n" },
 }
 
 #[cfg(test)]
@@ -5985,6 +6000,9 @@ mod tests {
             // #169 T5-D：`SklLookupTail` 是括号尾注模板 `（{extra}）`；全角括号是中日
             // 共同排版惯例（en 面为 ` ({})` 半角+空格），三面**并非全同**，非漏译。
             Key::SklLookupTail,
+            // agent-autonomy-loop S1：看板行是**纯机器格式** `{id} [{type}] {title}`——
+            // id/类型词表/标题都不翻译，三面同形是设计（非漏译；en 面零 CJK 守卫照常生效）。
+            Key::TaskBoardRow,
         ];
         for k in Key::ALL {
             if identifiers.contains(&k) {
