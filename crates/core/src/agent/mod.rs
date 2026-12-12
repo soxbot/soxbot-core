@@ -27,6 +27,7 @@ pub mod council;
 /// #173 M4：子 agent 委派（`delegate` 工具 + 交接 seam）。
 pub mod delegate;
 pub mod events;
+pub mod guardian;
 pub mod learning_edge;
 pub mod report;
 pub mod run;
@@ -35,6 +36,9 @@ pub mod verdict;
 pub use admission::{GateDecision, PreStepHook, PreStepRegistry};
 pub use contract::{build_contract, format_contract};
 pub use events::{RunEvent, RunOutcome};
+pub use guardian::{
+    BASE_BACKOFF_SECS, GuardianDecision, GuardianLedger, MAX_RESTARTS, restart_backoff_secs,
+};
 pub use report::{RunReport, StopReason};
 pub use run::{AgentLoop, MAX_TOOL_ROUNDS, RETRY_BACKOFF, run_council};
 
