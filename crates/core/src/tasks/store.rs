@@ -152,6 +152,7 @@ impl TaskStore {
             blocks,
             acceptance,
             anchored_by: None,
+            profile: None,
             body: String::new(),
         };
         std::fs::create_dir_all(&self.root).map_err(|e| TaskError::io(self.root.display(), e))?;

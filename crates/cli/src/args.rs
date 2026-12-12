@@ -24,6 +24,18 @@ pub enum AuthSub {
     Check,
 }
 
+/// `models <sub>`（S5/Q15）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelsSub {
+    /// `models sync [--url <u>] [--out <file>]`：拉目录生成候选片段（人工审阅合并）。
+    Sync {
+        /// 聚合平台目录地址（缺省 = models.json 单 provider 的 baseUrl + `/v1/models`）。
+        url: Option<String>,
+        /// 片段输出文件（缺省 = stdout；`--out` 不直接写 models.json）。
+        out: Option<String>,
+    },
+}
+
 /// `@path` 附件（#132 T4.1）。
 ///
 /// ★ **业主裁定 (b)**：附件只从**裸位置参数**识别；`-p <goal>` 的值**永远**是字面文本。
@@ -128,6 +140,10 @@ pub enum Command {
     Runtime(RuntimeSub),
     /// `auth <list|check>`（#176 T2：可编程凭据健康检查；脚本可判 exit code）。
     Auth(AuthSub),
+    /// `models sync [--url <u>] [--out <file>]`（S5/Q15：拉目录生成候选片段，人工审阅合并；
+    /// 无网络 fail-closed，不写 models.json）。无 `--url` 时从 models.json 单 provider
+    /// 的 baseUrl 拼 `/v1/models`；多 provider 时空缺需显式指定。
+    Models(ModelsSub),
     /// `config <get|set|list|path|edit>`（#107-T1；操作逻辑居 runtime::config_ops——cli 零新依赖）。
     Config(ConfigAction),
     /// `install <source>`（#107-T2/T3；三源执行居 runtime::installer）。
@@ -225,6 +241,8 @@ pub enum ArgsError {
     UnknownRuntimeSub(String),
     /// `auth` 缺子命令（#176 T2）。
     MissingAuthSub,
+    /// `models` 缺子命令（S5/Q15）。
+    MissingModelsSub,
     /// 未知 `auth` 子命令（载荷 = 原样子命令名；#176 T2）。
     UnknownAuthSub(String),
     /// `--approval-policy` 缺值。
@@ -254,6 +272,7 @@ impl ArgsError {
             ArgsError::MissingRuntimeSub => Key::ErrMissingRuntimeSub.get(lang).to_string(),
             ArgsError::UnknownRuntimeSub(sub) => Key::ErrUnknownRuntimeSub.render(lang, &[sub]),
             ArgsError::MissingAuthSub => Key::ErrMissingAuthSub.get(lang).to_string(),
+            ArgsError::MissingModelsSub => Key::ErrModelsNeedsSub.get(lang).to_string(),
             ArgsError::UnknownAuthSub(sub) => Key::ErrUnknownAuthSub.render(lang, &[sub]),
             ArgsError::MissingPolicyValue => Key::ErrMissingPolicyValue.get(lang).to_string(),
             ArgsError::UnknownPolicyValue(v) => Key::ErrUnknownPolicyValue.render(lang, &[v]),
@@ -1869,6 +1888,40 @@ where
                 return Err(ArgsError::UnknownFlag(extra.clone()));
             }
             Ok(Command::Auth(sub))
+        }
+        "models" => {
+            let Some(sub) = it.next() else {
+                return Err(ArgsError::MissingModelsSub);
+            };
+            match sub.as_str() {
+                "sync" => {
+                    let mut url: Option<String> = None;
+                    let mut out: Option<String> = None;
+                    while let Some(flag) = it.next() {
+                        match flag.as_str() {
+                            "--url" => {
+                                let Some(v) = it.next() else {
+                                    return Err(ArgsError::UnknownFlag(
+                                        "--url needs a value".into(),
+                                    ));
+                                };
+                                url = Some(v.clone());
+                            }
+                            "--out" => {
+                                let Some(v) = it.next() else {
+                                    return Err(ArgsError::UnknownFlag(
+                                        "--out needs a value".into(),
+                                    ));
+                                };
+                                out = Some(v.clone());
+                            }
+                            other => return Err(ArgsError::UnknownFlag(other.to_string())),
+                        }
+                    }
+                    Ok(Command::Models(ModelsSub::Sync { url, out }))
+                }
+                other => Err(ArgsError::UnknownFlag(other.to_string())),
+            }
         }
         "install" => {
             let Some(source) = it.next() else {

@@ -195,6 +195,8 @@ pub struct Task {
     /// Session anchoring (S2): the id of the session that anchored this task.
     /// At most one session per task and at most one task per session.
     pub anchored_by: Option<String>,
+    /// S5: task-level profile override (empty = use global default chain).
+    pub profile: Option<String>,
     /// Markdown body after the frontmatter.
     pub body: String,
 }
@@ -211,6 +213,8 @@ pub mod fm {
     pub const ACCEPTANCE: &str = "acceptance";
     /// S2: anchoring session id (empty = unanchored).
     pub const ANCHORED_BY: &str = "anchored_by";
+    /// S5: task-level profile override (empty = global default).
+    pub const PROFILE: &str = "profile";
 }
 
 /// Valid session id for anchoring: non-empty, no whitespace, no control chars,
@@ -309,6 +313,7 @@ pub fn parse_task(text: &str) -> Result<Task, TaskError> {
     let mut blocks: Vec<String> = Vec::new();
     let mut acceptance: Vec<String> = Vec::new();
     let mut anchored_by: Option<String> = None;
+    let mut profile: Option<String> = None;
     for raw in fm_text.lines() {
         let line = raw.trim_end();
         if line.trim().is_empty() {
@@ -373,6 +378,16 @@ pub fn parse_task(text: &str) -> Result<Task, TaskError> {
                 }
                 anchored_by = Some(v.to_string());
             }
+            fm::PROFILE => {
+                if v.is_empty() {
+                    return Err(TaskError::new(
+                        fm::PROFILE,
+                        Key::TaskParseFail,
+                        &["<file>", "empty profile"],
+                    ));
+                }
+                profile = Some(v.to_string());
+            }
             other => {
                 return Err(TaskError::new(
                     "frontmatter",
@@ -403,6 +418,7 @@ pub fn parse_task(text: &str) -> Result<Task, TaskError> {
         blocks,
         acceptance,
         anchored_by,
+        profile,
         body: body.trim().to_string(),
     })
 }
@@ -432,6 +448,9 @@ pub fn serialise(task: &Task) -> String {
     // unless a session has anchored the task.
     if let Some(sid) = &task.anchored_by {
         out.push_str(&format!("{}: {}\n", fm::ANCHORED_BY, sid));
+    }
+    if let Some(p) = &task.profile {
+        out.push_str(&format!("{}: {}\n", fm::PROFILE, p));
     }
     out.push_str(fm::DELIM);
     out.push('\n');
@@ -549,6 +568,28 @@ mod tests {
         let t = parse_task(text).expect("parse");
         assert!(t.body.is_empty());
         assert_eq!(serialise(&t), text);
+    }
+
+    /// S5: task-level `profile` override round-trips; absent key = byte-identical (zero migration).
+    #[test]
+    fn tc_s5_profile_override_roundtrip() {
+        let text = "---\nid: T-0005\ntitle: t\ntype: feature\nstatus: todo\nparent: \nblocks: []\nacceptance: [a]\nprofile: vision\n---\n\nbody\n";
+        let t = parse_task(text).expect("parse");
+        assert_eq!(t.profile.as_deref(), Some("vision"));
+        assert_eq!(serialise(&t), text);
+        // No profile declared ⇒ key not emitted (S1/S2 files stay byte-identical).
+        let plain = Task {
+            profile: None,
+            ..t.clone()
+        };
+        assert!(!serialise(&plain).contains("profile:"));
+    }
+
+    /// S5: empty `profile:` value is rejected (fail-closed, same as anchored_by).
+    #[test]
+    fn tc_s5_empty_profile_rejected() {
+        let bad = "---\nid: T-0006\ntitle: t\ntype: chore\nstatus: backlog\nparent: \nblocks: []\nacceptance: []\nprofile: \n---\n";
+        assert!(parse_task(bad).is_err());
     }
 
     /// S2: `anchored_by` round-trips; S1 files (no key) stay byte-identical.

@@ -135,6 +135,11 @@ pub const SUBCOMMANDS: &[SubcommandHelp] = &[
         desc: Text::key(Key::HelpSubInstallDesc),
     },
     SubcommandHelp {
+        name: "models",
+        usage: "models sync [--url <u>] [--out <file>]",
+        desc: Text::key(Key::HelpSubModelsDesc),
+    },
+    SubcommandHelp {
         name: "update",
         usage: "update <--all|--skills|--models|--self>",
         desc: Text::key(Key::HelpSubUpdateDesc),
@@ -421,6 +426,16 @@ pub const GROUPS: &[HelpGroup] = &[
                 forms: &["--export"],
                 value: Text::lit(""),
                 desc: Text::key(Key::HelpFlagExportDesc),
+            },
+            FlagHelp {
+                forms: &["--url"],
+                value: Text::lit(" <u>"),
+                desc: Text::key(Key::HelpFlagSyncUrlDesc),
+            },
+            FlagHelp {
+                forms: &["--out"],
+                value: Text::lit(" <file>"),
+                desc: Text::key(Key::HelpFlagSyncOutDesc),
             },
             FlagHelp {
                 forms: &["--all"],

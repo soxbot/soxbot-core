@@ -336,6 +336,24 @@ catalog! { Key:
         en: "Environment self-check; any failed check ⇒ exit code 1",
         ja: "環境セルフチェック；いずれかの検査失敗 ⇒ 終了コード 1"
     },
+    /// 子命令 `models sync`：说明（S5/Q15）。
+    HelpSubModelsDesc = {
+        zh: "从聚合平台拉模型目录，生成 models.json 候选片段（人工审阅合并；无网络 fail-closed）",
+        en: "Pull the model catalog from the aggregator and emit a models.json candidate fragment (review manually; fail-closed without network)",
+        ja: "アグリゲータからモデルカタログを取得し、models.json 候補断片を生成します（手動レビュー；ネットワークなしでは fail-closed）"
+    },
+    /// `--url`（models sync）：说明（S5/Q15）。
+    HelpFlagSyncUrlDesc = {
+        zh: "models sync：聚合平台目录地址（缺省 = models.json 单 provider 的 baseUrl）",
+        en: "models sync: aggregator catalog address (default = the single provider's baseUrl in models.json)",
+        ja: "models sync：アグリゲータのカタログアドレス（既定 = models.json の単一 provider の baseUrl）"
+    },
+    /// `--out`（models sync）：说明（S5/Q15）。
+    HelpFlagSyncOutDesc = {
+        zh: "models sync：片段输出文件（缺省 = stdout；不写 models.json）",
+        en: "models sync: fragment output file (default = stdout; models.json is never written)",
+        ja: "models sync：断片の出力先（既定 = 標準出力；models.json は書きません）"
+    },
     /// 子命令 `auth`：说明（#176 T2）。
     HelpSubAuthDesc = {
         zh: "凭据面查看与健康检查（list / check；任一缺失 ⇒ 退出码 1）",
@@ -737,6 +755,12 @@ catalog! { Key:
         zh: "auth 需要子命令：list | check",
         en: "auth requires a subcommand: list | check",
         ja: "auth にはサブコマンドが必要です：list | check"
+    },
+    /// `models` 缺子命令（S5/Q15）。
+    ErrModelsNeedsSub = {
+        zh: "models 需要子命令：sync",
+        en: "models requires a subcommand: sync",
+        ja: "models にはサブコマンドが必要です：sync"
     },
     /// 未知 `auth` 子命令（#176 T2）。
     ErrUnknownAuthSub = {
@@ -1872,6 +1896,90 @@ catalog! { Key:
         zh: "流式响应在交付任何有效内容前就结束了（{}）——建议：本地模型查 server 日志；云端查配额/计费/内容过滤",
         en: "the streaming response ended before delivering any valid content ({}) — advice: check the server logs for a local model; check quotas/billing/content filtering in the cloud",
         ja: "ストリーミング応答が有効な内容を返す前に終了しました（{}）——対処：ローカルモデルは server ログを、クラウドは割り当て・課金・コンテンツフィルタを確認してください"
+    },
+    /// profile fallback 引用了未声明的 profile（S5）。
+    ProfErrUnknownRef = {
+        zh: "profile `{}`：fallback 引用了未声明的 profile `{}`",
+        en: "profile `{}`: fallback references an undeclared profile `{}`",
+        ja: "プロファイル `{}`：fallback が未宣言のプロファイル `{}` を参照しています"
+    },
+    /// profile fallback 链自引用（S5）。
+    ProfErrSelfLoop = {
+        zh: "profile `{}`：fallback 链自引用",
+        en: "profile `{}`: fallback chain references itself",
+        ja: "プロファイル `{}`：fallback チェーンが自己参照しています"
+    },
+    /// profile fallback 链成环（S5）。
+    ProfErrCycle = {
+        zh: "profile `{}`：fallback 链成环（{}）",
+        en: "profile `{}`: fallback chain forms a cycle ({})",
+        ja: "プロファイル `{}`：fallback チェーンが循環しています（{}）"
+    },
+    /// profile 的 provider/model 不在 models.json（S5）。
+    ProfErrUnknownTarget = {
+        zh: "profile `{}`：provider `{}` / model `{}` 不存在于 models.json",
+        en: "profile `{}`: provider `{}` / model `{}` does not exist in models.json",
+        ja: "プロファイル `{}`：provider `{}` / model `{}` が models.json に存在しません"
+    },
+    /// task 的 profile 覆盖引用了未声明的 profile（S5）。
+    ProfErrUnknownTaskProfile = {
+        zh: "task `{}`：profile 覆盖引用了未声明的 profile `{}`",
+        en: "task `{}`: profile override references an undeclared profile `{}`",
+        ja: "タスク `{}`：profile オーバーライドが未宣言のプロファイル `{}` を参照しています"
+    },
+    /// `models sync`：目录响应不是合法 JSON（S5）。
+    SyncErrBadJson = {
+        zh: "目录响应不是合法 JSON：{}",
+        en: "catalog response is not valid JSON: {}",
+        ja: "カタログ応答が有効な JSON ではありません：{}"
+    },
+    /// `models sync`：目录响应形状不对（S5）。
+    SyncErrBadShape = {
+        zh: "目录响应形状不对：{}",
+        en: "catalog response has an unexpected shape: {}",
+        ja: "カタログ応答の形式が不正です：{}"
+    },
+    /// `models sync`：目录为空（S5）。
+    SyncErrEmptyCatalog = {
+        zh: "目录为空（0 个模型）——疑似平台异常，不产出片段",
+        en: "catalog is empty (0 models) — suspected platform anomaly, no fragment produced",
+        ja: "カタログが空です（0 モデル）——プラットフォーム異常の疑いあり、断片は生成しません"
+    },
+    /// `models sync`：目录拉取失败（S5，无网络 fail-closed）。
+    SyncErrNetwork = {
+        zh: "目录拉取失败（无网络 fail-closed）：{}",
+        en: "catalog fetch failed (fail-closed without network): {}",
+        ja: "カタログ取得に失敗（ネットワークなしでは fail-closed）：{}"
+    },
+    /// `models sync`：无法读 models.json（S5）。
+    SyncErrCannotReadModels = {
+        zh: "无法读 models.json（{}）——或用 --url 显式指定目录地址",
+        en: "cannot read models.json ({}) — or pass --url to specify the catalog address explicitly",
+        ja: "models.json を読み込めません（{}）——または --url でカタログアドレスを明示指定してください"
+    },
+    /// `models sync`：provider 数不为 1，无法唯一确定目录地址（S5）。
+    SyncErrAmbiguousProvider = {
+        zh: "models.json 有 {} 个 provider，无法唯一确定目录地址——用 --url 指定",
+        en: "models.json has {} providers; the catalog address is ambiguous — pass --url",
+        ja: "models.json に {} 個の provider があり、カタログアドレスを一意に決められません——--url を指定してください"
+    },
+    /// `models sync`：provider 缺 baseUrl（S5）。
+    SyncErrMissingBaseUrl = {
+        zh: "provider 缺 baseUrl——用 --url 指定目录地址",
+        en: "provider has no baseUrl — pass --url to specify the catalog address",
+        ja: "provider に baseUrl がありません——--url でカタログアドレスを指定してください"
+    },
+    /// `models sync`：片段写入失败（S5）。
+    SyncErrWriteFailed = {
+        zh: "写片段失败：{}",
+        en: "failed to write the fragment: {}",
+        ja: "断片の書き込みに失敗しました：{}"
+    },
+    /// `models sync` 成功写出片段（S5）。
+    SyncDoneWritten = {
+        zh: "候选片段已写入 {}（人工审阅后合并进 models.json）",
+        en: "candidate fragment written to {} (review manually, then merge into models.json)",
+        ja: "候補断片を {} に書き込みました（手動レビュー後に models.json へマージしてください）"
     },
     /// Jev 应答缺 answers 对象（#197 T1）。
     JevErrNoAnswers = {

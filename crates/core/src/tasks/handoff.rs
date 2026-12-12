@@ -271,6 +271,7 @@ mod tests {
             blocks: vec![],
             acceptance: vec!["anchor round-trip".into()],
             anchored_by: Some("sess-a".into()),
+            profile: None,
             body: String::new(),
         }
     }

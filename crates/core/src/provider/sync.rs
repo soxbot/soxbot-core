@@ -1,0 +1,191 @@
+//! S5 `models sync`（plan Q15=A）：从聚合平台目录拉取模型列表，生成 models.json
+//! **候选片段**——不直接写 models.json（唯一真源不可被工具静默改写），人工审阅合并。
+//!
+//! 设计：
+//! - **fetcher 注入**：网络 IO 由调用方注入（`FnMut(url) -> Result<String, String>`），
+//!   纯逻辑可离线测试（TC：无网络 fail-closed 不落盘，在 CLI 集成测试里断言）。
+//! - **输出确定性**：模型 id 排序（BTreeMap），同一目录两次生成 byte-identical ⇒ 可 diff。
+//! - **OpenAI 兼容目录格式**：`{"data": [{"id": "…"}, …]}`；缺 `data` 或条目缺 `id`
+//!   ⇒ fail-closed 报错，不产出半个片段。
+//! - **无凭据也 fail-closed**：目录拉取失败（超时/DNS/HTTP 非 2xx）⇒ 返回 Err，调用方退出码非 0。
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+/// sync 错误（fail-closed 全家福）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncError {
+    /// 目录响应不是合法 JSON。
+    BadJson(String),
+    /// 响应缺 `data` 数组或条目缺 `id`。
+    BadShape(String),
+    /// 目录为空（拉到了但一个模型都没有——疑似平台异常，宁可报错不产空片段）。
+    EmptyCatalog,
+    /// 网络失败（fetcher 返回的原文，原样透传给上层）。
+    Network(String),
+}
+
+impl SyncError {
+    /// 按语言渲染（调用点有 `lang` 时用；`Display` 是其 zh 面）。
+    #[must_use]
+    pub fn message(&self, lang: crate::i18n::Lang) -> String {
+        use crate::i18n::Key;
+        match self {
+            Self::BadJson(why) => Key::SyncErrBadJson.render(lang, &[why]),
+            Self::BadShape(why) => Key::SyncErrBadShape.render(lang, &[why]),
+            Self::EmptyCatalog => Key::SyncErrEmptyCatalog.render(lang, &[]),
+            Self::Network(why) => Key::SyncErrNetwork.render(lang, &[why]),
+        }
+    }
+}
+
+impl std::fmt::Display for SyncError {
+    /// zh 面（与 `ProviderError` 同款约定）。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(crate::i18n::Lang::Zh))
+    }
+}
+
+impl std::error::Error for SyncError {}
+
+/// OpenAI 兼容目录响应的最小形状。
+#[derive(Deserialize)]
+struct CatalogDe {
+    #[serde(default)]
+    data: Vec<CatalogEntryDe>,
+}
+
+#[derive(Deserialize)]
+struct CatalogEntryDe {
+    id: Option<String>,
+}
+
+/// 模拟聚合平台目录 URL（`GET <base>/v1/models`）。
+#[must_use]
+pub fn catalog_url(base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    format!("{base}/v1/models")
+}
+
+/// 真实网络 fetch（CLI 用；30s 超时 + 8 MiB 限长；非 2xx 视为失败）。
+/// 传输层细节归 core（cli 不新增依赖）。
+pub fn http_fetch_catalog(url: &str) -> Result<String, String> {
+    let config = ureq::config::Config::builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build();
+    let agent = config.new_agent();
+    let resp = agent.get(url).call().map_err(|e| format!("{e}"))?;
+    if !(200..300).contains(&resp.status().as_u16()) {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    use std::io::Read;
+    let mut body = String::new();
+    resp.into_body()
+        .into_reader()
+        .take(8 * 1024 * 1024)
+        .read_to_string(&mut body)
+        .map_err(|e| format!("{e}"))?;
+    Ok(body)
+}
+
+/// 拉目录 + 生成候选片段。
+///
+/// `fetch` 是网络边界：core 层不知道 HTTP 细节；测试注入假 fetch，CLI 注入真 ureq。
+/// 返回的片段是**独立可 diff 的文本**：`"models": { … }` 形状（camelCase 与
+/// models.json 的 ModelDe schema 一致），人工审阅后可整块粘进对应 provider。
+pub fn generate_fragment<F>(fetch: F) -> Result<String, SyncError>
+where
+    F: FnOnce(&str) -> Result<String, String>,
+{
+    // 目录 URL 由调用方传（fetch 闭包已绑定 url）；这里直接消费一次。
+    let body = fetch("").map_err(SyncError::Network)?;
+    let cat: CatalogDe =
+        serde_json::from_str(&body).map_err(|e| SyncError::BadJson(e.to_string()))?;
+    let mut ids = BTreeMap::new();
+    for entry in cat.data {
+        let Some(id) = entry.id.filter(|s| !s.trim().is_empty()) else {
+            return Err(SyncError::BadShape("entry missing `id`".into()));
+        };
+        // 保守缺省：能力未知 ⇒ 全 false + 保守窗口；**人工审阅时改**——sync 不猜。
+        ids.insert(
+            id,
+            serde_json::json!({
+                "reasoning": false,
+                "contextWindow": 0,
+                "maxTokens": 0,
+            }),
+        );
+    }
+    if ids.is_empty() {
+        return Err(SyncError::EmptyCatalog);
+    }
+    // serde_json::Map 默认按 key 排序（preserve_order feature 未启用）⇒ 确定性输出。
+    let models = serde_json::Value::Object(ids.into_iter().collect());
+    Ok(format!(
+        "{{\n  \"models\": {}\n}}\n",
+        serde_json::to_string_pretty(&models).unwrap_or_default()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s5_sync_generates_deterministic_fragment() {
+        let fetch = |_url: &str| {
+            Ok(r#"{"data":[{"id":"b-model"},{"id":"a-model"},{"id":"c-model"}]}"#.to_string())
+        };
+        let frag = generate_fragment(fetch).unwrap();
+        // 排序 ⇒ 确定性；两次生成 byte-identical。
+        let frag2 = generate_fragment(|_| {
+            Ok(r#"{"data":[{"id":"c-model"},{"id":"a-model"},{"id":"b-model"}]}"#.into())
+        })
+        .unwrap();
+        assert_eq!(frag, frag2);
+        assert!(frag.contains("\"a-model\""));
+        assert!(frag.contains("\"b-model\""));
+        // 片段是 `models` 形状，可被 ModelsConfig 的 ModelDe schema 读回。
+        assert!(frag.trim_start().starts_with('{'));
+        assert!(frag.contains("\"models\""));
+    }
+
+    #[test]
+    fn s5_sync_fail_closed_on_network_error() {
+        let err = generate_fragment(|_| Err("dns lookup failed".into())).unwrap_err();
+        assert_eq!(err, SyncError::Network("dns lookup failed".into()));
+        assert!(err.to_string().contains("fail-closed"));
+    }
+
+    #[test]
+    fn s5_sync_fail_closed_on_bad_json() {
+        let err = generate_fragment(|_| Ok("not json".into())).unwrap_err();
+        assert!(matches!(err, SyncError::BadJson(_)));
+    }
+
+    #[test]
+    fn s5_sync_fail_closed_on_bad_shape() {
+        let err = generate_fragment(|_| Ok(r#"{"data":[{"no_id":1}]}"#.into())).unwrap_err();
+        assert!(matches!(err, SyncError::BadShape(_)));
+    }
+
+    #[test]
+    fn s5_sync_fail_closed_on_empty_catalog() {
+        let err = generate_fragment(|_| Ok(r#"{"data":[]}"#.into())).unwrap_err();
+        assert_eq!(err, SyncError::EmptyCatalog);
+    }
+
+    #[test]
+    fn s5_sync_catalog_url_strips_trailing_slash() {
+        assert_eq!(
+            catalog_url("https://api.example.com/"),
+            "https://api.example.com/v1/models"
+        );
+        assert_eq!(
+            catalog_url("https://api.example.com"),
+            "https://api.example.com/v1/models"
+        );
+    }
+}

@@ -212,6 +212,7 @@ mod tests {
             blocks: vec![],
             acceptance: vec![],
             anchored_by: None,
+            profile: None,
             body: String::new(),
         };
         assert!(s.save(&probe).is_err());

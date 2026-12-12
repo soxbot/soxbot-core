@@ -9,7 +9,7 @@ use soxbot_cli::tui_session::{
     TuiSessionArgs, pick_session_interactive, resolve_session_target, session_ref_dir,
 };
 use soxbot_cli::{
-    AuthSub, BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport,
+    AuthSub, BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, ModelsSub,
     RuntimeSub, UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap,
     version_line,
 };
@@ -62,6 +62,7 @@ fn main() {
         Command::Config(action) => cmd_config(action),
         Command::Install { source } => cmd_install(&source),
         Command::Update { target } => cmd_update(target),
+        Command::Models(sub) => cmd_models(sub),
         Command::Tui {
             role,
             skills,
@@ -1128,6 +1129,84 @@ fn cmd_install(source: &str) {
 }
 
 /// `update <target>`（#107-T3）：skills 重拉 / models 诚实回显 / self 零执行。
+/// `models sync`（S5/Q15）：拉聚合平台目录 → 生成 models.json 候选片段。
+///
+/// fail-closed 语义：网络失败 / 非法响应 / 空目录 ⇒ stderr + exit 1，**不产出文件**；
+/// `--out` 只写候选片段路径，**永不写 models.json**（唯一真源不可被工具静默改写）。
+fn cmd_models(sub: ModelsSub) {
+    let ModelsSub::Sync { url, out } = sub;
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot models sync: {e}");
+            std::process::exit(2);
+        }
+    };
+    // 目录地址：显式 --url > models.json 单 provider 的 baseUrl。
+    let dir_url = match url {
+        Some(u) => u,
+        None => {
+            let cfg = match soxbot_core::provider::config::ModelsConfig::load(
+                &paths.root().join("models.json"),
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!(
+                        "{}",
+                        Key::SyncErrCannotReadModels.render(Lang::Zh, &[&e.to_string()])
+                    );
+                    std::process::exit(2);
+                }
+            };
+            if cfg.providers.len() != 1 {
+                eprintln!(
+                    "{}",
+                    soxbot_core::i18n::Key::SyncErrAmbiguousProvider.render(
+                        soxbot_core::i18n::Lang::Zh,
+                        &[&cfg.providers.len().to_string()],
+                    )
+                );
+                std::process::exit(2);
+            }
+            let base = cfg.providers.values().next().map(|p| p.base_url.clone());
+            match base {
+                Some(b) if !b.is_empty() => soxbot_core::provider::sync::catalog_url(&b),
+                _ => {
+                    eprintln!(
+                        "{}",
+                        soxbot_core::i18n::Key::SyncErrMissingBaseUrl
+                            .render(soxbot_core::i18n::Lang::Zh, &[])
+                    );
+                    std::process::exit(2);
+                }
+            }
+        }
+    };
+    // 真网络 fetch：传输层错误重试 0 次（目录拉取幂等但贵；fail-closed 快败）。
+    let fetch = |u: &str| -> Result<String, String> {
+        // 复用 core 的依赖面：真实 fetch 居 core（cli 不新增依赖）。
+        soxbot_core::provider::sync::http_fetch_catalog(u)
+    };
+    let result = soxbot_core::provider::sync::generate_fragment(move |_| fetch(&dir_url));
+    let fragment = match result {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("soxbot models sync: {e}");
+            std::process::exit(1);
+        }
+    };
+    match out {
+        Some(path) => {
+            if std::fs::write(&path, &fragment).is_err() {
+                eprintln!("{}", Key::SyncErrWriteFailed.render(Lang::Zh, &[&path]));
+                std::process::exit(1);
+            }
+            println!("{}", Key::SyncDoneWritten.render(Lang::Zh, &[&path]));
+        }
+        None => print!("{fragment}"),
+    }
+}
+
 fn cmd_update(target: UpdateTarget) {
     let paths = match RuntimePaths::resolve() {
         Ok(p) => p,

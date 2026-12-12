@@ -13,8 +13,10 @@ pub mod error;
 pub mod fixed_idle;
 pub mod jev;
 pub mod keychain;
+pub mod profile;
 pub mod retry;
 pub mod stream_contract;
+pub mod sync;
 pub mod thinking;
 
 pub use capability::{Notice, Plan, RequestNeed, estimate_tokens, plan_request};
