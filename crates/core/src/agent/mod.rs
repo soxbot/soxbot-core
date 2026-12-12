@@ -17,6 +17,8 @@ pub const NAME: &str = "agent";
 pub mod admission;
 pub mod advisor;
 pub mod bg_registry;
+/// agent-autonomy-loop S3：检查分级（L0/L1/L2 选择 + L0 超限降级台账）。
+pub mod checks;
 pub mod classifier;
 pub mod compact;
 pub mod contract;
