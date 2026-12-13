@@ -49,6 +49,7 @@ mod tests {
     /// 提示行含命令与三选项（TC-AC5-3 弹确认的机测代理）。
     #[test]
     fn prompt_line_shows_command_and_options() {
+        let _lock = crate::strs::test_lock_lang();
         let l = approval_prompt_line("curl https://example.com");
         assert!(l.contains("curl https://example.com"), "{l}");
         let lines: Vec<&str> = l.lines().collect();

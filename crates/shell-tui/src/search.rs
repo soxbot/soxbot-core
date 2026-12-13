@@ -690,6 +690,7 @@ mod tests {
     /// 搜索框：空查询无计数；有查询显示 `i/n`；无命中显示「未找到」；行宽严格 = 外框宽。
     #[test]
     fn box_renders_counter_and_width() {
+        let _lock = crate::strs::test_lock_lang();
         let mk = |w: usize, q: &str, sel: usize, tot: usize| -> (Vec<String>, BoxSpans) {
             render_box(&BoxView {
                 width: w,
@@ -783,6 +784,7 @@ mod tests {
     /// ③ 空查询画占位提示（i18n）且无计数。
     #[test]
     fn f3_box_cursor_and_placeholder() {
+        let _lock = crate::strs::test_lock_lang();
         let mk = |q: &str, cursor: Option<usize>| -> Vec<String> {
             render_box(&BoxView {
                 width: 40,

@@ -88,6 +88,37 @@ pub fn set_lang(l: Lang) {
     LANG.store(raw, Ordering::SeqCst);
 }
 
+// ── 测试用互斥锁（Issue #214；与 `cli::tui_style::test_lock_globals` 同构） ────
+//
+// **为什么需要**：`LANG` 是**进程级**静态变量，而 `cargo test` 默认多线程并行。
+// 本 crate 里既有**写**它的测试（`set_lang_roundtrip_all_three` 等），也有**读**它
+// 的测试（断言 `status_line(..)` 的中文文案、`command_desc` 的 zh 面……）。
+// 两者并发 ⇒ 读者可能读到写者设置的中间语种，**随机变红**。实测（Issue #214）：
+// 只跑 `explicit_get_is_independent_of_global_state` 与 `set_lang_roundtrip_all_three`
+// 这两个测试时 **19/30 失败**（期望日文 `失敗`，读到中文 `失败`）。
+//
+// **语义边界（务必理解，否则会误用）**：这把锁是**协作式**的——
+//   · 它只保证「**持锁**的测试之间互斥」，不保证「持锁测试 vs 不持锁测试」互斥；
+//   · 故**任何**碰全局语言的测试都必须持锁，漏一个就等于锁失效（那个测试会从两个
+//     方向破坏别人：它的写入落进别人的断言区间，别人取锁时的复位也落进它的区间）。
+//   · 机械守卫 `strs::tests::global_lang_writers_hold_lock` 抓「写 `set_lang` 却不持锁」
+//     的测试（**写者面**的强制约束）；**读者面**（断言文案的测试）无法用该判据机械
+//     判定，靠同一条约定 + 评审把关——Issue #214 已用运行时探针法实测读者面全部持锁，
+//     复核方法写在守卫的文档注释里。
+//
+// **为什么取锁后复位**：若上一个测试中途 panic（没走到 `set_lang(before)` 还原），
+// 全局态会把**别的语种**漏给下一个测试 ⇒ 级联随机红。复位到基线 `Zh`
+// （= 本 crate 全局态的初值语义，见模块头「默认值口径」）即可隔离前一个测试的残留。
+#[cfg(test)]
+pub(crate) fn test_lock_lang() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let g = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set_lang(Lang::Zh);
+    g
+}
+
 // ── 7 态状态行（`render::status_line`；标记字符与语言无关，只换标签） ──────────
 
 /// 待命。
@@ -577,6 +608,7 @@ mod tests {
     /// （测试要能显式指定语种，否则并行测试互踩），`current()` 跟随全局态。
     #[test]
     fn explicit_get_is_independent_of_global_state() {
+        let _lock = test_lock_lang();
         let before = lang();
         set_lang(Lang::Ja);
         // 显式入口：不受全局态影响。
@@ -589,6 +621,7 @@ mod tests {
     /// En/Ja/Zh 三语往返：`set_lang` 三臂 + `lang()` 三臂读回（B 批补——En 臂未驱动）。
     #[test]
     fn set_lang_roundtrip_all_three() {
+        let _lock = test_lock_lang();
         let before = lang();
         set_lang(Lang::En);
         assert_eq!(lang(), Lang::En);
@@ -612,5 +645,315 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **机械守卫**（Issue #214）：任何**调用 `set_lang` 的测试**都必须持 [`test_lock_lang`]。
+    ///
+    /// 为什么需要机械守卫：`LANG` 是进程级静态变量，`cargo test` 默认多线程并行。
+    /// 一个**不持锁**的写者会从两个方向破坏并发测试——
+    ///   ① 它的 `set_lang` 落进持锁测试的断言区间（读者读到错误语种）；
+    ///   ② 持锁测试取锁时的「复位为 Zh」落进它的断言区间。
+    /// 这类缺陷**不靠人眼发现**：它只在两个测试被调度到重叠时才红（实测 19/30 到 0/20
+    /// 之间波动，取决于测试数量和线程数），漏一个写者就等于整把锁失效。
+    ///
+    /// 判据（文本级，**只扫描测试代码、只看代码文本**）：
+    ///   · **先剥离**注释（`//`、`/* */`）与字符串字面量（`".."`）——顺序**必须**在切分之前，
+    ///     否则注释里举例的 `set_lang`、守卫自测里当作夹具的源码字符串都会被当成真实调用；
+    ///   · 扫描面 = `crates/shell-tui/src/**/*.rs` 里**首个** `#[cfg(test)]` **之后**的部分
+    ///     （生产代码里调 `set_lang` 是正常的——cli 在 `tui_theme::init` 与
+    ///     `/settings set lang` 两处靠它注入语言；那在 cli crate，不在本扫描面内）；
+    ///   · 以 `#[test]` 切出每个测试函数体；
+    ///   · 函数体含 `set_lang(` 且**不含** `test_lock_lang()` ⇒ 违规，指名报出；
+    ///   · 扫描面为空 / 一个用例都切不出 ⇒ **判据失效**，按失败处理（fail-closed，
+    ///     「没发现违规」在判据失效时没有意义）。
+    ///
+    /// **判据能力的验证方式**：守卫在健康仓库上只走「无违规」分支，若扫描逻辑本身
+    /// 退化（正则写错、剥离失效、路径拼错），它会**恒绿**——等于没有守卫。故配套
+    /// [`guard_detects_unlocked_writer_in_fixture`]：用合成夹具把「有违规」这条分支真实
+    /// 跑一遍，并断言「注释里的 set_lang 不算写者」「只有生产代码 ⇒ 判据失效」。
+    ///
+    /// **诚实边界（不得读作「已穷尽」）**：本判据是**文本级**的，只抓「写 `set_lang`
+    /// 却不持锁」这一种形态。它**不覆盖**：
+    ///   (a) **读者**（断言中文文案却不持锁的测试）——这类测试不加锁只会在写者并发时红，
+    ///       无法用「是否调 set_lang」机械判定。**当前状态：读者面已实测全部加锁**，
+    ///       复核方法见下（探针法），但**新增**读者仍需人工加锁 + 评审把关；
+    ///   (b) 经**包装函数**间接写语言（`fn set_ja() { set_lang(Lang::Ja) }` 再在测试里
+    ///       调 `set_ja()`）——本判据只认测试体内的字面调用；
+    ///   (c) 跨 crate（`cli` 的 `tui_style::LANG` 是**另一个**静态变量，由
+    ///       `cli::tui_style::test_lock_globals` 管；两把锁互不相干，因 cargo 给每个
+    ///       测试二进制独立进程）；
+    ///   (d) 非 `#[test]` 的测试形态（`#[rstest]` 等宏生成的用例）——本仓未使用。
+    ///
+    /// **读者面怎么复核（Issue #214 用过的方法，可重复）**：静态推断不可靠
+    /// （`"个"`、`"项"` 这类单字片段会把无关测试全捞进来）。可靠做法是**运行时观测**：
+    /// 临时在 [`lang`] 里加一个 `thread_local` 一次性标记，首次被读时把
+    /// `std::thread::current().name()`（cargo test 的线程名 = 测试全名）追加到临时文件；
+    /// 跑一遍 `cargo test -p soxbot-shell-tui --lib`，得到「真的读了全局语言」的测试清单，
+    /// 再与源码里含 `test_lock_lang()` 的测试做集合比对 ⇒ 差集必须为空。
+    /// **用完立即删除探针**（它改的是生产函数，不得留在代码里）。
+    /// 2026-11 实测：30 个读者全部持锁，差集为空。
+    #[test]
+    fn global_lang_writers_hold_lock() {
+        use std::path::Path;
+
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        assert_unlocked_writers_report(find_unlocked_writers(&src_dir));
+    }
+
+    /// 把 [`find_unlocked_writers`] 的结果转成断言（与真守卫、自测共用同一条报错口径）。
+    ///
+    /// 抽出来的原因：`Err` 分支（判据失效）在健康仓库里**永远不会触发**——若只在
+    /// 真守卫里 `panic!`，这条 fail-closed 路径就没有任何测试能走到。把「判定 → 断言」
+    /// 做成纯函数后，自测可以用夹具同时驱动 `Ok(违规)`、`Ok(空)`、`Err` 三条路径，
+    /// 让「判据失效时必须失败」这件事**被测试证明**，而不是只写在注释里。
+    fn assert_unlocked_writers_report(result: Result<Vec<String>, String>) {
+        match result {
+            Ok(violations) => assert!(
+                violations.is_empty(),
+                "以下测试调用了 set_lang 却未持 test_lock_lang()（进程级语言全局态 ⇒ 并行测试互踩，\
+                 会随机变红且难以复现）：\n  {}\n修法：在测试体首行加 `let _lock = \
+                 crate::strs::test_lock_lang();`（同模块内可省 `crate::strs::`）。",
+                violations.join("\n  ")
+            ),
+            // 扫描面无效（空目录 / 切分判据失效）⇒ **不得**当作通过，直接判失败。
+            Err(e) => panic!("守卫无法判定（不得当作通过）：{e}"),
+        }
+    }
+
+    /// [`assert_unlocked_writers_report`] 的两条**失败**路径自测（用 `should_panic`）。
+    ///
+    /// 覆盖的是守卫的 fail-closed 语义本身：
+    ///   · `Ok(有违规)` ⇒ 必须判失败（证明守卫抓到违规时真的会红）；
+    ///   · `Err(..)`    ⇒ 必须判失败（证明「判据失效」不会被当成「无违规」放行）。
+    #[test]
+    #[should_panic(expected = "却未持 test_lock_lang()")]
+    fn guard_report_fails_when_violation_found() {
+        assert_unlocked_writers_report(Ok(vec!["x.rs::bad_case".to_string()]));
+    }
+
+    #[test]
+    #[should_panic(expected = "守卫无法判定")]
+    fn guard_report_fails_when_criteria_broken() {
+        assert_unlocked_writers_report(Err("扫描面为空".to_string()));
+    }
+
+    /// **守卫的检测能力自测**（负例）：用**合成夹具**驱动 [`find_unlocked_writers`]，
+    /// 断言它真的抓得到「写 `set_lang` 却不持锁」。
+    ///
+    /// 为什么必须有这一测：`global_lang_writers_hold_lock` 在健康仓库上只会走「无违规」
+    /// 分支——若扫描逻辑本身失效（正则写错、切分判据退化、路径拼错），它会**恒绿**，
+    /// 等于没有守卫。本测用夹具把「有违规」这条分支**真实跑一遍**，把恒真风险堵住。
+    ///
+    /// 夹具同时覆盖：嵌套目录递归、非 `.rs` 文件跳过、`#[test]` 后无 `fn` 的用例、
+    /// 空扫描面（须报错而非静默通过）、目录不存在（须报错）。
+    #[test]
+    fn guard_detects_unlocked_writer_in_fixture() {
+        // 夹具放系统临时目录，用 pid 隔离并发测试；用完删除。
+        let dir = std::env::temp_dir().join(format!("soxbot-i214-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("nested")).expect("建夹具目录");
+
+        // 违规夹具：调 set_lang 却不持锁。
+        std::fs::write(
+            dir.join("bad.rs"),
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn violating_case() {\n        set_lang(Lang::Ja);\n    }\n}\n",
+        )
+        .expect("写违规夹具");
+        // 合规夹具（嵌套目录）：写 set_lang 且持锁 ⇒ 不报。
+        std::fs::write(
+            dir.join("nested/good.rs"),
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok_case() {\n        let _l = test_lock_lang();\n        set_lang(Lang::Ja);\n    }\n}\n",
+        )
+        .expect("写合规夹具");
+        // 非 .rs 文件：扫描面只收 *.rs ⇒ 不参与（覆盖「非 .rs 跳过」分支）。
+        std::fs::write(dir.join("nested/notes.txt"), "set_lang(Lang::Ja);").expect("写非 rs 夹具");
+        // `#[test]` 之后没有 `fn`（覆盖 test_fn_name 的 None 分支 ⇒ 记 `<无法解析的用例>`）。
+        std::fs::write(
+            dir.join("nofn.rs"),
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    // 没有 fn\n    set_lang(Lang::En);\n}\n",
+        )
+        .expect("写无 fn 夹具");
+
+        let found = find_unlocked_writers(&dir).expect("夹具目录应可扫描");
+        assert_eq!(
+            found,
+            vec![
+                "bad.rs::violating_case".to_string(),
+                "nofn.rs::<无法解析的用例>".to_string(),
+            ],
+            "守卫必须抓到违规夹具（恒绿的守卫等于没有守卫）"
+        );
+        // 「这份清单交给断言入口必须红」由 `guard_report_fails_when_violation_found`
+        // 用 `should_panic` 单独证明，这里不重复（也避免 catch_unwind 干扰 panic hook）。
+
+        // 空扫描面 ⇒ Err（不得静默通过）。
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).expect("建空目录");
+        assert!(
+            find_unlocked_writers(&empty).is_err(),
+            "空扫描面必须报错，不得当作通过"
+        );
+        // 目录不存在 ⇒ Err（`read_dir` 失败分支）。
+        assert!(
+            find_unlocked_writers(&dir.join("does-not-exist")).is_err(),
+            "目录不存在必须报错"
+        );
+
+        // 「有 .rs 但没有 `#[cfg(test)]`」⇒ 切不出用例 ⇒ Err（覆盖「无测试代码」的 continue
+        // 分支 + 「0 用例」的 fail-closed 分支）。这证明：只放一个纯生产代码的文件，
+        // 守卫不会误报「无违规」，而是明确说「判据失效」。
+        let only_prod = dir.join("only_prod");
+        std::fs::create_dir_all(&only_prod).expect("建纯生产代码目录");
+        std::fs::write(only_prod.join("lib.rs"), "pub fn f() -> u8 { 1 }\n").expect("写生产夹具");
+        assert!(
+            find_unlocked_writers(&only_prod).is_err(),
+            "只有生产代码、无测试 ⇒ 必须报「判据失效」，不得当作通过"
+        );
+
+        // 「只有注释里的 set_lang」⇒ 不是写者 ⇒ Ok(空)（证明注释剥离真的生效；
+        // 若剥离失效，这里会被误报为违规）。
+        let commented = dir.join("commented");
+        std::fs::create_dir_all(&commented).expect("建注释夹具目录");
+        std::fs::write(
+            commented.join("c.rs"),
+            "#[cfg(test)]\nmod tests {\n    // 例：set_lang(Lang::Ja);\n    #[test]\n    fn only_comment() {}\n}\n",
+        )
+        .expect("写注释夹具");
+        assert!(
+            find_unlocked_writers(&commented)
+                .expect("应可扫描")
+                .is_empty(),
+            "注释里的 set_lang 不得被判为写者（剥离失效）"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 扫描一个源码目录，返回「调了 `set_lang` 却不持锁」的测试清单（`文件::用例名`）。
+    ///
+    /// 抽成独立函数是为了让**守卫的检测能力可被夹具验证**（见
+    /// [`guard_detects_unlocked_writer_in_fixture`]）——守卫逻辑若内联在 `#[test]` 里，
+    /// 就只能走「无违规」这一条路，无法证明它抓得到违规。
+    ///
+    /// 返回 `Err` 表示**判据失效**（扫描面为空 / 一个用例都没切出来）：这两种情况下
+    /// 「没发现违规」没有意义，调用方必须当作失败处理（fail-closed）。
+    fn find_unlocked_writers(src_dir: &std::path::Path) -> Result<Vec<String>, String> {
+        let mut files: Vec<std::path::PathBuf> = Vec::new();
+        collect_rs_files(src_dir, &mut files);
+        if files.is_empty() {
+            return Err(format!("扫描面为空：{} 下没有 .rs", src_dir.display()));
+        }
+
+        let mut violations: Vec<String> = Vec::new();
+        let mut scanned_tests = 0usize;
+        for f in &files {
+            let text = std::fs::read_to_string(f)
+                .unwrap_or_else(|e| panic!("读不到 {}：{e}", f.display()));
+            // 只扫测试代码：生产代码里 `set_lang` 是正当调用（cli 注入语言）。
+            //
+            // ★ 顺序很重要：**先剥离注释与字符串字面量，再切分 `#[test]`**。
+            //   若先切分，守卫自测里的夹具字符串（其内容本身就是
+            //   `#[cfg(test)] ... #[test] fn violating_case() { set_lang(..) }`）
+            //   会被当成真实用例切出来 ⇒ 自我误报。剥离在前，夹具字符串整体消失，
+            //   切分与判定就都只看真实代码。
+            let code = strip_comments_and_strings(&text);
+            let Some(test_part) = code.find("#[cfg(test)]").map(|i| &code[i..]) else {
+                continue;
+            };
+            for body in split_test_bodies(test_part) {
+                scanned_tests += 1;
+                if body.contains("set_lang(") && !body.contains("test_lock_lang()") {
+                    let name =
+                        test_fn_name(&body).unwrap_or_else(|| "<无法解析的用例>".to_string());
+                    violations.push(format!(
+                        "{}::{name}",
+                        f.strip_prefix(src_dir).unwrap_or(f).display()
+                    ));
+                }
+            }
+        }
+        if scanned_tests == 0 {
+            return Err("扫描到 0 个测试用例 ⇒ 切分判据失效".to_string());
+        }
+        Ok(violations)
+    }
+
+    /// 剔掉 `//` 行注释、`/* */` 块注释与 `".."` 字符串字面量。
+    ///
+    /// **诚实边界**：这是文本级近似，**不处理**原始字符串 `r".."`、字节串 `b".."`
+    /// 与字符字面量 `'"'`。对本判据（只认 `set_lang(` 这一个调用）足够——那几种形态里
+    /// 出现 `set_lang(` 时，它要么本就在字符串里（应被剔掉），要么是本仓未使用的写法。
+    fn strip_comments_and_strings(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        let mut chars = src.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '/' if chars.peek() == Some(&'/') => {
+                    for x in chars.by_ref() {
+                        if x == '\n' {
+                            out.push(x);
+                            break;
+                        }
+                    }
+                }
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    let mut prev = ' ';
+                    for x in chars.by_ref() {
+                        if prev == '*' && x == '/' {
+                            break;
+                        }
+                        prev = x;
+                    }
+                }
+                '"' => {
+                    // 吃到未转义的闭引号；`\\"` 的转义由 prev 判定跳过。
+                    let mut prev = ' ';
+                    for x in chars.by_ref() {
+                        if prev != '\\' && x == '"' {
+                            break;
+                        }
+                        prev = x;
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    /// 递归收集 `*.rs`（守卫扫描面；不引入 walkdir 依赖——本 crate 依赖白名单只有 protocol）。
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_rs_files(&p, out);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// 按 `#[test]` 切出测试函数体（近似：切到下一个 `#[test]` 之前；够用于本判据）。
+    fn split_test_bodies(test_src: &str) -> Vec<String> {
+        test_src
+            .split("#[test]")
+            .skip(1)
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// 从测试体里取函数名（`#[test]` 之后可能夹着 `#[should_panic]` 等属性）。
+    fn test_fn_name(body: &str) -> Option<String> {
+        let i = body.find("fn ")?;
+        let rest = &body[i + 3..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        (!name.is_empty()).then_some(name)
     }
 }

@@ -547,6 +547,7 @@ mod tests {
     /// **#149 P3**：`/` 命令补全候选——前缀过滤 + 上限 + 空输入不弹。
     #[test]
     fn complete_filters_by_prefix_and_caps() {
+        let _lock = crate::strs::test_lock_lang();
         // `/` ⇒ **全量 40 条**（业主需求 2026-11-06：不再截 5 条；截断交渲染层滑窗）。
         let all = complete("/", COMPLETION_MAX);
         assert_eq!(all.len(), COMMANDS.len(), "{all:?}");
@@ -585,6 +586,7 @@ mod tests {
     /// **#149 P4b**：参数阶段补全——候选由 [`ArgCompletions`] 提供，`complete_with` 按 `max` 截断。
     #[test]
     fn complete_with_routes_args_to_source_and_caps() {
+        let _lock = crate::strs::test_lock_lang();
         /// 测试数据源：按**前缀**过滤（空前缀 ⇒ 全给），`insert` = 整行结果。
         struct Stub;
         impl ArgCompletions for Stub {
@@ -641,6 +643,7 @@ mod tests {
     /// 硬不变量：**内置优先**、**`insert` 必以 `/` 开头**、**Tab 后可达**（回灌 `parse`）。
     #[test]
     fn dynamic_command_candidates_are_prefixed_and_reachable() {
+        let _lock = crate::strs::test_lock_lang();
         /// 手写数据源（真实实现在 cli 侧）。
         struct Stub;
         impl CommandCompletions for Stub {
@@ -714,6 +717,7 @@ mod tests {
     /// **#150 AC-12**：缺省数据源（旧调用点）行为**逐字节不变**。
     #[test]
     fn default_sources_keep_legacy_behaviour() {
+        let _lock = crate::strs::test_lock_lang();
         assert_eq!(complete("/", COMPLETION_MAX), builtin_candidates("/"));
         assert!(
             complete_with(

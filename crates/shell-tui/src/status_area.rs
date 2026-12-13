@@ -605,6 +605,7 @@ mod tests {
     /// 行数上界：超出 MAX_LINES 时截断并给溢出标记。
     #[test]
     fn overflow_is_capped_and_marked() {
+        let _lock = crate::strs::test_lock_lang();
         let mut a = StatusArea::default();
         for i in 0..20 {
             a.nodes.push(TaskNode::new(
@@ -843,6 +844,7 @@ mod tests {
     /// render：根标签 + 多层任务在行数上界内截断，且子节点溢出时显式标记。
     #[test]
     fn render_truncates_nested_children_with_marker() {
+        let _lock = crate::strs::test_lock_lang();
         let mut parent = TaskNode::new("p", TaskKind::Subagent, "parent");
         for i in 0..10 {
             parent.children.push(TaskNode::new(
@@ -877,6 +879,7 @@ mod tests {
     /// 运行从 label 改走 **info 通道**（蓝）；排队保持 label 灰。
     #[test]
     fn render_colors_each_terminal_state_path() {
+        let _lock = crate::strs::test_lock_lang();
         let c = StatusColors {
             err: Some("31".into()),
             ok: Some("32".into()),

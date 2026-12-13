@@ -80,6 +80,7 @@ mod tests {
     /// 分层冒烟：状态机 + 渲染 + 解析协同（一次完整对话帧内容）。
     #[test]
     fn facade_smoke_full_turn() {
+        let _lock = crate::strs::test_lock_lang();
         let mut m = StateMachine::new();
         m.handle(TuiEvent::Queued { position: 1 }).expect("排队");
         m.handle(TuiEvent::UserSubmitted).expect("开跑");

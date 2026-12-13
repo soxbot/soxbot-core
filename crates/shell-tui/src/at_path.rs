@@ -251,6 +251,7 @@ mod tests {
     /// 候选：前缀过滤 + 目录补尾 `/` + 上限（**纯函数**）。
     #[test]
     fn path_candidates_filter_and_mark_dirs() {
+        let _lock = crate::strs::test_lock_lang();
         let entries = vec![
             PathEntry {
                 path: "docs/".into(),

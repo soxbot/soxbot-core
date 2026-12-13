@@ -300,6 +300,7 @@ mod tests {
 
     #[test]
     fn empty_has_no_accept() {
+        let _lock = crate::strs::test_lock_lang();
         let mut p = Picker::new("空", Vec::new(), None);
         assert!(p.is_empty());
         assert_eq!(
@@ -327,6 +328,7 @@ mod tests {
 
     #[test]
     fn tab_toggles_scope_only_when_enabled() {
+        let _lock = crate::strs::test_lock_lang();
         let mut p = Picker::new("会话", items(2), Some("全部会话".into()));
         assert_eq!(p.on_key(&Key::Tab), Outcome::ToggleScope);
         assert!(p.hint().contains("Tab 全部会话"));
@@ -352,6 +354,7 @@ mod tests {
     /// pi `updateList`：窗口起点 `clamp(sel - maxVisible/2, 0, len - maxVisible)`。
     #[test]
     fn window_centers_selection_like_pi() {
+        let _lock = crate::strs::test_lock_lang();
         let mut p = Picker::new("测试", items(30), None);
         assert_eq!(p.window(), (0, 10), "首项 ⇒ 从头开窗");
         p.on_key(&Key::PageDown);
@@ -367,6 +370,7 @@ mod tests {
 
     #[test]
     fn lines_mark_selection_and_truncate_wide_input() {
+        let _lock = crate::strs::test_lock_lang();
         let mut p = Picker::new("会话（本工作区）", items(2), Some("全部会话".into()));
         p.set_items(vec![
             Item::new("f077538e").with_detail("新会话（3 条）"),

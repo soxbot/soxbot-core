@@ -1639,6 +1639,7 @@ mod tests {
     /// TC-AC6-1 机测代理：7 态状态行文案互异且非空。
     #[test]
     fn tc_ac6_1_status_lines_distinct_and_labeled() {
+        let _lock = crate::strs::test_lock_lang();
         let states = [
             TuiState::Idle,
             TuiState::Thinking,
@@ -1665,6 +1666,7 @@ mod tests {
     /// TC-AC11-2 承接：排队行含位置与「不静默」语义。
     #[test]
     fn tc_ac11_2_queued_line_shows_position() {
+        let _lock = crate::strs::test_lock_lang();
         let l = queued_line(2);
         assert!(l.contains("第 2 位"), "{l}");
         assert!(l.contains("排队"), "{l}");
@@ -1673,6 +1675,7 @@ mod tests {
     /// TC-AC12-1：用量行格式 + 阈值提示（80/95 边界逐值验证）。
     #[test]
     fn tc_ac12_1_usage_line_format_and_thresholds() {
+        let _lock = crate::strs::test_lock_lang();
         // 规格 shape：38.2k/128k
         let l = usage_line(38_200, 128_000);
         assert!(l.contains("上下文 38.2k/128k"), "{l}");
@@ -1903,6 +1906,7 @@ mod tests {
     /// status_line 各状态。
     #[test]
     fn status_line_states() {
+        let _lock = crate::strs::test_lock_lang();
         assert!(!status_line(TuiState::Thinking).is_empty());
         assert!(!status_line(TuiState::Tool).is_empty());
         assert!(!status_line(TuiState::Idle).is_empty());
@@ -1920,6 +1924,7 @@ mod tests {
     /// queued_line 格式。
     #[test]
     fn queued_line_format() {
+        let _lock = crate::strs::test_lock_lang();
         let l = queued_line(3);
         assert!(l.contains("3"));
     }
@@ -1927,6 +1932,7 @@ mod tests {
     /// usage_line 阈值变色。
     #[test]
     fn usage_line_thresholds() {
+        let _lock = crate::strs::test_lock_lang();
         let l = usage_line(50, 100);
         assert!(l.contains("50%"), "50 of 100 应含 50%: {l:?}");
         let l2 = usage_line(95, 100);
@@ -2055,6 +2061,7 @@ mod frame_tests {
     /// TC-B10-1（#100 §4.6）：节点计数行——Some 显示 nodes {done}/{total}；None 不显示。
     #[test]
     fn tc_b10_1_nodes_progress_line() {
+        let _lock = crate::strs::test_lock_lang();
         let mut c = ctx("流", 80, 24);
         c.state = TuiState::Tool;
         c.nodes_progress = Some((2, 4));
@@ -2101,6 +2108,7 @@ mod frame_tests {
     /// #97 AC-2/AC-3：垂直截断不顶飞状态区（CJK 不劈字）；工具名实时显示。
     #[test]
     fn vertical_truncation_and_tool_display() {
+        let _lock = crate::strs::test_lock_lang();
         let text = format!(
             "头部丢弃\n{}",
             (2..=30)
@@ -2152,6 +2160,7 @@ mod frame_tests {
     /// #149 P4a：输入行 = `> <文本>`（无可见标记；硬件光标经 frame_input_cursor 定位）。
     #[test]
     fn build_frame_guards_degenerate_size() {
+        let _lock = crate::strs::test_lock_lang();
         let f = build_frame(&ctx("x", 5, 3));
         // ctx 助手 line=""（空行）：输入行 = "> "。
         assert!(f.contains("> "), "{f}");
@@ -2192,6 +2201,7 @@ mod frame_tests {
     /// #97 补全清单：`/` 列全部 12 命令；前缀过滤；非 / 不出现。
     #[test]
     fn slash_completion_listing() {
+        let _lock = crate::strs::test_lock_lang();
         let mut c = ctx("", 80, 24);
         c.line = "/";
         let cands = slash_cands("/");
@@ -2305,6 +2315,7 @@ mod frame_tests {
     /// `COMPLETION_VISIBLE` 行；`sel` 移出窗缘 ⇒ 视口随动（选中项恒在窗内）。
     #[test]
     fn completion_viewport_scrolls_with_selection() {
+        let _lock = crate::strs::test_lock_lang();
         let cands = slash_cands("/"); // 全量 40 条（cli 层不再截 5）
         assert_eq!(cands.len(), crate::slash::COMMANDS.len());
         // sel = 6（第 7 条）⇒ 窗口 [2..7)，窗底贴住选中项，首条滑出窗外。
@@ -2356,6 +2367,7 @@ mod frame_tests {
     /// TC-A6-2：状态栏 skill 计数联动——计数变化 ⇒ 帧文案变化（render 纯逻辑断言）。
     #[test]
     fn tc_a6_2_status_bar_skill_count_linkage() {
+        let _lock = crate::strs::test_lock_lang();
         // #136 TUI-3：状态段只嵌在**运行态**上边框（pi 口径）⇒ 取运行态断言。
         let mut c0 = ctx("", 80, 24);
         c0.state = TuiState::Thinking;
@@ -2922,6 +2934,7 @@ mod tui3_border_tests {
     /// 帧集成：运行态帧的上边框含 spinner + 状态；底部恰好 5 行（pi 五行形态）。
     #[test]
     fn tui3_frame_top_border_carries_live_status() {
+        let _lock = crate::strs::test_lock_lang();
         let mut ctx = ctx("", 80, 24);
         ctx.state = TuiState::Thinking;
         ctx.spinner_tick = 2;
