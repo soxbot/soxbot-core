@@ -109,7 +109,6 @@ usage() {
   standard     全局标准副本与仓库真源无漂移（Issue #8；scripts/check-standard-drift.sh）
   locale-robust 脚本中「$VAR 紧邻非 ASCII 字符」零命中 + 负例非恒真（Issue #43；scripts/check-locale-robust.sh）
   i18n         裸中文界面文案基线棘轮 0 行（Epic #169 §4.2；scripts/check-i18n-hardcoded.py）
-  check-lane-c Lane C 硬拒门禁四条断言（#206 AC-6 + #217 S6；scripts/check-lane-c.sh；轻轨条件触发，不进 all）
 
   （轻轨注，Issue #87 方案 C）negative（全量负例回放 scripts/negative-tests.sh）**不是本脚本的子命令**：
     轻轨轨道由 classify-change.sh 对 scripts/** 变更条件触发（**不进** all 集合，GATE 全量计数维持 11）；
@@ -134,7 +133,6 @@ gate_criteria() {
   locale-robust) printf 'scripts/check-locale-robust.sh 可运行且 violations=0（扫描器含自身、负例通过）' ;;
   mapping) printf 'AC↔TC 映射机械核验：每个 AC ≥1 用例 + 编号一致 + 负例自检（T11 #84，AC-9-2）' ;;
   i18n) printf 'scripts/check-i18n-hardcoded.py 可运行且裸中文界面文案 = 0（基线棘轮，Epic #169 §4.2；0.9.0 评审后纳入 GATES_ALL）' ;;
-  check-lane-c) printf 'scripts/check-lane-c.sh 四条断言全绿（模块在册 / Gate 接线 / 白名单 L1–L6 与批准清单一致 / 六档×白名单行为断言；#206 AC-6 + #217 S6）' ;;
   *) printf '未登记的判据' ;;
   esac
 }
@@ -817,21 +815,6 @@ run_i18n() {
   python3 "${SCRIPT_DIR}/check-i18n-hardcoded.py"
 }
 
-# #217 S6：Lane C 门禁接入 gate.sh（轻轨条件触发；不进 GATES_ALL，计数维持 11）。
-probe_check_lane_c() {
-  local s="${SCRIPT_DIR}/check-lane-c.sh"
-  if [ ! -f "$s" ]; then
-    printf '门禁脚本缺失：scripts/check-lane-c.sh（#206 AC-6 / #217 S6；Lane C 硬拒门禁）\n'
-    return 1
-  fi
-  printf '门禁脚本就绪：scripts/check-lane-c.sh（白名单锚点比对 + Gate 接线断言 + 六档行为断言）\n'
-  return 0
-}
-
-run_check_lane_c() {
-  bash "${SCRIPT_DIR}/check-lane-c.sh"
-}
-
 execute_gate() {
   local gate="$1" fn_id probe_out probe_rc
   fn_id="${gate//-/_}"
@@ -903,7 +886,7 @@ all)
   run_all
   exit $?
   ;;
-unit | coverage | conformance | smoke | perf | e2e | ci-check | standard | locale-robust | mapping | i18n | check-lane-c)
+unit | coverage | conformance | smoke | perf | e2e | ci-check | standard | locale-robust | mapping | i18n)
   run_one "$1"
   exit $?
   ;;

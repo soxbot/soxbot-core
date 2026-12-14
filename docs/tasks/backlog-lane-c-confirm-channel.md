@@ -49,7 +49,7 @@
 | 2026-12-14 | S3 | 9f097bc1 | unit,coverage,i18n,check-lane-c | 绿 | `BlastRadiusGate::with_lane_c_confirm` builder（保留 `wrap` 形态供门禁断言）；`ApprovalStack::new_with_lane_c_confirm`；`AllowOnce` 直接放行不再问内层；6 测试（TC-LCC-3-1~3-5 + 补充） |
 | 2026-12-14 | S4 | 9f097bc1 | unit,coverage,i18n,check-lane-c | 绿 | `lane_c_confirm_write` = 写类 ∧ 含键名；`soxbot config get` 显式豁免；不占 L 编号（理由键 `BlastLaneWhyLaneCConfirmWrite`）；2 测试 |
 | 2026-12-14 | S5 | 9f097bc1 | standard,ci-check | 绿 | ADR-059 新建；ADR-052 头部修订注记；README 索引；`/policy` 视图三语修订 |
-| 2026-12-14 | S6 | 9f097bc1 | locale-robust,negative,check-lane-c | 绿 | `classify-change.sh` 对 `crates/core/src/tools/*` 选中 `check-lane-c`（self-test 7→9 例）；`gate.sh` 接入 probe/run/case（不进 GATES_ALL，计数维持 11） |
+| 2026-12-14 | S6 | 9f097bc1 | locale-robust,negative,check-lane-c | 绿 | `classify-change.sh` 对 `crates/core/src/tools/*` 选中 `check-lane-c`（self-test 7→9 例）；与 negative 同形态直接调脚本，**不进 gate.sh**（TC-G-9 独立对照要求判据分支数 == GATES_ALL 词数；首次接线进 gate.sh 导致负例 TC-G-9/TC-G-1 转红，已回退） |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
 > 升格 Issue 的条件（发布批次 / Epic / 业主明示）见 AGENTS.md §4 R4/R6；发布批次 Release Note 引用本表 id。

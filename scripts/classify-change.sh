@@ -72,6 +72,8 @@ scripts/sync-standard.sh
 #   变更触发（审批核心面：blast_radius.rs / approval.rs / bash_assess.rs 均在此目录）；
 #   **不进** GATES_ALL（全量门禁计数维持 11，同 i18n/negative/capability-matrix 先例）。
 #   运行：`bash scripts/check-lane-c.sh`（判定）+ `--self-negative`（负例自检，R3 必跑）。
+#   与 negative 同形态：**不是 gate.sh 子命令**，由本脚本选中后直接调脚本（TC-G-9 独立对照
+#   要求 gate_criteria 分支数 == GATES_ALL 词数，条件触发门禁不得在 gate.sh 登记判据分支）。
 GATE_ORDER='unit coverage conformance locale-robust standard ci-check i18n negative capability-matrix check-lane-c'
 
 PASSED=0
