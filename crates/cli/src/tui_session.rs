@@ -216,6 +216,9 @@ pub trait TermBackend {
     /// **D-56**：设硬件光标提示（`Some` = 下一帧优先用此位置）——用于把光标移进搜索框。
     /// 缺省 no-op（Mock 可记账；生产 [`soxbot_shell_tui::backend::Terminal`] 覆盖）。
     fn set_cursor_hint(&mut self, _hint: Option<(usize, usize)>) {}
+    /// **#215**：一条审批提问刚入流（主循环置 `approval_wait` 的同一时刻调用）。
+    /// 缺省 no-op；[`MockBackend`] 覆盖它来给「答案门」重新武装（见 `gate_armed_at`）。
+    fn approval_prompted(&mut self) {}
     /// **#142 DOC-1**：是否全屏自绘模式——true ⇒ 走 [`Self::paint_document`]（不再
     /// `commit`/`draw`：备用屏无原生 scrollback，历史由文档自己拥有）。
     fn is_fullscreen(&self) -> bool {
@@ -6211,6 +6214,11 @@ pub fn run_tui(
             sb.push(&soxbot_shell_tui::approval::approval_prompt_line(&q));
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalRequired);
             approval_wait = Some(ans_tx.clone());
+            // **#215**：提问入流即通知后端——Mock 据此把答案门的武装线推进到
+            // 「此刻已上屏的命中数」，使本轮作答键只能等**本条提示之后**的新帧放行
+            // （否则上一轮提示留在屏上持续计命中，下一轮的键会被提前放行、落入普通
+            // 字符分支 ⇒ 审批 hook 永久阻塞，见 `gate_armed_at` 注释）。
+            backend.approval_prompted();
             frame_dirty = true; // #161：审批提问入流 ⇒ 帧内容变化
         }
         // **#149 P3/P4b/P4a**：按键分发前先同步菜单态（这样 ↑↓/Tab/Esc 看到的是
@@ -11960,6 +11968,22 @@ mod tests {
         /// `served_answer=true resets=93354 待交付键=0`）。
         /// ⇒ 判据修正为：门在**关键词帧数增加**（= 新一条提示上屏）后**重新武装**。
         gate_armed_at: std::sync::atomic::AtomicUsize,
+        /// **#215**：主循环已把**本条**审批提问入流（`approval_wait` 已置 `Some`），
+        /// 尚未交付本轮作答键。
+        ///
+        /// 关键词帧计数**无法区分轮次**：审批提示经 `sb.push` 后永久留在屏上，
+        /// 每次重绘都产生一个新的含关键词帧 ⇒ 仅凭「命中数超过武装线」放行，
+        /// 下一轮的键会在**本条提问入流之前**被放行（此刻 `approval_wait` 仍是
+        /// `None`，键落入普通字符分支 ⇒ 审批 hook 永久阻塞）。
+        /// 故审批作答键（`y/a/n/Esc`）额外要求本旗标为真——它只由主循环在置
+        /// `approval_wait` 的同一时刻（[`TermBackend::approval_prompted`]）置位，
+        /// 交付作答键时清零 ⇒ 门的开关与主循环真实状态严格同步。
+        prompt_pending: std::sync::atomic::AtomicBool,
+        /// **#215**：本 Mock 的门是「审批门」（[`Self::with_approval_gate`]）还是
+        /// 「内容门」（[`Self::with_answer_gate`]）。只有审批门启用 `prompt_pending`
+        /// 约束——内容门的键序列里也可能出现 `a`/`n`/`y` 字符（它们是普通输入），
+        /// 若一并约束会被永久扣住。
+        approval_gate: bool,
         /// **#168**：**启动门**——Esc（取消）必须等「被取消的那一轮**真的启动了**」
         /// 才交付。
         ///
@@ -11982,35 +12006,30 @@ mod tests {
             Self::with_gate(keys, exit_when_idle, false)
         }
         /// 答案门构造：首枚作答键挂到 `frame_kw` 帧出现（消竞态）。
+        ///
+        /// 这是**内容门**：`frame_kw` 标记「等某段内容上屏」，与审批轮次无关
+        /// （折叠键 / 鼠标键 / 文档内容都走这里）。审批作答请用
+        /// [`Self::with_approval_gate`]——它额外要求「本条提问已入流」（#215）。
         pub(super) fn with_answer_gate(
             keys: Vec<Key>,
             exit_when_idle: bool,
             frame_kw: &str,
         ) -> Self {
-            Self {
-                keys: std::sync::Mutex::new(keys.into_iter().collect()),
-                frames: std::sync::Mutex::new(Vec::new()),
-                idle: std::sync::Mutex::new(IdleStreak::default()),
-                frame_rendered: std::sync::atomic::AtomicBool::new(true),
-                created: std::time::Instant::now(),
-                hard_limit_hits: std::sync::atomic::AtomicU32::new(0),
-                exit_when_idle,
-                gate_y_on_approval: false,
-                answer_gate: Some(frame_kw.to_string()),
-                served_answer: std::sync::atomic::AtomicBool::new(false),
-                gate_armed_at: std::sync::atomic::AtomicUsize::new(0),
-                startup_gate: None,
-                on_resize_calls: std::sync::Mutex::new(0),
-                cursor_hints: std::sync::Mutex::new(Vec::new()),
-                // #166-block 块驱动统一：MockBackend 缺省也走全屏（与生产缺省一致）
-                fullscreen: true,
-                docs: std::sync::Mutex::new(Vec::new()),
-                doc_pad: std::sync::Mutex::new(Vec::new()),
-                size_cur: std::sync::Mutex::new((80, 24)),
-                resize_q: std::sync::Mutex::new(std::collections::VecDeque::new()),
-                clipboard: std::sync::Mutex::new(Vec::new()),
-                dump: std::sync::Mutex::new(None),
-            }
+            let mut be = Self::with_gate(keys, exit_when_idle, false);
+            be.answer_gate = Some(frame_kw.to_string());
+            be
+        }
+        /// **#215** 审批门构造：作答键（`y/a/n/Esc`）同时要求
+        /// ① `frame_kw` 帧已上屏（提示可见，模拟真人节奏）② 主循环已把本条提问
+        /// 入流（`approval_prompted` 已调用）。仅凭 ① 无法区分轮次，见 `prompt_pending`。
+        pub(super) fn with_approval_gate(
+            keys: Vec<Key>,
+            exit_when_idle: bool,
+            frame_kw: &str,
+        ) -> Self {
+            let mut be = Self::with_answer_gate(keys, exit_when_idle, frame_kw);
+            be.approval_gate = true;
+            be
         }
         fn with_gate(keys: Vec<Key>, exit_when_idle: bool, gate_y_on_approval: bool) -> Self {
             Self {
@@ -12025,6 +12044,8 @@ mod tests {
                 answer_gate: None,
                 served_answer: std::sync::atomic::AtomicBool::new(false),
                 gate_armed_at: std::sync::atomic::AtomicUsize::new(0),
+                prompt_pending: std::sync::atomic::AtomicBool::new(false),
+                approval_gate: false,
                 startup_gate: None,
                 on_resize_calls: std::sync::Mutex::new(0),
                 cursor_hints: std::sync::Mutex::new(Vec::new()),
@@ -12088,6 +12109,16 @@ mod tests {
                 if hits <= armed_at {
                     return false;
                 }
+                // **#215**：审批门的作答键还要求「本条提问已入流」——关键词帧计数
+                // 区分不了「旧提示被重画」与「新提示出现」（见 `prompt_pending` 注释）。
+                if self.approval_gate
+                    && Self::is_approval_answer_key(k)
+                    && !self
+                        .prompt_pending
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return false;
+                }
             }
             // **#168** 启动门：Esc（取消）只在「那一轮已真的启动」后交付。
             if matches!(k, Key::Esc)
@@ -12148,6 +12179,19 @@ mod tests {
                         | Key::MouseDrag(_, _)
                         | Key::MouseUp(_, _)
                 )
+        }
+
+        /// **#215**：本键是否为「审批作答键」——即主循环在 `approval_wait == Some`
+        /// 时才会按审批语义处理的键（`y/a/n` 作答、`Esc` 拒绝）。
+        ///
+        /// 与 [`Self::answer_gated`] 的区别：后者还包含折叠键 / 鼠标键等「内容门」
+        /// 用法（等**内容**上屏即可，与审批轮次无关），那些键**不**受
+        /// `prompt_pending` 约束。
+        fn is_approval_answer_key(k: &Key) -> bool {
+            matches!(
+                k,
+                Key::Char('y') | Key::Char('a') | Key::Char('n') | Key::Esc
+            )
         }
 
         /// **P0 回归守卫**：切到 regular（inline 主屏）模式。
@@ -12250,6 +12294,23 @@ mod tests {
         fn set_cursor_hint(&mut self, hint: Option<(usize, usize)>) {
             // **D-56**：记账（断言搜索态把光标移进了搜索框；`None` = 交还帧推导）。
             self.cursor_hints.lock().unwrap().push(hint);
+        }
+        /// **#215**：提问入流 ⇒ 打开「本轮作答门」（并把武装线对齐到此刻命中数）。
+        ///
+        /// 旗标由主循环在置 `approval_wait` 的同一时刻置位，交付本轮作答键时清零
+        /// ⇒ 作答键只可能在 `approval_wait == Some` 的窗口内被交付。武装线同步
+        /// 对齐到此刻命中数，使「提示已上屏」的既有检查继续对**本条**提示生效。
+        fn approval_prompted(&mut self) {
+            if !self.approval_gate {
+                return;
+            }
+            self.prompt_pending
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(kw) = self.answer_gate.clone() {
+                let hits = self.gate_hits(&kw);
+                self.gate_armed_at
+                    .store(hits, std::sync::atomic::Ordering::SeqCst);
+            }
         }
         fn paint_document(
             &mut self,
@@ -12369,6 +12430,11 @@ mod tests {
                             let hits = self.gate_hits(&kw);
                             self.gate_armed_at
                                 .store(hits, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        // **#215**：本轮作答已交付 ⇒ 关门，等下一条提问入流再开。
+                        if Self::is_approval_answer_key(&k) {
+                            self.prompt_pending
+                                .store(false, std::sync::atomic::Ordering::SeqCst);
                         }
                     }
                     // #142 DOC-3：注入 resize ⇒ 尺寸切到队列下一项（等价 crossterm `Resize`）。
@@ -14888,7 +14954,7 @@ mod tests {
     /// TC-A2/T3：ask 桥全链（⚠ 显示 → approval 态 → 'a' 本会话允许）。
     #[test]
     fn ask_bridge_always_allow_path() {
-        let mut backend = MockBackend::with_answer_gate(
+        let mut backend = MockBackend::with_approval_gate(
             text_keys("任务")
                 .into_iter()
                 .chain([Key::Enter, Key::Char('a')])
@@ -14975,7 +15041,7 @@ mod tests {
     /// TC-A2/T3：ask 桥 n 拒绝路径（ApprovalDenied → 换方案继续）。
     #[test]
     fn ask_bridge_deny_path() {
-        let mut backend = MockBackend::with_answer_gate(
+        let mut backend = MockBackend::with_approval_gate(
             text_keys("任务")
                 .into_iter()
                 .chain([Key::Enter, Key::Char('n')])
@@ -15059,7 +15125,7 @@ mod tests {
     /// T3：审批态 Esc ⇒ 拒绝并级联取消；空闲 Esc ⇒ 清行（不误触）。
     #[test]
     fn esc_in_approval_denies_and_cancels() {
-        let mut backend = MockBackend::with_answer_gate(
+        let mut backend = MockBackend::with_approval_gate(
             text_keys("任务")
                 .into_iter()
                 .chain([Key::Enter, Key::Esc, Key::Esc])
@@ -17364,7 +17430,7 @@ mod tests {
     #[test]
     fn approval_keys_allow_once_and_deny() {
         use soxbot_core::tools::approval::PromptAnswer;
-        let mut backend = MockBackend::with_answer_gate(
+        let mut backend = MockBackend::with_approval_gate(
             text_keys("目标")
                 .into_iter()
                 .chain([Key::Enter, Key::Char('y')])
@@ -24391,9 +24457,11 @@ mod tc_tsf_defect_tests {
     fn tc_tsf_defect_1_answer_gate_rearms_every_approval_round() {
         let _g = crate::tui_style::test_lock_globals(); // 防 lang/文案全局并发 flake（S6 命令数变化后暴露）
         // ① 机制面：直接看门在「作答后 / 新提示上屏后」两个时刻的判定。
-        let mut be = MockBackend::with_answer_gate(vec![Key::Char('y')], true, "bash 审批");
+        let mut be = MockBackend::with_approval_gate(vec![Key::Char('y')], true, "bash 审批");
         // 尚无提示上屏 ⇒ 不放行。
         assert!(!be.gate_allows(&Key::Char('y')), "提示未上屏不得放行");
+        // 主循环把第 1 条提问入流（置 approval_wait 的同一时刻通知后端）。
+        be.approval_prompted();
         // 提示上屏 ⇒ 放行，并交付（武装线推进到"当前命中数"）。
         be.frames
             .lock()
@@ -24410,7 +24478,8 @@ mod tc_tsf_defect_tests {
             !be.gate_allows(&Key::Char('n')),
             "作答之后、新提示出现之前不得再放行（重新武装的判据）"
         );
-        // 新一条提示上屏（命中数增加）⇒ 重新武装。
+        // 第 2 条提问入流 + 新提示上屏（命中数增加）⇒ 重新武装。
+        be.approval_prompted();
         be.frames
             .lock()
             .unwrap()
@@ -24421,10 +24490,64 @@ mod tc_tsf_defect_tests {
         self::run_dual_approval_rounds();
     }
 
+    /// **#215**：下一轮提问**入流之前**，上一轮提示的残留重绘帧不得让作答键放行。
+    ///
+    /// 与 `tc_tsf_defect_1` 的区别：#168 守卫钉的是「作答后门重新关上」；本判据
+    /// 钉的是**关上之后、下一条提问入流之前**门必须保持关闭。审批提示经 `sb.push`
+    /// 后永久留在屏上，**每次重绘都产生一个新的含关键词帧** ⇒ 仅靠「命中数是否
+    /// 增加」无法区分「旧提示被重画」与「新提示出现」。负载下主循环每帧渲染，
+    /// 下一轮的键于是在本条提问入流**之前**就被放行，落入普通字符分支。
+    ///
+    /// 判据：提问未入流时（`approval_prompted` 尚未调用），屏上无论有多少含关键词
+    /// 的帧都不得放行；入流后的首帧（必然带上本条提示）放行。
+    #[test]
+    fn tc_apgate_1_stale_prompt_frames_do_not_rearm() {
+        let mut be = MockBackend::with_approval_gate(
+            vec![Key::Char('y'), Key::Char('n')],
+            true,
+            "bash 审批",
+        );
+        let stale = "⚠ bash 审批：`rm -rf /tmp/x`".to_string();
+        let fresh = "⚠ bash 审批：`rm -rf /tmp/y`".to_string();
+        // 第 1 轮：提问入流、提示上屏并作答 ⇒ 武装线推进到 1。
+        be.approval_prompted();
+        be.frames.lock().unwrap().push(stale.clone());
+        assert!(be.gate_allows(&Key::Char('y')), "第 1 轮提示上屏应放行");
+        be.frames.lock().unwrap().push(stale.clone());
+        let served = be.poll_key(Duration::ZERO).expect("poll");
+        assert!(matches!(served, Some(Key::Char('y'))), "第 1 轮应交付 y");
+        assert!(
+            !be.gate_allows(&Key::Char('n')),
+            "作答后、新提问入流前不得放行"
+        );
+        // 判据 ①：提问**尚未**入流时，屏上堆再多含关键词的帧也不得放行
+        // （旧提示被反复重画正是负载下的真实形态）。
+        for _ in 0..4 {
+            be.frames.lock().unwrap().push(stale.clone());
+        }
+        assert!(
+            !be.gate_allows(&Key::Char('n')),
+            "下一条提问未入流时，旧提示重画再多帧也不得放行（#215 根因）"
+        );
+        // 第 2 轮提问入流：主循环在同一时刻调用 `approval_prompted`。此后渲染的
+        // 每一帧都必然带上本条提示（`sb.push` 已完成）——即入流后的首帧就该放行，
+        // 且此刻 `approval_wait` 已是 `Some`，键会正确进入审批分支。
+        be.approval_prompted();
+        be.frames.lock().unwrap().push(fresh);
+        assert!(
+            be.gate_allows(&Key::Char('n')),
+            "提问入流且提示上屏后必须放行（不得把门焊死）"
+        );
+        assert!(
+            matches!(be.poll_key(Duration::ZERO).expect("poll"), Some(Key::Char('n'))),
+            "本条提示上屏后应交付 n"
+        );
+    }
+
     /// 缺陷 1 的端到端部分（两轮审批：先 y 后 n）。
     fn run_dual_approval_rounds() {
         use soxbot_core::tools::approval::PromptAnswer;
-        let mut backend = MockBackend::with_answer_gate(
+        let mut backend = MockBackend::with_approval_gate(
             text_keys("目标")
                 .into_iter()
                 .chain([Key::Enter, Key::Char('y')])
