@@ -7,7 +7,9 @@
 #   ② BlastRadiusGate 接进 ApprovalStack::new（bypass 也逃不过——机制断言）；
 #   ③ 白名单 L1–L6 与已批准清单字符串级一致（AC-6：阈值不可被单方调宽）；
 #   ④ AC-1 行为断言：单测 t206_ac1_lane_c_denied_in_all_modes 在册；
-#   ⑤ 负例自检（--self-negative）：脚本对"缺模块"的树必须报红（反恒真）。
+#   ⑤ 负例自检（--self-negative）：脚本对"缺模块"的树必须报红（反恒真）；
+#   ⑥ #217 复核 B2：`approval.laneCConfirm` 必须**接线到运行时**——`run.rs` 里
+#     必须出现 `new_with_lane_c_confirm`（否则配置项解析校验都通但永不生效）。
 #
 # 退出码：0 = 全绿；1 = 断言失败；2 = 前置不满足。
 # ============================================================================
@@ -86,5 +88,18 @@ grep -q "fn t206_ac1_lane_c_denied_in_all_modes" crates/core/src/tools/approval.
 cargo test -p soxbot-core --lib t206_ --quiet 2>/dev/null \
   || fail "④ t206_ 行为断言未通过"
 pass "④ AC-1 行为断言（六档 × 白名单）通过"
+
+# ⑥ #217 复核 B2：laneCConfirm 配置项必须真的接到运行时。
+# 背景：S3 在 core 层实现了确认通道，但 `crates/runtime/src/run.rs` 仍调
+# `ApprovalStack::new(...)`（传空集）——配置项解析/校验全通却永不生效，
+# 且 core 层单测直接构造 stack 所以全部通过（复核时发现）。
+# 断言 = 三个分支均用 `new_with_lane_c_confirm`，且无残留的裸 `ApprovalStack::new(`。
+RUN_RS="crates/runtime/src/run.rs"
+grep -q "new_with_lane_c_confirm" "$RUN_RS" \
+  || fail "⑥ laneCConfirm 未接线到运行时（run.rs 缺 new_with_lane_c_confirm）"
+if grep -q "ApprovalStack::new(" "$RUN_RS"; then
+  fail "⑥ run.rs 仍有裸 ApprovalStack::new（配置项会静默丢失）"
+fi
+pass "⑥ laneCConfirm 已接线到运行时（run.rs 三分支均带配置）"
 
 echo "check-lane-c: 全部断言通过"

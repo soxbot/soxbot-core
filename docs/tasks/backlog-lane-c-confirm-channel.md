@@ -50,6 +50,7 @@
 | 2026-12-14 | S4 | 9f097bc1 | unit,coverage,i18n,check-lane-c | 绿 | `lane_c_confirm_write` = 写类 ∧ 含键名；`soxbot config get` 显式豁免；不占 L 编号（理由键 `BlastLaneWhyLaneCConfirmWrite`）；2 测试 |
 | 2026-12-14 | S5 | 9f097bc1 | standard,ci-check | 绿 | ADR-059 新建；ADR-052 头部修订注记；README 索引；`/policy` 视图三语修订 |
 | 2026-12-14 | S6 | 9f097bc1 | locale-robust,negative,check-lane-c | 绿 | `classify-change.sh` 对 `crates/core/src/tools/*` 选中 `check-lane-c`（self-test 7→9 例）；与 negative 同形态直接调脚本，**不进 gate.sh**（TC-G-9 独立对照要求判据分支数 == GATES_ALL 词数；首次接线进 gate.sh 导致负例 TC-G-9/TC-G-1 转红，已回退） |
+| 2026-12-14 | **复核修复**（code-review 四维审查） | 见 fastlane | unit,coverage,i18n,locale-robust,ci-check,negative,check-lane-c,contract | 绿 | **B1（blocker，安全回归）**：S1 只看整串首 token，`ls && git push --force …` / `env X=1 git push --force` / `(git push --force)` 判 **Lane A 直放**（旧子串实现反而能拦）。修复 = 按 `assess_bash::split_segments` 同口径**逐段判定**（`pub(crate)`）+ 剥前缀 wrapper（`env`/赋值/`sudo`/`command`/`xargs`/子壳/`then`）；换行规范化为 `;`；L4 仍整串判定（`|` 是切段符）。顺带补两处漏判：`rm -fr`/`-r -f`/`--recursive --force` 旗标等价类、`git push origin +<ref>` 强制推等价写法。**B2（blocker，功能失效）**：`new_with_lane_c_confirm` 在 `crates/runtime/src/run.rs` 零引用——配置项解析/校验都通但运行时永远传空集，交互档确认通道永不生效（S3 单测直接构造 stack 故全绿）。修复 = 三分支改调 `new_with_lane_c_confirm`，`check-lane-c.sh` 新增第⑥条结构断言防再次静默丢失。新增 3 测试（`t_lcc_review_*`）。既有缺口（非 #217 引入，单独登记）：L6 `kill`/`pkill` 旧版也只看首部，本次逐段判定已顺带覆盖 |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
 > 升格 Issue 的条件（发布批次 / Epic / 业主明示）见 AGENTS.md §4 R4/R6；发布批次 Release Note 引用本表 id。

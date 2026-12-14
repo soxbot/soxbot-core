@@ -197,7 +197,9 @@ pub fn assess_bash(command: &str) -> BashAssessment {
 }
 
 /// 按 `;` `&&` `||` `|` 切段（引号内的分隔符不切——粗粒度，接受面已登记）。
-fn split_segments(cmd: &str) -> Vec<&str> {
+/// #217 复核 B1：`pub(crate)`——`blast_radius::lane_c_hit` 逐段复用同一口径，
+/// 避免两处切段规则漂移（Lane C 判定与写类判定必须看到相同的段边界）。
+pub(crate) fn split_segments(cmd: &str) -> Vec<&str> {
     let mut segments = Vec::new();
     let mut start = 0;
     let bytes = cmd.as_bytes();

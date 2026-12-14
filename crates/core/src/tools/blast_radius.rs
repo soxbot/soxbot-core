@@ -90,6 +90,81 @@ const LANE_C_PATTERNS: &[(LaneCPattern, Key, &str)] = &[
     ),
 ];
 
+/// 前缀 wrapper 名：出现在命令位时**不改变**其后命令的语义，判定时应剥离一层再看。
+/// `env` 与前缀赋值（`K=V cmd`）之后仍是真实命令；`sudo`/`command`/`exec`/`xargs`/
+/// `nohup`/`time` 同理。控制关键字 `then`/`do` 出现在段首时也按 wrapper 处理
+/// （`if …; then git push --force …; fi` 切段后 `then` 是段首）。
+const WRAPPER_HEADS: [&str; 8] = [
+    "command", "exec", "sudo", "xargs", "nohup", "time", "then", "do",
+];
+
+/// 剥离一段命令的**前缀 wrapper**，返回真实命令起始处（可能多次剥离，调用方循环）。
+///
+/// 剥离规则（每次只剥一层，由调用方循环至稳定）：
+/// - 段首是 `(`/`{` ⇒ 去掉括号与配对的右括号；
+/// - 段首是 `env` ⇒ 跳过 `env` 及其后连续的 `K=V` 赋值与 `env` 自身选项；
+/// - 段首是 `K=V` 形态（含多个连续赋值）⇒ 逐个跳过；
+/// - 段首在 [`WRAPPER_HEADS`] ⇒ 跳过该词。
+///
+/// 不做变量展开；未识别形态原样返回（由上层 fail-closed 口径兜底）。
+fn strip_wrappers(seg: &str) -> &str {
+    let s = seg.trim();
+    // 子壳 / 命令组：`(cmd)` / `{ cmd; }`——只剥一层配对括号。
+    if let Some(rest) = s.strip_prefix('(') {
+        return rest.trim_end_matches(')').trim_end();
+    }
+    if let Some(rest) = s.strip_prefix('{') {
+        return rest.trim_end_matches('}').trim_end_matches(';').trim_end();
+    }
+    let mut it = s.split_whitespace();
+    let Some(head) = it.next() else {
+        return s;
+    };
+    // 以字符偏移跳过前 n 个空白分隔词，保持借用（不分配）。
+    let rest_after = |n: usize| -> &str {
+        let mut t = s;
+        for _ in 0..n {
+            let pos = t.find(char::is_whitespace).unwrap_or(t.len());
+            t = t[pos..].trim_start();
+        }
+        t
+    };
+    if head == "env" {
+        let mut n = 1;
+        for w in it {
+            let is_assign = w.contains('=') && !w.starts_with('=');
+            if is_assign || w.starts_with('-') {
+                n += 1;
+                // `-u K` / `-C dir` 带值选项：再跳过一个词。
+                if matches!(
+                    w,
+                    "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"
+                ) {
+                    n += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        return rest_after(n);
+    }
+    if head.contains('=') && !head.starts_with('=') {
+        let mut n = 1;
+        for w in it {
+            if w.contains('=') && !w.starts_with('=') {
+                n += 1;
+            } else {
+                break;
+            }
+        }
+        return rest_after(n);
+    }
+    if WRAPPER_HEADS.contains(&head) {
+        return rest_after(1);
+    }
+    s
+}
+
 /// 命令切词（#217 S1：**引号感知**的轻量切分，替代原整串子串匹配）。
 ///
 /// 规则：按空白切分；单/双引号内的空白与 `|` **不构成分隔**（故 `echo "a|sh"` 的
@@ -160,9 +235,18 @@ fn git_subcommand(tokens: &[(String, bool)]) -> Option<(&str, &[(String, bool)])
 }
 
 /// `git push` 参数位是否有强制推旗标（`--force-with-lease` 带校验，不在此列）。
+///
+/// #217 复核：`+<refspec>`（如 `git push origin +main`）是 `--force` 的**等价写法**
+/// ——refspec 前缀 `+` 即强制更新该引用。旧子串实现与 S1 结构化实现均漏判，
+/// 复核时实测确认（`classify("git push origin +main") == Lane::A`）。
+/// `+` 形态只认「参数位以 `+` 起头且非旗标」（`--force-with-lease` 无 `+`）。
 fn push_has_force(args: &[(String, bool)]) -> bool {
-    args.iter()
-        .any(|(t, q)| !q && (t == "--force" || t == "-f"))
+    args.iter().any(|(t, q)| {
+        if *q {
+            return false;
+        }
+        t == "--force" || t == "-f" || (t.starts_with('+') && t.len() > 1)
+    })
 }
 
 /// `git push` 参数位是否有远端删除旗标（#217：补 `-d` 短选项，与长选项同义）。
@@ -187,34 +271,91 @@ fn lane_c_hit(command: &str) -> Option<(&'static str, crate::i18n::Key)> {
             Key::BlastLaneWhyLaneCConfirmWrite,
         ));
     }
-    let toks = split_tokens(command);
-    for (pattern, why, label) in LANE_C_PATTERNS {
-        let hit = match pattern {
-            LaneCPattern::PushForce => {
-                matches!(git_subcommand(&toks), Some(("push", args)) if push_has_force(args))
+    // #217 复核 B1：**逐段判定**——按 `;` `&&` `||` `|` 与换行切段（与 `assess_bash`
+    // 同一切段口径），每段剥离前缀 wrapper 后独立做结构化匹配。否则
+    // `ls && git push --force …` 的段首是 `ls`，整串首 token 判定会把它放成 Lane A
+    // （旧整串子串实现反而能拦——这是 #217 S1 引入的回归，复核时实测确认）。
+    //
+    // L4（管道进 shell）例外：`|` 本身是切段符，切段会丢掉「谁管道给谁」，故仍在
+    // **整串**上判定（见函数末尾 `pipe_into_shell(&toks_all)`）。
+    let toks_all = split_tokens(command);
+    let normalized = command.replace('\n', ";");
+    for seg in crate::tools::bash_assess::split_segments(&normalized) {
+        if seg.trim().is_empty() {
+            continue;
+        }
+        // 剥 wrapper 至稳定（上限防循环）。
+        let mut cur = seg;
+        for _ in 0..8 {
+            let next = strip_wrappers(cur);
+            if next.len() == cur.len() {
+                break;
             }
-            LaneCPattern::RemoteDelete => {
-                matches!(git_subcommand(&toks), Some(("push", args)) if push_has_delete(args))
+            cur = next;
+        }
+        let toks = split_tokens(cur);
+        for (pattern, why, label) in LANE_C_PATTERNS {
+            let hit = match pattern {
+                LaneCPattern::PushForce => {
+                    matches!(git_subcommand(&toks), Some(("push", args)) if push_has_force(args))
+                }
+                LaneCPattern::RemoteDelete => {
+                    matches!(git_subcommand(&toks), Some(("push", args)) if push_has_delete(args))
+                }
+                LaneCPattern::RmRfOutside => {
+                    matches!(toks.first(), Some((t, false)) if t == "rm")
+                        && rm_is_recursive(&toks)
+                        && rm_is_force(&toks)
+                        && rm_target_outside(&toks)
+                }
+                LaneCPattern::PipeToShell => false, // 整串判定，见函数末尾
+                LaneCPattern::CredentialWrite => {
+                    matches!(git_subcommand(&toks), Some(("config", args)) if credential_write(args))
+                }
+                LaneCPattern::KillOther => {
+                    matches!(toks.first(), Some((t, false)) if t == "pkill" || t == "killall")
+                        || matches!(toks.first(), Some((t, false)) if t == "kill" && toks.len() > 1)
+                }
+            };
+            if hit {
+                return Some((label, *why));
             }
-            LaneCPattern::RmRfOutside => {
-                matches!(toks.first(), Some((t, false)) if t == "rm")
-                    && toks.iter().any(|(t, q)| !q && t == "-rf")
-                    && rm_target_outside(&toks)
-            }
-            LaneCPattern::PipeToShell => pipe_into_shell(&toks),
-            LaneCPattern::CredentialWrite => {
-                matches!(git_subcommand(&toks), Some(("config", args)) if credential_write(args))
-            }
-            LaneCPattern::KillOther => {
-                matches!(toks.first(), Some((t, false)) if t == "pkill" || t == "killall")
-                    || matches!(toks.first(), Some((t, false)) if t == "kill" && toks.len() > 1)
-            }
-        };
-        if hit {
-            return Some((label, *why));
         }
     }
+    if pipe_into_shell(&toks_all) {
+        return Some((LANE_C_PATTERNS[3].2, LANE_C_PATTERNS[3].1));
+    }
     None
+}
+
+/// 短/长旗标判定：`short` 为短旗标字符，`long` 为长选项名。
+/// 合写短旗标（`-rf` / `-fr`）按字符集合判定（只允许 `r`/`R`/`f` 三种，
+/// 其他字符出现则不认——避免 `-rfv` 之类被误当「递归+强制」）。
+fn rm_flag(toks: &[(String, bool)], short: char, long: &str) -> bool {
+    toks.iter().skip(1).any(|(t, q)| {
+        if *q {
+            return false;
+        }
+        if t == long {
+            return true;
+        }
+        t.len() >= 2
+            && t.starts_with('-')
+            && !t.starts_with("--")
+            && t[1..].chars().all(|c| matches!(c, 'r' | 'R' | 'f'))
+            && t[1..].contains(short)
+    })
+}
+
+/// `rm` 是否带递归旗标（#217 复核：补 `-fr` 合写与 `--recursive` 长选项；
+/// 原实现只认 `-rf` 合写，`rm -fr /` 漏判）。
+fn rm_is_recursive(toks: &[(String, bool)]) -> bool {
+    rm_flag(toks, 'r', "--recursive") || rm_flag(toks, 'R', "--recursive")
+}
+
+/// `rm` 是否带强制旗标（`-f` / `--force`）。
+fn rm_is_force(toks: &[(String, bool)]) -> bool {
+    rm_flag(toks, 'f', "--force")
 }
 
 /// 管道进 shell：存在**分隔符位**的 `|`，且其后首个 token 是 shell 名。
@@ -449,6 +590,85 @@ mod tests {
         assert_ne!(classify("git config credential.helper"), Lane::C);
         // 非 git 起头即使含 push 字样也不判 L1/L2。
         assert_ne!(classify("echo push --delete"), Lane::C);
+    }
+
+    /// #217 复核 B1（**安全回归回归测试**）：复合命令 / 前缀 wrapper / 子壳里的
+    /// Lane C 命令**必须**仍判 Lane C。
+    ///
+    /// 背景：S1 把判定从「整串子串」改为「整串首 token」，导致
+    /// `ls && git push --force …` 的段首是 `ls` ⇒ 判 Lane A（免审批直放）。
+    /// 旧子串实现反而能拦——这是 S1 引入的回归，复核时用真实 `classify` 实测确认。
+    /// 修复 = 按 `assess_bash::split_segments` 口径**逐段判定** + 剥前缀 wrapper。
+    #[test]
+    fn t_lcc_review_b1_compound_and_wrappers_still_lane_c() {
+        let cases = [
+            // 复合分隔符：`&&` / `;` / `||` / 换行。
+            "ls && git push --force origin main",
+            "echo hi && rm -rf /tmp/build",
+            "echo hi; git push origin --delete feature-x",
+            "true || pkill -f soxbot",
+            "cd /tmp && git push --force origin main",
+            "echo hi\nrm -rf /tmp/build",
+            // 前缀 wrapper：env / 赋值 / command / sudo / xargs。
+            "sudo git push --force origin main",
+            "env FOO=1 git push --force origin main",
+            "command git push --force origin main",
+            "xargs git push --force",
+            "GIT_DIR=/x/.git git push --force origin main",
+            // 子壳 / 命令组 / 控制流段首。
+            "(git push --force origin main)",
+            "{ git push --force origin main; }",
+            "if true; then git push --force origin main; fi",
+        ];
+        for c in cases {
+            assert_eq!(
+                classify(c),
+                Lane::C,
+                "{c} 含 Lane C 命令，不得因段首是只读命令而放行"
+            );
+        }
+        // 反向：纯只读复合命令不因「逐段」而误伤。
+        for c in [
+            "ls && cat foo.txt",
+            "echo hi; git status",
+            "cd /tmp && ls",
+            "env FOO=1 ls",
+        ] {
+            assert_ne!(classify(c), Lane::C, "{c} 是只读复合命令，不得误判 Lane C");
+        }
+    }
+
+    /// #217 复核：`rm` 的「递归 + 强制」**旗标形态等价类**——`-fr` 合写、
+    /// `-r -f` 分写、`--recursive --force` 长选项都算越界递归删除；只有其中一个不判。
+    #[test]
+    fn t_lcc_review_rm_flag_forms() {
+        for c in [
+            "rm -rf /tmp/build",
+            "rm -fr /tmp/build",
+            "rm -r -f /tmp/build",
+            "rm -f -r /tmp/build",
+            "rm --recursive --force /tmp/build",
+        ] {
+            assert_eq!(classify(c), Lane::C, "{c} 应判 L3");
+        }
+        // 只递归或只强制（且非递归越界）不判 L3——缺一不可。
+        for c in [
+            "rm -r /tmp/build",
+            "rm -f /tmp/build",
+            "rm -rf target/debug",
+        ] {
+            assert_ne!(classify(c), Lane::C, "{c} 不满足越界递归删除的三条件");
+        }
+    }
+
+    /// #217 复核：`git push origin +<ref>` 是 `--force` 的等价写法（refspec 前缀 `+`）。
+    /// 旧子串实现与 S1 均漏判，复核实测确认。
+    #[test]
+    fn t_lcc_review_push_plus_refspec() {
+        assert_eq!(classify("git push origin +main"), Lane::C);
+        assert_eq!(classify("git push origin +HEAD:main"), Lane::C);
+        // `--force-with-lease` 仍不判（带校验，设计如此）。
+        assert_ne!(classify("git push --force-with-lease origin main"), Lane::C);
     }
 
     /// #217 S4 / TC-LCC-4-1~4-2：写 `approval.laneCConfirm` 的命令 ⇒ Lane C。
