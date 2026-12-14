@@ -89,7 +89,7 @@
 | ci-check | PASS |
 | contract | PASS（2/0） |
 | check-lane-c | PASS（①②③④⑥ 六条断言 + `--self-negative`） |
-| negative | 见 fastlane 记录 |
+| negative | PASS（214/214，rc=0，worktree 无残留；见 fastlane `ed623edb` 行） |
 
 ## 4. 遗留（建议另立 Issue，不阻塞 #217）
 
