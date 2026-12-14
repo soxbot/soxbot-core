@@ -7104,6 +7104,24 @@ pub fn run_tui(
                 }
             }
             Key::Enter => {
+                // #99 T4：技能热重载——重扫两层根 → diff 报告 → 计数联动（TC-A6-2）。
+                // 运行中 / 非运行中两条提交路径共用（#215：此前仅非运行态有此臂）。
+                macro_rules! do_reload {
+                    () => {{
+                        let report = skill_lib.reload(&skill_roots);
+                        skill_count = report.count;
+                        sb.push(&soxbot_core::i18n::Key::TuiReloadStat.render(
+                            crate::tui_style::lang(),
+                            &[
+                                &(report.summary(crate::tui_style::lang())).to_string(),
+                                &(report.errors.len()).to_string(),
+                            ],
+                        ));
+                        for e in &report.errors {
+                            sb.push(&format!("  ⚠ {e}\n"));
+                        }
+                    }};
+                }
                 if approval_wait.is_some() {
                     continue; // 审批态：仅 y/a/n 作答
                 }
@@ -7140,6 +7158,23 @@ pub fn run_tui(
                         use soxbot_shell_tui::slash::SlashAction as SA;
                         let mut handled = true;
                         match action {
+                            // #215（根因② 余项）：退出 / 热重载与「是否在运行」无关——此前缺臂，
+                            // 落 `_ => handled = false` 被当作**对话文本排队**：runner 未结束时
+                            // 提交的 `/quit` 出队后会作为新一轮 goal 发给模型，且此后再无退出键
+                            // ⇒ 主循环空转（回环测试卡到 hard_limit；真机上表现为「/quit 没反应」）。
+                            // 语义与下方非运行态分支逐字一致：/quit 经同一道退出门（含 S2 交接），
+                            // /reload 复用同一重载逻辑。
+                            SA::Quit => {
+                                // 运行中退出 ⇒ 先向当前 run 发取消信号（同 /cancel 的信号机制）：
+                                // 否则 runner 收不到「用户已离开」，会把这一轮跑完并落盘。
+                                // 退出门若进入交接等待（Start/Wait）也无碍——取消只让 runner 尽早收尾。
+                                if let Some((cancel, _)) = &running {
+                                    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                                }
+                                line.clear();
+                                exit_gate!()
+                            }
+                            SA::Reload => do_reload!(),
                             SA::Runs => {
                                 // 排队态拦截块内 running 必 Some——运行数写死 1。
                                 sb.push(&soxbot_core::i18n::Key::TuiRunsLine.render(
@@ -7554,21 +7589,7 @@ pub fn run_tui(
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(
                         soxbot_shell_tui::slash::SlashAction::Reload,
                         _,
-                    )) => {
-                        // #99 T4：技能热重载——重扫两层根 → diff 报告 → 计数联动（TC-A6-2）。
-                        let report = skill_lib.reload(&skill_roots);
-                        skill_count = report.count;
-                        sb.push(&soxbot_core::i18n::Key::TuiReloadStat.render(
-                            crate::tui_style::lang(),
-                            &[
-                                &(report.summary(crate::tui_style::lang())).to_string(),
-                                &(report.errors.len()).to_string(),
-                            ],
-                        ));
-                        for e in &report.errors {
-                            sb.push(&format!("  ⚠ {e}\n"));
-                        }
-                    }
+                    )) => do_reload!(),
                     Ok(soxbot_shell_tui::slash::ParsedInput::Command(other, args)) => {
                         use soxbot_shell_tui::slash::SlashAction as SA;
                         // #106-T2：/fork /clone /name /session /hotkeys /changelog 接线；
@@ -17423,6 +17444,156 @@ mod tests {
                 .iter()
                 .any(|d| d.iter().any(|l| l.contains("旧会话输出内容"))),
             "/new 后的文档不得残留旧会话输出"
+        );
+    }
+
+    /// **#215 回归（根因② 余项）**：runner 未结束时提交 `/quit` 必须退出，不得排队。
+    ///
+    /// 缺陷形态：运行中斜杠分支此前没有 `SA::Quit` 臂，`/quit` 落 `_ => handled = false`
+    /// 被当作对话文本入队；出队后作为新一轮 goal 发给模型，此后再无退出键 ⇒ 主循环
+    /// 空转（回环测试卡到 hard_limit；真机上表现为「模型生成时 /quit 没反应」）。
+    /// 断言口径：(1) 退出码 = Quit；(2) `/quit` 字面不得以「已排队」回显出现在任何界面。
+    #[test]
+    fn quit_during_run_exits_instead_of_queueing() {
+        let mut backend = MockBackend::new(
+            text_keys("跑一轮")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // runner 慢 300ms ⇒ 保证 `/quit` 提交时 running 仍为 Some（复现缺陷的必要条件）。
+        // 睡醒后采样取消标志：运行中退出必须先向当前 run 发取消信号（否则 runner 把这一轮跑完）。
+        let cancel_seen: Arc<std::sync::Mutex<Option<bool>>> = Arc::new(std::sync::Mutex::new(None));
+        let cancel_seen_in = Arc::clone(&cancel_seen);
+        let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, cancel: &std::sync::atomic::AtomicBool, _e, _a2| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            *cancel_seen_in.lock().unwrap() =
+                Some(cancel.load(std::sync::atomic::Ordering::SeqCst));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit, "运行中提交的 /quit 必须退出");
+        // 取消信号：run_tui 返回时 runner 线程可能仍在睡眠——等它把采样写出来（上限 2s）。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while cancel_seen.lock().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            *cancel_seen.lock().unwrap(),
+            Some(true),
+            "运行中 /quit 必须先向当前 run 发取消信号（同 /cancel）"
+        );
+        // 首轮「跑一轮」在非运行态提交（直接启动 runner，不产生排队回显）；
+        // 此后若出现排队回显 `（排队第`，只可能是 `/quit` 被当作对话文本入队。
+        assert!(
+            !backend.frames_contain("（排队第"),
+            "/quit 不得作为对话文本入队回显：{:?}",
+            backend.frames_text()
+        );
+    }
+
+    /// **#215 回归（根因② 余项）**：runner 未结束时提交 `/reload` 必须热重载，不得排队。
+    ///
+    /// 与 `quit_during_run_exits_instead_of_queueing` 同根因；本例覆盖同臂的另一半。
+    /// 用坏技能根制造可识别的重载错误项，证明走的是重载逻辑而非排队分支。
+    #[test]
+    fn reload_during_run_reloads_instead_of_queueing() {
+        let mut backend = MockBackend::new(
+            text_keys("跑一轮")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/reload"))
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info, deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // extra 根指向**文件**：read_dir 失败 ⇒ 错误清单进 reload 报告（同 d_reload_error_arm）。
+        let bad_root = deps_tmp.path().join("bad-skill-root");
+        std::fs::write(&bad_root, "not-a-dir").expect("写文件");
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: None,
+            workspace: None,
+            extra: vec![bad_root],
+        };
+        let runner: Arc<RunFn> = Arc::new(|_g, _a, _p, _c, _e, _a2| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            roots,
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("/reload："),
+            "运行中提交的 /reload 应产出重载报告：{:?}",
+            backend.frames_text()
+        );
+        // 同 quit 用例：首轮在非运行态提交；出现排队回显只可能是 `/reload` 被入队。
+        assert!(
+            !backend.frames_contain("（排队第"),
+            "/reload 不得作为对话文本入队回显：{:?}",
+            backend.frames_text()
         );
     }
 
