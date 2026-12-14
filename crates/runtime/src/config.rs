@@ -706,7 +706,13 @@ impl ApprovalMode {
 }
 
 /// 审批配置（语义属 T8；T2 只解析）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+///
+/// #217 S2：`laneCConfirm` = 允许**交互档**对指定 Lane C 条目弹一次人工确认的放行通道。
+/// - 缺省（不写该键）⇒ 空集 ⇒ Lane C 行为与现状逐条一致（硬拒）；
+/// - 值必须是 `L1`–`L6` 的数组，非法值（`L9` / `l2` / 非数组 / 空串）⇒ [`Config::validate`]
+///   fail-closed 报错，不静默忽略；
+/// - 本字段只是**配置面**，闸门行为在 `soxbot_core::tools::approval::BlastRadiusGate`。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalConfig {
     /// 审批模式（**默认 `auto`** = 不逐条审批，ADR-027；`ask` = 逐条问，
@@ -717,6 +723,30 @@ pub struct ApprovalConfig {
     /// CLI/TUI 面不受影响——它们的 hook 无超时语义）。
     #[serde(default)]
     pub answer_timeout_ms: Option<u32>,
+    /// #217：允许交互档人工确认放行的 Lane C 条目（`L1`–`L6`）；缺省空。
+    #[serde(default)]
+    pub lane_c_confirm: Vec<String>,
+}
+
+impl ApprovalConfig {
+    /// #217 S2：`laneCConfirm` 合法值域（与 `blast_radius.rs` 的 L1–L6 锚点同源）。
+    pub const LANE_C_CONFIRM_DOMAIN: &'static str = "L1 | L2 | L3 | L4 | L5 | L6";
+
+    /// #217 S2：校验 `laneCConfirm` 每个条目 ∈ {L1..L6}（fail-closed；首错即返）。
+    ///
+    /// # Errors
+    /// 任一条目不在合法值域 ⇒ [`RuntimeError::Config`]（`ConfigKind::LaneCConfirmInvalid`）。
+    pub fn validate_lane_c_confirm(&self) -> Result<(), RuntimeError> {
+        for item in &self.lane_c_confirm {
+            if !matches!(item.as_str(), "L1" | "L2" | "L3" | "L4" | "L5" | "L6") {
+                return Err(RuntimeError::config(ConfigKind::LaneCConfirmInvalid {
+                    got: item.clone(),
+                    domain: Self::LANE_C_CONFIRM_DOMAIN.to_string(),
+                }));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// 并发配置（ADR-014）。
@@ -889,6 +919,8 @@ impl Config {
                 global: self.concurrency.max_concurrent_runs,
             }));
         }
+        // #217 S2：`approval.laneCConfirm` 值域 fail-closed（写配置即拒，不静默忽略）。
+        self.approval.validate_lane_c_confirm()?;
         // #174：tools.exposure 档位值域 fail-closed（同 lang 判例——写配置即拒）。
         for (name, lit) in &self.tools.exposure {
             if soxbot_core::exposure::Exposure::parse(lit).is_none() {
@@ -1191,7 +1223,7 @@ impl Config {
                         "enabled": {"type": "boolean", "default": false, "description": sdoc(Key::SchemaDocDecisionApprovalAssistEnabled)},
                         "threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7, "description": sdoc(Key::SchemaDocDecisionApprovalAssistThreshold)},
                         "timeoutMs": {"type": "integer", "minimum": 1, "default": 800}}}}},
-                "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash", "auto-mode", "strict"], "description": sdoc(Key::SchemaDocApprovalMode)}}},
+                "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash", "auto-mode", "strict"], "description": sdoc(Key::SchemaDocApprovalMode)}, "laneCConfirm": {"type": "array", "items": {"enum": ["L1", "L2", "L3", "L4", "L5", "L6"]}, "description": sdoc(Key::SchemaDocLaneCConfirm)}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
                     "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocMaxConcurrent)},
                     "per_session_max": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocPerSession)},
@@ -1282,6 +1314,11 @@ mod tests {
         assert_eq!(c.default_thinking_level, "medium");
         assert_eq!(c.session_dir, "~/.soxbot/sessions");
         assert_eq!(c.approval.mode, ApprovalMode::Auto);
+        // #217 S2 / TC-LCC-2-3：不写 `laneCConfirm` ⇒ 缺省空集，行为与现状一致。
+        assert!(
+            c.approval.lane_c_confirm.is_empty(),
+            "缺省 laneCConfirm 应为空集"
+        );
         assert_eq!(c.concurrency.max_concurrent_runs, 1);
         assert_eq!(c.concurrency.per_session_max, 1);
         assert_eq!(c.concurrency.queue_policy, QueuePolicy::Fifo);
@@ -1715,6 +1752,81 @@ mod tests {
     }
 
     /// ADR-027：三态齐全 + 映射到 CLI 面策略（缺省 = `auto` = 不问）。
+    /// #217 S2 / TC-LCC-2-1：合法 `laneCConfirm` 解析成功且回读一致。
+    #[test]
+    fn t_lcc_2_lane_c_confirm_parses_and_roundtrips() {
+        let json = GOLDEN.replace(
+            "\"approval\": { \"mode\": \"auto\" }",
+            "\"approval\": { \"mode\": \"ask\", \"laneCConfirm\": [\"L2\", \"L4\"] }",
+        );
+        let c = Config::from_json_validated(&json).expect("合法 laneCConfirm 必须可用");
+        assert_eq!(
+            c.approval.lane_c_confirm,
+            vec!["L2".to_string(), "L4".to_string()]
+        );
+        // 回读：重新解析同一 JSON 得到相同结构（`Config` 未实现 Serialize，故走再解析口径）。
+        let again = Config::from_json_validated(&json).unwrap();
+        assert_eq!(again.approval, c.approval);
+    }
+
+    /// #217 S2 / TC-LCC-2-2：非法 L 编号 / 非数组 / 空串 ⇒ fail-closed 报错，不静默忽略。
+    ///
+    /// 两条失败路径都算合规：
+    /// - **值域非法**（`L9` / `l2` / 空串）⇒ 解析成功、[`Config::validate`] 拒，文案定位到 `laneCConfirm`；
+    /// - **类型非法**（非数组）⇒ serde 在解析阶段即拒（`expected a sequence`），同样 fail-closed。
+    #[test]
+    fn t_lcc_2_lane_c_confirm_invalid_values_rejected() {
+        // 值域非法：必须由 validate 拒，且文案定位到键名（可诊断）。
+        let domain_cases: [(&str, &str); 3] = [
+            ("L9", "\"laneCConfirm\": [\"L9\"]"),
+            ("小写 l2", "\"laneCConfirm\": [\"l2\"]"),
+            ("空串", "\"laneCConfirm\": [\"\"]"),
+        ];
+        for (name, frag) in domain_cases {
+            let json = GOLDEN.replace(
+                "\"approval\": { \"mode\": \"auto\" }",
+                &format!("\"approval\": {{ \"mode\": \"ask\", {frag} }}"),
+            );
+            let err = Config::from_json_validated(&json)
+                .err()
+                .unwrap_or_else(|| panic!("{name}：应 fail-closed 报错"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("laneCConfirm"),
+                "{name}：错误文案应定位到 laneCConfirm，实际：{msg}"
+            );
+        }
+        // 类型非法（非数组）：serde 解析阶段即拒，同样 fail-closed。
+        let json = GOLDEN.replace(
+            "\"approval\": { \"mode\": \"auto\" }",
+            "\"approval\": { \"mode\": \"ask\", \"laneCConfirm\": \"L2\" }",
+        );
+        let err = Config::from_json_validated(&json)
+            .err()
+            .expect("非数组应 fail-closed 报错");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("expected a sequence") || msg.contains("laneCConfirm"),
+            "非数组：错误应指出类型不符，实际：{msg}"
+        );
+    }
+
+    /// #217 S2 / TC-LCC-2-3：不写该键 ⇒ 缺省空集（钉在 `golden_config_parses_and_validates`）；
+    /// 此处额外钉「空数组与不写等价」。
+    #[test]
+    fn t_lcc_2_lane_c_confirm_empty_array_equals_default() {
+        let json = GOLDEN.replace(
+            "\"approval\": { \"mode\": \"auto\" }",
+            "\"approval\": { \"mode\": \"auto\", \"laneCConfirm\": [] }",
+        );
+        let c = Config::from_json_validated(&json).expect("空数组必须可用");
+        assert!(c.approval.lane_c_confirm.is_empty());
+        assert_eq!(
+            Config::from_json_validated(GOLDEN).unwrap().approval,
+            c.approval
+        );
+    }
+
     #[test]
     fn approval_mode_maps_to_policy_and_default_is_auto() {
         assert_eq!(

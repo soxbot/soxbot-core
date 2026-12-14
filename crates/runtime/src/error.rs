@@ -204,6 +204,13 @@ pub enum ConfigKind {
         /// 合法值域说明。
         domain: String,
     },
+    /// `approval.laneCConfirm` 条目非法（#217 S2；非 L1–L6 ⇒ fail-closed）。
+    LaneCConfirmInvalid {
+        /// 实际值。
+        got: String,
+        /// 合法值域说明。
+        domain: String,
+    },
     /// `decision.threshold` 超界（decision-model D2；0.0..=1.0 之外 fail-closed）。
     DecisionThresholdInvalid {
         /// 实际值。
@@ -530,6 +537,7 @@ impl ConfigKind {
             Self::NetDenyDomainInvalid { .. } => Key::RtCfgNetDenyDomainInvalid,
             Self::ExposureValueUnknown { .. } => Key::RtCfgExposureValueUnknown,
             Self::CompactValueInvalid { .. } => Key::RtCfgCompactValueInvalid,
+            Self::LaneCConfirmInvalid { .. } => Key::RtCfgLaneCConfirmInvalid,
             Self::DecisionThresholdInvalid { got: _ } => Key::RtCfgDecisionThresholdInvalid,
             Self::DecisionTimeoutZero => Key::RtCfgDecisionTimeoutZero,
             Self::DecisionLowEmpty => Key::RtCfgDecisionLowEmpty,
@@ -648,6 +656,7 @@ impl ConfigKind {
             Self::CompactValueInvalid { field, got, domain } => {
                 vec![field.clone(), got.clone(), domain.clone()]
             }
+            Self::LaneCConfirmInvalid { got, domain } => vec![got.clone(), domain.clone()],
             Self::DecisionThresholdInvalid { got } => vec![got.clone()],
             Self::DecisionTimeoutZero | Self::DecisionLowEmpty => Vec::new(),
             Self::DecisionMidThresholdBelowThreshold { mid, threshold } => {

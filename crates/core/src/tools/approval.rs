@@ -785,16 +785,52 @@ impl ApprovalMode {
 /// **bypass 语义修正（#206 §3.3，业主已裁决）**：保留 `bypass`（`AutoApprove`）
 /// 名称，语义改为「跳过 Lane B 的证据要求」，**对 Lane C 无效**。
 ///
+/// **#217 S3 人工确认通道**：配置 `approval.laneCConfirm` 列出允许人工确认的条目
+/// （`L1`–`L6`）时，**且**当前为交互档（[`ApprovalMode::Interactive`]）时，命中该条目
+/// 改为弹一次确认：
+/// - `AllowOnce` ⇒ 放行（仅本条，不记忆）；
+/// - `Deny` ⇒ 拒绝；
+/// - `AlwaysAllow` ⇒ **拒绝**并明示「不接受会话级放行」（否则等于变相整段放开该条目）；
+/// - 非交互档 / 未配置该条目 ⇒ 与 #206 一致，硬拒。
+///
 /// **只拦 bash 面**：`approve_bash` / `approve_bash_assessed` 走 Lane 判定；
 /// fs/net 面原样透传（fs 写已有沙箱，net 已有 fail-closed 默认拒）。
 pub struct BlastRadiusGate {
     inner: Box<dyn ApprovalGate>,
+    /// #217：交互档可人工确认放行的 Lane C 条目（空 = 全硬拒，即 #206 原语义）。
+    lane_c_confirm: Vec<String>,
+    /// #217：交互档标志——仅此档允许走确认通道。
+    interactive: bool,
+    /// #217：确认提示闭包（与内层 `InteractiveGate` 共用同一 UI 桥）。
+    prompt: Option<PromptHook>,
 }
 
 impl BlastRadiusGate {
-    /// 包裹任意闸门（Lane C 在最内层前置拦截）。
+    /// 包裹任意闸门（Lane C 在最内层前置拦截；#206 原语义 = 全硬拒）。
     pub fn wrap(inner: Box<dyn ApprovalGate>) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            lane_c_confirm: Vec::new(),
+            interactive: false,
+            prompt: None,
+        }
+    }
+
+    /// #217 S3：挂上人工确认通道（`lane_c_confirm` 非空 **且** `interactive` 才生效）。
+    ///
+    /// builder 形态保留 `wrap(inner)` 的调用形态——`check-lane-c.sh` ② 对
+    /// `LedgerGate::wrap(Box::new(BlastRadiusGate::wrap` 做字符串级断言（防接线被删）。
+    #[must_use]
+    pub fn with_lane_c_confirm(
+        mut self,
+        lane_c_confirm: Vec<String>,
+        interactive: bool,
+        prompt: PromptHook,
+    ) -> Self {
+        self.lane_c_confirm = lane_c_confirm;
+        self.interactive = interactive;
+        self.prompt = Some(prompt);
+        self
     }
 
     /// Lane C 拒绝决议（`None` = 非 Lane C，交内层）。
@@ -803,11 +839,55 @@ impl BlastRadiusGate {
             reason: Key::ApprLaneCDenied.render(Lang::Zh, &[&why]),
         })
     }
+
+    /// #217 S3：命中 Lane C 后的决议——确认通道可用则弹一次，否则硬拒。
+    ///
+    /// 判定顺序（fail-closed）：
+    /// 1. 非 Lane C ⇒ `None`（交内层）；
+    /// 2. Lane C 但**非交互档** ⇒ 硬拒，理由含「非交互档」；
+    /// 3. Lane C 但该条目**未配置**确认 ⇒ 硬拒，理由同 #206（未配置条目不受影响）；
+    /// 4. 可确认 ⇒ 弹 prompt：`AllowOnce` 放行 / `Deny` 拒 / `AlwaysAllow` 拒（不受理会话级）。
+    fn lane_c_decision(&self, command: &str) -> Option<Decision> {
+        let why = crate::tools::blast_radius::lane_c_reason(command)?;
+        // `why` 形态 = `<L编号> <英文锚点>：<中文依据>`——取首个空白前的 L 编号。
+        let label = why.split_whitespace().next().unwrap_or_default();
+        let configured = self.lane_c_confirm.iter().any(|l| l == label);
+
+        if !self.interactive {
+            // 非交互档：即使配置了确认通道也不放行（无人可问）。
+            return Some(Decision::Deny {
+                reason: Key::ApprLaneCConfirmNonInteractive.render(Lang::Zh, &[&why]),
+            });
+        }
+        if !configured {
+            // 未配置该条目：维持 #206 硬拒（配置只影响列出的条目）。
+            return Some(Decision::Deny {
+                reason: Key::ApprLaneCDenied.render(Lang::Zh, &[&why]),
+            });
+        }
+        let Some(prompt) = &self.prompt else {
+            // 无可问的 UI 桥 ⇒ fail-closed。
+            return Some(Decision::Deny {
+                reason: Key::ApprLaneCDenied.render(Lang::Zh, &[&why]),
+            });
+        };
+        match prompt(&ApprovalRequest::bash(command, Some("lane-c"))) {
+            // 放行：本条一次性。**直接放行**，不再交内层 `InteractiveGate`——业主已针对
+            // Lane C 做过一次人工确认，再问一次是重复打扰。
+            PromptAnswer::AllowOnce => Some(Decision::Allow),
+            PromptAnswer::AlwaysAllow => Some(Decision::Deny {
+                reason: Key::ApprLaneCConfirmNoSessionAllow.render(Lang::Zh, &[&why]),
+            }),
+            PromptAnswer::Deny => Some(Decision::Deny {
+                reason: Key::ApprLaneCConfirmUserDenied.render(Lang::Zh, &[&why]),
+            }),
+        }
+    }
 }
 
 impl ApprovalGate for BlastRadiusGate {
     fn approve_bash(&self, command: &str) -> Decision {
-        if let Some(d) = Self::lane_c_denial(command) {
+        if let Some(d) = self.lane_c_decision(command) {
             return d;
         }
         self.inner.approve_bash(command)
@@ -818,7 +898,7 @@ impl ApprovalGate for BlastRadiusGate {
         command: &str,
         assessment: &crate::tools::bash_assess::BashAssessment,
     ) -> Decision {
-        if let Some(d) = Self::lane_c_denial(command) {
+        if let Some(d) = self.lane_c_decision(command) {
             return d;
         }
         self.inner.approve_bash_assessed(command, assessment)
@@ -851,25 +931,50 @@ pub struct ApprovalStack {
 }
 
 impl ApprovalStack {
+    /// 构造（#206 原语义：Lane C 全硬拒；既有调用点零变化）。
     pub fn new(
         mode: ApprovalMode,
         prompt: impl Fn(&ApprovalRequest) -> PromptAnswer + Send + Sync + 'static,
     ) -> Self {
+        Self::new_with_lane_c_confirm(mode, prompt, Vec::new())
+    }
+
+    /// #217 S3：带 `approval.laneCConfirm` 的构造——仅**交互档**且条目已列出时，
+    /// Lane C 命中改为弹一次人工确认；其余组合与 [`Self::new`] 逐条一致。
+    pub fn new_with_lane_c_confirm(
+        mode: ApprovalMode,
+        prompt: impl Fn(&ApprovalRequest) -> PromptAnswer + Send + Sync + 'static,
+        lane_c_confirm: Vec<String>,
+    ) -> Self {
+        let prompt: PromptHook = std::sync::Arc::new(prompt);
         let inner: Box<dyn ApprovalGate> = match mode {
-            ApprovalMode::Interactive => Box::new(InteractiveGate::new(prompt)),
+            ApprovalMode::Interactive => Box::new(InteractiveGate::new({
+                let p = prompt.clone();
+                move |req: &ApprovalRequest| p(req)
+            })),
             ApprovalMode::AutoApprove => Box::new(AllowAllGate),
             ApprovalMode::DenyBash => Box::new(DenyBashGate),
             // #99-T3：deny-readonly 真闸门（判定表见 bash_assess；未知 fail-closed）。
             ApprovalMode::DenyReadonly => Box::new(DenyReadonlyGate),
             // #196 M2：auto 档（fs 写需同意）+ strict 档（读写全需同意）。
-            ApprovalMode::Auto => Box::new(AutoFsGate::new(prompt)),
-            ApprovalMode::Strict => Box::new(StrictGate::new(prompt)),
+            ApprovalMode::Auto => Box::new(AutoFsGate::new({
+                let p = prompt.clone();
+                move |req: &ApprovalRequest| p(req)
+            })),
+            ApprovalMode::Strict => Box::new(StrictGate::new({
+                let p = prompt.clone();
+                move |req: &ApprovalRequest| p(req)
+            })),
         };
+        // #206 G2：Lane C 硬门包在**最内层**——任何档位（含 bypass/AutoApprove）
+        // 都绕不过；台账在其外仍能记录 Lane C 拒绝。
+        // #217 S3：交互档 + 配置条目 ⇒ 挂人工确认通道（builder 保留 wrap 形态供门禁断言）。
+        let interactive = matches!(mode, ApprovalMode::Interactive);
+        let blast =
+            BlastRadiusGate::wrap(inner).with_lane_c_confirm(lane_c_confirm, interactive, prompt);
         Self {
             mode,
-            // #206 G2：Lane C 硬门包在**最内层**——任何档位（含 bypass/AutoApprove）
-            // 都绕不过；台账在其外仍能记录 Lane C 拒绝。
-            gate: LedgerGate::wrap(Box::new(BlastRadiusGate::wrap(inner))),
+            gate: LedgerGate::wrap(Box::new(blast)),
         }
     }
 
@@ -1110,6 +1215,167 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #217 S3 / TC-LCC-3-1：交互档 + 配置 `["L2"]` + 业主选 `y` ⇒ 放行（仅本条）。
+    #[test]
+    fn t_lcc_3_1_interactive_allow_once_releases() {
+        let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asks_in = asks.clone();
+        let stack = ApprovalStack::new_with_lane_c_confirm(
+            ApprovalMode::Interactive,
+            move |_req: &ApprovalRequest| {
+                asks_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                PromptAnswer::AllowOnce
+            },
+            vec!["L2".to_string()],
+        );
+        let cmd = "git push origin --delete feature-x";
+        assert_eq!(stack.gate().approve_bash(cmd), Decision::Allow);
+        assert_eq!(
+            asks.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "应恰弹一次确认"
+        );
+        // 放行不记忆：第二条仍要问。
+        assert_eq!(stack.gate().approve_bash(cmd), Decision::Allow);
+        assert_eq!(
+            asks.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "一次性放行不记忆"
+        );
+    }
+
+    /// #217 S3 / TC-LCC-3-2：交互档 + 配置 `["L2"]` + 业主选 `n` ⇒ 拒绝。
+    #[test]
+    fn t_lcc_3_2_interactive_deny_rejects() {
+        let stack = ApprovalStack::new_with_lane_c_confirm(
+            ApprovalMode::Interactive,
+            |_| PromptAnswer::Deny,
+            vec!["L2".to_string()],
+        );
+        match stack
+            .gate()
+            .approve_bash("git push origin --delete feature-x")
+        {
+            Decision::Deny { reason } => {
+                assert!(reason.contains("Lane C"), "{reason}");
+                assert!(reason.contains("拒绝"), "应明示是业主拒绝：{reason}");
+            }
+            other => panic!("应拒绝，实际 {other:?}"),
+        }
+    }
+
+    /// #217 S3 / TC-LCC-3-3：交互档 + 配置 `["L2"]` + 业主选 `a` ⇒ 拒绝且理由含「会话级」。
+    #[test]
+    fn t_lcc_3_3_interactive_always_allow_rejected() {
+        let stack = ApprovalStack::new_with_lane_c_confirm(
+            ApprovalMode::Interactive,
+            |_| PromptAnswer::AlwaysAllow,
+            vec!["L2".to_string()],
+        );
+        match stack
+            .gate()
+            .approve_bash("git push origin --delete feature-x")
+        {
+            Decision::Deny { reason } => {
+                assert!(
+                    reason.contains("会话级"),
+                    "应明示不接受会话级放行：{reason}"
+                );
+            }
+            other => panic!("AlwaysAllow 不得放行 Lane C，实际 {other:?}"),
+        }
+    }
+
+    /// #217 S3 / TC-LCC-3-4：五种非交互档 + 配置 `["L2"]` ⇒ 仍硬拒，理由含「非交互档」。
+    #[test]
+    fn t_lcc_3_4_non_interactive_still_denies() {
+        let modes = [
+            ApprovalMode::AutoApprove,
+            ApprovalMode::Auto,
+            ApprovalMode::Strict,
+            ApprovalMode::DenyReadonly,
+            ApprovalMode::DenyBash,
+        ];
+        for mode in modes {
+            let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let asks_in = asks.clone();
+            let stack = ApprovalStack::new_with_lane_c_confirm(
+                mode,
+                move |_req: &ApprovalRequest| {
+                    asks_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    PromptAnswer::AllowOnce
+                },
+                vec!["L2".to_string()],
+            );
+            match stack
+                .gate()
+                .approve_bash("git push origin --delete feature-x")
+            {
+                Decision::Deny { reason } => {
+                    assert!(reason.contains("非交互档"), "{mode:?}: {reason}");
+                }
+                other => panic!("{mode:?}: 非交互档不得经确认放行，实际 {other:?}"),
+            }
+            assert_eq!(
+                asks.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "{mode:?}: 不得弹确认"
+            );
+        }
+    }
+
+    /// #217 S3 / TC-LCC-3-5：交互档 + 配置 `["L2"]` 下，L1 命令仍硬拒（未配置条目不受影响）。
+    #[test]
+    fn t_lcc_3_5_unlisted_entry_unaffected() {
+        let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asks_in = asks.clone();
+        let stack = ApprovalStack::new_with_lane_c_confirm(
+            ApprovalMode::Interactive,
+            move |_req: &ApprovalRequest| {
+                asks_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                PromptAnswer::AllowOnce
+            },
+            vec!["L2".to_string()],
+        );
+        match stack.gate().approve_bash("git push --force origin main") {
+            Decision::Deny { reason } => {
+                assert!(reason.contains("Lane C"), "{reason}");
+                assert!(
+                    !reason.contains("非交互档"),
+                    "L1 未配置 ⇒ 走 #206 原文案：{reason}"
+                );
+            }
+            other => panic!("未配置的 L1 应硬拒，实际 {other:?}"),
+        }
+        assert_eq!(
+            asks.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "未配置条目不得弹确认"
+        );
+    }
+
+    /// #217 S3 补充：`new()`（无配置）在交互档下 Lane C 仍全硬拒——既有语义零变化。
+    #[test]
+    fn t_lcc_3_new_without_config_still_hard_denies() {
+        let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asks_in = asks.clone();
+        let stack = ApprovalStack::new(ApprovalMode::Interactive, move |_req: &ApprovalRequest| {
+            asks_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            PromptAnswer::AllowOnce
+        });
+        for cmd in [
+            "git push --force origin main",
+            "git push origin --delete feature-x",
+            "rm -rf /tmp/x",
+        ] {
+            assert!(
+                matches!(stack.gate().approve_bash(cmd), Decision::Deny { .. }),
+                "{cmd} 应硬拒"
+            );
+        }
+        assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// #206 AC-2：Lane A 操作在 auto 档直放（无提示路径）。

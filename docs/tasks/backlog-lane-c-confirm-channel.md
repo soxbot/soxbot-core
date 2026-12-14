@@ -6,7 +6,7 @@
 - 计划文档：`docs/tasks/plan-lane-c-confirm-channel.md`
 - Issue：#217
 - 确认日期：2026-12-14
-- 状态：todo
+- 状态：done（2026-12-14）
 
 ## 1. 范围摘要
 
@@ -18,12 +18,12 @@
 
 | id | slice（可观察成果） | blocked_by | acceptance | touches | size | status |
 | --- | --- | --- | --- | --- | --- | --- |
-| S1 | 六条白名单改为结构化匹配：只读命令与 `echo` 输出的字面串不再被判 Lane C；六条真实命令仍各自命中 | — | `TC-LCC-1-1`~`1-3`：`grep`/`echo` 含 Lane C 字面串 ⇒ `classify` ≠ `Lane::C`；`TC-LCC-1-4`：六条真实命令 ⇒ `Lane::C` 且 `lane_c_reason` 含对应 L 编号；`TC-LCC-1-5`：远端删除的两种参数顺序与多个引用 ⇒ L2。既有 `lane_c_whitelist_hits` 保留并扩充，`negative_set_no_false_lane_c` 全绿 | `crates/core/src/tools/blast_radius.rs` | L | todo |
-| S2 | `config.json` 写 `"approval": {"laneCConfirm": ["L2"]}` 可被解析；写 `["L9"]` 或 `["l2"]` 判配置无效并报错 | — | `TC-LCC-2-1`：合法值解析成功且回读一致；`TC-LCC-2-2`：非法 L 编号 / 非数组 / 空串 ⇒ `Config::load` 或 `validate` 返 `Err`（fail-closed，不静默忽略）；`TC-LCC-2-3`：**不写该键** ⇒ 缺省为空集且行为不变 | `crates/runtime/src/config.rs` | S | todo |
-| S3 | 配置 `["L2"]` 后，交互档下弹一次确认：选 `y` 放行、选 `n` 拒绝、选 `a` 被拒并提示不接受会话级放行 | S2 | `TC-LCC-3-1`：`Interactive` + `AllowOnce` ⇒ `Decision::Allow`；`TC-LCC-3-2`：`Interactive` + `Deny` ⇒ `Deny`；`TC-LCC-3-3`：`Interactive` + `AlwaysAllow` ⇒ `Deny` 且理由含「会话级」语义键；`TC-LCC-3-4`：五种非交互档 + 配置 `["L2"]` ⇒ 仍 `Deny` 且理由含「非交互档」；`TC-LCC-3-5`：交互档 + 配置 `["L2"]` 下 L1 命令（`git push --force`）仍硬拒（未配置条目不受影响） | `crates/core/src/tools/approval.rs`、`crates/core/src/i18n/messages.rs` | M | todo |
-| S4 | Agent 试图写入 `approval.laneCConfirm` 的命令被判 Lane C 硬拒 | S1 | `TC-LCC-4-1`：`soxbot config set approval.laneCConfirm '["L2"]'` ⇒ `Lane::C`；`TC-LCC-4-2`：`echo '{"laneCConfirm":["L2"]}' > ~/.soxbot/config.json` ⇒ `Lane::C`；`TC-LCC-4-3`：只读的 `cat ~/.soxbot/config.json` / `soxbot config get approval.mode` ⇒ **不**判 Lane C（防误伤） | `crates/core/src/tools/blast_radius.rs` | M | todo |
-| S5 | ADR-059 落盘、ADR-052 带修订注记、`/policy` 视图如实说明新语义（三语） | S1, S2, S3, S4 | `TC-LCC-5-1`：`gate.sh standard` rc=0；`TC-LCC-5-2`：`/policy` 视图三语均不含「任何档位一律硬拒」的绝对表述，且说明「未配置时硬拒 / 配置后可人工确认」；`TC-LCC-5-3`：ADR-052 头部有指向 ADR-059 的修订注记 | `docs/design/decisions/adr-059-*.md`、`adr-052-lane-c-hard-deny.md`、`crates/core/src/i18n/messages.rs` | M | todo |
-| S6 | 改动 `crates/core/src/tools/` 下文件时 `classify-change.sh` 自动选中 `check-lane-c.sh` 并跑绿 | S1, S2, S3, S4, S5 | `TC-LCC-6-1`：`classify-change.sh --files "crates/core/src/tools/approval.rs"` 输出含 `check-lane-c`；`TC-LCC-6-2`：`--files "crates/core/src/agent/run.rs"` 输出**不含**它（不扩大触发面）；`TC-LCC-6-3`：`check-lane-c.sh --self-negative` rc=0（反恒真）；`TC-LCC-6-4`：`classify-change.sh --self-test` 七例仍全绿 | `scripts/classify-change.sh`、`scripts/check-lane-c.sh`、`scripts/gate.sh` | M | todo |
+| S1 | 六条白名单改为结构化匹配：只读命令与 `echo` 输出的字面串不再被判 Lane C；六条真实命令仍各自命中 | — | `TC-LCC-1-1`~`1-3`：`grep`/`echo` 含 Lane C 字面串 ⇒ `classify` ≠ `Lane::C`；`TC-LCC-1-4`：六条真实命令 ⇒ `Lane::C` 且 `lane_c_reason` 含对应 L 编号；`TC-LCC-1-5`：远端删除的两种参数顺序与多个引用 ⇒ L2。既有 `lane_c_whitelist_hits` 保留并扩充，`negative_set_no_false_lane_c` 全绿 | `crates/core/src/tools/blast_radius.rs` | L | done |
+| S2 | `config.json` 写 `"approval": {"laneCConfirm": ["L2"]}` 可被解析；写 `["L9"]` 或 `["l2"]` 判配置无效并报错 | — | `TC-LCC-2-1`：合法值解析成功且回读一致；`TC-LCC-2-2`：非法 L 编号 / 非数组 / 空串 ⇒ `Config::load` 或 `validate` 返 `Err`（fail-closed，不静默忽略）；`TC-LCC-2-3`：**不写该键** ⇒ 缺省为空集且行为不变 | `crates/runtime/src/config.rs` | S | done |
+| S3 | 配置 `["L2"]` 后，交互档下弹一次确认：选 `y` 放行、选 `n` 拒绝、选 `a` 被拒并提示不接受会话级放行 | S2 | `TC-LCC-3-1`：`Interactive` + `AllowOnce` ⇒ `Decision::Allow`；`TC-LCC-3-2`：`Interactive` + `Deny` ⇒ `Deny`；`TC-LCC-3-3`：`Interactive` + `AlwaysAllow` ⇒ `Deny` 且理由含「会话级」语义键；`TC-LCC-3-4`：五种非交互档 + 配置 `["L2"]` ⇒ 仍 `Deny` 且理由含「非交互档」；`TC-LCC-3-5`：交互档 + 配置 `["L2"]` 下 L1 命令（`git push --force`）仍硬拒（未配置条目不受影响） | `crates/core/src/tools/approval.rs`、`crates/core/src/i18n/messages.rs` | M | done |
+| S4 | Agent 试图写入 `approval.laneCConfirm` 的命令被判 Lane C 硬拒 | S1 | `TC-LCC-4-1`：`soxbot config set approval.laneCConfirm '["L2"]'` ⇒ `Lane::C`；`TC-LCC-4-2`：`echo '{"laneCConfirm":["L2"]}' > ~/.soxbot/config.json` ⇒ `Lane::C`；`TC-LCC-4-3`：只读的 `cat ~/.soxbot/config.json` / `soxbot config get approval.mode` ⇒ **不**判 Lane C（防误伤） | `crates/core/src/tools/blast_radius.rs` | M | done |
+| S5 | ADR-059 落盘、ADR-052 带修订注记、`/policy` 视图如实说明新语义（三语） | S1, S2, S3, S4 | `TC-LCC-5-1`：`gate.sh standard` rc=0；`TC-LCC-5-2`：`/policy` 视图三语均不含「任何档位一律硬拒」的绝对表述，且说明「未配置时硬拒 / 配置后可人工确认」；`TC-LCC-5-3`：ADR-052 头部有指向 ADR-059 的修订注记 | `docs/design/decisions/adr-059-*.md`、`adr-052-lane-c-hard-deny.md`、`crates/core/src/i18n/messages.rs` | M | done |
+| S6 | 改动 `crates/core/src/tools/` 下文件时 `classify-change.sh` 自动选中 `check-lane-c.sh` 并跑绿 | S1, S2, S3, S4, S5 | `TC-LCC-6-1`：`classify-change.sh --files "crates/core/src/tools/approval.rs"` 输出含 `check-lane-c`；`TC-LCC-6-2`：`--files "crates/core/src/agent/run.rs"` 输出**不含**它（不扩大触发面）；`TC-LCC-6-3`：`check-lane-c.sh --self-negative` rc=0（反恒真）；`TC-LCC-6-4`：`classify-change.sh --self-test` 七例仍全绿 | `scripts/classify-change.sh`、`scripts/check-lane-c.sh`、`scripts/gate.sh` | M | done |
 
 > 纪律（to-backlog §1–§2）：
 > - 每条切片独立可演示、独立可验收，大小适配单个上下文窗口；
@@ -44,12 +44,12 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| | S1 | | | | |
-| | S2 | | | | |
-| | S3 | | | | |
-| | S4 | | | | |
-| | S5 | | | | |
-| | S6 | | | | |
+| 2026-12-14 | S1 | 本提交 | unit,coverage,i18n,check-lane-c | 绿 | `split_tokens` 引号感知切词 + 命令位/参数位判定；补 `git push -d`；新增 4 测试（TC-LCC-1-1~1-5） |
+| 2026-12-14 | S2 | 本提交 | unit,coverage,i18n | 绿 | `ApprovalConfig` 去掉 `Copy` 加 `lane_c_confirm: Vec<String>`；`validate_lane_c_confirm` fail-closed；新增 `ConfigKind::LaneCConfirmInvalid` + 三语文案 + schema；3 测试 |
+| 2026-12-14 | S3 | 本提交 | unit,coverage,i18n,check-lane-c | 绿 | `BlastRadiusGate::with_lane_c_confirm` builder（保留 `wrap` 形态供门禁断言）；`ApprovalStack::new_with_lane_c_confirm`；`AllowOnce` 直接放行不再问内层；6 测试（TC-LCC-3-1~3-5 + 补充） |
+| 2026-12-14 | S4 | 本提交 | unit,coverage,i18n,check-lane-c | 绿 | `lane_c_confirm_write` = 写类 ∧ 含键名；`soxbot config get` 显式豁免；不占 L 编号（理由键 `BlastLaneWhyLaneCConfirmWrite`）；2 测试 |
+| 2026-12-14 | S5 | 本提交 | standard,ci-check | 绿 | ADR-059 新建；ADR-052 头部修订注记；README 索引；`/policy` 视图三语修订 |
+| 2026-12-14 | S6 | 本提交 | locale-robust,negative,check-lane-c | 绿 | `classify-change.sh` 对 `crates/core/src/tools/*` 选中 `check-lane-c`（self-test 7→9 例）；`gate.sh` 接入 probe/run/case（不进 GATES_ALL，计数维持 11） |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
 > 升格 Issue 的条件（发布批次 / Epic / 业主明示）见 AGENTS.md §4 R4/R6；发布批次 Release Note 引用本表 id。

@@ -68,7 +68,11 @@ scripts/sync-standard.sh
 # `capability-matrix`（Epic #202 #203）：双面能力注册表覆盖矩阵（scripts/check-capability-matrix.sh），
 #   仅 `capabilities.rs` / `slash.rs` / 矩阵脚本自身变更触发；**不进** GATES_ALL（同上）。
 #   运行：`bash scripts/check-capability-matrix.sh`（判定）+ `--self-negative`（负例自检，R3 必跑）。
-GATE_ORDER='unit coverage conformance locale-robust standard ci-check i18n negative capability-matrix'
+# `check-lane-c`（#217 S6）：Lane C 硬拒门禁（scripts/check-lane-c.sh），仅 `crates/core/src/tools/*`
+#   变更触发（审批核心面：blast_radius.rs / approval.rs / bash_assess.rs 均在此目录）；
+#   **不进** GATES_ALL（全量门禁计数维持 11，同 i18n/negative/capability-matrix 先例）。
+#   运行：`bash scripts/check-lane-c.sh`（判定）+ `--self-negative`（负例自检，R3 必跑）。
+GATE_ORDER='unit coverage conformance locale-robust standard ci-check i18n negative capability-matrix check-lane-c'
 
 PASSED=0
 FAILED=0
@@ -91,7 +95,7 @@ usage() {
   --files "a b c"   直接指定改动文件列表（默认从 git 推导；self-test 用）
   --base REF        比较基线（默认 main）
   --print-sensitive 打印不可逆面清单（单一真相源）后退出
-  --self-test       跑五例自检（清单内 / 清单外 / 纯文档 / 无改动 / scripts 面）后退出
+  --self-test       跑九例自检（清单内 / 清单外 / 纯文档 / 无改动 / scripts 面 / glob / tools 面）后退出
   --help, -h        打印本帮助
 
 输出:
@@ -155,6 +159,11 @@ gates_for_path() {
   crates/core/src/capabilities.rs | crates/shell-tui/src/slash.rs | scripts/check-capability-matrix.sh)
     acc="${acc} capability-matrix"
     ;;  esac
+  case "${path}" in
+  # check-lane-c（#217 S6）：审批核心面（Lane C 判定 + 闸门）任一变更 ⇒ Lane C 门禁必跑。
+  #   不进 GATES_ALL（同 capability-matrix 先例）；只盯 tools/ 目录，不扩大触发面。
+  crates/core/src/tools/*) acc="${acc} check-lane-c" ;;
+  esac
   printf '%s' "${acc}" | tr -s ' ' | sed 's/^ //; s/ $//'
 }
 
@@ -329,7 +338,7 @@ assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 g
   fi
 }
 
-printf 'INFO  self-test：七例逐项比对\n'
+printf 'INFO  self-test：九例逐项比对\n'
 assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'unit,coverage,conformance,ci-check' '1'
 assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check,i18n' '1'
 assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check' '1'
@@ -338,6 +347,9 @@ assert_case '⑤scripts 面（#89）' 'scripts/foo.sh' '0' 'locale-robust,ci-che
 # ⑥⑦：**含 `*` 的敏感面模式**（Issue #127）——引号化 pattern 会使这两例全灭。
 assert_case '⑥清单内（glob 路径 crates/*/src/lib.rs）' 'crates/cli/src/lib.rs' '1' 'unit,coverage,ci-check,i18n' '1'
 assert_case '⑦清单内（glob 路径 scripts/check-*.sh）' 'scripts/check-foo.sh' '1' 'locale-robust,ci-check,negative' '1'
+# ⑧⑨：check-lane-c 条件触发（#217 S6 / TC-LCC-6-1~6-2）——审批核心面选中，其他目录不扩大。
+assert_case '⑧审批核心面（tools/）选中 check-lane-c' 'crates/core/src/tools/approval.rs' '0' 'unit,coverage,ci-check,i18n,check-lane-c' '1'
+assert_case '⑨非审批面（agent/）不选 check-lane-c' 'crates/core/src/agent/run.rs' '0' 'unit,coverage,ci-check,i18n' '1'
 
 if [ "${FAILED}" -eq 0 ]; then
   printf 'CLASSIFY SELF-TEST SUMMARY  passed=%s failed=%s\n' "${PASSED}" "${FAILED}"

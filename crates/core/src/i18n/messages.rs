@@ -3175,6 +3175,11 @@ catalog! { Key:
         en: "irreversibly interrupts other processes",
         ja: "他プロセスを不可逆に中断します"
     },
+    BlastLaneWhyLaneCConfirmWrite = {
+        zh: "写入 approval.laneCConfirm 即打开 Lane C 人工确认通道，属难逆配置面，须由业主在 config.json 手动修改",
+        en: "writing approval.laneCConfirm opens the Lane C manual confirmation channel — a hard-to-reverse config surface that must be edited by the owner in config.json",
+        ja: "approval.laneCConfirm への書き込みは Lane C 手動確認チャネルを開くものです。不可逆に近い設定面のため、オーナーが config.json で直接編集する必要があります"
+    },
     /// Lane B 提示（表外写类；i18n 棘轮修复——原 LANE_B_NOTE 中文字面量）。
     BlastLaneBNote = {
         zh: "表外写类/未知命令：可逆面宽（Lane B），需确定性证据或审批确认",
@@ -3249,6 +3254,21 @@ catalog! { Key:
         zh: "该操作属 Lane C（难逆），任何审批档位（含 bypass）不可豁免：{}。请改用可逆方案或明确上报业主",
         en: "operation is Lane C (hard-to-reverse); no approval mode (including bypass) can override it: {}. use a reversible approach or escalate to the owner",
         ja: "この操作はLane C（不可逆）です。bypass を含むいかなる承認モードでも解除できません：{}。可逆的な方法に変更するか、オーナーに報告してください"
+    },
+    ApprLaneCConfirmNonInteractive = {
+        zh: "该操作属 Lane C（难逆）：{}。approval.laneCConfirm 已列出该条目，但人工确认通道仅在交互档（--approval-policy ask）可用；当前为非交互档，维持硬拒",
+        en: "operation is Lane C (hard-to-reverse): {}. approval.laneCConfirm lists this entry, but the manual confirmation channel is only available in interactive mode (--approval-policy ask); current mode is non-interactive, so it stays hard-denied",
+        ja: "この操作はLane C（不可逆）です：{}。approval.laneCConfirm にこの項目がありますが、手動確認チャネルは対話モード（--approval-policy ask）でのみ利用できます。現在は非対話モードのため、ハード拒否を維持します"
+    },
+    ApprLaneCConfirmUserDenied = {
+        zh: "该操作属 Lane C（难逆）：{}。业主在人工确认中选择了拒绝",
+        en: "operation is Lane C (hard-to-reverse): {}. the owner chose to deny in manual confirmation",
+        ja: "この操作はLane C（不可逆）です：{}。オーナーが手動確認で拒否しました"
+    },
+    ApprLaneCConfirmNoSessionAllow = {
+        zh: "该操作属 Lane C（难逆）：{}。人工确认通道不接受「本会话总是允许」（会话级放行等于整段放开该条目）；请逐条选择允许一次或拒绝",
+        en: "operation is Lane C (hard-to-reverse): {}. the manual confirmation channel does not accept \"always allow for this session\" (session-level release would open the entire entry); choose allow-once or deny per command",
+        ja: "この操作はLane C（不可逆）です：{}。手動確認チャネルでは「このセッションでは常に許可」を受け付けません（セッション単位の解放は項目全体の解放に等しいため）。コマンドごとに一度だけ許可するか拒否してください"
     },
     /// 审批模式名：交互模式。
     ApprModeInteractive = { zh: "交互模式（bash 内联审批）", en: "interactive (inline bash approval)", ja: "対話モード（bash インライン承認）" },
@@ -3442,6 +3462,11 @@ catalog! { Key:
         zh: "{} 的值「{}」非法——合法：{}",
         en: "{} value \"{}\" is invalid — valid: {}",
         ja: "{} の値「{}」が不正——有効：{}"
+    },
+    RtCfgLaneCConfirmInvalid = {
+        zh: "approval.laneCConfirm 的条目「{}」非法——合法：{}",
+        en: "approval.laneCConfirm entry \"{}\" is invalid — valid: {}",
+        ja: "approval.laneCConfirm の項目「{}」が不正——有効：{}"
     },
     RtCfgNetSearchSearxngNeedsBaseUrl = {
         zh: "net.search.provider=searxng 必须配 net.search.baseUrl（实例地址）",
@@ -4032,6 +4057,11 @@ catalog! { Key:
         zh: "审批模式（ADR-027：auto=不逐条审批（缺省，对齐 pi）；ask=交互逐条确认；deny-bash=一律拒绝）",
         en: "approval mode (ADR-027: auto = no per-item approval (default, aligned with pi); ask = interactive per-item confirmation; deny-bash = always reject)",
         ja: "承認モード（ADR-027：auto = 個別承認なし（既定、pi に準拠）；ask = 対話で個別確認；deny-bash = 常に拒否）"
+    },
+    SchemaDocLaneCConfirm = {
+        zh: "#217：允许交互档人工确认放行的 Lane C 条目（L1–L6）；缺省空 = 仍硬拒",
+        en: "#217: Lane C entries (L1–L6) that interactive mode may release after one manual confirmation; empty = still hard-deny",
+        ja: "#217：対話モードで手動確認後に解放できる Lane C 項目（L1–L6）；空 = 依然ハード拒否"
     },
     SchemaDocMaxConcurrent = {
         zh: "全局同时 Run 数上限",
@@ -5575,8 +5605,8 @@ catalog! { Key:
     TuiPromptJump = { zh: "ⓘ 跳转 {}/{}\n", en: "ⓘ jump {}/{}\n", ja: "ⓘ ジャンプ {}/{}\n" },
     /// **backlog#6**：提问跳转无锚点（转录里还没有任何提问）。
     TuiPromptJumpNone = { zh: "ⓘ 转录中暂无提问\n", en: "ⓘ no prompts in transcript yet\n", ja: "ⓘ 転写に質問なし\n" },
-    /// #196 M2：/policy 查看当前档。
-    TuiPolicyView = { zh: "policy：{}（修改：/policy <auto-mode|strict|bypass>）\n  Lane C（难逆：push --force / 删远端引用 / rm -rf 出工作区 / 管道进 shell / 改凭据 / kill 他进程）任何档位硬拒，bypass 仅豁免 Lane B 证据要求\n", en: "policy: {} (change: /policy <auto-mode|strict|bypass>)\n  Lane C (hard-to-reverse: push --force / remote ref delete / rm -rf outside workspace / pipe-to-shell / credential write / kill other proc) is denied in every mode; bypass only exempts Lane B evidence\n", ja: "policy: {}（変更: /policy <auto-mode|strict|bypass>）\n  Lane C（不可逆操作）は全モードで拒否。bypass は Lane B の証拠要件のみ免除\n" },
+    /// #196 M2：/policy 查看当前档。#217 S5：Lane C 语义改为「未配置硬拒 / 配置后交互档可人工确认」。
+    TuiPolicyView = { zh: "policy：{}（修改：/policy <auto-mode|strict|bypass>）\n  Lane C（难逆：push --force / 删远端引用 / rm -rf 出工作区 / 管道进 shell / 改凭据 / kill 他进程）缺省任何档位硬拒；bypass 仅豁免 Lane B 证据要求。业主在 config.json 的 approval.laneCConfirm 列出条目（如 [\"L2\"]）后，仅交互档（ask）可对**该条目**逐条人工确认放行\n", en: "policy: {} (change: /policy <auto-mode|strict|bypass>)\n  Lane C (hard-to-reverse: push --force / remote ref delete / rm -rf outside workspace / pipe-to-shell / credential write / kill other proc) is hard-denied in every mode by default; bypass only exempts Lane B evidence. Once the owner lists entries (e.g. [\"L2\"]) in approval.laneCConfirm in config.json, only interactive mode (ask) may release **those entries** via per-command manual confirmation\n", ja: "policy: {}（変更: /policy <auto-mode|strict|bypass>）\n  Lane C（不可逆：push --force / リモート参照削除 / rm -rf 作業領域外 / シェルへのパイプ / 認証情報書き換え / 他プロセスの kill）は既定で全モードで拒否。bypass は Lane B の証拠要件のみ免除。オーナーが config.json の approval.laneCConfirm に項目（例: [\"L2\"]）を列挙した場合、対話モード（ask）でのみ**その項目**をコマンド単位の手動確認で解放できます\n" },
     /// #196 M2：/policy 设定成功。
     TuiPolicySet = { zh: "✔ 审批档位已切换：{}\n{}", en: "✔ Approval policy switched: {}\n{}", ja: "✔ 承認ポリシー切替: {}\n{}" },
     /// #196 M2：/policy 非法值拒绝。
