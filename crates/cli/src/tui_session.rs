@@ -25016,8 +25016,15 @@ mod lc_logs_tests {
     use super::*;
 
     /// #208 M4（AC-5）：`/logs` 尾部学习边段——库不存在 ⇒ 显式一行说明（不静默略过）。
+    ///
+    /// ★ **必须持全局锁**（#216）：本测断言的是**中文**文案，而文案取自进程级全局态
+    /// `tui_style::LANG`。并行测试里任何持锁写者（如 `t_lang_roundtrip_all_variants`）
+    /// 一旦在断言区间内置为 Ja，这里读到的就是 `制約ストアなし …` ⇒ 随机红
+    ///（#216 实测：8 路负载 20 轮命中 1 次，panic 原文即日文文案）。
+    /// 同模块 `logs_summary_learning_edge_with_constraints` 同理（它也读 `lang()`）。
     #[test]
     fn logs_summary_learning_edge_missing_store() {
+        let _g = crate::tui_style::test_lock_globals();
         let tmp = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
         let out = logs_summary(&paths);
@@ -25028,8 +25035,12 @@ mod lc_logs_tests {
     }
 
     /// #208 M4（AC-5）：库存在且有约束 ⇒ 命中史可读（id/hits/misses/text 全在）。
+    ///
+    /// ★ 持锁理由同 `logs_summary_learning_edge_missing_store`（#216）：本测断言
+    /// `hits=` / 约束文本，其中 `hits=` 与表头文案取自全局语言态。
     #[test]
     fn logs_summary_learning_edge_with_constraints() {
+        let _g = crate::tui_style::test_lock_globals();
         use soxbot_core::agent::learning_edge::{ConstraintStore, distill};
         use soxbot_core::agent::report::StopReason;
         use soxbot_core::agent::verdict::UnitVerdict;
