@@ -44,12 +44,12 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-14 | S1 | 本提交 | unit,coverage,i18n,check-lane-c | 绿 | `split_tokens` 引号感知切词 + 命令位/参数位判定；补 `git push -d`；新增 4 测试（TC-LCC-1-1~1-5） |
-| 2026-12-14 | S2 | 本提交 | unit,coverage,i18n | 绿 | `ApprovalConfig` 去掉 `Copy` 加 `lane_c_confirm: Vec<String>`；`validate_lane_c_confirm` fail-closed；新增 `ConfigKind::LaneCConfirmInvalid` + 三语文案 + schema；3 测试 |
-| 2026-12-14 | S3 | 本提交 | unit,coverage,i18n,check-lane-c | 绿 | `BlastRadiusGate::with_lane_c_confirm` builder（保留 `wrap` 形态供门禁断言）；`ApprovalStack::new_with_lane_c_confirm`；`AllowOnce` 直接放行不再问内层；6 测试（TC-LCC-3-1~3-5 + 补充） |
-| 2026-12-14 | S4 | 本提交 | unit,coverage,i18n,check-lane-c | 绿 | `lane_c_confirm_write` = 写类 ∧ 含键名；`soxbot config get` 显式豁免；不占 L 编号（理由键 `BlastLaneWhyLaneCConfirmWrite`）；2 测试 |
-| 2026-12-14 | S5 | 本提交 | standard,ci-check | 绿 | ADR-059 新建；ADR-052 头部修订注记；README 索引；`/policy` 视图三语修订 |
-| 2026-12-14 | S6 | 本提交 | locale-robust,negative,check-lane-c | 绿 | `classify-change.sh` 对 `crates/core/src/tools/*` 选中 `check-lane-c`（self-test 7→9 例）；`gate.sh` 接入 probe/run/case（不进 GATES_ALL，计数维持 11） |
+| 2026-12-14 | S1 | 9f097bc1 | unit,coverage,i18n,check-lane-c | 绿 | `split_tokens` 引号感知切词 + 命令位/参数位判定；补 `git push -d`；新增 4 测试（TC-LCC-1-1~1-5） |
+| 2026-12-14 | S2 | 9f097bc1 | unit,coverage,i18n | 绿 | `ApprovalConfig` 去掉 `Copy` 加 `lane_c_confirm: Vec<String>`；`validate_lane_c_confirm` fail-closed；新增 `ConfigKind::LaneCConfirmInvalid` + 三语文案 + schema；3 测试 |
+| 2026-12-14 | S3 | 9f097bc1 | unit,coverage,i18n,check-lane-c | 绿 | `BlastRadiusGate::with_lane_c_confirm` builder（保留 `wrap` 形态供门禁断言）；`ApprovalStack::new_with_lane_c_confirm`；`AllowOnce` 直接放行不再问内层；6 测试（TC-LCC-3-1~3-5 + 补充） |
+| 2026-12-14 | S4 | 9f097bc1 | unit,coverage,i18n,check-lane-c | 绿 | `lane_c_confirm_write` = 写类 ∧ 含键名；`soxbot config get` 显式豁免；不占 L 编号（理由键 `BlastLaneWhyLaneCConfirmWrite`）；2 测试 |
+| 2026-12-14 | S5 | 9f097bc1 | standard,ci-check | 绿 | ADR-059 新建；ADR-052 头部修订注记；README 索引；`/policy` 视图三语修订 |
+| 2026-12-14 | S6 | 9f097bc1 | locale-robust,negative,check-lane-c | 绿 | `classify-change.sh` 对 `crates/core/src/tools/*` 选中 `check-lane-c`（self-test 7→9 例）；`gate.sh` 接入 probe/run/case（不进 GATES_ALL，计数维持 11） |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
 > 升格 Issue 的条件（发布批次 / Epic / 业主明示）见 AGENTS.md §4 R4/R6；发布批次 Release Note 引用本表 id。
