@@ -29,6 +29,9 @@ pub mod delegate;
 pub mod events;
 pub mod guardian;
 pub mod learning_edge;
+/// `/loop` 引擎（S6）。文件名 `loop.rs` 是关键字，用 path 属性注册。
+#[path = "loop.rs"]
+pub mod loop_engine;
 pub mod report;
 pub mod run;
 pub mod verdict;

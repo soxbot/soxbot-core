@@ -490,6 +490,7 @@ mod tests {
     /// 内容锚点（每节 ≥1 个哨兵）：人眼逐节核对时的机械备份（e2e 同源断言）。
     #[test]
     fn gallery_section_anchors() {
+        let _g = crate::tui_style::test_lock_globals(); // 防 lang/文案全局并发 flake（S6 命令数变化后暴露）
         let secs = render_all(WIDTH);
         let text = |id: &str| {
             secs.iter()

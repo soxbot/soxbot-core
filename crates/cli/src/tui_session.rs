@@ -5058,6 +5058,8 @@ pub fn run_tui(
     // #99 T4：技能库宿主（/reload 热重载；初始计数以库为准）。
     let mut skill_lib = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
     let mut skill_count = skill_lib.skills().len();
+    // agent-autonomy-loop S6：`/goal` 锚定的会话级 goal（`/loop` 消费；None = 未设）。
+    let mut loop_goal: Option<soxbot_core::agent::loop_engine::LoopGoal> = None;
     // #173 M2（F-3）：自定义斜杠命令宿主（$SOXBOT_HOME/commands + <ws>/.soxbot/commands）。
     // 优先级：内建 > 技能 > 自定义（AC-3）；发现错误 fail-loud 回显。
     let custom_cmds = soxbot_core::custom_commands::CustomCommands::discover(
@@ -9848,6 +9850,75 @@ pub fn run_tui(
                                                 r.map(|s| (id_t.clone(), s)).map_err(|e| (id_t, e)),
                                             );
                                         });
+                                    }
+                                }
+                            }
+                            SA::Goal => {
+                                // agent-autonomy-loop S6：解析 `/goal` 参数（纯逻辑在 core），
+                                // 逐个校验 task 存在，存为会话级 goal。
+                                let lang = crate::tui_style::lang();
+                                match soxbot_core::agent::loop_engine::parse_goal_args(&args) {
+                                    Ok(goal) => {
+                                        let store =
+                                            soxbot_core::tasks::TaskStore::at_workspace(&workspace);
+                                        match goal.task_ids.iter().try_for_each(|id| {
+                                            store.load(id).map(|_| ()).map_err(|e| (id.clone(), e))
+                                        }) {
+                                            Ok(()) => {
+                                                let n = goal.task_ids.len();
+                                                let max = goal.budget.max_iters;
+                                                loop_goal = Some(goal);
+                                                sb.push(
+                                                    &soxbot_core::i18n::Key::LoopGoalSet.render(
+                                                        lang,
+                                                        &[&(n).to_string(), &(max).to_string()],
+                                                    ),
+                                                );
+                                            }
+                                            Err((id, e)) => sb.push(
+                                                &soxbot_core::i18n::Key::TaskParseFail
+                                                    .render(lang, &[&id, &e.to_string()]),
+                                            ),
+                                        }
+                                    }
+                                    Err(e) => sb.push(
+                                        &soxbot_core::i18n::Key::TaskCmdBad.render(lang, &[&e]),
+                                    ),
+                                }
+                            }
+                            SA::Loop => {
+                                // agent-autonomy-loop S6：`/loop` 单步——机械判定下一步（选 task /
+                                // 全部 done / 预算耗尽）。模型执行与 L0 验证由后续切片接线；
+                                // 本臂只保证「停止条件不靠模型自评」。
+                                let lang = crate::tui_style::lang();
+                                match &loop_goal {
+                                    None => sb.push(&soxbot_core::i18n::Key::LoopNoGoal.get(lang)),
+                                    Some(goal) => {
+                                        let store =
+                                            soxbot_core::tasks::TaskStore::at_workspace(&workspace);
+                                        let engine =
+                                            soxbot_core::agent::loop_engine::LoopEngine::new(
+                                                goal.clone(),
+                                            );
+                                        match engine.decide(&store) {
+                                            soxbot_core::agent::loop_engine::LoopDecision::Continue { task_id } => {
+                                                let u = engine.usage();
+                                                sb.push(
+                                                    &soxbot_core::i18n::Key::LoopContinue.render(
+                                                        lang,
+                                                        &[&task_id, &(u.iters).to_string(), &(goal.budget.max_iters).to_string()],
+                                                    ),
+                                                );
+                                            }
+                                            soxbot_core::agent::loop_engine::LoopDecision::AllDone => {
+                                                sb.push(&soxbot_core::i18n::Key::LoopAllDone.get(lang));
+                                            }
+                                            soxbot_core::agent::loop_engine::LoopDecision::BudgetExhausted { axis } => {
+                                                sb.push(
+                                                    &soxbot_core::i18n::Key::LoopBudgetExhausted.render(lang, &[axis]),
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -17208,6 +17279,7 @@ mod tests {
     /// 也不重置 `committed_lines` 行水位——导致旧会话内容残留在内容区。
     #[test]
     fn slash_new_clears_content_area() {
+        let _g = crate::tui_style::test_lock_globals(); // 防 lang/文案全局并发 flake（S6 命令数变化后暴露）
         let mut backend = MockBackend::new(
             text_keys("你好")
                 .into_iter()
@@ -24317,6 +24389,7 @@ mod tc_tsf_defect_tests {
     /// 同一条提示在**作答一次之后**必须重新变回"不放行"，等**新一条提示**上屏才放行。
     #[test]
     fn tc_tsf_defect_1_answer_gate_rearms_every_approval_round() {
+        let _g = crate::tui_style::test_lock_globals(); // 防 lang/文案全局并发 flake（S6 命令数变化后暴露）
         // ① 机制面：直接看门在「作答后 / 新提示上屏后」两个时刻的判定。
         let mut be = MockBackend::with_answer_gate(vec![Key::Char('y')], true, "bash 审批");
         // 尚无提示上屏 ⇒ 不放行。

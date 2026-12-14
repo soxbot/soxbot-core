@@ -563,6 +563,17 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Kanban board (task tree)",
             ja: "看板ビュー（task ツリー）",
         },
+        // agent-autonomy-loop S6：`/goal` `/loop`。
+        "/goal" => Str {
+            zh: "锚定 goal（一组 task + 迭代预算）",
+            en: "Anchor a goal (task set + iteration budget)",
+            ja: "goal を設定（task 群 + 反復予算）",
+        },
+        "/loop" => Str {
+            zh: "运转 goal（机械判定下一步与停止）",
+            en: "Iterate the goal (mechanical next-step and stop)",
+            ja: "goal を回す（次の手と停止を機械判定）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",

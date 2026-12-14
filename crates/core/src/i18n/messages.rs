@@ -5873,6 +5873,13 @@ catalog! { Key:
     TaskAnchorNone = { zh: "task {} 未被锚定\n", en: "task {} is not anchored\n", ja: "task {} はアンカーされていません\n" },
     TaskHandoffStart = { zh: "正在生成 task {} 的交接摘要…\n", en: "Generating handoff summary for task {}…\n", ja: "task {} の引き継ぎ要約を生成しています…\n" },
     TaskHandoffWritten = { zh: "交接摘要已写入 task {}（{} 字）\n", en: "Handoff summary written to task {} ({} chars)\n", ja: "引き継ぎ要約を task {} に書き込みました（{} 文字）\n" },
+    /// `/goal` `/loop` 引擎（agent-autonomy-loop S6）。
+    LoopGoalUsage = { zh: "用法：/goal <task-id...> [--iters N]\n", en: "Usage: /goal <task-id...> [--iters N]\n", ja: "使い方：/goal <task-id...> [--iters N]\n" },
+    LoopGoalSet = { zh: "已锚定 goal：{} 个 task（上限 {} 次迭代）。用 /loop 运转。\n", en: "Goal anchored: {} tasks (max {} iterations). Run /loop to iterate.\n", ja: "goal を設定しました：{} 件の task（最大 {} 反復）。/loop で実行します。\n" },
+    LoopNoGoal = { zh: "本会话未锚定 goal。先用 /goal <task-id...> 设定。\n", en: "this session anchors no goal. Set one with /goal <task-id...> first.\n", ja: "このセッションは goal を設定していません。先に /goal <task-id...> を実行してください。\n" },
+    LoopContinue = { zh: "[loop] 下一步：task {}（已用 {}/{} 次迭代）\n", en: "[loop] next: task {} ({}/{} iterations used)\n", ja: "[loop] 次へ：task {}（{}/{} 反復使用）\n" },
+    LoopAllDone = { zh: "[loop] goal 内全部 task 已 done，停止。\n", en: "[loop] all tasks in the goal are done; stopping.\n", ja: "[loop] goal 内の全 task が完了したため停止します。\n" },
+    LoopBudgetExhausted = { zh: "[loop] 预算耗尽（{}），停止。\n", en: "[loop] budget exhausted ({}); stopping.\n", ja: "[loop] 予算を使い切りました（{}）。停止します。\n" },
     TaskHandoffFail = { zh: "交接摘要生成失败（task {} 未更新）：{}\n", en: "Handoff summary failed (task {} not updated): {}\n", ja: "引き継ぎ要約の生成に失敗（task {} は未更新）: {}\n" },
     TaskHandoffMalformed = { zh: "模型输出的交接摘要缺少段落：{}（要求四段：Anchored / Done / Remaining / Next）\n", en: "handoff summary is missing sections: {} (four required: Anchored / Done / Remaining / Next)\n", ja: "引き継ぎ要約にセクションがありません: {}（必須 4 セクション: Anchored / Done / Remaining / Next）\n" },
     TaskHandoffNoSession = { zh: "生成交接摘要需要活跃会话（无会话 id 无法生成）\n", en: "generating a handoff summary needs an active session (no session id)\n", ja: "引き継ぎ要約の生成にはアクティブなセッションが必要です（セッション id がありません）\n" },
