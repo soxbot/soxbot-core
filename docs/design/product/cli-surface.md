@@ -117,7 +117,7 @@
 
 | 分组 | 参数 | 期次 |
 | ------ | ------ | ------ |
-| **模型** | `--provider`、`--model <pattern\|provider/id[:thinking]>`、`--thinking <off…max>`、`--api-key`、`--list-models [search]`、`--models <patterns>` | M1a |
+| **模型** | `--provider`、`--model <pattern\|provider/id[:thinking]\|auto>`（`auto` = 开意图路由的保留字，见 §4 CLI-3 注）、`--thinking <off…max>`、`--api-key`、`--list-models [search]`、`--models <patterns>` | M1a |
 | **会话** | `-c, --continue`、`-r, --resume`、`--session <path\|id>`、`--fork <path\|id>`、`--new`、`-n, --name`、`--session-dir <dir>`、`--no-session` | M1a（**✅ CLI-4 已入库**） |
 | **角色与指令** | `--role <name>`（★新增） | M1c |
 | **角色与指令** | `--system-prompt`、`--append-system-prompt`、`--no-context-files, -nc` | M1a |
@@ -200,6 +200,21 @@
 >     预算装不下（`max_tokens < 2048`）⇒ **fail-loud**（不发请求）；模型不支持推理 ⇒
 >     档位不生效 + **stderr 显式告警**（不静默假装已生效）。以上数字**抄自 pi**（ADR-022 §2 逐条标注源码位置）。
 >   - `--models` 当前语义为**白名单**（约束 `--model` 解析）；pi 的 Ctrl+P 循环本仓暂无。
+>   - **`--model auto`（`backlog-model-auto-toggle` S1–S5）**：`auto` 是**保留字**（不是模型名）——
+>     选中/传入 `auto` ⇔ **开启意图路由**（`decision.enabled=true`，`defaultModel` 不动，
+>     留作关路由时的回落基准）；选中/传入任何具体模型 ⇔ 路由关 + 该模型成为 `defaultModel`。
+>     - **可用前提**：`config.json` 的 `decision` 段存在且 `decision.model` 与 `decision.low` 均非空；
+>       未齐备 ⇒ 候选面**不出现 `auto`**，文本命令/旗标**当场拒绝并指名缺失项**（不半写、不静默回落主力）。
+>     - **`--model auto` 只在启动时应用一次**（不每轮重放）：TUI 里之后 `/model <具体模型>` 写盘
+>       关路由，旗标不抢回。`--provider` 与 `--model auto` 同用 ⇒ **拒绝**（`auto` 无 provider 语义）；
+>       `--models` 白名单对 `auto` 跳过。
+>     - **三个候选面**都出现 `auto`（齐备时）：模型选择器首行、`/model ` 参数补全首位、
+>       `ctrl+p` 循环首位；路由开着时「（当前）」**只标 `auto` 行**。
+>     - **状态栏**：路由开 ⇒ `{decision.model} (intent) → {执行目标}`，其中执行目标 = `decision.high`
+>       （配了时）否则 `defaultProvider/defaultModel`（显示与实跑一致）；路由关 ⇒ intent 段消失。
+>       每帧从 `config.decision` 派生，热切换无需重启；本会话装配失败过后再选 `auto` 会重置重试。
+>     - **关闭路由时 `approvalAssist` 同时停用**（复用同一 router）：回显会明示「审批辅助同时停用」
+>       （`approvalAssist` 段本身保留不删）。
 > - **已入库**：**CLI-4 会话组 8 项**（`-c/--continue` / `-r/--resume` / `--session <id|path>` /
 >   `--fork <id|path>` / `--new` / `-n/--name` / `--session-dir <dir>` / `--no-session`）。
 >   - **冲突规则单一真源** = `SessionFlags::plan()`（解析期即跑，fail-loud）：
@@ -409,6 +424,10 @@
 > 「本工作区 ↔ 全部工作区」。窗口 10 行（选中项居中）、选中行反显；画在输入框上方，**regular 与全屏同一路径**。
 > 模型列表一行 `provider/model` + `ctx/out`，当前档标「（当前）」且光标初始对准它；跨 provider 选择会**同时**落
 > `defaultProvider` + `defaultModel`（先校验后写，不半切换）。
+> **`auto` 保留行（`backlog-model-auto-toggle`）**：`decision` 段齐备时列表**首行**是 `auto`（意图路由开），
+> 选中 ⇒ 只写 `decision.enabled=true`（`defaultModel` 不动）；选中任一具体模型 ⇒ 路由关 + 落 `defaultModel`。
+> 路由开着时「（当前）」**只标 `auto` 行**（一屏一个「当前」；`defaultModel` 此时只是关路由时的回落基准）。
+> `/model auto` 文本命令、`/model ` 补全首位、`ctrl+p` 循环首位与此同语义同落盘路径。
 > **`/` 命令补全已入库（P3，同日）**：输入 `/` ⇒ 候选菜单（前缀过滤、**≤5 条** = pi `autocompleteMaxVisible`，
 > 首条默认高亮）、`Tab` **接受**（写进输入行、**不提交**）、`↑`/`↓` 移高亮（菜单开着时优先于输入历史）、
 > `Esc` 关菜单（**不清输入行**）、`Enter` 照常提交。regular 与全屏同一路径（ADR-025 §2c）。
