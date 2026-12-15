@@ -117,7 +117,7 @@
 
 | 分组 | 参数 | 期次 |
 | ------ | ------ | ------ |
-| **模型** | `--provider`、`--model <pattern\|provider/id[:thinking]\|auto>`（`auto` = 开意图路由的保留字，见 §4 CLI-3 注）、`--thinking <off…max>`、`--api-key`、`--list-models [search]`、`--models <patterns>` | M1a |
+| **模型** | `--provider`、`--model <pattern\|provider/id[:thinking]\|auto>`（auto = 开意图路由的保留字，见 §4 CLI-3 注）、`--thinking <off…max>`、`--api-key`、`--list-models [search]`、`--models <patterns>` | M1a |
 | **会话** | `-c, --continue`、`-r, --resume`、`--session <path\|id>`、`--fork <path\|id>`、`--new`、`-n, --name`、`--session-dir <dir>`、`--no-session` | M1a（**✅ CLI-4 已入库**） |
 | **角色与指令** | `--role <name>`（★新增） | M1c |
 | **角色与指令** | `--system-prompt`、`--append-system-prompt`、`--no-context-files, -nc` | M1a |
