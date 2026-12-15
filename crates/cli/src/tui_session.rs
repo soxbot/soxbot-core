@@ -2111,18 +2111,31 @@ pub(crate) fn push_event_line_raw(
             ..
         } => {
             use soxbot_core::i18n::Key;
+            // 业主 2026-12-16 裁定：**未命中是设计内默认路径，不是异常**。
+            // 判了但没省到钱（`work` / `Unclear` / 置信带不足）⇒ 不上屏——每轮都播报
+            // 等于把「一切正常」变成噪声（实测 223 条 journal 里未命中 100%，warning
+            // 因此退化为每次请求必现的固定行）。留痕不丢：journal `intent-route` 行
+            // 照旧逐 run 落盘，状态栏 `(intent)` 段照旧显示路由已生效。
+            // 唯一例外 = 判定**不可用**（决策模型超时/网络错/应答畸形）——那是真故障，
+            // 按 warn 色提示（用户需要知道「路由在配但连不上」）。
             let msg = if *routed {
                 Key::TuiEvIntentRoutedHit.render(
                     lang,
                     &[to.as_str(), status.as_str(), &format!("{:.2}", confidence)],
                 )
-            } else {
+            } else if matches!(
+                status,
+                soxbot_core::agent::classifier::ClassifyStatus::Unavailable
+            ) {
                 Key::TuiEvIntentRoutedMiss.render(
                     lang,
                     &[to.as_str(), status.as_str(), &format!("{:.2}", confidence)],
                 )
+            } else {
+                return;
             };
-            push_event_line(events, EV_OK, msg);
+            let sgr = if *routed { EV_OK } else { EV_WARN };
+            push_event_line(events, sgr, msg);
             return;
         }
         _ => return,
@@ -21145,6 +21158,44 @@ mod tests {
     }
 
     // ══ 业主 B2（2026-11-06）：事件行分级 TTL + 红行按键确认 ══
+
+    /// **意图路由瞬时行的三态口径**（业主 2026-12-16 裁定：未命中是设计内默认路径，
+    /// 不是异常——不播报；只有真故障才上屏）。
+    ///
+    /// 事件注入走 `push_event_line_raw`（纯函数面，不依赖 harness 时序）：
+    /// - 命中（`routed=true`）⇒ 绿色「意图路由 → …」；
+    /// - 未命中且 `Unclear`（`work` / 低相关 / 置信带不足）⇒ **零行**；
+    /// - 未命中且 `Unavailable`（决策模型超时/网络错）⇒ 黄色「判定不可用」。
+    #[test]
+    fn ev_intent_routed_miss_is_silent_unless_unavailable() {
+        use soxbot_core::agent::classifier::ClassifyStatus;
+        let mk = |routed: bool, status: ClassifyStatus| RunEvent::IntentRouted {
+            routed,
+            from: "jingyuan/glm-5.3-flash".into(),
+            to: "jingyuan/glm-5.4".into(),
+            status,
+            confidence: 0.0,
+        };
+        // 未命中 · Unclear ⇒ 不上屏（此前每轮必现的「未命中·回落」行）。
+        let mut ev = std::collections::VecDeque::new();
+        let mut retry = 0u32;
+        push_event_line_raw(&mk(false, ClassifyStatus::Unclear), &mut ev, &mut retry);
+        assert!(ev.is_empty(), "未命中（Unclear）不得上屏：{ev:?}");
+        // 未命中 · Classified（判为 work 档或置信带不足）⇒ 同样不上屏。
+        push_event_line_raw(&mk(false, ClassifyStatus::Classified), &mut ev, &mut retry);
+        assert!(ev.is_empty(), "未命中（Classified）不得上屏：{ev:?}");
+        // 未命中 · Unavailable ⇒ 真故障，黄色告警。
+        push_event_line_raw(&mk(false, ClassifyStatus::Unavailable), &mut ev, &mut retry);
+        assert_eq!(ev.len(), 1, "判定不可用必须提示：{ev:?}");
+        assert_eq!(ev[0].1, EV_WARN, "不可用按 warn 色");
+        assert!(ev[0].2.contains("判定不可用"), "文案：{}", ev[0].2);
+        // 命中 ⇒ 绿色提示（既有行为不变）。
+        ev.clear();
+        push_event_line_raw(&mk(true, ClassifyStatus::Classified), &mut ev, &mut retry);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].1, EV_OK);
+        assert!(ev[0].2.contains("意图路由 →"), "文案：{}", ev[0].2);
+    }
 
     /// 分级 TTL：红 30s / 黄 10s / 绿 5s——注入时钟虚拟快进，同一条推入后
     /// 在各档边界上验收「红比黄活得久、黄比绿活得久」。

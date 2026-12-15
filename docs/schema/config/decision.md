@@ -130,7 +130,8 @@ choice 候选集只有 `trivial` / `work` 两目，Unclear 由相关性 Noul 唯
 - **journal `intent-route` 行**（每 run 至多 1 条）：结构载荷
   `routed`/`status`/`confidence`/`from`/`to`/`detail`——机器面，持久层不焊死语种；
 - **TUI 瞬时行**（`RunEvent::IntentRouted`，`showInTui` 闸门在**派发侧**）：
-  三语文案区分命中（低档目标）与回落（主力）；
+  命中显绿色瞬时行；**未命中不上屏**（设计内默认路径，不是异常——留痕在 journal
+  与状态栏）；判定 `Unavailable`（决策模型超时/网络错）⇒ 黄色「判定不可用」行；
 - **装配失败**：`RunEvent::IntentRoutedDisabled { reason }` 一次性 warning。
 
 ## 8. 回滚

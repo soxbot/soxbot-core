@@ -64,7 +64,10 @@ flowchart TD
 - **journal `intent-route` 行**（每 run 至多 1 条，store 建立后直写）：结构载荷
   `routed`/`status`/`confidence`/`from`/`to`/`detail`——**机器面，持久层不焊死语种**；
 - **TUI 瞬时行**（`RunEvent::IntentRouted`，`showInTui` 闸门在**派发侧**——false ⇒
-  不派事件，渲染逐字节不变）：三语文案区分命中（低档目标）与回落（主力）；
+  不派事件，渲染逐字节不变）：**命中**（低档目标）显绿色瞬时行；**未命中不上屏**
+  （业主 2026-12-16 裁定：未命中是设计内默认路径，不是异常——每轮播报等于噪声；
+  留痕在 journal 与状态栏 `(intent)` 段，不丢）；唯一例外 = 判定 `Unavailable`
+  （决策模型超时/网络错）⇒ 黄色「判定不可用」瞬时行（真故障需要被看见）；
 - **装配失败**：`RunEvent::IntentRoutedDisabled { reason }` 一次性 warning；
 - journal 状态字面量 = `classified`/`unclear`/`unavailable`（T1 面既有形态，小写机器字）。
 
