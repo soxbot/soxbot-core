@@ -6,7 +6,7 @@
 - 计划文档：`docs/tasks/plan-model-auto-toggle.md`（状态 confirmed，2026-12-15）
 - Issue：无（轻轨单元；业主未要求升格，R4 免 Issue）
 - 确认日期：2026-12-15
-- 状态：todo
+- 状态：done（2026-12-16 记录回写；S1–S6 全部 done，末笔为 S6 文档登记 + 全量门禁收口）
 
 ## 1. 范围摘要
 

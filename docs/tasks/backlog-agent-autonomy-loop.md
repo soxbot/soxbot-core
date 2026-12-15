@@ -1,7 +1,7 @@
 # Backlog: 自主迭代闭环（`plan-agent-autonomy-loop` 拆解）
 
 > **Plan**: `docs/tasks/plan-agent-autonomy-loop.md`（socratic-plan 访谈 3 轮 16 项决策全收敛，业主已确认）
-> **Status**: active
+> **Status**: done（2026-12-16 记录回写；S1–S6 全部 done）
 > **Created**: 2026-12-10
 
 ## 范围摘要

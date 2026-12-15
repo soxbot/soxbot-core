@@ -56,6 +56,10 @@ flowchart TD
 `classify-change.sh` 对 `scripts/**` 变更机械触发（非 scripts 变更不触发），**不进** `gate.sh all` 的 GATES_ALL。
 该套件有**干净树守卫** ⇒ 触发时须在**已提交树**上跑（次序：改 → 提交 → 复跑受影响门禁含 `negative`）。
 
+**随批随跑门禁（i18n 棘轮）**：`i18n`（裸中文界面文案基线棘轮，`scripts/gate.sh i18n`）与 `negative` 的差异在于——
+它**在** `gate.sh all` 的 GATES_ALL 内（0.9.0 发布门评审后业主裁定纳入，`EXPECTED_GATE_COUNT` 10→11），
+轻轨下同样由 `classify-change.sh` 机械选择；判定失败即红灯，**不得**以「只是文案」为由跳过。
+
 ### 2.5 记账与定期全量门禁
 
 - **免 Issue，但逐条记账**到 `docs/tasks/fastlane.md`（日期 / commit / 一行说明）；**发布门必须有 Release Note**（见 §3.2）。

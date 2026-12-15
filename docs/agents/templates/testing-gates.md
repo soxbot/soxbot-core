@@ -14,6 +14,7 @@
 | 跨 locale 一致 | A+B | shell 门禁在两种 locale 下同判 | 触及 `*.sh` 时 | `scripts/gate.sh locale-robust` | 判定行与跳过行逐行一致（§8） |
 | 标准漂移 | A+B | 标准真源与全局副本一致 | 触及标准面时 | `scripts/gate.sh standard` | rc=0 |
 | 禁止 CI 路径 | A+B | 仓库内不得存在 CI pipeline | 每次提交 | `scripts/gate.sh ci-check` | rc=0 |
+| i18n 裸中文棘轮 | A+B | 受管 `.rs` 界面文案不得出现裸中文（i18n 表外漏网） | A：`scripts/classify-change.sh` 机械选择；B：随全量门禁 | `scripts/gate.sh i18n` | rc=0，裸中文界面文案 = 0（基线棘轮，Epic #169 §4.2；底层 `scripts/check-i18n-hardcoded.py`；0.9.0 发布门评审后纳入 `GATES_ALL`，`gate.sh all` 必跑） |
 | 安全与依赖审计 | A+B | 已知漏洞、越权、注入 | 每次提交（机械）/ 发布门前 | `scripts/check-deps.sh` | 无未处置的高危项 |
 | 全量 TC 回放（negative） | A（条件触发）+ B | 既有用例集回归；防门禁集合 / 夹具 / 锚 / 审计表静默腐烂 | A：`scripts/**` 变更时由 `scripts/classify-change.sh` 机械触发（仅此条件，非 scripts 变更不触发）；B：发布门第 4 步 | `scripts/negative-tests.sh` | rc=0；**不进 `scripts/gate.sh all` 集合**（方案 C，Issue #87——全量门禁时另行补跑一次）；A 触发时须在**已提交树**上跑（套件有干净树守卫） |
 | 冒烟测试 | B | 最快速度确认"能启动、能干活" | 发布门首步 | `scripts/gate.sh smoke` | 核心路径 5 分钟内跑通 |

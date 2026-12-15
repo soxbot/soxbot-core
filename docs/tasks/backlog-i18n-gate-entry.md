@@ -1,7 +1,7 @@
 # Backlog: i18n 门禁标准入口（plan-i18n-gate-entry）
 
 > **Plan**: [docs/tasks/plan-i18n-gate-entry.md](plan-i18n-gate-entry.md)（已过确认门）
-> **Status**: active
+> **Status**: done（2026-12-16 记录回写；S1 实际由 0.9.0 发布门期间 `7f2f251` 实现，S2 本轮补登）
 > **Created**: 2025-12-03
 
 ## 台账
@@ -17,4 +17,5 @@
 
 ## 执行记录
 
-- （待记）
+- 2026-12-10 `7f2f251`：S1 落地（见台账；当时未回写本文件）。
+- 2026-12-16：S2 落地——双文档登记 + 状态回写（S1→done、文件头 Status→done、plan 状态→done）。

@@ -2,8 +2,8 @@
 
 > 产出自 `socratic-plan` 访谈确认稿（业主明示确认后才算定稿）；下游拆解走 `to-backlog`。
 
-- 状态：interview（待业主确认）
-- 确认日期：—
+- 状态：done（2026-12-16 记录回写；S1 由 `7f2f251` 实现、S2 双文档登记完成，详见 backlog-i18n-gate-entry.md）
+- 确认日期：2025-12-03（R1 四项决策全 A）
 
 ## Plan summary
 

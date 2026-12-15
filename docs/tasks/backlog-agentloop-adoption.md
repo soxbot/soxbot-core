@@ -1,7 +1,7 @@
 # Backlog: DeepSeek Harness 采纳项落地（Issue #201 / `docs/research/` 决议回链）
 
 > **Plan**: 研究笔记决议索引（`docs/research/deepseek-harness-agent-loop.md` §4）+ Issue #201（socratic-plan 访谈已收口 D1~D9 全确认，决议留痕于 Issue §10）
-> **Status**: active
+> **Status**: done（2026-12-16 记录回写；S1–S5 全部 done）
 > **Created**: 2025-12-04
 
 ## 范围摘要
