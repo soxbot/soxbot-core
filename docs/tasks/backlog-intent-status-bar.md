@@ -43,9 +43,9 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-14 | S1 | 本提交 | unit,coverage,ci-check,i18n | 绿 | `FrameCtx.intent_model` + `footer_stats_line` 拼接 + 4 测（TC-ISB-1-1~1-4）；**实际构造点 9 处**（台账只列 2 处）：render.rs 2 / backend.rs 2 / tui_document.rs 2 / tui_session.rs 3（均无 `..Default::default()`） |
-| 2026-12-14 | S2 | 本提交 | 同上 | 绿 | `TuiInfo.intent_model` + 纯函数 `intent_initial_model` / `intent_str` + 主循环 `intent_active`（`IntentRoutedDisabled` 置 false）+ 2 测（TC-ISB-2-1~2-4） |
-| 2026-12-14 | S3 | 本提交 | 同上 | 绿 | **偏离 AC-5 前提**：`render_gallery` 18 节全走 `TuiDocument::render_lines`、**不含统计行** ⇒「若含 stats 行样例」不成立，不新增节（`SECTIONS=18` 被 e2e A1 + 单测钉死）；改为 80 列固定宽样例测试（TC-ISB-3-1） |
+| 2026-12-14 | S1 | `918dd26f` | unit,coverage,ci-check,i18n | 绿 | `FrameCtx.intent_model` + `footer_stats_line` 拼接 + 4 测（TC-ISB-1-1~1-4）；**实际构造点 9 处**（台账只列 2 处）：render.rs 2 / backend.rs 2 / tui_document.rs 2 / tui_session.rs 3（均无 `..Default::default()`） |
+| 2026-12-14 | S2 | `918dd26f` | 同上 | 绿 | `TuiInfo.intent_model` + 纯函数 `intent_initial_model` / `intent_str` + 主循环 `intent_active`（`IntentRoutedDisabled` 置 false）+ 2 测（TC-ISB-2-1~2-4） |
+| 2026-12-14 | S3 | `918dd26f` | 同上 | 绿 | **偏离 AC-5 前提**：`render_gallery` 18 节全走 `TuiDocument::render_lines`、**不含统计行** ⇒「若含 stats 行样例」不成立，不新增节（`SECTIONS=18` 被 e2e A1 + 单测钉死）；改为 80 列固定宽样例测试（TC-ISB-3-1） |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
 
