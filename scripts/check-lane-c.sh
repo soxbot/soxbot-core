@@ -8,8 +8,8 @@
 #   ③ 白名单 L1–L6 与已批准清单字符串级一致（AC-6：阈值不可被单方调宽）；
 #   ④ AC-1 行为断言：单测 t206_ac1_lane_c_denied_in_all_modes 在册；
 #   ⑤ 负例自检（--self-negative）：脚本对"缺模块"的树必须报红（反恒真）；
-#   ⑥ #217 复核 B2：`approval.laneCConfirm` 必须**接线到运行时**——`run.rs` 里
-#     必须出现 `new_with_lane_c_confirm`（否则配置项解析校验都通但永不生效）。
+#   ⑥ `plan-lane-c-option` S1（业主裁决 4C）：已删除的 Lane C 确认开关**不得接线回潮**
+#     ——`run.rs` 不得再出现 `new_with_lane_c_confirm`，且必须走 `ApprovalStack::new`。
 #
 # 退出码：0 = 全绿；1 = 断言失败；2 = 前置不满足。
 # ============================================================================
@@ -89,17 +89,15 @@ cargo test -p soxbot-core --lib t206_ --quiet 2>/dev/null \
   || fail "④ t206_ 行为断言未通过"
 pass "④ AC-1 行为断言（六档 × 白名单）通过"
 
-# ⑥ #217 复核 B2：laneCConfirm 配置项必须真的接到运行时。
-# 背景：S3 在 core 层实现了确认通道，但 `crates/runtime/src/run.rs` 仍调
-# `ApprovalStack::new(...)`（传空集）——配置项解析/校验全通却永不生效，
-# 且 core 层单测直接构造 stack 所以全部通过（复核时发现）。
-# 断言 = 三个分支均用 `new_with_lane_c_confirm`，且无残留的裸 `ApprovalStack::new(`。
+# ⑥ `plan-lane-c-option` S1（业主裁决 4C）：配置键 `approval.laneCConfirm` 已删除 ⇒
+#    断言改为「run.rs 不得再引用该开关」。行为面由 core 单测钉住（交互档弹确认 /
+#    bypass 放行 / 无交互面硬拒），此处只防接线回潮。
 RUN_RS="crates/runtime/src/run.rs"
-grep -q "new_with_lane_c_confirm" "$RUN_RS" \
-  || fail "⑥ laneCConfirm 未接线到运行时（run.rs 缺 new_with_lane_c_confirm）"
-if grep -q "ApprovalStack::new(" "$RUN_RS"; then
-  fail "⑥ run.rs 仍有裸 ApprovalStack::new（配置项会静默丢失）"
+if grep -q "new_with_lane_c_confirm" "$RUN_RS"; then
+  fail "⑥ run.rs 仍引用已删除的 new_with_lane_c_confirm（S1 应改回 ApprovalStack::new）"
 fi
-pass "⑥ laneCConfirm 已接线到运行时（run.rs 三分支均带配置）"
+grep -q "ApprovalStack::new" "$RUN_RS" \
+  || fail "⑥ run.rs 缺审批栈构造（ApprovalStack::new）"
+pass "⑥ 已删除开关的接线未回潮（run.rs 走 ApprovalStack::new）"
 
 echo "check-lane-c: 全部断言通过"
