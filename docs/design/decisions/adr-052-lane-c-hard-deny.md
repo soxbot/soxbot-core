@@ -8,6 +8,11 @@
   只读命令引用 Lane C 字面量不再误伤；(2) 新增 `approval.laneCConfirm` 配置键，业主列出条目后
   **仅交互档**可逐条人工确认放行（`AlwaysAllow` 不受理）。白名单 L1–L6 条目与 `check-lane-c.sh`
   真相源地位不变。
+- **修订注记（2026-12-16，`lane-c-option`）**：本 ADR 决定 1 的「任何档位硬拒」与决定 3 的
+  「bypass 对 Lane C 无效」自 [ADR-060](adr-060-lane-c-option-by-mode.md) 起**作废**——
+  Lane C 改为**按档位给选项**：`ask` / `auto` / `strict` 三档命中时弹一次确认（`y` 放行本条 /
+  `a` 按完整命令文本记住 / `n` 拒绝），`bypass`（缺省档）**直接放行**，`deny` 两档与无 UI 桥
+  仍硬拒。三车道分类、`BlastRadiusGate` 挂点、白名单 L1–L6 与 `check-lane-c.sh` 真相源地位不变。
 
 ## 背景
 

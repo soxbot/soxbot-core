@@ -4,6 +4,13 @@
 - **状态**：已接受（业主确认，Issue #217）
 - **关联**：ADR-052（Lane C 硬拒）、ADR-053（Lane C 文案 i18n 化）、#206、#217
 - **计划文档**：`docs/tasks/plan-lane-c-confirm-channel.md`；台账：`docs/tasks/backlog-lane-c-confirm-channel.md`
+- **修订注记（2026-12-16，`lane-c-option`）**：本 ADR 的**决定 2 / 3 / 4 已被
+  [ADR-060](adr-060-lane-c-option-by-mode.md) 取代**——配置键 `approval.laneCConfirm` 删除
+  （残留键忽略并告警）；确认通道不再依赖配置、不再限 `Interactive` 单档（`ask`/`auto`/`strict`
+  三档全弹）；`a` 由「拒绝」改为「受理并按完整命令文本记住」；「写该键判 Lane C」随键删除而移除。
+  **决定 1（命令位 + 参数位结构化匹配）与 #220 的命令替换体递归判定继续有效**；
+  替换体的处理由「硬拒」改为「弹确认 + 附替换提示」（ADR-060 §4）。
+  下文原文保留，不静默抹除。
 
 ## 背景
 
