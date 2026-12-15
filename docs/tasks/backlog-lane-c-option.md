@@ -49,4 +49,4 @@
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
 | TUI 生产桥 `ApprovalBridge` 的 always 短路覆盖 core 层记忆 | **未解决** | `cli/src/main.rs` 的 hook 在 UI 层置位后直接返回 `AlwaysAllow`，不再问 UI；对 Lane C 效果是「`a` 之后同档位后续 Lane C 命令直接放行」。core 的命令文本记忆在 TUI 生产路径被覆盖（daemon RPC 路径无此短路，与 core 一致）。收口需改 `ApprovalBridge` 短路语义，波及所有审批类型 ⇒ 另立切片。详见 ADR-060「已知边界」 |
-| `check-phasing-consistency.sh` 报 AC-6c③ 两处 FAIL | **非本任务引入** | `negative-tests.sh` TC-X-7/TC-X-8 因此报红。根因是 `bbe3f599`（model-auto-toggle S6）给 `cli-surface.md` §6 模型行加了 `auto`，但脚本 `EXP_PARAM_TOTAL=43` / `EXP_PARAM_M1A` 未同步（多出 `auto`）。属既有欠账，修法是脚本期望表补登，不在本台账范围 |
+| `check-phasing-consistency.sh` 报 AC-6c③ 两处 FAIL | **已修（`69d66293`）** | 根因是 `bbe3f599`（model-auto-toggle S6）在 `cli-surface.md` §6 模型行加的说明文字用了反引号（`` `auto` ``），被 `extract_params` 当成参数 ⇒ 期望表 43 对不上 44，连带 negative TC-X-7/8 报红。修法 = 文档侧去掉反引号（散文不计入参数表），**未**改脚本期望表。修正后 negative 214/214 绿 |
