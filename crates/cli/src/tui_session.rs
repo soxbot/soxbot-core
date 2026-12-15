@@ -3417,6 +3417,9 @@ struct TuiArgCompletions<'a> {
     store: Option<&'a soxbot_core::session::SessionStore>,
     /// 本工作区作用域键（`/resume` 只列本工作区会话；与 P1 同源）。
     scope: &'a str,
+    /// **backlog-model-auto-toggle S3**：`/model auto` 是否进补全首位（真源 =
+    /// [`Config::decision_ready`]；未齐备 ⇒ 不出现，与选择器/循环同判据）。
+    auto_ready: bool,
 }
 
 impl soxbot_shell_tui::slash::ArgCompletions for TuiArgCompletions<'_> {
@@ -3435,7 +3438,7 @@ impl soxbot_shell_tui::slash::ArgCompletions for TuiArgCompletions<'_> {
                 })
                 .collect(),
             "/theme" => theme_arg_candidates(self.paths, prefix),
-            "/model" => model_arg_candidates(self.paths, self.provider, prefix),
+            "/model" => model_arg_candidates(self.paths, self.provider, prefix, self.auto_ready),
             "/role" => soxbot_core::prompt::list_roles(self.paths.root())
                 .into_iter()
                 .filter(|n| hit(n))
@@ -3523,23 +3526,33 @@ fn theme_arg_candidates(
         .collect()
 }
 
-/// 模型候选（`/model`）：**当前 provider** 下的模型 id（按 id 排序，确定性）。
+/// 模型候选（`/model`）：`auto` 保留字（齐备时，首位）+ **当前 provider** 下的模型 id
+/// （按 id 排序，确定性）。
 ///
-/// 读盘失败（models.json 缺失/损坏）⇒ **空**（不弹错候选；`/model <名>` 的
-/// fail-loud 校验仍在提交侧，本处不抢）。
+/// 读盘失败（models.json 缺失/损坏）⇒ 仅剩 `auto`（若齐备）或**空**（不弹错候选；
+/// `/model <名>` 的 fail-loud 校验仍在提交侧，本处不抢）。
+///
+/// **backlog-model-auto-toggle S3**：`auto` 只在 `auto_ready`（= [`Config::decision_ready`]）
+/// 时进首位；保留字优先于同名真实模型（D2）——真实同名模型不在本候选面露出
+/// （仍可用 `provider/auto` 全名从选择器选中）。
 fn model_arg_candidates(
     paths: &RuntimePaths,
     provider: &str,
     prefix: &str,
+    auto_ready: bool,
 ) -> Vec<soxbot_shell_tui::slash::Candidate> {
     use soxbot_shell_tui::slash::Candidate;
+    let mut out: Vec<Candidate> = Vec::new();
+    if auto_ready && (prefix.is_empty() || soxbot_runtime::config::AUTO_MODEL.starts_with(prefix)) {
+        out.push(auto_candidate());
+    }
     let Ok(cfg) =
         soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
     else {
-        return Vec::new();
+        return out;
     };
     let Some(entry) = cfg.providers.get(provider) else {
-        return Vec::new();
+        return out;
     };
     let mut rows: Vec<(String, String)> = entry
         .models
@@ -3553,14 +3566,30 @@ fn model_arg_candidates(
         })
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0));
-    rows.into_iter()
-        .filter(|(id, _)| prefix.is_empty() || id.starts_with(prefix))
-        .map(|(id, d)| Candidate {
-            insert: format!("/model {id}"),
-            label: id,
-            desc: Some(d),
-        })
-        .collect()
+    out.extend(
+        rows.into_iter()
+            .filter(|(id, _)| prefix.is_empty() || id.starts_with(prefix))
+            .map(|(id, d)| Candidate {
+                insert: format!("/model {id}"),
+                label: id,
+                desc: Some(d),
+            }),
+    );
+    out
+}
+
+/// **backlog-model-auto-toggle S3**：`auto` 保留字的补全候选（标签 = `auto`，说明 =
+/// 意图路由开 [`Key::TuiAutoDetail`]）。
+fn auto_candidate() -> soxbot_shell_tui::slash::Candidate {
+    soxbot_shell_tui::slash::Candidate {
+        insert: format!("/model {}", soxbot_runtime::config::AUTO_MODEL),
+        label: soxbot_runtime::config::AUTO_MODEL.to_string(),
+        desc: Some(
+            soxbot_core::i18n::Key::TuiAutoDetail
+                .get(crate::tui_style::lang())
+                .to_string(),
+        ),
+    }
 }
 
 /// **#149 P3**：补全菜单态同步（**纯函数**，便于「按键前」「出帧前」两处调用同一口径）。
@@ -3972,10 +4001,18 @@ fn open_session_picker(
 }
 
 /// 模型候选（`models.json` 全量；当前档标 `（当前）` 并把光标对准它）。
+///
+/// **backlog-model-auto-toggle S3**：`auto_ready`（= [`Config::decision_ready`]）⇒ 首行是
+/// `auto` 保留字（payload = `auto`，与 [`apply_model_pick`] 的保留字入口对接）；
+/// `routing_on`（= `decision.enabled`）⇒ 「当前」只落在 `auto` 行（D8：一屏只允许一个
+/// 「当前」，`auto` 是当前生效的选择；`defaultModel` 此时只是关路由时的回落基准），
+/// `defaultModel` 那一行不标；路由关时保持原口径（`defaultModel` 标当前）。
 fn open_model_picker(
     paths: &RuntimePaths,
     provider: &str,
     model: &str,
+    auto_ready: bool,
+    routing_on: bool,
 ) -> Result<OpenPicker, String> {
     let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| {
@@ -3992,7 +4029,8 @@ fn open_model_picker(
             if def.reasoning {
                 detail.push_str(" · reasoning");
             }
-            let is_cur = p == provider && id == model;
+            // 路由开 ⇒ 当前 = `auto`，具体模型行一律不标（D8）。
+            let is_cur = !routing_on && p == provider && id == model;
             if is_cur {
                 detail
                     .push_str(soxbot_core::i18n::Key::TuiCurrentMark.get(crate::tui_style::lang()));
@@ -4004,6 +4042,20 @@ fn open_model_picker(
     let mut items = Vec::new();
     let mut payloads = Vec::new();
     let mut cur: Option<usize> = None;
+    if auto_ready {
+        // 首行：`auto` 保留字。路由开 ⇒ 标「当前」且光标对准它。
+        let mut detail = soxbot_core::i18n::Key::TuiAutoDetail
+            .get(crate::tui_style::lang())
+            .to_string();
+        if routing_on {
+            detail.push_str(soxbot_core::i18n::Key::TuiCurrentMark.get(crate::tui_style::lang()));
+            cur = Some(0);
+        }
+        items.push(
+            PickItem::new(soxbot_runtime::config::AUTO_MODEL.to_string()).with_detail(detail),
+        );
+        payloads.push(soxbot_runtime::config::AUTO_MODEL.to_string());
+    }
     for (p, id, detail, is_cur) in rows {
         let full = format!("{p}/{id}");
         if is_cur {
@@ -4168,7 +4220,10 @@ fn apply_model_pick(paths: &RuntimePaths, config: &mut Arc<Config>, full: &str) 
 /// 口径 = 模型选择器同源（`models.json` 全 providers，按 (provider, model) 字典序
 /// 稳定排序——与 [`open_model_picker`] 的排序一致，循环顺序 = 选择器顺序）；当前档
 /// 不在序列里（如 models.json 已删该模型）⇒ 从头算「下一个」。
-fn model_cycle_candidates(paths: &RuntimePaths) -> Result<Vec<String>, String> {
+///
+/// **backlog-model-auto-toggle S3**：`auto_ready`（= [`Config::decision_ready`]）⇒ 首位是
+/// `auto` 保留字（与选择器同序同源，D5）。
+fn model_cycle_candidates(paths: &RuntimePaths, auto_ready: bool) -> Result<Vec<String>, String> {
     let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| e.to_string())?;
     let mut rows: Vec<String> = Vec::new();
@@ -4178,16 +4233,27 @@ fn model_cycle_candidates(paths: &RuntimePaths) -> Result<Vec<String>, String> {
         }
     }
     rows.sort();
+    if auto_ready {
+        rows.insert(0, soxbot_runtime::config::AUTO_MODEL.to_string());
+    }
     Ok(rows)
 }
 
 /// **backlog#5**：模型循环切换落盘（方向 `forward`：下/上一个；**纯函数**段——
 /// 序列非空时取邻位并走 [`apply_model_pick`] 全量校验落盘）。
 ///
+/// **backlog-model-auto-toggle S3**：路由开时「当前位」= `auto`（而非 `defaultModel`），
+/// forward 落到序列第 2 项、backward 绕回末项；路由关时口径不变。
+///
 /// 返回回显（成功/失败各态；空序列 ⇒ 诚实回显不可用，不动配置）。
 fn model_cycle(paths: &RuntimePaths, config: &mut Arc<Config>, forward: bool) -> String {
-    let cur = format!("{}/{}", config.default_provider, config.default_model);
-    let rows = match model_cycle_candidates(paths) {
+    let routing_on = config.decision.as_ref().is_some_and(|d| d.enabled);
+    let cur = if routing_on {
+        soxbot_runtime::config::AUTO_MODEL.to_string()
+    } else {
+        format!("{}/{}", config.default_provider, config.default_model)
+    };
+    let rows = match model_cycle_candidates(paths, config.decision_ready()) {
         Ok(rows) => rows,
         Err(e) => {
             return soxbot_core::i18n::Key::TuiModelsLoadFail
@@ -4223,11 +4289,15 @@ fn model_cycle(paths: &RuntimePaths, config: &mut Arc<Config>, forward: bool) ->
         return soxbot_core::i18n::Key::TuiModelCycled.render(crate::tui_style::lang(), &[&target]);
     }
     let echo = apply_model_pick(paths, config, &target);
-    if echo.contains(
-        soxbot_core::i18n::Key::TuiSwitchReject
-            .get(crate::tui_style::lang())
-            .trim(),
-    ) {
+    // **backlog-model-auto-toggle S3**：循环到 `auto` 时落盘路径已给出「意图路由已开启」
+    // 回显（`auto` 不是模型，不得再冠「模型切换：auto」）；拒绝态（含 `auto` 未齐备）原样透传。
+    if target == soxbot_runtime::config::AUTO_MODEL
+        || echo.contains(
+            soxbot_core::i18n::Key::TuiSwitchReject
+                .get(crate::tui_style::lang())
+                .trim(),
+        )
+    {
         return echo;
     }
     soxbot_core::i18n::Key::TuiModelCycled.render(crate::tui_style::lang(), &[&target])
@@ -6383,6 +6453,7 @@ pub fn run_tui(
             provider: &config.default_provider,
             store: store.as_ref(),
             scope: &scope,
+            auto_ready: config.decision_ready(),
         };
         // **#150 T3**：命令名阶段动态候选 = 技能（真源 = 同一 `skill_lib` ⇒ AC-9 同源）。
         let cmds_src = TuiCommandCompletions {
@@ -6882,7 +6953,13 @@ pub fn run_tui(
             // 与 `/model`、`/thinking` 共用落盘路径（校验/回显/热更新同一口径）。
             Key::CtrlL => {
                 // `ctrl+l` = 打开模型选择器（等价 `/model` 无参）。
-                match open_model_picker(&paths, &config.default_provider, &config.default_model) {
+                match open_model_picker(
+                    &paths,
+                    &config.default_provider,
+                    &config.default_model,
+                    config.decision_ready(),
+                    config.decision.as_ref().is_some_and(|d| d.enabled),
+                ) {
                     Ok(op) => {
                         let n = op.picker.len();
                         sb.push(&soxbot_core::i18n::Key::TuiModelList.render(
@@ -7342,6 +7419,8 @@ pub fn run_tui(
                                         &paths,
                                         &config.default_provider,
                                         &config.default_model,
+                                        config.decision_ready(),
+                                        config.decision.as_ref().is_some_and(|d| d.enabled),
                                     ) {
                                         Ok(op) => {
                                             let n = op.picker.len();
@@ -9124,6 +9203,8 @@ pub fn run_tui(
                                         &paths,
                                         &config.default_provider,
                                         &config.default_model,
+                                        config.decision_ready(),
+                                        config.decision.as_ref().is_some_and(|d| d.enabled),
                                     ) {
                                         Ok(op) => {
                                             let n = op.picker.len();
@@ -10576,6 +10657,7 @@ pub fn run_tui(
             provider: &config.default_provider,
             store: store.as_ref(),
             scope: &scope,
+            auto_ready: config.decision_ready(),
         };
         let cmds_src = TuiCommandCompletions {
             skills: &skill_lib,
@@ -22994,7 +23076,7 @@ mod session_cli_tests {
     fn p2_model_picker_marks_current_and_selects_it() {
         let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（（当前））：防并发 set_lang(En) flake
         let (_config, paths, _w, _i, _t) = deps();
-        let op = open_model_picker(&paths, "jingyuan", "glm-4.7").expect("模型列表");
+        let op = open_model_picker(&paths, "jingyuan", "glm-4.7", false, false).expect("模型列表");
         assert_eq!(op.kind, PickKind::Models);
         assert_eq!(op.picker.len(), 2);
         assert_eq!(
@@ -23026,7 +23108,7 @@ mod session_cli_tests {
         let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（models.json 加载失败）：防并发 set_lang(En) flake
         let tmp = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
-        let err = open_model_picker(&paths, "jingyuan", "glm-5.3").unwrap_err();
+        let err = open_model_picker(&paths, "jingyuan", "glm-5.3", false, false).unwrap_err();
         assert!(err.contains("models.json 加载失败"), "{err}");
     }
 
@@ -23068,6 +23150,7 @@ mod session_cli_tests {
             provider: "jingyuan",
             store: Some(&st),
             scope: &scope,
+            auto_ready: false,
         };
         let ins = |v: &[soxbot_shell_tui::slash::Candidate]| -> Vec<String> {
             v.iter().map(|c| c.insert.clone()).collect()
@@ -23100,6 +23183,7 @@ mod session_cli_tests {
             provider: "jingyuan",
             store: Some(&st),
             scope: &scope,
+            auto_ready: false,
         };
         // `/theme ` ⇒ 内置三档 + 自定义主题。
         let themes = ins(&src.args_for("/theme", ""));
@@ -23135,6 +23219,7 @@ mod session_cli_tests {
             provider: "jingyuan",
             store: None,
             scope: &scope,
+            auto_ready: false,
         };
         assert!(no_store.args_for("/resume", "").is_empty());
         // 未支持命令 ⇒ 空。
@@ -23983,6 +24068,185 @@ mod session_cli_tests {
         assert!(
             on_disk.contains("approvalAssist"),
             "不得删除用户的 approvalAssist 段：{on_disk}"
+        );
+    }
+
+    /// **TC-MAT-3-1**：`open_model_picker`（decision 齐备、路由开）⇒ 首行是 `auto`、
+    /// `payloads[0] == "auto"`、「当前」标记**只在** `auto` 行、光标对准它（D8）。
+    #[test]
+    fn mat_3_1_picker_puts_auto_first_and_marks_only_it_when_routing_on() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（（当前））：防并发 set_lang flake
+        let (config, paths, _w, _i, _t) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", true)));
+        assert!(config.decision_ready() && config.decision.as_ref().unwrap().enabled);
+        let op = open_model_picker(
+            &paths,
+            &config.default_provider,
+            &config.default_model,
+            true,
+            true,
+        )
+        .expect("模型列表");
+        assert_eq!(op.kind, PickKind::Models);
+        assert_eq!(op.payloads[0], "auto", "payload 首位必须是保留字 auto");
+        assert_eq!(op.picker.len(), 3, "auto + 两个模型（不为 auto 多造一行）");
+        let first = &op.picker.items()[0];
+        assert!(
+            first.label.ends_with("auto"),
+            "首行 label 应为 auto：{first:?}"
+        );
+        let sel = op.picker.selected().expect("选中");
+        assert!(
+            sel.label.ends_with("auto"),
+            "路由开 ⇒ 光标对准 auto：{sel:?}"
+        );
+        let marked: Vec<String> = op
+            .picker
+            .items()
+            .iter()
+            .filter(|i| i.detail.as_deref().is_some_and(|d| d.contains("（当前）")))
+            .map(|i| i.label.clone())
+            .collect();
+        assert_eq!(marked.len(), 1, "「当前」只能标一行：{marked:?}");
+        assert!(marked[0].ends_with("auto"), "{marked:?}");
+        // `defaultModel` 那一行此时只是回落基准，不得标「当前」（D8）。
+        let concrete = op
+            .picker
+            .items()
+            .iter()
+            .find(|i| i.label.ends_with(&config.default_model))
+            .expect("defaultModel 行");
+        assert!(
+            !concrete.detail.as_deref().unwrap().contains("（当前）"),
+            "{concrete:?}"
+        );
+    }
+
+    /// **TC-MAT-3-2**：未齐备 ⇒ 无 `auto` 行，列表与改动前逐字节相同（回归）。
+    #[test]
+    fn mat_3_2_picker_has_no_auto_row_when_decision_not_ready() {
+        let _g = crate::tui_style::test_lock_globals();
+        for (label, ready, picker_ready) in [
+            ("缺 decision 段", false, false),
+            ("有 decision 但缺 low", false, false),
+        ] {
+            let (_config, paths, _w, _i, _t) = if label.starts_with("缺 decision") {
+                deps()
+            } else {
+                deps_with_decision(Some(("jingyuan/jev-latest", "  ", false)))
+            };
+            // 调用方按 `decision_ready()` 传参；未齐备 ⇒ 既无 auto 行也不能标它。
+            assert!(!ready);
+            let op = open_model_picker(&paths, "jingyuan", "glm-5.3", picker_ready, false)
+                .expect("模型列表");
+            assert_eq!(
+                op.payloads,
+                vec!["jingyuan/glm-4.7", "jingyuan/glm-5.3"],
+                "{label}：未齐备时列表必须与改动前逐字节相同"
+            );
+            assert!(
+                op.picker
+                    .items()
+                    .iter()
+                    .all(|i| !i.label.contains("auto") && !i.label.ends_with("auto")),
+                "{label}：不得出现 auto 行"
+            );
+        }
+    }
+
+    /// **TC-MAT-3-3**：`model_arg_candidates` 首位 == `auto`（齐备）/ 不含（未齐备）。
+    #[test]
+    fn mat_3_3_arg_candidates_put_auto_first_only_when_ready() {
+        let _g = crate::tui_style::test_lock_globals();
+        use soxbot_shell_tui::slash::ArgCompletions as _;
+        let (config, paths, workspace, _info, _tmp) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", false)));
+        let scope = soxbot_core::session::scope_key(&workspace);
+        let ready = TuiArgCompletions {
+            paths: &paths,
+            provider: "jingyuan",
+            store: None,
+            scope: &scope,
+            auto_ready: true,
+        };
+        let got = ready.args_for("/model", "");
+        let ins: Vec<String> = got.iter().map(|c| c.insert.clone()).collect();
+        assert_eq!(
+            ins,
+            vec![
+                "/model auto".to_string(),
+                "/model glm-4.7".to_string(),
+                "/model glm-5.3".to_string()
+            ],
+            "齐备 ⇒ auto 首位 + 本 provider 模型（按 id 排序）"
+        );
+        assert!(
+            got[0].desc.as_deref().unwrap().contains("意图路由"),
+            "auto 行应带说明：{:?}",
+            got[0]
+        );
+        // 前缀过滤仍生效（输入 `a` 只留 auto）。
+        let ins_a: Vec<String> = ready
+            .args_for("/model", "a")
+            .iter()
+            .map(|c| c.insert.clone())
+            .collect();
+        assert_eq!(ins_a, vec!["/model auto".to_string()]);
+        // 未齐备 ⇒ 不含 auto（与改动前一致）。
+        let not_ready = TuiArgCompletions {
+            paths: &paths,
+            provider: "jingyuan",
+            store: None,
+            scope: &scope,
+            auto_ready: false,
+        };
+        let ins2: Vec<String> = not_ready
+            .args_for("/model", "")
+            .iter()
+            .map(|c| c.insert.clone())
+            .collect();
+        assert_eq!(
+            ins2,
+            vec!["/model glm-4.7".to_string(), "/model glm-5.3".to_string()],
+            "未齐备 ⇒ 不含 auto"
+        );
+        let _ = config;
+    }
+
+    /// **TC-MAT-3-4**：`model_cycle_candidates` 首位 == `auto`（齐备）；路由开时
+    /// 「当前位」= `auto` ⇒ forward 落到序列第 2 项（而不是 `defaultModel` 的下一个）。
+    #[test]
+    fn mat_3_4_cycle_puts_auto_first_and_treats_it_as_current_when_routing_on() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (mut config, paths, _w, _i, _t) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", true)));
+        assert_eq!(
+            model_cycle_candidates(&paths, true).expect("models.json 可读"),
+            vec!["auto", "jingyuan/glm-4.7", "jingyuan/glm-5.3"],
+            "齐备 ⇒ auto 首位，其余仍按 (provider, model) 字典序"
+        );
+        assert_eq!(
+            model_cycle_candidates(&paths, false).expect("models.json 可读"),
+            vec!["jingyuan/glm-4.7", "jingyuan/glm-5.3"],
+            "未齐备 ⇒ 与改动前一致"
+        );
+        // 路由开（当前 = auto）⇒ forward 落到第 2 项 glm-4.7，并关路由（S2 语义）。
+        let echo = model_cycle(&paths, &mut config, true);
+        assert!(echo.contains("glm-4.7"), "forward 应落到 glm-4.7：{echo}");
+        assert_eq!(config.default_model, "glm-4.7");
+        assert!(
+            !config.decision.as_ref().expect("decision").enabled,
+            "选具体模型即关路由（S2）"
+        );
+        // 再 backward：当前 = glm-4.7（路由关）⇒ 绕回 auto ⇒ 开路由。
+        let echo = model_cycle(&paths, &mut config, false);
+        assert!(
+            echo.contains("意图路由已开启"),
+            "backward 应绕回 auto：{echo}"
+        );
+        assert!(
+            config.decision.as_ref().expect("decision").enabled,
+            "选 auto 即开路由（S1）"
         );
     }
 
@@ -25369,14 +25633,14 @@ mod tc_tsf_defect_tests {
     #[test]
     fn backlog5_model_cycle_candidates_sorted_and_stable() {
         let (_config, paths, _ws, _info, _tmp) = deps();
-        let rows = model_cycle_candidates(&paths).expect("models.json 可读");
+        let rows = model_cycle_candidates(&paths, false).expect("models.json 可读");
         assert_eq!(
             rows,
             vec!["jingyuan/glm-4.7", "jingyuan/glm-5.3"],
             "序列必须按 (provider, model) 字典序稳定"
         );
         // 两次调用同序（HashMap 迭代序不得泄漏——open_model_picker 同款纪律）。
-        assert_eq!(model_cycle_candidates(&paths).unwrap(), rows);
+        assert_eq!(model_cycle_candidates(&paths, false).unwrap(), rows);
     }
 
     /// **backlog#5 AC**：`ctrl+p`/`ctrl+shift+p` 循环切换**真落盘**且回显正确。
