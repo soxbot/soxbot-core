@@ -83,7 +83,7 @@ S1 ──┬── S2 ── S3 ──┐
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | S1 | `a8514116` | unit,coverage,ci-check,i18n | 绿 | `AUTO_MODEL` + `decision_ready()` + `apply_auto_choice`；TC-MAT-1-1~1-4 全绿；顺带修 `p2_model_picker_*` 两条既有 lang flake |
 | 2026-12-15 | S2 | `27580af7` | unit,coverage,ci-check,i18n | 绿 | `turn_routing_off` + `routing_off_note`；TC-MAT-2-1~2-5 全绿；coverage 首跑遇既有 intercom flake，复跑绿 |
-| | S3 | | | | |
+| 2026-12-15 | S3 | `0deba9e3` | unit,coverage,ci-check,i18n | 绿 | 选择器首行 `auto` + 路由开时「当前」只标 `auto`；补全首位；循环首位 + 当前位 = `auto`；TC-MAT-3-1~3-4 全绿；coverage 区域 94.05% |
 | | S4 | | | | |
 | | S5 | | | | |
 | | S6 | | | | |
