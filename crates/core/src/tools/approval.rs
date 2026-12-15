@@ -847,11 +847,16 @@ impl BlastRadiusGate {
     /// 2. Lane C 但**非交互档** ⇒ 硬拒，理由含「非交互档」；
     /// 3. Lane C 但该条目**未配置**确认 ⇒ 硬拒，理由同 #206（未配置条目不受影响）；
     /// 4. 可确认 ⇒ 弹 prompt：`AllowOnce` 放行 / `Deny` 拒 / `AlwaysAllow` 拒（不受理会话级）。
+    ///
+    /// **#219**：条目编号取自 [`LaneCHit::id`] 结构化字段（`lane_c_hit` 返回），
+    /// 不再从显示文本 `why` 切首词；显示文本只用于填拒绝理由。
     fn lane_c_decision(&self, command: &str) -> Option<Decision> {
-        let why = crate::tools::blast_radius::lane_c_reason(command)?;
-        // `why` 形态 = `<L编号> <英文锚点>：<中文依据>`——取首个空白前的 L 编号。
-        let label = why.split_whitespace().next().unwrap_or_default();
-        let configured = self.lane_c_confirm.iter().any(|l| l == label);
+        let hit = crate::tools::blast_radius::lane_c_hit(command)?;
+        let why = hit.display_text();
+        // `id == None` 的条目（`LC` 族）不占编号 ⇒ 永不可人工确认（配置值域只有 L1..L6）。
+        let configured = hit
+            .id
+            .is_some_and(|id| self.lane_c_confirm.iter().any(|l| l == id.as_str()));
 
         if !self.interactive {
             // 非交互档：即使配置了确认通道也不放行（无人可问）。
@@ -2201,5 +2206,140 @@ mod tests {
         assert_eq!(n.kind, ApprovalKind::Net);
         assert_eq!(n.blast_radius, None);
         assert_eq!(ApprovalKind::FsWrite.label(), "fs_write");
+    }
+
+    /// #219 / TC-LCC-8-5：**不占编号的补充条目**（`LC` 族）在任何配置下都不可人工确认。
+    ///
+    /// 行为面钉板：交互档 + 配置**列满 L1..L6** + 业主本会答 `y`，写
+    /// `approval.laneCConfirm` 的命令仍必须硬拒且**不弹确认**——否则 Agent 就能
+    /// 给自己打开确认通道（#217 S4 的设计目的）。
+    /// 同时覆盖 `hit.id == None` 那条分支（结构化编号为空 ⇒ `configured == false`）。
+    #[test]
+    fn t219_unnumbered_lc_entry_never_confirmable() {
+        let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asks_in = asks.clone();
+        let stack = ApprovalStack::new_with_lane_c_confirm(
+            ApprovalMode::Interactive,
+            move |_req: &ApprovalRequest| {
+                asks_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                PromptAnswer::AllowOnce
+            },
+            vec![
+                "L1".to_string(),
+                "L2".to_string(),
+                "L3".to_string(),
+                "L4".to_string(),
+                "L5".to_string(),
+                "L6".to_string(),
+            ],
+        );
+        let cmd = "soxbot config set approval.laneCConfirm '[\"L2\"]'";
+        match stack.gate().approve_bash(cmd) {
+            Decision::Deny { reason } => {
+                assert!(reason.contains("Lane C"), "{reason}");
+                assert!(
+                    !reason.contains("非交互档"),
+                    "交互档下拒因不应是「非交互档」：{reason}"
+                );
+            }
+            other => panic!("不占编号的条目不得经确认放行，实际 {other:?}"),
+        }
+        assert_eq!(
+            asks.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "不占编号的条目不得弹确认"
+        );
+    }
+
+    /// #219 / TC-LCC-8-4（**反回归守卫**）：`lane_c_decision` 的条目编号必须取自
+    /// 结构化字段，不得再从显示文本切首词。
+    ///
+    /// 为什么必须是**源码结构断言**而不是行为断言：把编号改回
+    /// 「对显示文本 `split_whitespace().next()`」后，只要标签仍以编号起头（当前即如此），
+    /// **每一条行为测试的结论都逐条相同**——任何行为断言都抓不到这次退化。
+    /// 同先例：`error.rs` 的 `include_str!` 源码池断言、`check-lane-c.sh` ②⑥ 结构断言。
+    #[test]
+    fn t219_lane_c_decision_uses_structured_id() {
+        let src = include_str!("approval.rs");
+        // ★ 必须排除测试模块区间：测试体也在源码里，不切掉就会「在测试自己身上找到
+        //   证据」⇒ 守卫恒真。切点取**顶格**的 `#[cfg(test)] mod tests`——本文件另有
+        //   缩进的 `#[cfg(test)]`（`PendingGate::deadline`，在 lane_c_decision 之前），
+        //   若只按 `#[cfg(test)]` 首次出现处切，会把待检函数一起切掉（首版即如此）。
+        let prod = match src.find("#[cfg(test)]\nmod tests") {
+            Some(i) => &src[..i],
+            None => src,
+        };
+        let body = fn_body(prod, "fn lane_c_decision").expect("源码中应能找到 lane_c_decision");
+        assert!(
+            !body.contains("split_whitespace"),
+            "lane_c_decision 不得再从显示文本切首词取编号：{body}"
+        );
+        assert!(
+            body.contains(".id"),
+            "lane_c_decision 必须读结构化编号字段（.id）：{body}"
+        );
+        assert!(
+            body.contains("lane_c_hit"),
+            "lane_c_decision 必须经结构化判定入口 lane_c_hit 取命中结果：{body}"
+        );
+    }
+
+    /// 按花括号配平从源码中抽出 `needle` 起头的函数体（含外层花括号）。
+    ///
+    /// 跳过行注释与字符串字面量里的括号，避免注释中的 `{` 让配平提前收尾。
+    fn fn_body(src: &str, needle: &str) -> Option<String> {
+        let start = src.find(needle)?;
+        let mut chars = src[start..].chars().peekable();
+        let mut out = String::new();
+        let mut depth = 0usize;
+        let mut opened = false;
+        let mut in_comment = false;
+        let mut in_str = false;
+        let mut escaped = false;
+        while let Some(c) = chars.next() {
+            if in_comment {
+                out.push(c);
+                if c == '\n' {
+                    in_comment = false;
+                }
+                continue;
+            }
+            if in_str {
+                out.push(c);
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            if c == '/' && chars.peek() == Some(&'/') {
+                in_comment = true;
+                out.push(c);
+                continue;
+            }
+            match c {
+                '"' => {
+                    in_str = true;
+                    out.push(c);
+                }
+                '{' => {
+                    depth += 1;
+                    opened = true;
+                    out.push(c);
+                }
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    out.push(c);
+                    if opened && depth == 0 {
+                        return Some(out);
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        None
     }
 }
