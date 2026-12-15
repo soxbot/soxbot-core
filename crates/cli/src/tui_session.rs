@@ -4043,7 +4043,12 @@ fn apply_model_choice(paths: &RuntimePaths, config: &mut Arc<Config>, name: &str
     if let Err(e) = validate_model_choice(paths, name, &config.default_provider) {
         return soxbot_core::i18n::Key::TuiSwitchReject.render(crate::tui_style::lang(), &[&e]);
     }
-    config_set_key(paths, "defaultModel", name, config)
+    let mut out = config_set_key(paths, "defaultModel", name, config);
+    // **backlog-model-auto-toggle S2**：路由开着 ⇒ 选具体模型即关路由（两步顺序写的第二步）。
+    if let Some(note) = turn_routing_off(paths, config) {
+        out.push_str(&note);
+    }
+    out
 }
 
 /// **backlog-model-auto-toggle S1**：`/model auto` 的落盘路径——**开启意图路由**。
@@ -4085,6 +4090,53 @@ fn apply_auto_choice(paths: &RuntimePaths, config: &mut Arc<Config>) -> String {
     } else {
         written
     }
+}
+
+/// **backlog-model-auto-toggle S2**：关闭路由时的回显后缀——审批辅助是否跟着停。
+///
+/// 判据（Q6=A 已确认「审批辅助跟着路由停」）：**关闭前** `decision.approvalAssist.enabled`
+/// 为真 ⇒ 追加「审批辅助同时停用」。读**关闭前**的配置而不是写后的，因为写后
+/// `approvalAssist` 段仍在、只是被 `decision.enabled=false` 闸住；用关闭后状态判断
+/// 会永远得到「审批辅助本来就没开」的假象。
+///
+/// 纯函数（两个入参）便于单测两种取值与语言面。
+fn routing_off_note(approval_assist_enabled: bool, routing_was_on: bool) -> Option<String> {
+    if routing_was_on && approval_assist_enabled {
+        Some(soxbot_core::i18n::Key::TuiRoutingOffNote.render(crate::tui_style::lang(), &[]))
+    } else {
+        None
+    }
+}
+
+/// **backlog-model-auto-toggle S2**：选具体模型时的收尾——路由开着就关掉。
+///
+/// 两步顺序写（D11）：**先** `defaultModel`/`defaultProvider`（调用方已写），**再**
+/// `decision.enabled=false`。第二步按 F4 不会因值域校验失败（`enabled=false` 时
+/// `Config::validate` 整段跳过 decision 检查）。
+///
+/// 路由本来就关 ⇒ 不写盘（`decision` 段逐字节不变，TC-MAT-2-2）。
+/// 返回：需要追加的回显（`None` = 什么都没变）。
+fn turn_routing_off(paths: &RuntimePaths, config: &mut Arc<Config>) -> Option<String> {
+    let was_on = config.decision.as_ref().is_some_and(|d| d.enabled);
+    if !was_on {
+        return None;
+    }
+    let assist = config
+        .decision
+        .as_ref()
+        .and_then(|d| d.approval_assist.as_ref())
+        .is_some_and(|a| a.enabled);
+    let echo = config_set_key(paths, "decision.enabled", "false", config);
+    let mut out = String::new();
+    if let Some(note) = routing_off_note(assist, was_on) {
+        out.push_str(&note);
+        out.push('\n');
+    }
+    // 写盘失败（`config` 仍 enabled=true）⇒ 把失败回显带上，不谎报已关。
+    if config.decision.as_ref().is_some_and(|d| d.enabled) {
+        out.push_str(&echo);
+    }
+    if out.is_empty() { None } else { Some(out) }
 }
 
 /// **#149 P2**：**模型选择器**的落盘路径（载荷 = `provider/model`）。
@@ -23743,8 +23795,11 @@ mod session_cli_tests {
 
     /// `deps()` 的 decision 段变体：`Some((model, low, enabled))` ⇒ 写入 decision 段；
     /// `None` ⇒ 与 `deps()` 等价（不写 decision 段）。
-    fn deps_with_decision(
+    ///
+    /// `approval_assist` = 是否一并写入 `approvalAssist: {enabled: true}`（S2 回显用）。
+    fn deps_with_decision_assist(
         decision: Option<(&str, &str, bool)>,
+        approval_assist: bool,
     ) -> (
         Arc<Config>,
         Arc<RuntimePaths>,
@@ -23754,15 +23809,18 @@ mod session_cli_tests {
     ) {
         let (config, paths, workspace, info, tmp) = deps();
         if let Some((model, low, enabled)) = decision {
-            // 复用 deps() 已落的 config.json，追加 decision 段后重读。
             let path = paths.root().join("config.json");
             let mut v: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).expect("读")).expect("json");
-            v["decision"] = serde_json::json!({
+            let mut dec = serde_json::json!({
                 "model": model,
                 "low": low,
                 "enabled": enabled
             });
+            if approval_assist {
+                dec["approvalAssist"] = serde_json::json!({ "enabled": true });
+            }
+            v["decision"] = dec;
             let raw = serde_json::to_string_pretty(&v).expect("序列化");
             std::fs::write(&path, &raw).expect("写");
             let reloaded = Config::load(&path).expect("重读");
@@ -23770,6 +23828,162 @@ mod session_cli_tests {
         } else {
             (config, paths, workspace, info, tmp)
         }
+    }
+
+    /// `deps()` 的 decision 段变体（无 approvalAssist）。
+    fn deps_with_decision(
+        decision: Option<(&str, &str, bool)>,
+    ) -> (
+        Arc<Config>,
+        Arc<RuntimePaths>,
+        Arc<std::path::Path>,
+        TuiInfo,
+        tempfile::TempDir,
+    ) {
+        deps_with_decision_assist(decision, false)
+    }
+
+    /// **TC-MAT-2-1**：路由开着 + `/model <具体模型>` ⇒ `defaultModel=<名>` 且
+    /// `decision.enabled=false`。
+    #[test]
+    fn mat_2_1_picking_concrete_model_turns_routing_off() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (mut config, paths, _w, _i, _t) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", true)));
+        assert!(
+            config.decision.as_ref().expect("decision").enabled,
+            "前置：路由开"
+        );
+
+        let echo = apply_model_choice(&paths, &mut config, "glm-4.7");
+        assert!(echo.contains('✔'), "切换成功回显：{echo}");
+        assert_eq!(config.default_model, "glm-4.7", "模型已切换");
+        assert!(
+            !config.decision.as_ref().expect("decision").enabled,
+            "路由必须被关掉"
+        );
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        assert!(
+            on_disk.contains("\"defaultModel\": \"glm-4.7\""),
+            "{on_disk}"
+        );
+        assert!(on_disk.contains("\"enabled\": false"), "{on_disk}");
+    }
+
+    /// **TC-MAT-2-2**：路由本来就关 ⇒ 只写 `defaultModel`，`decision` 段逐字节不变。
+    #[test]
+    fn mat_2_2_routing_already_off_does_not_touch_decision_segment() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (mut config, paths, _w, _i, _t) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", false)));
+        let before = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        let before_seg = before
+            .split("\"decision\"")
+            .nth(1)
+            .and_then(|s| s.split("\n  }").next())
+            .expect("decision 段")
+            .to_string();
+
+        let echo = apply_model_choice(&paths, &mut config, "glm-4.7");
+        assert!(echo.contains('✔'), "{echo}");
+        let after = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        let after_seg = after
+            .split("\"decision\"")
+            .nth(1)
+            .and_then(|s| s.split("\n  }").next())
+            .expect("decision 段")
+            .to_string();
+        assert_eq!(
+            before_seg, after_seg,
+            "路由本来就关 ⇒ decision 段不得被改写"
+        );
+        assert!(!config.decision.as_ref().expect("decision").enabled);
+    }
+
+    /// **TC-MAT-2-3**：`routing_off_note` 的两态——`approvalAssist.enabled=true` ⇒
+    /// `Some` 含「审批辅助同时停用」；未配 / 路由本来就没关 ⇒ `None`。
+    #[test]
+    fn mat_2_3_routing_off_note_states() {
+        let _g = crate::tui_style::test_lock_globals();
+        let on = routing_off_note(true, true).expect("审批辅助开着 + 路由刚关 ⇒ 应有告知");
+        assert!(on.contains("审批辅助同时停用"), "{on}");
+        assert!(on.contains("意图路由已关闭"), "{on}");
+        assert!(
+            routing_off_note(false, true).is_none(),
+            "审批辅助没开 ⇒ 不告知"
+        );
+        assert!(
+            routing_off_note(true, false).is_none(),
+            "路由本来就没关 ⇒ 不告知"
+        );
+        assert!(routing_off_note(false, false).is_none());
+    }
+
+    /// **TC-MAT-2-4**：`apply_model_pick` 选别的 provider 的模型 ⇒
+    /// `defaultProvider` + `defaultModel` + `decision.enabled=false` 三者都落盘。
+    #[test]
+    fn mat_2_4_apply_model_pick_also_turns_routing_off() {
+        let _g = crate::tui_style::test_lock_globals();
+        // 跨 provider 需要 models.json 里有第二个 provider ⇒ 现场补一份。
+        let (mut config, paths, _w, _i, _t) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", true)));
+        let models_path = paths.root().join("models.json");
+        let mut m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&models_path).expect("读"))
+                .expect("json");
+        m["providers"]["other"] = serde_json::json!({
+            "api": "openai-completions",
+            "baseUrl": "https://other.example.com",
+            "models": { "o1": { "contextWindow": 1000, "maxTokens": 100 } }
+        });
+        std::fs::write(
+            &models_path,
+            serde_json::to_string_pretty(&m).expect("序列化"),
+        )
+        .expect("写");
+
+        let echo = apply_model_pick(&paths, &mut config, "other/o1");
+        assert!(echo.contains('✔'), "{echo}");
+        assert_eq!(config.default_provider, "other");
+        assert_eq!(config.default_model, "o1");
+        assert!(
+            !config.decision.as_ref().expect("decision").enabled,
+            "跨 provider 选模型同样要关路由"
+        );
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        assert!(
+            on_disk.contains("\"defaultProvider\": \"other\""),
+            "{on_disk}"
+        );
+        assert!(on_disk.contains("\"defaultModel\": \"o1\""), "{on_disk}");
+        assert!(on_disk.contains("\"enabled\": false"), "{on_disk}");
+    }
+
+    /// **TC-MAT-2-5**：路由开 + `approvalAssist.enabled=true` + 选具体模型 ⇒
+    /// 回显里带「审批辅助同时停用」告知（`turn_routing_off` 的 tell 分支实跑去向）。
+    #[test]
+    fn mat_2_5_turning_routing_off_echoes_assist_note() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (mut config, paths, _w, _i, _t) = deps_with_decision_assist(
+            Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", true)),
+            true,
+        );
+        let echo = apply_model_choice(&paths, &mut config, "glm-4.7");
+        assert!(echo.contains("意图路由已关闭"), "应有关闭告知：{echo}");
+        assert!(
+            echo.contains("审批辅助同时停用"),
+            "应有审批辅助告知：{echo}"
+        );
+        assert!(
+            !config.decision.as_ref().expect("decision").enabled,
+            "路由已关"
+        );
+        // `approvalAssist` 段本身保留（只是被 decision.enabled=false 闸住，不删用户的配置）。
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        assert!(
+            on_disk.contains("approvalAssist"),
+            "不得删除用户的 approvalAssist 段：{on_disk}"
+        );
     }
 
     /// 助手层：**#149 P3** 菜单态同步——输入一变就重置（选中归零 + 重新弹出），越界夹紧。
