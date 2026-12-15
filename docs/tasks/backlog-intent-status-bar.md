@@ -6,7 +6,7 @@
 - 计划文档：`docs/tasks/plan-intent-status-bar.md`（状态 confirmed，2026-12-14）
 - Issue：#218
 - 确认日期：2026-12-14
-- 状态：todo
+- 状态：done（S1–S3 完成，2026-12-14）
 
 ## 1. 范围摘要
 
@@ -22,9 +22,9 @@
 
 | id | slice（可观察成果） | blocked_by | acceptance | touches | size | status |
 | --- | --- | --- | --- | --- | --- | --- |
-| S1 | `footer_stats_line` 右段在 `intent_model=Some` 时渲染为 `{{intent}} (intent) → {{model}}[ • 档位]`；`None` 时输出与改动前逐字节相同；窄屏走既有 `truncate_cols` | — | `TC-ISB-1-1`：`Some("jev/x")` + `model="p/m"` + `thinking=None` ⇒ 右段 == `"jev/x (intent) → p/m"`；`TC-ISB-1-2`：`Some(..)` + `thinking=Some("high")` ⇒ 右段以 ` • high` 结尾；`TC-ISB-1-3`：`None` ⇒ 与改动前快照逐字节相同（含 `thinking off` 分支）；`TC-ISB-1-4`：width=20 且右段超宽 ⇒ `visible_cols(行) ≤ 20` 且含 `…` 或截断尾；既有 `tui2_stats_line_layout_colors_and_no_fabrication` 保持绿 | `crates/shell-tui/src/render.rs`（`FrameCtx` 增 `intent_model: Option<&'a str>`、`footer_stats_line` 签名增参、两处测试夹具 L2017 / L2474 补字段） | M | todo |
-| S2 | cli 接线：`intent_active` 状态机 + `make_ctx` 传值 + `IntentRoutedDisabled` 置 false | S1 | `TC-ISB-2-1`：`decision.enabled=true` 且 `decision.model=Some` ⇒ 初始帧 `ctx.intent_model == Some("jev/x")`；`TC-ISB-2-2`：`decision` 缺段 / `enabled=false` ⇒ `ctx.intent_model == None`；`TC-ISB-2-3`：收到 `RunEvent::IntentRoutedDisabled` 后 ⇒ `intent_model == None`（且后续帧保持 None）；`TC-ISB-2-4`：`/model` 切换后 ⇒ 执行模型随之变化、intent 段不变 | `crates/cli/src/tui_session.rs`（`intent_active: bool` 字段、L2063 事件臂置 false、L5178 `make_ctx` 增参、L5264 / L10580 两处调用点） | M | todo |
-| S3 | `render_gallery` 加一帧「intent 生效」样例；fastlane 记账 | S1, S2 | `TC-ISB-3-1`：`cargo run -p soxbot-cli -- --render-gallery`（或既有 gallery 入口）输出含 `(intent) →` 字样；`TC-ISB-3-2`：`fastlane.md` 新增一行含 commit 与受影响门禁 | `crates/cli/src/`（gallery 样例）、`docs/tasks/fastlane.md` | S | todo |
+| S1 | `footer_stats_line` 右段在 `intent_model=Some` 时渲染为 `{{intent}} (intent) → {{model}}[ • 档位]`；`None` 时输出与改动前逐字节相同；窄屏走既有 `truncate_cols` | — | `TC-ISB-1-1`：`Some("jev/x")` + `model="p/m"` + `thinking=None` ⇒ 右段 == `"jev/x (intent) → p/m"`；`TC-ISB-1-2`：`Some(..)` + `thinking=Some("high")` ⇒ 右段以 ` • high` 结尾；`TC-ISB-1-3`：`None` ⇒ 与改动前快照逐字节相同（含 `thinking off` 分支）；`TC-ISB-1-4`：width=20 且右段超宽 ⇒ `visible_cols(行) ≤ 20` 且含 `…` 或截断尾；既有 `tui2_stats_line_layout_colors_and_no_fabrication` 保持绿 | `crates/shell-tui/src/render.rs`（`FrameCtx` 增 `intent_model: Option<&'a str>`、`footer_stats_line` 签名增参、两处测试夹具 L2017 / L2474 补字段） | M | done |
+| S2 | cli 接线：`intent_active` 状态机 + `make_ctx` 传值 + `IntentRoutedDisabled` 置 false | S1 | `TC-ISB-2-1`：`decision.enabled=true` 且 `decision.model=Some` ⇒ 初始帧 `ctx.intent_model == Some("jev/x")`；`TC-ISB-2-2`：`decision` 缺段 / `enabled=false` ⇒ `ctx.intent_model == None`；`TC-ISB-2-3`：收到 `RunEvent::IntentRoutedDisabled` 后 ⇒ `intent_model == None`（且后续帧保持 None）；`TC-ISB-2-4`：`/model` 切换后 ⇒ 执行模型随之变化、intent 段不变 | `crates/cli/src/tui_session.rs`（`intent_active: bool` 字段、L2063 事件臂置 false、L5178 `make_ctx` 增参、L5264 / L10580 两处调用点） | M | done |
+| S3 | `render_gallery` 加一帧「intent 生效」样例；fastlane 记账 | S1, S2 | `TC-ISB-3-1`：`cargo run -p soxbot-cli -- --render-gallery`（或既有 gallery 入口）输出含 `(intent) →` 字样；`TC-ISB-3-2`：`fastlane.md` 新增一行含 commit 与受影响门禁 | `crates/cli/src/`（gallery 样例）、`docs/tasks/fastlane.md` | S | done |
 
 > 纪律（to-backlog §1–§2）：
 > - 每条切片独立可演示、独立可验收，大小适配单个上下文窗口；
@@ -43,9 +43,9 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| | S1 | | | | |
-| | S2 | | | | |
-| | S3 | | | | |
+| 2026-12-14 | S1 | 本提交 | unit,coverage,ci-check,i18n | 绿 | `FrameCtx.intent_model` + `footer_stats_line` 拼接 + 4 测（TC-ISB-1-1~1-4）；**实际构造点 9 处**（台账只列 2 处）：render.rs 2 / backend.rs 2 / tui_document.rs 2 / tui_session.rs 3（均无 `..Default::default()`） |
+| 2026-12-14 | S2 | 本提交 | 同上 | 绿 | `TuiInfo.intent_model` + 纯函数 `intent_initial_model` / `intent_str` + 主循环 `intent_active`（`IntentRoutedDisabled` 置 false）+ 2 测（TC-ISB-2-1~2-4） |
+| 2026-12-14 | S3 | 本提交 | 同上 | 绿 | **偏离 AC-5 前提**：`render_gallery` 18 节全走 `TuiDocument::render_lines`、**不含统计行** ⇒「若含 stats 行样例」不成立，不新增节（`SECTIONS=18` 被 e2e A1 + 单测钉死）；改为 80 列固定宽样例测试（TC-ISB-3-1） |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
 

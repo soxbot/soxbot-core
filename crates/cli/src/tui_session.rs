@@ -2361,6 +2361,32 @@ fn activity_body(
     body
 }
 
+/// **#218**：`TuiInfo.intent_model` 的初值规则（纯函数，供 `main.rs` 调用 + 单测钉板）。
+///
+/// 路由已启用（`decision.enabled`）**且**裁断模型非空 ⇒ `Some(model)`；
+/// 缺段 / 未启用 / 模型空白 ⇒ `None`（状态栏不显示裁断段）。
+#[must_use]
+pub fn intent_initial_model(decision: Option<&soxbot_runtime::config::DecisionConfig>) -> Option<String> {
+    decision
+        .filter(|d| d.enabled)
+        .and_then(|d| d.model.clone())
+        .filter(|m| !m.trim().is_empty())
+}
+
+/// **#218**：统计行裁断段的每帧取值（纯函数，便于单测状态机四态）。
+///
+/// `active` = 会话回环的 `intent_active`（初值 = 路由已启用且裁断模型非空；
+/// 收到 `IntentRoutedDisabled` 即转 false）；`model` = `TuiInfo.intent_model`。
+/// 两者皆备才给出模型名——任一不满足即 `None`（不造数：路由没在工作，
+/// 状态栏不得声称它在工作，D4）。
+fn intent_str<'a>(active: bool, model: Option<&'a str>) -> Option<&'a str> {
+    if active {
+        model
+    } else {
+        None
+    }
+}
+
 /// TUI 会话回环：事件泵 + 键路由 + 契约拉取 + 审批桥（#94）。
 pub struct TuiInfo {
     /// 工作目录（**原始绝对路径**；`~` 缩写在呈现层由 `format_cwd_for_footer` 做——
@@ -2386,6 +2412,12 @@ pub struct TuiInfo {
     /// `Ask` 时调用方还会给 `on_ask` 桥（`y`/`a`/`n`）；其余档位 `on_ask = None`，
     /// 由本字段决定闸门（`auto` 放行 / `deny-bash` 一律拒绝）。
     pub approval_policy: soxbot_runtime::ApprovalPolicy,
+    /// **#218**：intent 路由的裁断模型（`config.decision.model`，如 `jingyuan/jev-latest`）。
+    ///
+    /// 路由已启用且装配未失败时为 `Some`；未启用 / 缺模型为 `None`。
+    /// 运行期收到 `IntentRoutedDisabled`（装配失败）后由会话回环置回 `None`
+    ///（❓2「乙」：复用既有 fail-open 通知通道，不新增跨 crate 装配调用）。
+    pub intent_model: Option<String>,
 }
 
 /// `/eval smoke` 的子进程执行体（#204 T4）。
@@ -5199,6 +5231,8 @@ pub fn run_tui(
         events: &'a [(String, String)],
         // **#198 T4**：footer 成本段（cli 侧按后台价格缓存计价并格式化；None = 无价/无用量）。
         usage_cost: Option<&'a str>,
+        // **#218**：intent 裁断模型（路由生效时 Some；None = 未启用 / 装配已失败）。
+        intent_model: Option<&'a str>,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         soxbot_shell_tui::render::FrameCtx {
             text: pending,
@@ -5217,6 +5251,7 @@ pub fn run_tui(
             current_tool,
             cwd: &info.cwd,
             provider_model: live_model,
+            intent_model,
             spinner_tick,
             skill_count,
             cursor_pos: Some(cursor),
@@ -5257,6 +5292,10 @@ pub fn run_tui(
     // #136 TUI-2：footer 第一行的 git 分支（初始探测；构帧前重读 `.git/HEAD`——
     // 几十字节，与一次 markdown 渲染同量级；pi 用 fs watcher 做缓存，本仓先用最简形态）。
     let mut git_branch = detect_git_branch(&workspace);
+    // **#218**：intent 路由装配状态。初值 = `TuiInfo.intent_model.is_some()`（调用方已按
+    // `decision.enabled && model 非空` 算好）；运行期收到 `IntentRoutedDisabled`
+    //（装配失败，恰派发一次）⇒ 置 false，此后每帧 intent 段为 None（❓2「乙」）。
+    let mut intent_active = info.intent_model.is_some();
     {
         let pending = sb.pending_tail_bounded_fast(committed_lines, 72);
         // 活动区里的色条标记换成真色条（用户输入回显——满宽蓝底）。
@@ -5279,6 +5318,7 @@ pub fn run_tui(
             None,                                                // activity_hint：初始无提示
             &[],                                                 // events：初始无事件
             None, // usage_cost：初始无价（后台尚未拉到）
+            intent_str(intent_active, info.intent_model.as_deref()), // #218：路由生效则显示裁断段
         );
         // **#166-render-thread**：主线程的绘制一律经渲染线程写出——`Terminal::draw`
         // 已改为“产出序列交给渲染线程”（[`Sink`]），不再直写 stdout。
@@ -5834,6 +5874,11 @@ pub fn run_tui(
             // translate_run_event 翻成 UiAction::Push（AC-6 transcript 台账行），
             // 走 Push 臂，`_` 兜底臂收不到。push_event_line_raw 对非重试
             // 事件直接 return，单点调用无副作用。
+            // **#218**：装配失败事件 ⇒ 状态栏裁断段立即撤下（与下面的瞬时提示行同源同帧；
+            // 在分发之前置位，保证「提示出现」与「段撤下」不隔帧）。
+            if matches!(ev, RunEvent::IntentRoutedDisabled { .. }) {
+                intent_active = false;
+            }
             push_event_line_raw(&ev, &mut events, &mut retry_ev_count);
             match crate::tui_bridge::translate_run_event(&ev, &m.state()) {
                 crate::tui_bridge::UiAction::Push(t) => {
@@ -10647,6 +10692,7 @@ pub fn run_tui(
             activity_hint.as_deref(),
             &events_view,
             cost_line.as_deref(),
+            intent_str(intent_active, info.intent_model.as_deref()),
         );
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
@@ -11089,6 +11135,7 @@ mod tests {
             nodes_progress: None,
             cwd: "~",
             provider_model: "m",
+            intent_model: None,
             spinner_tick: 0,
             cursor_pos: None,
             completion: soxbot_shell_tui::render::CompletionView::default(),
@@ -12561,6 +12608,7 @@ mod tests {
                 prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
                 advisor_flag: None,
                 approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
+                intent_model: None,
             },
             tmp,
         )
@@ -18597,6 +18645,7 @@ mod tests {
             prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
             advisor_flag: None,
             approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
+            intent_model: None,
         };
         // 无会话。
         let none = status_snapshot(
@@ -21992,6 +22041,76 @@ data: [DONE]\n\n";
         );
     }
 
+    fn isb_decision(enabled: bool, model: Option<&str>) -> soxbot_runtime::config::DecisionConfig {
+        soxbot_runtime::config::DecisionConfig {
+            enabled,
+            model: model.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    /// #218 S2（TC-ISB-2-1 / 2-2）：裁断模型初值规则——启用且模型非空才给 `Some`。
+    #[test]
+    fn t_isb_s2_initial_model_rule() {
+        use super::intent_initial_model as f;
+        // TC-ISB-2-1：启用 + 有模型 ⇒ Some（原样，provider 写全，D2）。
+        assert_eq!(
+            f(Some(&isb_decision(true, Some("jev/x")))).as_deref(),
+            Some("jev/x")
+        );
+        // TC-ISB-2-2：缺段 / 未启用 / 模型空白 ⇒ None（四态）。
+        assert_eq!(f(None), None);
+        assert_eq!(f(Some(&isb_decision(false, Some("jev/x")))), None);
+        assert_eq!(f(Some(&isb_decision(true, None))), None);
+        assert_eq!(f(Some(&isb_decision(true, Some("  ")))), None);
+    }
+
+    /// #218 S2（TC-ISB-2-3 / 2-4）：每帧取值 = 装配状态 ∧ 模型名；与执行模型无关。
+    #[test]
+    fn t_isb_s2_per_frame_take() {
+        use super::intent_str as f;
+        // 初态（装配成功）：给出裁断模型名。
+        assert_eq!(f(true, Some("jev/x")), Some("jev/x"));
+        // TC-ISB-2-3：收到 IntentRoutedDisabled ⇒ active=false ⇒ 之后每帧恒 None
+        //（即使模型名仍在 info 里，也不得再显示：路由没在工作，D4）。
+        let active_after_disable = false;
+        assert_eq!(f(active_after_disable, Some("jev/x")), None);
+        assert_eq!(f(active_after_disable, None), None);
+        // 模型名缺失时即便 active 也不造数。
+        assert_eq!(f(true, None), None);
+        // TC-ISB-2-4：`/model` 切换只改执行模型（`model_str` 每帧从 `config.default_*` 重算），
+        // 裁断段取值不随之变化。渲染层验证：同一裁断 + 两个执行模型 ⇒ 前缀相同、结尾各异。
+        let c = soxbot_shell_tui::render::StatusColors::default();
+        let before = soxbot_shell_tui::render::footer_stats_line(
+            None,
+            (0, 0),
+            "prov/a",
+            f(true, Some("jev/x")),
+            None,
+            None,
+            60,
+            &c,
+        );
+        let after = soxbot_shell_tui::render::footer_stats_line(
+            None,
+            (0, 0),
+            "prov/b",
+            f(true, Some("jev/x")),
+            None,
+            None,
+            60,
+            &c,
+        );
+        let prefix = "jev/x (intent) → ";
+        assert!(before.ends_with("jev/x (intent) → prov/a"), "{before:?}");
+        assert!(after.ends_with("jev/x (intent) → prov/b"), "{after:?}");
+        assert_eq!(
+            before.find(prefix),
+            after.find(prefix),
+            "切换执行模型后裁断段位置/原文不变"
+        );
+    }
+
     /// 纯决策：三态推进。
     #[test]
     fn s2_exit_decision_states() {
@@ -23968,6 +24087,7 @@ mod tc_obs_hint_tests {
             nodes_progress: None,
             cwd: "/w",
             provider_model: "p/m",
+            intent_model: None,
             spinner_tick: 0,
             cursor_pos: None,
             completion: soxbot_shell_tui::render::CompletionView::default(),
@@ -24931,6 +25051,7 @@ mod tc_tsf_defect_tests {
                 prompt_ov: soxbot_runtime::run::PromptOverrides::default(),
                 advisor_flag: None,
                 approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
+                intent_model: None,
             },
             runner,
             None,

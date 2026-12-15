@@ -1885,6 +1885,8 @@ fn cmd_tui(
         // #151 F-1：`--advisor` 旗标（与 runner 同一份；顾问段展示即实发）。
         advisor_flag: models.advisor.clone(),
         approval_policy,
+        // #218：路由启用且裁断模型非空 ⇒ 状态栏显示裁断段；装配失败时由会话回环置回 None。
+        intent_model: soxbot_cli::tui_session::intent_initial_model(config.decision.as_ref()),
     };
     // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();

@@ -113,17 +113,19 @@ pub fn footer_pwd_line(cwd: &str, branch: Option<&str>, session: Option<&str>) -
     s
 }
 
-/// footer 第二行（pi 同款）：左 = 计数段 + 上下文用量，右 = `模型[ • 档位]`，右对齐。
+/// footer 第二行（pi 同款）：左 = 计数段 + 上下文用量，右 = `[裁断模型 (intent) → ]模型[ • 档位]`（#218 前缀段仅路由生效时出现），右对齐。
 ///
 /// ★**本仓差异（不造数）**：pi 还有 `R缓存读 / W缓存写 / CH命中% / $成本` 与 `(auto)`——
 /// 本仓**无这些数据源**（provider 只给 input/output/context），故**不显示**（登记于 ADR-023）。
 /// ★`↑in ↓out` 仅在**有真值**（>0）时出现；无真值 ⇒ 整段省略（不显示 0，不造数）。
 /// 上下文段着色与 pi 同阈值：`>90%` 红 / `>70%` 黄 / 其余不额外着色。
+/// #218：`intent_model=Some(m)` ⇒ 右段前缀 `m (intent) → `；`None` ⇒ 与引入前逐字节相同。
 #[must_use]
 pub fn footer_stats_line(
     usage: Option<(u64, u64)>,
     tokens: (u64, u64),
     model: &str,
+    intent_model: Option<&str>,
     thinking: Option<&str>,
     cost: Option<&str>,
     width: usize,
@@ -164,10 +166,14 @@ pub fn footer_stats_line(
     let left_w = visible_cols(&left);
 
     // pi：`model` + （模型支持推理时）` • <档位>`；`off` 显式写作 `thinking off`。
-    let right = match thinking {
-        Some("off") => format!("{model} • thinking off"),
-        Some(l) => format!("{model} • {l}"),
-        None => model.to_string(),
+    // #218：路由生效时前置裁断段（D2：provider 写全；档位只属于执行模型）。
+    let right = match (intent_model, thinking) {
+        (None, Some("off")) => format!("{model} • thinking off"),
+        (None, Some(l)) => format!("{model} • {l}"),
+        (None, None) => model.to_string(),
+        (Some(j), Some("off")) => format!("{j} (intent) → {model} • thinking off"),
+        (Some(j), Some(l)) => format!("{j} (intent) → {model} • {l}"),
+        (Some(j), None) => format!("{j} (intent) → {model}"),
     };
 
     if left_w > width {
@@ -668,6 +674,13 @@ pub struct FrameCtx<'a> {
     pub cwd: &'a str,
     /// 渠道/模型（如 `jingyuan/glm-5.3`）。
     pub provider_model: &'a str,
+    /// **#218**：intent 路由的**裁断模型**（`config.decision.model`，如 `jingyuan/jev-latest`）。
+    ///
+    /// `Some` ⇒ 路由已装配生效，统计行右段写作 `{{裁断}} (intent) → {{执行}}`；
+    /// `None` ⇒ 路由未启用 / 装配失败 ⇒ 右段与引入本字段前**逐字节相同**
+    ///（配置态显示，D1；不造数，ADR-023）。由 cli 侧的 `intent_active` 标志驱动，
+    /// 收到 `IntentRoutedDisabled` 即转 `None`。
+    pub intent_model: Option<&'a str>,
     /// 转轮帧号（#112-P4d：调用方每帧 +1；运行态驱动动态指示）。
     pub spinner_tick: usize,
     /// 输入行光标**字节位**（#112-P6b：`line[..pos]` 前缀显示列 = 硬件光标列；
@@ -1134,6 +1147,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             ctx.usage,
             ctx.usage_tokens,
             ctx.provider_model,
+            ctx.intent_model,
             ctx.thinking,
             ctx.usage_cost,
             width.saturating_sub(1),
@@ -2015,6 +2029,7 @@ mod frame_tests {
             nodes_progress: None,
             cwd: "~/soxbot",
             provider_model: "jingyuan/glm-5.3",
+            intent_model: None,
             spinner_tick: 0,
             cursor_pos: None,
             completion: CompletionView::default(),
@@ -2472,6 +2487,7 @@ mod footer_tests {
             nodes_progress: None,
             cwd: "~/soxbot",
             provider_model: "jingyuan/glm-5.3",
+            intent_model: None,
             spinner_tick: 0,
             cursor_pos: None,
             completion: CompletionView::default(),
@@ -2565,6 +2581,7 @@ mod footer_tests {
             Some((116_600, 200_000)),
             (0, 0),
             "glm-5.3",
+            None,
             Some("high"),
             None,
             60,
@@ -2582,7 +2599,7 @@ mod footer_tests {
         assert!(l.contains("glm-5.3 • high"), "{l:?}");
         assert_eq!(visible_cols(&l), 60, "右段右对齐到整宽：{l:?}");
 
-        let l2 = footer_stats_line(None, (1_234, 5_678), "m", None, None, 40, &c);
+        let l2 = footer_stats_line(None, (1_234, 5_678), "m", None, None, None, 40, &c);
         assert!(
             l2.contains("↑1.2k") && l2.contains("↓5.7k"),
             "pi 顺序 ↑ 前 ↓ 后：{l2:?}"
@@ -2593,17 +2610,44 @@ mod footer_tests {
         );
         assert!(!l2.contains('•'), "模型不支持推理 ⇒ 无档位段：{l2:?}");
 
-        let l3 = footer_stats_line(None, (0, 0), "m", Some("off"), None, 40, &c);
+        let l3 = footer_stats_line(None, (0, 0), "m", None, Some("off"), None, 40, &c);
         assert!(
             l3.contains("m • thinking off"),
             "pi 口径 off 写作 thinking off：{l3:?}"
         );
 
-        let warn = footer_stats_line(Some((80_000, 100_000)), (0, 0), "m", None, None, 40, &c);
+        let warn = footer_stats_line(
+            Some((80_000, 100_000)),
+            (0, 0),
+            "m",
+            None,
+            None,
+            None,
+            40,
+            &c,
+        );
         assert!(warn.contains("1;33"), ">70% ⇒ warning：{warn:?}");
-        let err = footer_stats_line(Some((95_000, 100_000)), (0, 0), "m", None, None, 40, &c);
+        let err = footer_stats_line(
+            Some((95_000, 100_000)),
+            (0, 0),
+            "m",
+            None,
+            None,
+            None,
+            40,
+            &c,
+        );
         assert!(err.contains("1;31"), ">90% ⇒ error：{err:?}");
-        let plain = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", None, None, 40, &c);
+        let plain = footer_stats_line(
+            Some((10_000, 100_000)),
+            (0, 0),
+            "m",
+            None,
+            None,
+            None,
+            40,
+            &c,
+        );
         assert!(
             !plain.contains("1;33") && !plain.contains("1;31"),
             "{plain:?}"
@@ -2613,13 +2657,23 @@ mod footer_tests {
             Some((10_000, 100_000)),
             (0, 0),
             "m",
+            None,
             Some("xhigh"),
             None,
             20,
             &c,
         );
         assert!(visible_cols(&narrow) <= 20, "窄屏不得溢出：{narrow:?}");
-        let too_left = footer_stats_line(Some((10_000, 100_000)), (0, 0), "m", None, None, 3, &c);
+        let too_left = footer_stats_line(
+            Some((10_000, 100_000)),
+            (0, 0),
+            "m",
+            None,
+            None,
+            None,
+            3,
+            &c,
+        );
         assert!(
             too_left.ends_with("..."),
             "左侧独宽 ⇒ 截断 + 尾标：{too_left:?}"
@@ -2630,7 +2684,16 @@ mod footer_tests {
     #[test]
     fn t198_cost_segment_display_and_omit() {
         let c = StatusColors::default();
-        let with_cost = footer_stats_line(None, (1_234, 5_678), "m", None, Some("$0.089"), 60, &c);
+        let with_cost = footer_stats_line(
+            None,
+            (1_234, 5_678),
+            "m",
+            None,
+            None,
+            Some("$0.089"),
+            60,
+            &c,
+        );
         assert!(with_cost.contains("$0.089"), "{with_cost:?}");
         assert!(
             with_cost.contains("↑1.2k") && with_cost.contains("↓5.7k"),
@@ -2641,10 +2704,166 @@ mod footer_tests {
         let model_pos = with_cost.rfind('m').expect("模型段在");
         assert!(cost_pos < model_pos, "成本段在左组末尾：{with_cost:?}");
 
-        let no_cost = footer_stats_line(None, (1_234, 5_678), "m", None, None, 60, &c);
+        let no_cost = footer_stats_line(None, (1_234, 5_678), "m", None, None, None, 60, &c);
         assert!(
             !no_cost.contains('$'),
             "无价格源 ⇒ 不造数，整段省略：{no_cost:?}"
+        );
+    }
+
+    /// #218 S1（TC-ISB-1-1）：路由生效 ⇒ 右段 = `裁断 (intent) → 执行`，provider 写全（D2）。
+    #[test]
+    fn t_isb_s1_shows_when_active() {
+        let c = StatusColors::default();
+        let l = footer_stats_line(None, (0, 0), "p/m", Some("jev/x"), None, None, 60, &c);
+        assert!(
+            l.ends_with("jev/x (intent) → p/m"),
+            "右段应以裁断段开头、执行模型结尾：{l:?}"
+        );
+        assert_eq!(visible_cols(&l), 60, "右对齐到整宽：{l:?}");
+    }
+
+    /// #218 S1（TC-ISB-1-2）：档位后缀只在执行模型之后出现一次；`off` 写作 `thinking off`。
+    #[test]
+    fn t_isb_s1_thinking_suffix_after_executor() {
+        let c = StatusColors::default();
+        let hi = footer_stats_line(
+            None,
+            (0, 0),
+            "p/m",
+            Some("jev/x"),
+            Some("high"),
+            None,
+            60,
+            &c,
+        );
+        assert!(hi.ends_with("jev/x (intent) → p/m • high"), "{hi:?}");
+        assert_eq!(hi.matches(" • ").count(), 1, "档位段恰一次：{hi:?}");
+
+        let off = footer_stats_line(
+            None,
+            (0, 0),
+            "p/m",
+            Some("jev/x"),
+            Some("off"),
+            None,
+            60,
+            &c,
+        );
+        assert!(
+            off.ends_with("jev/x (intent) → p/m • thinking off"),
+            "{off:?}"
+        );
+
+        // 既有钉板测试的右段形态在新前缀下保持不变。
+        let legacy = footer_stats_line(
+            None,
+            (0, 0),
+            "glm-5.3",
+            Some("jev/x"),
+            Some("high"),
+            None,
+            60,
+            &c,
+        );
+        assert!(legacy.contains("glm-5.3 • high"), "{legacy:?}");
+    }
+
+    /// #218 S1（TC-ISB-1-3）：`intent_model=None` ⇒ 右段与引入前**逐字节相同**（三个 thinking 分支）。
+    ///
+    /// 判据：既不得出现 intent 段的任何字样，右段又必须以引入前的原文结尾
+    ///（`m` / `m • thinking off` / `m • <档位>`）——两条合起来即「未多出任何字符」。
+    #[test]
+    fn t_isb_s1_default_hidden() {
+        let c = StatusColors::default();
+        for (thinking, legacy_tail) in [
+            (None, "m"),
+            (Some("off"), "m • thinking off"),
+            (Some("high"), "m • high"),
+        ] {
+            let got = footer_stats_line(None, (0, 0), "m", None, thinking, None, 40, &c);
+            assert!(
+                !got.contains("(intent)") && !got.contains('→'),
+                "thinking={thinking:?} ⇒ 路由未生效不得显示 intent 段：{got:?}"
+            );
+            assert!(
+                got.ends_with(legacy_tail),
+                "thinking={thinking:?} ⇒ 右段须与引入前逐字节相同：{got:?}"
+            );
+            assert_eq!(visible_cols(&got), 40, "右对齐到整宽：{got:?}");
+        }
+    }
+
+    /// #218 S1（TC-ISB-1-4）：窄屏 ⇒ 走既有 `truncate_cols`，行宽不溢出。
+    #[test]
+    fn t_isb_s1_narrow_truncates() {
+        let c = StatusColors::default();
+        let l = footer_stats_line(
+            Some((10_000, 100_000)),
+            (0, 0),
+            "provider/model",
+            Some("jingyuan/jev-latest"),
+            Some("high"),
+            None,
+            24,
+            &c,
+        );
+        assert!(visible_cols(&l) <= 24, "窄屏不得溢出：{l:?}");
+    }
+
+    /// #218 S3（TC-ISB-3-1）：画廊宽度（80）下的「intent 生效」渲染样例 + 机械锚点。
+    ///
+    /// 背景：`render_gallery` 的 18 节全部走 `TuiDocument::render_lines`（文档管道），
+    /// **不含**统计行 ⇒ 计划 AC-5「若含 stats 行样例则加一帧」的前提不成立，不新增节
+    ///（`SECTIONS=18` 被 e2e A1 与单测三处钉死）。此处以固定宽度直出真实
+    /// `footer_stats_line`，承担同一职责：人眼可读的样例 + `(intent) →` 哨兵。
+    ///
+    /// 两条路径都钉：① 左右两段能并存时完整显示；② 左段再长一点（叠加成本段）⇒ 右段
+    /// 走既有 `truncate_cols`（AC-4 / D3），行宽不溢出——截断是设计行为，不是缺陷。
+    #[test]
+    fn t_isb_s3_gallery_width_sample() {
+        let c = StatusColors::default();
+        // 与 `cli::render_gallery::WIDTH` 同值（跨 crate 不可引用；该值由画廊 e2e 钉死）。
+        let w = 80usize;
+        // ① 完整形态：裁断模型 (intent) → 执行模型 • 档位（provider 写全，D2）。
+        let full = footer_stats_line(
+            Some((116_600, 200_000)),
+            (12_345, 6_789),
+            "jingyuan/glm-5.3",
+            Some("jingyuan/jev-latest"),
+            Some("high"),
+            None,
+            w,
+            &c,
+        );
+        assert!(
+            full.contains("(intent) →"),
+            "样例须含 intent 哨兵：{full:?}"
+        );
+        assert!(
+            full.ends_with("jingyuan/jev-latest (intent) → jingyuan/glm-5.3 • high"),
+            "provider 写全 + 档位在执行模型之后：{full:?}"
+        );
+        assert_eq!(visible_cols(&full), w, "右对齐到画廊宽度：{full:?}");
+        // ② 超宽：再叠加成本段 ⇒ 右段被截断（档位后缀最先丢失），整行不溢出。
+        let over = footer_stats_line(
+            Some((116_600, 200_000)),
+            (12_345, 6_789),
+            "jingyuan/glm-5.3",
+            Some("jingyuan/jev-latest"),
+            Some("high"),
+            Some("$0.089"),
+            w,
+            &c,
+        );
+        assert!(visible_cols(&over) <= w, "超宽不得溢出：{over:?}");
+        assert!(
+            over.contains("jingyuan/jev-latest (intent) →"),
+            "截断保右段开头：裁断模型名与 (intent) 哨兵仍在：{over:?}"
+        );
+        assert!(
+            !over.ends_with("• high"),
+            "超宽时档位后缀被截去（走既有截断，不换行不溢出）：{over:?}"
         );
     }
 
