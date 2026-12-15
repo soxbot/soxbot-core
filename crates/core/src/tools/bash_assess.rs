@@ -200,6 +200,21 @@ pub fn assess_bash(command: &str) -> BashAssessment {
 /// #217 复核 B1：`pub(crate)`——`blast_radius::lane_c_hit` 逐段复用同一口径，
 /// 避免两处切段规则漂移（Lane C 判定与写类判定必须看到相同的段边界）。
 pub(crate) fn split_segments(cmd: &str) -> Vec<&str> {
+    split_on_separators(cmd, true)
+}
+
+/// 按 `;` `&&` `||` 切**管线**（`|` **不**切——管道上下游共享「写效果」：
+/// `echo '<键名…>' | tee cfg` 里键名在上游段、写在下游段，同属一条管线）。
+///
+/// 与 [`split_segments`] 共用同一份引号跳过与分隔符扫描（[`split_on_separators`]），
+/// 只差 `|` 是否算边界——两处口径不漂移。
+pub(crate) fn split_pipelines(cmd: &str) -> Vec<&str> {
+    split_on_separators(cmd, false)
+}
+
+/// [`split_segments`] / [`split_pipelines`] 的共同实现。
+/// `split_pipe = true` ⇒ `|` 也算边界（单段粒度）；`false` ⇒ 仅 `;` `&&` `||`（管线粒度）。
+fn split_on_separators(cmd: &str, split_pipe: bool) -> Vec<&str> {
     let mut segments = Vec::new();
     let mut start = 0;
     let bytes = cmd.as_bytes();
@@ -215,12 +230,12 @@ pub(crate) fn split_segments(cmd: &str) -> Vec<&str> {
                 i += 1; // 跳过闭合引号（否则死循环重入本臂，吞掉后续扫描）
             }
             b';' | b'|' | b'&' => {
-                // `&&`/`||` 整体消费。
+                // `&&`/`||` 整体消费（两种粒度下都算边界）。
                 if i + 1 < bytes.len() && bytes[i + 1] == bytes[i] {
                     segments.push(&cmd[start..i]);
                     i += 2;
                     start = i;
-                } else if bytes[i] == b';' || bytes[i] == b'|' {
+                } else if bytes[i] == b';' || (bytes[i] == b'|' && split_pipe) {
                     segments.push(&cmd[start..i]);
                     i += 1;
                     start = i;

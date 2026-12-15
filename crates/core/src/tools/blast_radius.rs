@@ -564,28 +564,47 @@ fn rm_target_outside(toks: &[(String, bool)]) -> bool {
         })
 }
 
-/// #217 S4：写 `approval.laneCConfirm` 的命令判定。
+/// #217 S4：写 `approval.laneCConfirm` 的命令判定（**逐管线**判定，修误伤）。
 ///
-/// = `assess_bash` 判为**写类**（含重定向 / `sed -i` / `tee` / `soxbot config set`）
-///   ∧ 命令串含键名 `laneCConfirm`（camelCase 唯一形态；配置键不接受别名）
-///   ∧ 命令位**不是**显式只读形态（`soxbot config get`——`soxbot` 不在 `assess_bash`
+/// 判据 = 存在**一条管线**（`;` / `&&` / `||` 分隔的语句；`|` 留在管线内不算边界）
+/// 同时满足：该管线含键名 `laneCConfirm`（camelCase 唯一形态；配置键不接受别名）
+///   ∧ `assess_bash` 判该管线为**写类**（含重定向 / `sed -i` / `tee` / `soxbot config set`）
+///   ∧ 管线命令位**不是**显式只读形态（`soxbot config get`——`soxbot` 不在 `assess_bash`
 ///     已知命令表，未知命令 fail-closed 归写类，需在此显式豁免）。
+///
+/// **为什么不是整串判定**：`assess_bash` 对未知命令位 fail-closed 归写类，
+/// `cd` 不在只读白名单 ⇒ `cd <目录> && grep -n "laneCConfirm" …` 这种**纯只读复合命令**
+/// 整串被判写类，与键名一碰即错判 Lane C 硬拒（业主实遇，命令被拒且无可用的放行路径）。
+/// 逐管线后：写类与键名必须落在**同一条管线**里才命中；`cd X && grep …` 的写类段
+/// （`cd X`）不含键名、含键名的段（`grep`）非写类 ⇒ 不命中（`TC-LCC-4-4`）。
+/// 单 `|` 不算边界（fail-closed 保持）：`echo "<键名…>" | tee cfg` 的键名在上游段、
+/// 写效果在下游段，同属一条管线仍判命中。引号内的分隔符不切（沿用 `split_pipelines`）。
 /// 只读（`cat` / `grep` / `jq` / `soxbot config get`）⇒ `false`（TC-LCC-4-3 防误伤）。
 fn lane_c_confirm_write(command: &str) -> bool {
     if !command.contains("laneCConfirm") {
         return false;
     }
-    let toks = split_tokens(command);
-    // `soxbot config get …`：显式只读豁免（未知命令位的 fail-closed 不适用于此特例）。
-    let is_config_get = matches!(
-        toks.first(),
-        Some((t, false)) if t == "soxbot"
-    ) && matches!(toks.get(1).map(|(t, _)| t.as_str()), Some("config"))
-        && matches!(toks.get(2).map(|(t, _)| t.as_str()), Some("get"));
-    if is_config_get {
-        return false;
+    let normalized = command.replace('\n', ";");
+    for pipeline in crate::tools::bash_assess::split_pipelines(&normalized) {
+        let p = pipeline.trim();
+        if p.is_empty() || !p.contains("laneCConfirm") {
+            continue;
+        }
+        let toks = split_tokens(p);
+        // `soxbot config get …`：显式只读豁免（未知命令位的 fail-closed 不适用于此特例）。
+        let is_config_get = matches!(
+            toks.first(),
+            Some((t, false)) if t == "soxbot"
+        ) && matches!(toks.get(1).map(|(t, _)| t.as_str()), Some("config"))
+            && matches!(toks.get(2).map(|(t, _)| t.as_str()), Some("get"));
+        if is_config_get {
+            continue;
+        }
+        if crate::tools::bash_assess::assess_bash(p).write_class {
+            return true;
+        }
     }
-    crate::tools::bash_assess::assess_bash(command).write_class
+    false
 }
 /// 爆炸半径分类（Code Node：纯静态模式匹配，签名无模型输入——AC-7）。
 ///
@@ -965,6 +984,56 @@ mod tests {
         ];
         for c in cases {
             assert_ne!(classify(c), Lane::C, "{c} 是只读操作，不得判 Lane C");
+        }
+    }
+
+    /// TC-LCC-4-4（**误伤修复**）：键名在**只读段**、写类段（`cd`）不含键名的复合命令
+    /// ⇒ 不判 Lane C。
+    ///
+    /// 背景：`assess_bash` 对未知命令位 fail-closed 归写类，`cd` 不在只读白名单 ⇒
+    /// 整串判定把 `cd <目录> && grep <键名> <文件>` 这种纯只读复合命令判成写类，
+    /// 与键名一碰即错判 Lane C 硬拒（业主实遇）。逐管线判定后：写类段与键名必须
+    /// 落在同一条管线里才命中。
+    #[test]
+    fn t_lcc_4_4_confirm_write_judges_per_pipeline() {
+        let cases = [
+            "cd /Users/x/sox.bot && grep -n laneCConfirm crates/core/src/tools/approval.rs",
+            "cd /tmp; grep -n laneCConfirm ~/.soxbot/config.json | head -5",
+            "cd /Users/x && cat ~/.soxbot/config.json",
+            "grep -n laneCConfirm ~/.soxbot/config.json || cd /tmp",
+        ];
+        for c in cases {
+            assert_ne!(
+                classify(c),
+                Lane::C,
+                "{c} 的键名只在只读段 ⇒ 不得判 Lane C（整串判定误伤）"
+            );
+            assert!(
+                crate::tools::bash_assess::assess_bash(c).write_class,
+                "{c} 整串仍判写类（cd 不在只读白名单）——本用例的前提条件"
+            );
+        }
+    }
+
+    /// TC-LCC-4-5（**反放宽**）：写效果与键名在同一管线（含单 `|` 管道）⇒ 仍判 Lane C。
+    ///
+    /// 逐管线不等于逐段：`|` 不切管线——上游键名 + 下游 `tee` 的写效果必须仍命中，
+    /// 否则 Agent 可用管道绕过 S4 防自启。
+    #[test]
+    fn t_lcc_4_5_confirm_write_still_hits_same_pipeline() {
+        let cases = [
+            "cd /tmp && echo '{\"laneCConfirm\":[\"L2\"]}' > ~/.soxbot/config.json",
+            "echo '{\"laneCConfirm\":[\"L2\"]}' | tee ~/.soxbot/config.json",
+            "echo laneCConfirm | tee ~/.soxbot/config.json",
+            "cd /tmp; sed -i 's/laneCConfirm/laneCConfirm/' ~/.soxbot/config.json",
+            "soxbot config set approval.laneCConfirm '[\"L2\"]' && ls",
+        ];
+        for c in cases {
+            assert_eq!(
+                classify(c),
+                Lane::C,
+                "{c} 写效果与键名同管线 ⇒ 必须判 Lane C"
+            );
         }
     }
 

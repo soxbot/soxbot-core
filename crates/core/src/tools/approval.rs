@@ -844,8 +844,9 @@ impl BlastRadiusGate {
     ///
     /// 判定顺序（fail-closed）：
     /// 1. 非 Lane C ⇒ `None`（交内层）；
-    /// 2. Lane C 但**非交互档** ⇒ 硬拒，理由含「非交互档」；
-    /// 3. Lane C 但该条目**未配置**确认 ⇒ 硬拒，理由同 #206（未配置条目不受影响）；
+    /// 2. Lane C 但该条目**未配置**确认 ⇒ 硬拒，理由同 #206（未配置条目不受影响）；
+    /// 3. Lane C 但**非交互档** ⇒ 硬拒，理由含「非交互档」（该文案以「已列出该条目」
+    ///    为前提，故必须排在「未配置」之后；修正前排在前面，未配置时文案是假话）；
     /// 4. 可确认 ⇒ 弹 prompt：`AllowOnce` 放行 / `Deny` 拒 / `AlwaysAllow` 拒（不受理会话级）。
     ///
     /// **#219**：条目编号取自 [`LaneCHit::id`] 结构化字段（`lane_c_hit` 返回），
@@ -858,16 +859,16 @@ impl BlastRadiusGate {
             .id
             .is_some_and(|id| self.lane_c_confirm.iter().any(|l| l == id.as_str()));
 
-        if !self.interactive {
-            // 非交互档：即使配置了确认通道也不放行（无人可问）。
-            return Some(Decision::Deny {
-                reason: Key::ApprLaneCConfirmNonInteractive.render(Lang::Zh, &[&why]),
-            });
-        }
         if !configured {
             // 未配置该条目：维持 #206 硬拒（配置只影响列出的条目）。
             return Some(Decision::Deny {
                 reason: Key::ApprLaneCDenied.render(Lang::Zh, &[&why]),
+            });
+        }
+        if !self.interactive {
+            // 非交互档：即使配置了确认通道也不放行（无人可问）。
+            return Some(Decision::Deny {
+                reason: Key::ApprLaneCConfirmNonInteractive.render(Lang::Zh, &[&why]),
             });
         }
         let Some(prompt) = &self.prompt else {
@@ -1328,6 +1329,42 @@ mod tests {
                 0,
                 "{mode:?}: 不得弹确认"
             );
+        }
+    }
+
+    /// TC-LCC-3-6（**文案顺序修正**）：非交互档 **且** 该条目**未配置** ⇒ 拒因不得声称
+    /// 「已列出该条目」。
+    ///
+    /// 背景：`ApprLaneCConfirmNonInteractive` 文案以「approval.laneCConfirm 已列出该条目」
+    /// 为前提；原判定顺序把「非交互档」放在「未配置」之前，于是缺省 config（无该键）下
+    /// 每次 Lane C 拒绝都在说一句假话。修正 = 「未配置」先判 ⇒ 落到 `ApprLaneCDenied`；
+    /// 已配置 + 非交互档才用那句文案（`t_lcc_3_4` 仍覆盖）。
+    #[test]
+    fn t_lcc_3_6_unconfigured_non_interactive_reason_does_not_claim_configured() {
+        for mode in [
+            ApprovalMode::AutoApprove,
+            ApprovalMode::Auto,
+            ApprovalMode::Strict,
+            ApprovalMode::DenyReadonly,
+            ApprovalMode::DenyBash,
+        ] {
+            // 空配置（= 缺省 config 无该键）。
+            let stack = ApprovalStack::new(mode, |_| PromptAnswer::AllowOnce);
+            for cmd in [
+                "git push --force origin main",
+                "git push origin --delete feature-x",
+            ] {
+                match stack.gate().approve_bash(cmd) {
+                    Decision::Deny { reason } => {
+                        assert!(
+                            !reason.contains("已列出该条目"),
+                            "{mode:?}/{cmd}: 未配置时不得声称「已列出该条目」：{reason}"
+                        );
+                        assert!(reason.contains("Lane C"), "{mode:?}/{cmd}: {reason}");
+                    }
+                    other => panic!("{mode:?}/{cmd} 应硬拒，实际 {other:?}"),
+                }
+            }
         }
     }
 
