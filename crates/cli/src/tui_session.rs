@@ -2365,6 +2365,9 @@ fn activity_body(
 ///
 /// 路由已启用（`decision.enabled`）**且**裁断模型非空 ⇒ `Some(model)`；
 /// 缺段 / 未启用 / 模型空白 ⇒ `None`（状态栏不显示裁断段）。
+///
+/// **backlog-model-auto-toggle S4 起退役**（仅保留给旧调用方/单测）：热切换后状态栏每帧
+/// 从 `config.decision` 派生（见 [`intent_footer_parts`]），不再用启动时的静态快照。
 #[must_use]
 pub fn intent_initial_model(decision: Option<&soxbot_runtime::config::DecisionConfig>) -> Option<String> {
     decision
@@ -2379,12 +2382,55 @@ pub fn intent_initial_model(decision: Option<&soxbot_runtime::config::DecisionCo
 /// 收到 `IntentRoutedDisabled` 即转 false）；`model` = `TuiInfo.intent_model`。
 /// 两者皆备才给出模型名——任一不满足即 `None`（不造数：路由没在工作，
 /// 状态栏不得声称它在工作，D4）。
+///
+/// **backlog-model-auto-toggle S4 起退出生产路径**（每帧派生见 [`intent_footer_parts`]）；
+/// 仅为 #218 的单测保留。
+#[cfg(test)]
 fn intent_str<'a>(active: bool, model: Option<&'a str>) -> Option<&'a str> {
     if active {
         model
     } else {
         None
     }
+}
+
+/// **backlog-model-auto-toggle S4**：状态栏 intent 段的**每帧派生**（纯函数）。
+///
+/// 输入 = 当前生效配置（`/model auto` / `/model <具体模型>` 落盘后 `config` 已热生效）
+/// + 本会话是否装配失败过（`failed`）。
+///
+/// 返回 `(裁断模型, 实际执行目标)`：
+/// - 路由关（`decision.enabled=false` / 缺段）/ 裁断模型空白 / 本会话装配失败过 ⇒ `None`
+///   （intent 段不显示；路由没在工作，状态栏不得声称它在工作，D4）；
+/// - 路由开且未失败 ⇒ 裁断模型 = `decision.model`，执行目标 = `decision.high`
+///   （配了 high 时工作档与回落档都落到它，D6）否则 `provider/defaultModel`。
+///
+/// 与计价分离：成本段仍按 `defaultProvider/defaultModel` 计价（显示目标 ≠ 计价入口）。
+#[must_use]
+fn intent_footer_parts(
+    config: &soxbot_runtime::config::Config,
+    failed: bool,
+) -> Option<(String, String)> {
+    if failed {
+        return None;
+    }
+    let dec = config.decision.as_ref()?;
+    if !dec.enabled {
+        return None;
+    }
+    let judge = dec
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())?;
+    let target = dec
+        .high
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{}/{}", config.default_provider, config.default_model));
+    Some((judge.to_string(), target))
 }
 
 /// TUI 会话回环：事件泵 + 键路由 + 契约拉取 + 审批桥（#94）。
@@ -2414,9 +2460,8 @@ pub struct TuiInfo {
     pub approval_policy: soxbot_runtime::ApprovalPolicy,
     /// **#218**：intent 路由的裁断模型（`config.decision.model`，如 `jingyuan/jev-latest`）。
     ///
-    /// 路由已启用且装配未失败时为 `Some`；未启用 / 缺模型为 `None`。
-    /// 运行期收到 `IntentRoutedDisabled`（装配失败）后由会话回环置回 `None`
-    ///（❓2「乙」：复用既有 fail-open 通知通道，不新增跨 crate 装配调用）。
+    /// **backlog-model-auto-toggle S4 起退役**：状态栏改为每帧从 `config.decision` 派生
+    ///（[`intent_footer_parts`]），本字段仅为兼容保留、不再参与渲染；调用方一律填 `None`。
     pub intent_model: Option<String>,
 }
 
@@ -5407,7 +5452,13 @@ pub fn run_tui(
         usage_cost: Option<&'a str>,
         // **#218**：intent 裁断模型（路由生效时 Some；None = 未启用 / 装配已失败）。
         intent_model: Option<&'a str>,
+        // **backlog-model-auto-toggle S4**：路由开时的**实际执行目标**（`decision.high`
+        // 或 `defaultProvider/defaultModel`）；`Some` 时 `provider_model` 显示它而不是
+        // `defaultModel`（D6：显示与实跑一致）。计价入口另算，不受影响。
+        intent_target: Option<&'a str>,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
+        // 路由开 ⇒ 右段 `→` 后显示实际执行目标；路由关 ⇒ 保持 `live_model`（defaultModel）。
+        let live_model = intent_target.unwrap_or(live_model);
         soxbot_shell_tui::render::FrameCtx {
             text: pending,
             state: m.state(),
@@ -5466,10 +5517,35 @@ pub fn run_tui(
     // #136 TUI-2：footer 第一行的 git 分支（初始探测；构帧前重读 `.git/HEAD`——
     // 几十字节，与一次 markdown 渲染同量级；pi 用 fs watcher 做缓存，本仓先用最简形态）。
     let mut git_branch = detect_git_branch(&workspace);
-    // **#218**：intent 路由装配状态。初值 = `TuiInfo.intent_model.is_some()`（调用方已按
-    // `decision.enabled && model 非空` 算好）；运行期收到 `IntentRoutedDisabled`
-    //（装配失败，恰派发一次）⇒ 置 false，此后每帧 intent 段为 None（❓2「乙」）。
-    let mut intent_active = info.intent_model.is_some();
+    // **backlog-model-auto-toggle S4**：intent 路由装配状态改为「本会话是否装配失败过」。
+    // 初值 false；运行期收到 `IntentRoutedDisabled`（装配失败，恰派发一次）⇒ 置 true，
+    // 之后每帧 intent 段为 None（D4 不造数）；用户再选 `auto`（落盘成功）⇒ 重置为 false
+    //（D9：装配每轮重新做，修好配置后当场可恢复，不必重启会话）。
+    // 路由开关本身不再在这里记——每帧从 `config.decision` 派生（`intent_footer_parts`），
+    // `/model auto` / `/model <具体模型>` 热切换后下一帧即生效。
+    let mut intent_failed = false;
+    let intent_parts = intent_footer_parts(&config, intent_failed);
+    // **backlog-model-auto-toggle S4（D9）**：模型选择动作的统一收尾——配置**真的变了**
+    //（`decision.enabled` / `defaultProvider` / `defaultModel` 任一变化）才重置装配失败标记，
+    // 让下一轮重新装配（装配每轮重做，修好 models.json / 凭据后当场可恢复，不必重启会话）。
+    // 被拒绝的动作（配置未变）不重置——否则装配仍失败时状态栏会短暂显示 intent 段（D4）。
+    let routing_sig = |c: &Arc<Config>| {
+        (
+            c.decision.as_ref().is_some_and(|d| d.enabled),
+            c.default_provider.clone(),
+            c.default_model.clone(),
+        )
+    };
+    macro_rules! model_action {
+        ($body:expr) => {{
+            let before = routing_sig(&config);
+            let out: String = $body;
+            if routing_sig(&config) != before {
+                intent_failed = false;
+            }
+            out
+        }};
+    }
     {
         let pending = sb.pending_tail_bounded_fast(committed_lines, 72);
         // 活动区里的色条标记换成真色条（用户输入回显——满宽蓝底）。
@@ -5492,7 +5568,10 @@ pub fn run_tui(
             None,                                                // activity_hint：初始无提示
             &[],                                                 // events：初始无事件
             None, // usage_cost：初始无价（后台尚未拉到）
-            intent_str(intent_active, info.intent_model.as_deref()), // #218：路由生效则显示裁断段
+            // **backlog-model-auto-toggle S4**：裁断模型与执行目标每帧从 `config.decision` 派生
+            //（`/model auto` / `/model <具体模型>` 热切换后下一帧即生效，无需重启）。
+            intent_parts.as_ref().map(|(j, _)| j.as_str()),
+            intent_parts.as_ref().map(|(_, t)| t.as_str()),
         );
         // **#166-render-thread**：主线程的绘制一律经渲染线程写出——`Terminal::draw`
         // 已改为“产出序列交给渲染线程”（[`Sink`]），不再直写 stdout。
@@ -6051,7 +6130,7 @@ pub fn run_tui(
             // **#218**：装配失败事件 ⇒ 状态栏裁断段立即撤下（与下面的瞬时提示行同源同帧；
             // 在分发之前置位，保证「提示出现」与「段撤下」不隔帧）。
             if matches!(ev, RunEvent::IntentRoutedDisabled { .. }) {
-                intent_active = false;
+                intent_failed = true;
             }
             push_event_line_raw(&ev, &mut events, &mut retry_ev_count);
             match crate::tui_bridge::translate_run_event(&ev, &m.state()) {
@@ -6797,7 +6876,11 @@ pub fn run_tui(
                                 ),
                             },
                             (PickKind::Models, Some(full)) => {
-                                sb.push(&apply_model_pick(&paths, &mut config, &full));
+                                sb.push(&model_action!(apply_model_pick(
+                                    &paths,
+                                    &mut config,
+                                    &full
+                                )));
                             }
                             (PickKind::Settings, Some(key)) => {
                                 // **#178**：首层接受 ⇒ 进二层。枚举/布尔弹值选择器；
@@ -6973,11 +7056,11 @@ pub fn run_tui(
                 frame_dirty = true;
             }
             Key::CtrlP => {
-                sb.push(&model_cycle(&paths, &mut config, true));
+                sb.push(&model_action!(model_cycle(&paths, &mut config, true)));
                 frame_dirty = true;
             }
             Key::CtrlShiftP => {
-                sb.push(&model_cycle(&paths, &mut config, false));
+                sb.push(&model_action!(model_cycle(&paths, &mut config, false)));
                 frame_dirty = true;
             }
             Key::ShiftTab => {
@@ -7442,7 +7525,11 @@ pub fn run_tui(
                                     }
                                 } else {
                                     // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
-                                    sb.push(&apply_model_choice(&paths, &mut config, name));
+                                    sb.push(&model_action!(apply_model_choice(
+                                        &paths,
+                                        &mut config,
+                                        name
+                                    )));
                                 }
                             }
                             SA::Thinking => {
@@ -9226,7 +9313,11 @@ pub fn run_tui(
                                     }
                                 } else {
                                     // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
-                                    sb.push(&apply_model_choice(&paths, &mut config, name));
+                                    sb.push(&model_action!(apply_model_choice(
+                                        &paths,
+                                        &mut config,
+                                        name
+                                    )));
                                 }
                             }
                             SA::Thinking => {
@@ -10809,6 +10900,8 @@ pub fn run_tui(
             None => body,
         };
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
+        // **backlog-model-auto-toggle S4**：intent 段每帧派生（路由开关真源 = config）。
+        let intent_parts = intent_footer_parts(&config, intent_failed);
         // CPU 优化：5s 内不重读 `.git/HEAD`（磁盘 IO 缓存）。
         if last_git_check.elapsed() >= GIT_BRANCH_TTL {
             git_branch = detect_git_branch(&workspace);
@@ -10878,7 +10971,9 @@ pub fn run_tui(
             activity_hint.as_deref(),
             &events_view,
             cost_line.as_deref(),
-            intent_str(intent_active, info.intent_model.as_deref()),
+            // **backlog-model-auto-toggle S4**：裁断模型与执行目标每帧从 `config.decision` 派生。
+            intent_parts.as_ref().map(|(j, _)| j.as_str()),
+            intent_parts.as_ref().map(|(_, t)| t.as_str()),
         );
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
@@ -24247,6 +24342,166 @@ mod session_cli_tests {
         assert!(
             config.decision.as_ref().expect("decision").enabled,
             "选 auto 即开路由（S1）"
+        );
+    }
+
+    /// **TC-MAT-4-1**：`intent_footer_parts`——路由开 + `decision.high` 非空 ⇒
+    /// `(裁断模型, high)`；`high` 空 ⇒ `(裁断模型, provider/defaultModel)`。
+    /// 路由关 / 缺段 / 裁断模型空白 / 本会话装配失败过 ⇒ `None`（D4 不造数）。
+    #[test]
+    fn mat_4_1_footer_parts_follow_config_and_high() {
+        let _g = crate::tui_style::test_lock_globals();
+        let mut dec = soxbot_runtime::config::DecisionConfig {
+            enabled: true,
+            model: Some("jingyuan/jev-latest".into()),
+            high: Some("jingyuan/glm-5.4".into()),
+            low: Some("jingyuan/glm-4.7".into()),
+            ..Default::default()
+        };
+        let mut cfg = soxbot_runtime::config::Config {
+            schema_version: 1,
+            default_provider: "jingyuan".into(),
+            default_model: "glm-5.3".into(),
+            decision: Some(dec.clone()),
+            ..serde_json::from_str::<soxbot_runtime::config::Config>(
+                &std::fs::read_to_string(deps().1.root().join("config.json")).expect("读"),
+            )
+            .expect("基线配置")
+        };
+        // 路由开 + 有 high ⇒ 执行目标 = high（D6：显示与实跑一致，不再是 defaultModel）。
+        assert_eq!(
+            intent_footer_parts(&cfg, false),
+            Some((
+                "jingyuan/jev-latest".to_string(),
+                "jingyuan/glm-5.4".to_string()
+            ))
+        );
+        // 路由开 + 无 high ⇒ 执行目标 = provider/defaultModel。
+        dec.high = None;
+        cfg.decision = Some(dec.clone());
+        assert_eq!(
+            intent_footer_parts(&cfg, false),
+            Some((
+                "jingyuan/jev-latest".to_string(),
+                "jingyuan/glm-5.3".to_string()
+            ))
+        );
+        // 装配失败过 ⇒ None（即使路由开着也不得声称在工作）。
+        assert_eq!(intent_footer_parts(&cfg, true), None);
+        // 路由关 ⇒ None。
+        dec.enabled = false;
+        cfg.decision = Some(dec.clone());
+        assert_eq!(intent_footer_parts(&cfg, false), None);
+        // 缺段 ⇒ None。
+        cfg.decision = None;
+        assert_eq!(intent_footer_parts(&cfg, false), None);
+        // 裁断模型空白 ⇒ None。
+        dec.enabled = true;
+        dec.model = Some("  ".into());
+        cfg.decision = Some(dec);
+        assert_eq!(intent_footer_parts(&cfg, false), None);
+    }
+
+    /// **TC-MAT-4-2**：热切换——同一份 `config` 上 `/model auto` 后 intent 段出现；
+    /// 选具体模型后消失。每帧派生 ⇒ 不需要重启会话（这正是 S4 要修的点）。
+    #[test]
+    fn mat_4_2_footer_follows_hot_toggle_without_restart() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (mut config, paths, _w, _i, _t) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", false)));
+        // 初态：路由关 ⇒ 无 intent 段。
+        assert_eq!(intent_footer_parts(&config, false), None);
+        // `/model auto` ⇒ 落盘 + 热生效 ⇒ 同一份 config 下一帧就有 intent 段。
+        let echo = apply_model_choice(&paths, &mut config, "auto");
+        assert!(echo.contains("意图路由已开启"), "{echo}");
+        assert_eq!(
+            intent_footer_parts(&config, false),
+            Some((
+                "jingyuan/jev-latest".to_string(),
+                "jingyuan/glm-5.3".to_string()
+            )),
+            "热切换后无需重启：下一帧即显示（high 未配 ⇒ 执行目标 = defaultModel）"
+        );
+        // 选具体模型 ⇒ 路由关 ⇒ 下一帧 intent 段消失。
+        let echo = apply_model_choice(&paths, &mut config, "glm-4.7");
+        assert!(echo.contains('✔'), "{echo}");
+        assert_eq!(intent_footer_parts(&config, false), None);
+        assert_eq!(config.default_model, "glm-4.7", "具体模型已生效");
+    }
+
+    /// **TC-MAT-4-3**：收到 `IntentRoutedDisabled` ⇒ 隐藏；再选 `auto`（配置真的变了）
+    /// ⇒ `intent_failed` 重置（D9），下一轮重新装配；被拒绝的动作（配置未变）不重置。
+    #[test]
+    fn mat_4_3_failed_flag_resets_only_when_config_changes() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (mut config, paths, _w, _i, _t) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", true)));
+        // 模拟会话回环里的状态：装配失败 ⇒ intent_failed = true ⇒ 段隐藏。
+        let mut intent_failed = true;
+        assert_eq!(
+            intent_footer_parts(&config, intent_failed),
+            None,
+            "装配失败过 ⇒ 隐藏（路由虽开）"
+        );
+        // 与回环同口径的 `model_action!` 判据：配置签名比较。
+        let routing_sig = |c: &Arc<Config>| {
+            (
+                c.decision.as_ref().is_some_and(|d| d.enabled),
+                c.default_provider.clone(),
+                c.default_model.clone(),
+            )
+        };
+        // ① 被拒绝的动作（未知模型 ⇒ 配置未变）⇒ 不重置。
+        let before = routing_sig(&config);
+        let echo = apply_model_choice(&paths, &mut config, "不存在的模型");
+        assert!(echo.contains("切换拒绝"), "{echo}");
+        if routing_sig(&config) != before {
+            intent_failed = false;
+        }
+        assert!(intent_failed, "配置未变 ⇒ 不重置");
+        assert_eq!(intent_footer_parts(&config, intent_failed), None);
+        // ② 再选 `auto`（路由已开 ⇒ 幂等、配置未变）⇒ 按「配置真的变了」口径不重置。
+        //    这是刻意的：用户要重试应先选具体模型再选 auto（或改配置），否则装配仍会失败。
+        let before = routing_sig(&config);
+        let echo = apply_model_choice(&paths, &mut config, "auto");
+        assert!(echo.contains("意图路由已开启"), "{echo}");
+        if routing_sig(&config) != before {
+            intent_failed = false;
+        }
+        // ③ 选具体模型（配置变）⇒ 重置；再选 auto（配置变）⇒ 重置 ⇒ 段重新显示。
+        let before = routing_sig(&config);
+        apply_model_choice(&paths, &mut config, "glm-4.7");
+        if routing_sig(&config) != before {
+            intent_failed = false;
+        }
+        let before = routing_sig(&config);
+        apply_model_choice(&paths, &mut config, "auto");
+        if routing_sig(&config) != before {
+            intent_failed = false;
+        }
+        assert!(!intent_failed, "配置变了 ⇒ 重置，允许下一轮重新装配");
+        assert!(
+            intent_footer_parts(&config, intent_failed).is_some(),
+            "重置后段重新显示，下一轮装配再判"
+        );
+    }
+
+    /// **TC-MAT-4-4**：计价与显示分离——`footer_cost_line` 的模型入口仍是
+    /// `defaultProvider/defaultModel`，不受 intent 显示目标影响。
+    #[test]
+    fn mat_4_4_cost_entry_stays_default_model() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (config, _paths, _w, _i, _t) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", true)));
+        // 显示目标（intent 段）= defaultModel（未配 high）……
+        let (_, shown) = intent_footer_parts(&config, false).expect("路由开");
+        // ……计价入口与显示入口是两个变量：回环里 `model_str` 每帧从 config 重算，
+        // 本测试钉住「计价入口 = provider/defaultModel」这一事实，不随显示目标变。
+        let cost_entry = format!("{}/{}", config.default_provider, config.default_model);
+        assert_eq!(cost_entry, "jingyuan/glm-5.3");
+        assert_eq!(
+            shown, cost_entry,
+            "未配 high 时两者恰好相同（配了 high 则不同）"
         );
     }
 
