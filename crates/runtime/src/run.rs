@@ -4789,11 +4789,9 @@ pub fn run_once_with_prompt(
             .filter(|a| a.enabled)
             .map(|a| (std::sync::Arc::new(r), a.timeout_ms))
     });
-    // #217 复核 B2：`approval.laneCConfirm` 必须**传入**审批栈——否则配置项解析、
-    // 校验都通，但运行时永远传空集，交互档确认通道永不生效（复核时发现
-    // `new_with_lane_c_confirm` 在 crates/cli 与 crates/runtime 均零引用）。
-    // 三个分支统一带上；非交互档由 `BlastRadiusGate` 自行 fail-closed（配置无效）。
-    let lane_c_confirm = config.approval.lane_c_confirm.clone();
+    // `plan-lane-c-option` S1（4C）：配置键 `approval.laneCConfirm` 已删除 ⇒ 不再向审批栈
+    // 传递条目列表。新行为由 [`ApprovalStack::new`] 自行按档位决定：交互档弹确认、
+    // bypass 放行、无交互面硬拒。
     let (stack, approval_queue): (
         ApprovalStack,
         Option<std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>>>,
@@ -4858,27 +4856,24 @@ pub fn run_once_with_prompt(
                     ans
                 });
             (
-                ApprovalStack::new_with_lane_c_confirm(
+                ApprovalStack::new(
                     soxbot_core::tools::approval::ApprovalMode::Interactive,
                     move |req: &soxbot_core::tools::approval::ApprovalRequest| wrapped(req),
-                    lane_c_confirm.clone(),
                 ),
                 Some(queue),
             )
         }
         (Some(hook), None) => (
-            ApprovalStack::new_with_lane_c_confirm(
+            ApprovalStack::new(
                 soxbot_core::tools::approval::ApprovalMode::Interactive,
                 move |req: &soxbot_core::tools::approval::ApprovalRequest| hook(req),
-                lane_c_confirm.clone(),
             ),
             None,
         ),
         (None, _) => (
-            ApprovalStack::new_with_lane_c_confirm(
+            ApprovalStack::new(
                 policy.to_mode(),
                 |_| soxbot_core::tools::approval::PromptAnswer::Deny,
-                lane_c_confirm,
             ),
             None,
         ),

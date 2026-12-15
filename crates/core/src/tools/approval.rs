@@ -2245,47 +2245,26 @@ mod tests {
         assert_eq!(ApprovalKind::FsWrite.label(), "fs_write");
     }
 
-    /// #219 / TC-LCC-8-5：**不占编号的补充条目**（`LC` 族）在任何配置下都不可人工确认。
-    ///
-    /// 行为面钉板：交互档 + 配置**列满 L1..L6** + 业主本会答 `y`，写
-    /// `approval.laneCConfirm` 的命令仍必须硬拒且**不弹确认**——否则 Agent 就能
-    /// 给自己打开确认通道（#217 S4 的设计目的）。
-    /// 同时覆盖 `hit.id == None` 那条分支（结构化编号为空 ⇒ `configured == false`）。
+    /// `plan-lane-c-option` S1（4C）改写：配置键 `approval.laneCConfirm` 已删除 ⇒
+    /// 「写该键」不再是 Lane C 补充条目（钉住「规则未被静默恢复」）。
+    /// 同时保留「不占编号的条目（`LC` 命令替换族）不可人工确认」这一面——S2/S3 会改为弹确认。
     #[test]
     fn t219_unnumbered_lc_entry_never_confirmable() {
-        let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let asks_in = asks.clone();
-        let stack = ApprovalStack::new_with_lane_c_confirm(
-            ApprovalMode::Interactive,
-            move |_req: &ApprovalRequest| {
-                asks_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                PromptAnswer::AllowOnce
-            },
-            vec![
-                "L1".to_string(),
-                "L2".to_string(),
-                "L3".to_string(),
-                "L4".to_string(),
-                "L5".to_string(),
-                "L6".to_string(),
-            ],
-        );
+        let stack = ApprovalStack::new(ApprovalMode::Interactive, |_| PromptAnswer::AllowOnce);
+        // 写配置文件：配置键已删除 ⇒ 不再判 Lane C（交内层交互闸门，本例答 AllowOnce）。
         let cmd = "soxbot config set approval.laneCConfirm '[\"L2\"]'";
         match stack.gate().approve_bash(cmd) {
-            Decision::Deny { reason } => {
-                assert!(reason.contains("Lane C"), "{reason}");
-                assert!(
-                    !reason.contains("非交互档"),
-                    "交互档下拒因不应是「非交互档」：{reason}"
-                );
-            }
-            other => panic!("不占编号的条目不得经确认放行，实际 {other:?}"),
+            Decision::Allow => {}
+            other => panic!("配置键已删除 ⇒ 写该键不得再判 Lane C，实际 {other:?}"),
         }
-        assert_eq!(
-            asks.load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "不占编号的条目不得弹确认"
+        assert!(
+            crate::tools::blast_radius::lane_c_hit(cmd).is_none(),
+            "写该键不得再命中 Lane C"
         );
+        // 命令替换族仍命中且仍不占编号。
+        let hit = crate::tools::blast_radius::lane_c_hit("echo $(git push --force origin main)")
+            .expect("命令替换族仍须命中 Lane C");
+        assert_eq!(hit.id, None, "`LC` 族不占白名单编号");
     }
 
     /// #219 / TC-LCC-8-4（**反回归守卫**）：`lane_c_decision` 的条目编号必须取自

@@ -2426,6 +2426,12 @@ catalog! { Key:
         ja: "未知のトップレベルキー「{}」——無視しました（前方互換・警告のみ）"
     },
 
+    CfgWarnRemovedKey = {
+        zh: "配置键「{}」已废弃并被忽略（Lane C 现已直接给出放行选项，无需此开关）",
+        en: "config key \"{}\" is retired and ignored (Lane C now offers the option directly; no switch needed)",
+        ja: "設定キー「{}」は廃止され無視されました（Lane C は既にオプションを直接提示します）"
+    },
+
     /// 警告行的**统一前缀**（`{}` = 已渲染的警告正文）。
     ///
     /// ★ 为什么要单独成键：CLI 消费点是 `eprintln!("警告：{w}")` —— 前缀紧贴正文，
@@ -3197,13 +3203,6 @@ catalog! { Key:
         en: "irreversibly interrupts other processes",
         ja: "他プロセスを不可逆に中断します"
     },
-    BlastLaneWhyLaneCConfirmWrite = {
-        zh: "写入 approval.laneCConfirm 即打开 Lane C 人工确认通道，属难逆配置面，须由业主在 config.json 手动修改",
-        en: "writing approval.laneCConfirm opens the Lane C manual confirmation channel — a hard-to-reverse config surface that must be edited by the owner in config.json",
-        ja: "approval.laneCConfirm への書き込みは Lane C 手動確認チャネルを開くものです。不可逆に近い設定面のため、オーナーが config.json で直接編集する必要があります"
-    },
-    /// #220：参数位命令替换体内命中 Lane C（`echo $(git push --force …)` 类）。
-    /// 不占 L 编号（白名单 L1–L6 条目数不变；`check-lane-c.sh` ③ 锚点比对不受影响）。
     BlastLaneWhyCommandSubstitutionBody = {
         zh: "命令替换体内含难逆命令，shell 执行时会实际运行",
         en: "the command substitution body contains a hard-to-reverse command that the shell will actually execute",
@@ -3491,11 +3490,6 @@ catalog! { Key:
         zh: "{} 的值「{}」非法——合法：{}",
         en: "{} value \"{}\" is invalid — valid: {}",
         ja: "{} の値「{}」が不正——有効：{}"
-    },
-    RtCfgLaneCConfirmInvalid = {
-        zh: "approval.laneCConfirm 的条目「{}」非法——合法：{}",
-        en: "approval.laneCConfirm entry \"{}\" is invalid — valid: {}",
-        ja: "approval.laneCConfirm の項目「{}」が不正——有効：{}"
     },
     RtCfgNetSearchSearxngNeedsBaseUrl = {
         zh: "net.search.provider=searxng 必须配 net.search.baseUrl（实例地址）",
@@ -4086,11 +4080,6 @@ catalog! { Key:
         zh: "审批模式（ADR-027：auto=不逐条审批（缺省，对齐 pi）；ask=交互逐条确认；deny-bash=一律拒绝）",
         en: "approval mode (ADR-027: auto = no per-item approval (default, aligned with pi); ask = interactive per-item confirmation; deny-bash = always reject)",
         ja: "承認モード（ADR-027：auto = 個別承認なし（既定、pi に準拠）；ask = 対話で個別確認；deny-bash = 常に拒否）"
-    },
-    SchemaDocLaneCConfirm = {
-        zh: "#217：允许交互档人工确认放行的 Lane C 条目（L1–L6）；缺省空 = 仍硬拒",
-        en: "#217: Lane C entries (L1–L6) that interactive mode may release after one manual confirmation; empty = still hard-deny",
-        ja: "#217：対話モードで手動確認後に解放できる Lane C 項目（L1–L6）；空 = 依然ハード拒否"
     },
     SchemaDocMaxConcurrent = {
         zh: "全局同时 Run 数上限",
