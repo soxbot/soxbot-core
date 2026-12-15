@@ -12,6 +12,18 @@ use serde::Deserialize;
 
 use crate::error::{ConfigKind, IoOp, RuntimeError};
 
+/// `/model auto` 的**保留字**（backlog-model-auto-toggle D2）：模型列表里代表
+/// 「意图路由开」的那一行，不是真实模型名。
+///
+/// 语义：选中 `auto` ⇔ 落盘 `decision.enabled=true`（`defaultModel` 不动，留作回落
+/// 基准）；选中任何具体模型 ⇔ 落盘 `defaultModel=<名>` + `decision.enabled=false`。
+/// 仅当 [`Config::decision_ready`] 为真时 `auto` 才进候选面与文本命令——
+/// 未齐备时 fail-loud 拒绝，不半写、不静默回落主力。
+///
+/// 保留字优先于同名真实模型（若某 provider 恰好有叫 `auto` 的模型，`/model auto`
+/// 仍走路由开关；该模型仍可用 `provider/auto` 全名从选择器选中）。
+pub const AUTO_MODEL: &str = "auto";
+
 /// `config.json`（M1a 子集）。
 ///
 /// ⚠️ 键名**以 Epic #3 §4.10 逐字为准**：`schema_version` 是 snake_case，其余为 camelCase
@@ -860,6 +872,24 @@ impl Config {
         if let Some(legacy) = &self.jev {
             self.decision = Some(legacy.to_decision());
         }
+    }
+
+    /// **backlog-model-auto-toggle**：`/model auto` 当前是否可用（`auto` 进候选面的判据）。
+    ///
+    /// 齐备条件 = `decision` 段存在 **且** `decision.model` 与 `decision.low` trim 后都非空。
+    /// 缺任一项 ⇒ `false`：此时 `auto` 不进选择器/补全/循环，`/model auto` 当场拒绝
+    /// （**不半写**——半写会让用户以为路由开了，实际装配期 fail-open 回落主力）。
+    ///
+    /// 注意与 [`Config::validate`] 的口径差别：validate 只在 `enabled=true` 时要求 `low`，
+    /// 本谓词**不管 `enabled`**——`enabled=false` 正是「配好了但关着」的常态（选 `auto`
+    /// 要把它翻成 true）。`model` 之所以也要求非空：没有裁断模型就没有路由可开。
+    #[must_use]
+    pub fn decision_ready(&self) -> bool {
+        let Some(dec) = self.decision.as_ref() else {
+            return false;
+        };
+        let non_empty = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+        non_empty(&dec.model) && non_empty(&dec.low)
     }
 
     /// ADR-018：解析 `SOXBOT_NET_ENABLED` 取值。
@@ -2506,6 +2536,61 @@ mod tests {
         assert_eq!(
             c2.decision.as_ref().expect("decision 优先").low.as_deref(),
             Some("jingyuan/haiku-class")
+        );
+    }
+
+    /// **TC-MAT-1-1**：`decision_ready()` 的判据——`decision` 段存在 **且**
+    /// `model` 与 `low` trim 后都非空。
+    ///
+    /// 三个反例（缺段 / `model` 缺 / `low` 空白）都必须 false——`auto` 若在其中任一
+    /// 情形下出现在候选面，用户选它就会得到「路由开着但装配期 fail-open 回落主力」
+    /// 的静默失望（D2：fail-loud 拒绝，不半写）。
+    #[test]
+    fn t_mat_decision_ready_requires_model_and_low() {
+        let with_seg = |seg: &str| -> Config {
+            let json = GOLDEN.replace(
+                "\"sessionDir\"",
+                &format!("\"decision\": {seg},\"sessionDir\""),
+            );
+            Config::from_json(&json).expect("解析应成功（value 非法时才在校验层拒）")
+        };
+
+        // 正例：model + low 齐备（enabled=false 也算——「配好但关着」正是要能被 auto 打开的状态）。
+        assert!(
+            with_seg(r#"{"enabled": false, "model": "jingyuan/jev", "low": "jingyuan/m"}"#)
+                .decision_ready(),
+            "model+low 齐备（即使 enabled=false）⇒ 可选 auto"
+        );
+        assert!(
+            with_seg(r#"{"enabled": true, "model": "jingyuan/jev", "low": "jingyuan/m"}"#)
+                .decision_ready(),
+            "enabled=true 且齐备 ⇒ 可选 auto"
+        );
+
+        // 反例①：缺 decision 段（零配置不变式）。
+        assert!(
+            !Config::from_json(GOLDEN).expect("parse").decision_ready(),
+            "缺段 ⇒ false"
+        );
+        // 反例②：只有 low，没有 model。
+        assert!(
+            !with_seg(r#"{"enabled": true, "low": "jingyuan/m"}"#).decision_ready(),
+            "缺 model ⇒ false（没有裁断模型就没有路由可开）"
+        );
+        // 反例③：low 是空白串 / 缺 model 是空白串。
+        assert!(
+            !with_seg(r#"{"enabled": true, "model": "jingyuan/jev", "low": "  "}"#)
+                .decision_ready(),
+            "low 空白 ⇒ false"
+        );
+        assert!(
+            !with_seg(r#"{"enabled": true, "model": "  ", "low": "jingyuan/m"}"#).decision_ready(),
+            "model 空白 ⇒ false"
+        );
+        // 反例④：model 与 low 都缺。
+        assert!(
+            !with_seg(r#"{"enabled": true}"#).decision_ready(),
+            "都缺 ⇒ false"
         );
     }
 }

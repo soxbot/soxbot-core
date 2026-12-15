@@ -4032,11 +4032,59 @@ fn open_model_picker(
 }
 
 /// `/model <名>` 与**模型选择器**共用的落盘路径：先校验 `models.json`（当场拒绝 ⇒ 不掉配置）。
+///
+/// **backlog-model-auto-toggle S1**：`name == "auto"`（[`AUTO_MODEL`]）是**保留字**，
+/// 走 [`apply_auto_choice`]——把 `decision.enabled` 翻成 `true`（`defaultModel` 不动）。
+/// 保留字优先于同名真实模型（D2）。
 fn apply_model_choice(paths: &RuntimePaths, config: &mut Arc<Config>, name: &str) -> String {
+    if name.trim() == soxbot_runtime::config::AUTO_MODEL {
+        return apply_auto_choice(paths, config);
+    }
     if let Err(e) = validate_model_choice(paths, name, &config.default_provider) {
         return soxbot_core::i18n::Key::TuiSwitchReject.render(crate::tui_style::lang(), &[&e]);
     }
     config_set_key(paths, "defaultModel", name, config)
+}
+
+/// **backlog-model-auto-toggle S1**：`/model auto` 的落盘路径——**开启意图路由**。
+///
+/// 三步（顺序不可换）：
+/// 1. [`Config::decision_ready`] 不满足 ⇒ **当场拒绝**，config 逐字节不变
+///    （`auto` 进了候选面却没配好 = 用户以为路由开了、实际装配期 fail-open 回落主力）；
+/// 2. 已开 ⇒ 幂等回显（不重复写盘）；
+/// 3. 未开 ⇒ 只写 `decision.enabled=true`，**`defaultModel` 不动**（D1：留着当关路由的
+///    回落基准）。
+///
+/// 写盘走 [`config_set_key`]（schema 复验 + 原子写 + 热生效同一口径）。
+fn apply_auto_choice(paths: &RuntimePaths, config: &mut Arc<Config>) -> String {
+    use soxbot_core::i18n::Key;
+    let lang = crate::tui_style::lang();
+    if !config.decision_ready() {
+        // 诚实告知缺哪一项（缺段 / model / low 三态各自的缺失项）。
+        let missing = match config.decision.as_ref() {
+            None => "decision",
+            Some(d) if d.model.as_deref().is_none_or(|s| s.trim().is_empty()) => "decision.model",
+            _ => "decision.low",
+        };
+        return Key::TuiAutoUnavailable.render(lang, &[missing]);
+    }
+    let model = config
+        .decision
+        .as_ref()
+        .and_then(|d| d.model.clone())
+        .unwrap_or_default();
+    let echo = Key::TuiAutoSelected.render(lang, &[&model]);
+    if config.decision.as_ref().is_some_and(|d| d.enabled) {
+        // 已经开着：不重复写盘（幂等）。
+        return echo;
+    }
+    let written = config_set_key(paths, "decision.enabled", "true", config);
+    // `config_set_key` 失败时会返回 `✘ …` 回显——那种情况下不得谎报「已开启」。
+    if config.decision.as_ref().is_some_and(|d| d.enabled) {
+        echo
+    } else {
+        written
+    }
 }
 
 /// **#149 P2**：**模型选择器**的落盘路径（载荷 = `provider/model`）。
@@ -4044,6 +4092,10 @@ fn apply_model_choice(paths: &RuntimePaths, config: &mut Arc<Config>, name: &str
 /// 与 `/model <名>`（[`apply_model_choice`]）的差别：选择器可能选到**别的 provider** 的模型
 /// ⇒ 先**全量校验**（该 provider 下确有该模型）再写，避免「provider 换了、模型没换成」的半切换。
 fn apply_model_pick(paths: &RuntimePaths, config: &mut Arc<Config>, full: &str) -> String {
+    // **backlog-model-auto-toggle S1**：保留字 `auto`（无 provider 前缀）⇒ 路由开关路径。
+    if full.trim() == soxbot_runtime::config::AUTO_MODEL {
+        return apply_auto_choice(paths, config);
+    }
     let (prov, name) = match full.split_once('/') {
         Some((p, n)) => (p.to_string(), n.to_string()),
         None => (config.default_provider.clone(), full.to_string()),
@@ -22888,6 +22940,7 @@ mod session_cli_tests {
     /// 助手层：模型候选标「当前」且**光标对准当前档**（pi `updateList` 口径）。
     #[test]
     fn p2_model_picker_marks_current_and_selects_it() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（（当前））：防并发 set_lang(En) flake
         let (_config, paths, _w, _i, _t) = deps();
         let op = open_model_picker(&paths, "jingyuan", "glm-4.7").expect("模型列表");
         assert_eq!(op.kind, PickKind::Models);
@@ -22918,6 +22971,7 @@ mod session_cli_tests {
     /// 助手层：`models.json` 缺失 ⇒ **诚实报错**（不打开空列表装样子）。
     #[test]
     fn p2_model_picker_missing_file_is_honest() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（models.json 加载失败）：防并发 set_lang(En) flake
         let tmp = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
         let err = open_model_picker(&paths, "jingyuan", "glm-5.3").unwrap_err();
@@ -23573,6 +23627,149 @@ mod session_cli_tests {
                 && on_disk.contains("\"defaultModel\": \"b1\""),
             "两键都必须落盘：{on_disk}"
         );
+    }
+
+    /// **TC-MAT-1-2**：`/model auto`（decision 齐备、`enabled=false`）⇒ config 落盘
+    /// `decision.enabled=true` 且 `defaultModel` 不变，回显含成功文案。
+    ///
+    /// 同时钉住幂等：路由已开时再选 `auto` 不重复写盘（文件 mtime 不在断言面，
+    /// 以「文件内容逐字节相同」代替）。
+    #[test]
+    fn mat_1_2_model_auto_enables_routing_and_keeps_default_model() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言：防并发 set_lang flake
+        let (mut config, paths, _w, _i, _t) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", false)));
+        assert!(
+            !config.decision.as_ref().expect("decision").enabled,
+            "前置：路由关"
+        );
+        let before = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+
+        let echo = apply_model_choice(&paths, &mut config, "auto");
+        assert!(echo.contains("意图路由已开启"), "回显：{echo}");
+        assert!(echo.contains("jev-latest"), "回显应含裁断模型名：{echo}");
+        let after = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        assert!(
+            after.contains("\"enabled\": true"),
+            "decision.enabled=true 必须落盘：{after}"
+        );
+        assert!(
+            after.contains("\"defaultModel\": \"glm-5.3\""),
+            "defaultModel 不得被 auto 改写（D1）：{after}"
+        );
+        assert_eq!(
+            config.default_model, "glm-5.3",
+            "内存热生效：defaultModel 不变"
+        );
+        assert!(
+            config.decision.as_ref().is_some_and(|d| d.enabled),
+            "内存热生效：路由已开"
+        );
+        assert_ne!(before, after, "前置：本次确实写了盘（否则幂等断言无意义）");
+
+        // 幂等：路由已开再选 auto ⇒ 文件逐字节不变。
+        let echo2 = apply_model_choice(&paths, &mut config, "auto");
+        assert!(echo2.contains("意图路由已开启"), "已开也回显成功：{echo2}");
+        assert_eq!(
+            std::fs::read_to_string(paths.root().join("config.json")).expect("读"),
+            after,
+            "已开时不得重复写盘"
+        );
+    }
+
+    /// **TC-MAT-1-3**：`/model auto`（未齐备）⇒ 回显拒绝 + **config 文件字节不变**。
+    ///
+    /// 三种未齐备形态各验一次：缺 decision 段 / 缺 model / low 空白。
+    #[test]
+    fn mat_1_3_model_auto_unavailable_leaves_config_untouched() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言：防并发 set_lang flake
+        // ① 缺 decision 段（deps() 的基线配置）。
+        {
+            let (mut config, paths, _w, _i, _t) = deps();
+            let before = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+            let echo = apply_model_choice(&paths, &mut config, "auto");
+            assert!(echo.contains("auto 不可用"), "① 缺段：{echo}");
+            assert!(
+                echo.contains("缺少 decision（"),
+                "① 缺段应指向段本身：{echo}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(paths.root().join("config.json")).expect("读"),
+                before,
+                "① 拒绝时不得改盘"
+            );
+        }
+        // ② 缺 model（只有 low）。
+        {
+            let (mut config, paths, _w, _i, _t) =
+                deps_with_decision(Some(("  ", "jingyuan/glm-4.7", false)));
+            let before = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+            let echo = apply_model_choice(&paths, &mut config, "auto");
+            assert!(echo.contains("auto 不可用"), "② 缺 model：{echo}");
+            assert!(echo.contains("decision.model"), "② 应指向缺失项：{echo}");
+            assert_eq!(
+                std::fs::read_to_string(paths.root().join("config.json")).expect("读"),
+                before,
+                "② 拒绝时不得改盘"
+            );
+        }
+        // ③ low 空白。
+        {
+            let (mut config, paths, _w, _i, _t) =
+                deps_with_decision(Some(("jingyuan/jev-latest", "  ", false)));
+            let before = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+            let echo = apply_model_choice(&paths, &mut config, "auto");
+            assert!(echo.contains("auto 不可用"), "③ low 空白：{echo}");
+            assert!(echo.contains("decision.low"), "③ 应指向缺失项：{echo}");
+            assert_eq!(
+                std::fs::read_to_string(paths.root().join("config.json")).expect("读"),
+                before,
+                "③ 拒绝时不得改盘"
+            );
+        }
+    }
+
+    /// **TC-MAT-1-4**：`/model <真实模型名>` 仍走原校验路径（回归：保留字不劫持具体模型）。
+    #[test]
+    fn mat_1_4_model_auto_keeps_real_model_path_intact() {
+        let _g = crate::tui_style::test_lock_globals(); // 防并发 set_lang flake
+        let (mut config, paths, _w, _i, _t) =
+            deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", true)));
+        let echo = apply_model_choice(&paths, &mut config, "glm-4.7");
+        assert!(echo.contains('✔'), "真实模型仍成功：{echo}");
+        assert_eq!(config.default_model, "glm-4.7");
+        // 路由开着时选具体模型 ⇒ S2 语义（关路由）在 S2 落地；本条只钉「不被保留字劫持」。
+    }
+
+    /// `deps()` 的 decision 段变体：`Some((model, low, enabled))` ⇒ 写入 decision 段；
+    /// `None` ⇒ 与 `deps()` 等价（不写 decision 段）。
+    fn deps_with_decision(
+        decision: Option<(&str, &str, bool)>,
+    ) -> (
+        Arc<Config>,
+        Arc<RuntimePaths>,
+        Arc<std::path::Path>,
+        TuiInfo,
+        tempfile::TempDir,
+    ) {
+        let (config, paths, workspace, info, tmp) = deps();
+        if let Some((model, low, enabled)) = decision {
+            // 复用 deps() 已落的 config.json，追加 decision 段后重读。
+            let path = paths.root().join("config.json");
+            let mut v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).expect("读")).expect("json");
+            v["decision"] = serde_json::json!({
+                "model": model,
+                "low": low,
+                "enabled": enabled
+            });
+            let raw = serde_json::to_string_pretty(&v).expect("序列化");
+            std::fs::write(&path, &raw).expect("写");
+            let reloaded = Config::load(&path).expect("重读");
+            (Arc::new(reloaded), paths, workspace, info, tmp)
+        } else {
+            (config, paths, workspace, info, tmp)
+        }
     }
 
     /// 助手层：**#149 P3** 菜单态同步——输入一变就重置（选中归零 + 重新弹出），越界夹紧。

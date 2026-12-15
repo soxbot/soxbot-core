@@ -5608,6 +5608,10 @@ catalog! { Key:
     TuiModelCycled = { zh: "✔ 模型切换：{}\n", en: "✔ model switched: {}\n", ja: "✔ モデル切替: {}\n" },
     /// **backlog#5**：模型循环不可用（无候选：models.json 缺失/当前 provider 无模型）。
     TuiModelCycleNA = { zh: "✘ 无可循环的模型（检查 models.json）\n", en: "✘ no models to cycle (check models.json)\n", ja: "✘ 循環可能なモデルなし（models.json を確認）\n" },
+    /// **backlog-model-auto-toggle S1**：`/model auto` 成功开启意图路由（{} = 裁断模型）。
+    TuiAutoSelected = { zh: "✔ 意图路由已开启（裁断模型 {}）；再选具体模型即关闭路由\n", en: "✔ intent routing enabled (decision model {}) — pick a concrete model to turn it off\n", ja: "✔ 意図ルーティング有効（判定モデル {}）；具体モデルを選ぶと無効になります\n" },
+    /// **backlog-model-auto-toggle S1**：`/model auto` 未齐备 ⇒ 当场拒绝（{} = 缺失的配置路径）。
+    TuiAutoUnavailable = { zh: "✘ auto 不可用：config.json 缺少 {}（需同时配好 decision.model 与 decision.low）\n", en: "✘ auto unavailable: config.json is missing {} (needs both decision.model and decision.low)\n", ja: "✘ auto 利用不可: config.json に {} がありません（decision.model と decision.low の両方が必要です）\n" },
     /// **backlog#6**：提问跳转到达（{} = 序号 n/m）。
     TuiPromptJump = { zh: "ⓘ 跳转 {}/{}\n", en: "ⓘ jump {}/{}\n", ja: "ⓘ ジャンプ {}/{}\n" },
     /// **backlog#6**：提问跳转无锚点（转录里还没有任何提问）。
