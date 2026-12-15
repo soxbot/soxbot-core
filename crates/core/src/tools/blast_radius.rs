@@ -77,6 +77,24 @@ impl LaneCId {
         const NAMES: [&str; 6] = ["L1", "L2", "L3", "L4", "L5", "L6"];
         NAMES[self as usize]
     }
+
+    /// #221：命中条目的**模式名**（白名单表的第 1 列，稳定英文标识）。
+    ///
+    /// 用途：放行留痕的**结构化**字段（`LaneCReleasedRecord::pattern`）——留痕要能
+    /// 被程序消费，不能只靠解析中文文案。`LC` 族（不占编号的补充条目）返回
+    /// `"command-substitution-body"`，与 [`LaneCHit::label`] 同源。
+    #[must_use]
+    pub(crate) fn pattern_name(self) -> &'static str {
+        const NAMES: [&str; 6] = [
+            "push-force",
+            "remote-delete",
+            "rm-rf-outside",
+            "pipe-to-shell",
+            "credential-write",
+            "kill-other",
+        ];
+        NAMES[self as usize]
+    }
 }
 
 /// 一次 Lane C 命中的**结构化**结果（#219）。
@@ -479,6 +497,19 @@ fn command_substitution_bodies(command: &str) -> Vec<String> {
         }
     }
     bodies
+}
+
+/// #221：命令串是否含**参数位命令替换**（`$(…)` / 反引号 / 进程替换）。
+///
+/// 供确认框加一行提示：命令文本本身不是执行结果的全貌（体内输出会改变实际行为）。
+/// 与 [`lane_c_hit_depth`] 的替换体扫描**同源**（同一抽取器），故「嵌套体判为 Lane C」
+/// 与「此处为 true」保持一致。
+///
+/// 口径 = `command_substitution_bodies` 非空；**不**判替换深度上限——提示行只是
+/// 附加说明，真正的放行判定仍走 [`lane_c_hit`]（其内部有深度上限，fail-closed）。
+#[must_use]
+pub fn has_command_substitution(command: &str) -> bool {
+    !command_substitution_bodies(command).is_empty()
 }
 
 /// 短/长旗标判定：`short` 为短旗标字符，`long` 为长选项名。

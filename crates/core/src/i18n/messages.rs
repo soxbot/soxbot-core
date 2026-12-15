@@ -3284,9 +3284,15 @@ catalog! { Key:
         ja: "この操作はLane C（不可逆）です。bypass を含むいかなる承認モードでも解除できません：{}。可逆的な方法に変更するか、オーナーに報告してください"
     },
     ApprLaneCConfirmNonInteractive = {
-        zh: "该操作属 Lane C（难逆）：{}。approval.laneCConfirm 已列出该条目，但人工确认通道仅在交互档（--approval-policy ask）可用；当前为非交互档，维持硬拒",
-        en: "operation is Lane C (hard-to-reverse): {}. approval.laneCConfirm lists this entry, but the manual confirmation channel is only available in interactive mode (--approval-policy ask); current mode is non-interactive, so it stays hard-denied",
-        ja: "この操作はLane C（不可逆）です：{}。approval.laneCConfirm にこの項目がありますが、手動確認チャネルは対話モード（--approval-policy ask）でのみ利用できます。現在は非対話モードのため、ハード拒否を維持します"
+        zh: "该操作属 Lane C（难逆）：{}。当前没有可提问的交互面（非交互档 / deny 档 / 无 TTY），无法给出放行选项 ⇒ 硬拒。需要放行请切到 --approval-policy ask|auto|strict",
+        en: "operation is Lane C (hard-to-reverse): {}. there is no interactive surface to ask on (non-interactive / deny mode / no TTY), so no release option can be offered and it stays hard-denied; switch to --approval-policy ask|auto|strict to get a prompt",
+        ja: "この操作はLane C（不可逆）です：{}。確認を求められない対話面がありません（非対話／denyモード／TTYなし）ため、解放の選択肢を提示できずハード拒否します。解放するには --approval-policy ask|auto|strict に切り替えてください"
+    },
+    /// #221 S3（6B/10A）：命令替换体的确认框附加提示行。
+    ApprLaneCConfirmSubstitution = {
+        zh: "⚠ 本命令含命令替换（$(…) / 反引号）：框里的命令文本不是执行结果的全貌，实际行为取决于替换体内的输出",
+        en: "warning: this command contains command substitution ($(...) / backticks): the text shown is not the whole execution result; actual behavior depends on the substitution body's output",
+        ja: "⚠ このコマンドはコマンド置換（$(…) / バッククォート）を含みます：表示された文字列は実行結果の全体ではありません。実際の挙動は置換内の出力に依存します"
     },
     ApprLaneCConfirmUserDenied = {
         zh: "该操作属 Lane C（难逆）：{}。业主在人工确认中选择了拒绝",
@@ -3335,6 +3341,12 @@ catalog! { Key:
         zh: "bash 审批被拒：`{}`——{}",
         en: "bash approval denied: `{}` — {}",
         ja: "bash 承認が拒否されました：`{}`——{}"
+    },
+    /// #221：Lane C（难逆）操作被**放行**的留痕行（载荷 = 命令 / 命中条目 / 放行途径）。
+    ApprContractReleasedLine = {
+        zh: "bash 难逆操作已放行：`{}`（命中 {}；途径 {}）",
+        en: "bash hard-to-reverse operation released: `{}` (matched {}; via {})",
+        ja: "bash の不可逆操作を許可しました：`{}`（該当 {}；経路 {}）"
     },
 
     /// 终止前已产生的输出段（标题行）。
