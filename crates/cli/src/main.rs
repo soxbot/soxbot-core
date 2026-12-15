@@ -173,6 +173,71 @@ fn apply_thinking_or_exit(
     }
 }
 
+/// **backlog-model-auto-toggle S5（D10/D12）**：`--model auto` 的应用点（**只在启动时调用**）。
+///
+/// 语义：`--model auto` 不是模型名——不写 `defaultModel`，只把 `decision.enabled` 翻成
+/// `true`（`defaultModel` 不动，留作关路由时的回落基准）。
+///
+/// **只启动时应用一次，不每轮重放**（D12）：TUI 里之后 `/model <具体模型>` 写盘
+/// `decision.enabled=false` ⇒ 下一轮热读后路由真的关掉，旗标不抢回。
+/// （与 `--offline` 的「每轮重放」不同款：那是一个会话级意图，而 auto 是用户可随时
+/// 在 TUI 里推翻的开关。）
+///
+/// decision 未齐备（缺段 / 缺 `model` / 缺 `low`）⇒ **exit 2 + 指名缺失项**（TC-MAT-5-2）；
+/// 齐备 ⇒ 写盘 `decision.enabled=true`（已开则不写）；写盘后以内存复核，失败即退 2。
+fn apply_model_auto_or_exit(
+    target: &soxbot_cli::args::ModelTarget,
+    paths: &RuntimePaths,
+    config: &mut soxbot_runtime::config::Config,
+    lang: Lang,
+) {
+    use soxbot_core::i18n::Key;
+    if !target.auto {
+        return;
+    }
+    let missing = match config.decision.as_ref() {
+        None => Some("decision"),
+        Some(d) if d.model.as_deref().is_none_or(|s| s.trim().is_empty()) => Some("decision.model"),
+        Some(d) if d.low.as_deref().is_none_or(|s| s.trim().is_empty()) => Some("decision.low"),
+        _ => None,
+    };
+    if let Some(m) = missing {
+        eprintln!(
+            "soxbot: {}",
+            Key::ErrModelAutoNeedsDecision.render(lang, &[m])
+        );
+        std::process::exit(2);
+    }
+    if config.decision.as_ref().is_some_and(|d| d.enabled) {
+        return; // 已开：幂等，不重写盘。
+    }
+    if let Err(e) = soxbot_runtime::config_ops::set(paths, "decision.enabled", "true") {
+        eprintln!(
+            "soxbot: {}",
+            soxbot_core::i18n::Key::ErrModelAutoWriteFailed.render(lang, &[&e.message(lang)])
+        );
+        std::process::exit(2);
+    }
+    // 写盘后重读，确认内存态真的翻了（不谎报已开启）。
+    match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
+        Ok(c) if c.decision.as_ref().is_some_and(|d| d.enabled) => *config = c,
+        Ok(_) => {
+            eprintln!(
+                "soxbot: {}",
+                Key::CliConfigReloadFailed.render(lang, &["decision.enabled"])
+            );
+            std::process::exit(2);
+        }
+        Err(e) => {
+            eprintln!(
+                "soxbot: {}",
+                Key::CliConfigReloadFailed.render(lang, &[&e.message(lang)])
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
 /// `--list-models [search]`（#124 CLI-3）：列出 models.json 可用模型（可选子串过滤）。
 /// 渲染画廊（诊断工具面；`--color` = 测试模式豁免，见 `render_gallery::run`）。
 fn cmd_render_gallery(color: bool) {
@@ -701,6 +766,8 @@ fn cmd_run_print(
     if !target.model.is_empty() {
         config.default_model = target.model.clone();
     }
+    // **backlog-model-auto-toggle S5（D10）**：`--model auto` = 开路由旗标（不是模型名）。
+    apply_model_auto_or_exit(&target, &paths, &mut config, lang);
     // #126：档位（CLI > 角色段 > config）归并后写回 config（单一真源）。
     apply_thinking_or_exit(
         target.thinking.as_deref(),
@@ -1543,6 +1610,9 @@ fn run_tui_round(
     if !target.model.is_empty() {
         loaded.default_model = target.model.clone();
     }
+    // **backlog-model-auto-toggle S5（D12）**：`--model auto` **故意不在这里重放**——
+    // 它在 `cmd_tui` 启动时已落盘一次（`decision.enabled=true`）；每轮重放会让 TUI 里
+    // `/model <具体模型>` 写入的 `decision.enabled=false` 被旗标抢回。盘上配置是真源。
     // #126：档位**每轮重放**（TUI 每轮重读 config.json ⇒ 不重放会从第二轮起静默失效）。
     // 角色名在此单独取一次（与本轮 role_prompt / role_policy 同源；下方再用一次）。
     let round_role = role_r.lock().expect("角色 cell").clone();
@@ -1786,6 +1856,9 @@ fn cmd_tui(
     if !target.model.is_empty() {
         config.default_model = target.model.clone();
     }
+    // **backlog-model-auto-toggle S5（D10/D12）**：`--model auto` 只在启动这里应用一次
+    //（`run_tui_round` 不重放——TUI 里之后选具体模型写盘关路由，旗标不得抢回）。
+    apply_model_auto_or_exit(&target, &paths, &mut config, lang);
     // #136 TUI-2：档位用**与每轮同一个解析函数**（`apply_thinking_or_exit`）——否则
     // 角色段 `[model].thinking` 的角色会与 CLI 旗/配置不一致，而 footer 显示的是解析值
     // ⇒ 首帧就可能「显示的档位 ≠ 实发档位」。非法值照旧 fail-loud（exit 2）。
@@ -2174,5 +2247,57 @@ mod tests {
     #[test]
     fn print_config_schema_runs() {
         cmd_print_config_schema();
+    }
+
+    /// 按花括号配平从 `src` 里抽出 `fn <name>(` 的函数体（含起止花括号）。
+    ///
+    /// 结构断言用（行为测试抓不到「每轮重放」这类只有时序差异的缺陷——D12）。
+    fn fn_body(src: &str, name: &str) -> String {
+        let needle = format!("fn {name}(");
+        let start = src
+            .find(&needle)
+            .unwrap_or_else(|| panic!("找不到 {needle}"));
+        let open = src[start..]
+            .find('{')
+            .map(|i| start + i)
+            .unwrap_or_else(|| panic!("{name} 无函数体"));
+        let mut depth = 0usize;
+        let mut end = open;
+        for (i, ch) in src[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        src[open..=end].to_string()
+    }
+
+    /// **TC-MAT-5-5**：`--model auto` 只在启动应用一次（D12）——
+    /// 源码结构断言：`cmd_tui` 调 `apply_model_auto_or_exit`；`run_tui_round` **不**调。
+    ///
+    /// 为什么必须是结构断言：「每轮重放」与「只启动一次」在单轮行为上完全相同，
+    /// 只有 TUI 里用户改了 config（`/model <具体模型>` 写 `decision.enabled=false`）
+    /// 后的下一轮才分岔——行为测试要驱动整段 TUI 主循环才能区分。结构断言把
+    /// 「`run_tui_round` 里不得出现这个调用」钉死，改回去即红。
+    #[test]
+    fn mat_5_5_model_auto_applied_once_at_boot_not_every_round() {
+        let src = include_str!("main.rs");
+        let boot = fn_body(src, "cmd_tui");
+        assert!(
+            boot.contains("apply_model_auto_or_exit("),
+            "cmd_tui（启动面）必须应用 --model auto"
+        );
+        let round = fn_body(src, "run_tui_round");
+        assert!(
+            !round.contains("apply_model_auto_or_exit("),
+            "run_tui_round 不得重放 --model auto（D12：否则 TUI 里选具体模型关路由会被旗标抢回）"
+        );
     }
 }

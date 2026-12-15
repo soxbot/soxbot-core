@@ -1138,6 +1138,24 @@ catalog! { Key:
         en: "--model {} does not match the set limited by --models {}",
         ja: "--model {} は --models {} が限定する集合に一致しません"
     },
+    /// **backlog-model-auto-toggle S5**：`--model auto` 落盘 `decision.enabled=true` 失败。
+    ErrModelAutoWriteFailed = {
+        zh: "「--model auto」写入 decision.enabled 失败：{}",
+        en: "`--model auto` failed to write decision.enabled: {}",
+        ja: "「--model auto」の decision.enabled 書き込みに失敗：{}"
+    },
+    /// **backlog-model-auto-toggle S5**：`--model auto` 不可用（decision 未配好）。
+    ErrModelAutoNeedsDecision = {
+        zh: "--model auto 不可用：config.json 缺少 {}（需同时配好 decision.model 与 decision.low）",
+        en: "--model auto unavailable: config.json is missing {} (needs both decision.model and decision.low)",
+        ja: "--model auto 利用不可: config.json に {} がありません（decision.model と decision.low の両方が必要です）"
+    },
+    /// **backlog-model-auto-toggle S5（D13）**：`--provider` 与 `--model auto` 同用。
+    ErrModelAutoWithProvider = {
+        zh: "--provider 不能与 --model {} 同用（auto 是开路由旗标，不是模型名，无 provider 语义）",
+        en: "--provider cannot be combined with --model {} (auto is the routing switch flag, not a model name, so it has no provider)",
+        ja: "--provider は --model {} と併用できません（auto はルーティング有効化フラグでモデル名ではないため）"
+    },
     /// 工具旗含未知工具。
     ErrToolUnknown = {
         zh: "{} 含未知工具「{}」——可用：{} （或 mcp_ 前缀的外部工具）",

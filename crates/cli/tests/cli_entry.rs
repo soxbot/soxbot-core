@@ -1188,3 +1188,125 @@ fn attach_watch_approval_answer_roundtrip() {
     let _ = run_handle.join();
     let _ = std::fs::remove_file(&socket);
 }
+
+// ══════════════════ backlog-model-auto-toggle S5：`--model auto` 旗标 ══════════════════
+
+/// `--init` 生成一份带 decision 段的 config（齐备：model + low），返回 tmpdir。
+///
+/// 齐备判据 = `decision.model` 与 `decision.low` 都非空（`Config::decision_ready`）。
+fn init_home_with_decision(enabled: bool) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let init = bin()
+        .arg("--init")
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("init 失败");
+    assert!(init.status.success(), "init 应成功：{init:?}");
+    let cfg = tmp.path().join("config.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg).expect("读 config")).expect("parse");
+    doc["decision"] = serde_json::json!({
+        "model": "jingyuan/jev-latest",
+        "low": "jingyuan/glm-4.7",
+        "enabled": enabled
+    });
+    std::fs::write(&cfg, serde_json::to_string_pretty(&doc).expect("serialize"))
+        .expect("写 config");
+    tmp
+}
+
+/// **TC-MAT-5-1**：`--model auto`（decision 齐备）⇒ 启动后 `decision.enabled=true`、
+/// `defaultModel` 未改。
+///
+/// 用 `-p` 面验证（它是 `--model auto` 的消费点之一，且不触网：装配前置失败即可
+/// 观察落盘结果——本测试不关心 run 是否成功，只关心旗标是否把 config 写对了）。
+#[test]
+fn mat_5_1_model_auto_flag_enables_routing_and_keeps_default_model() {
+    let tmp = init_home_with_decision(false);
+    let before = std::fs::read_to_string(tmp.path().join("config.json")).expect("读");
+    let default_model_before: serde_json::Value =
+        serde_json::from_str::<serde_json::Value>(&before).expect("parse")["defaultModel"].clone();
+
+    let output = bin()
+        .args(["-p", "目标", "--model", "auto"])
+        .env("SOXBOT_HOME", tmp.path())
+        .env_remove("SOXBOT_API_KEY")
+        .output()
+        .expect("运行 soxbot -p --model auto 失败");
+    // 不关心 run 的成败（无凭据 ⇒ 前置失败 exit 1 属正常），只关心 config 落盘。
+    let after = std::fs::read_to_string(tmp.path().join("config.json")).expect("读");
+    let doc: serde_json::Value = serde_json::from_str(&after).expect("parse");
+    assert_eq!(
+        doc["decision"]["enabled"],
+        true,
+        "decision.enabled 必须被翻成 true：{after}\nstderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        doc["defaultModel"], default_model_before,
+        "auto 不是模型名：defaultModel 不得被改写：{after}"
+    );
+}
+
+/// **TC-MAT-5-2**：`--model auto`（decision 缺段 / 不齐备）⇒ exit 2 +
+/// `ErrModelAutoNeedsDecision`（指名缺失项）。
+#[test]
+fn mat_5_2_model_auto_flag_without_decision_exits_2() {
+    // ① 缺 decision 段（--init 模板本身无 decision 段）。
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let init = bin()
+        .arg("--init")
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("init 失败");
+    assert!(init.status.success(), "{init:?}");
+    let cfg = tmp.path().join("config.json");
+    let before = std::fs::read_to_string(&cfg).expect("读");
+    assert!(
+        !before.contains("\"decision\""),
+        "前置：模板无 decision 段：{before}"
+    );
+    let output = bin()
+        .args(["-p", "目标", "--model", "auto"])
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("运行失败");
+    assert_eq!(output.status.code(), Some(2), "未齐备应 exit 2：{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--model auto 不可用"), "{stderr}");
+    assert!(stderr.contains("缺少 decision（"), "应指名缺失项：{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&cfg).expect("读"),
+        before,
+        "拒绝时不得改盘"
+    );
+
+    // ② 有 decision 但缺 low（enabled=false 时 validate 跳过 —— 仍按未齐备拒绝）。
+    let tmp = init_home_with_decision(false);
+    let cfg = tmp.path().join("config.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg).expect("读")).expect("parse");
+    doc["decision"]["low"] = serde_json::json!("  ");
+    std::fs::write(&cfg, serde_json::to_string_pretty(&doc).expect("ser")).expect("写");
+    let before = std::fs::read_to_string(&cfg).expect("读");
+    let output = bin()
+        .args(["-p", "目标", "--model", "auto"])
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("运行失败");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "缺 low 应 exit 2：{output:?}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("decision.low"),
+        "应指名 decision.low：{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&cfg).expect("读"),
+        before,
+        "拒绝时不得改盘"
+    );
+}

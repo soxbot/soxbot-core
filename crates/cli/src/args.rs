@@ -684,6 +684,14 @@ pub struct ModelTarget {
     pub model: String,
     /// `None` = 沿用 `config.defaultThinkingLevel`。
     pub thinking: Option<String>,
+    /// **backlog-model-auto-toggle S5（D10）**：`--model auto` —— 开启意图路由的旗标
+    ///（不是模型名：`model` 为空、不写 `defaultModel`，只把 `decision.enabled` 翻成 true）。
+    ///
+    /// **只在启动时应用一次（D12），不每轮重放**：TUI 里之后 `/model <具体模型>` 写盘
+    /// `decision.enabled=false` ⇒ 下一轮热读后路由真的关掉，旗标不抢回。
+    /// （与 `--offline` 的「每轮重放」不同款：那是一个会话级意图，而 auto 是用户
+    /// 可随时在 TUI 里推翻的开关。）
+    pub auto: bool,
 }
 
 impl ModelFlags {
@@ -706,8 +714,26 @@ impl ModelFlags {
                 provider: None,
                 model: String::new(),
                 thinking: self.thinking.clone(),
+                auto: false,
             });
         };
+        // **backlog-model-auto-toggle S5（D10/D13）**：`--model auto` 是开路由旗标。
+        // 保留字优先于同名真实模型（D2）；`--provider` 同用 ⇒ 拒绝（auto 没有 provider 语义）。
+        if raw.trim() == soxbot_runtime::config::AUTO_MODEL {
+            if self.provider.is_some() {
+                return Err(ArgsError::Invalid(
+                    Key::ErrModelAutoWithProvider,
+                    vec![soxbot_runtime::config::AUTO_MODEL.to_string()],
+                ));
+            }
+            // `--models` 白名单对 auto 跳过（TC-MAT-5-4：auto 不是模型，不参与白名单匹配）。
+            return Ok(ModelTarget {
+                provider: None,
+                model: String::new(),
+                thinking: self.thinking.clone(),
+                auto: true,
+            });
+        }
         let (inline_provider, model, inline_thinking) = split_model_spec(raw);
         let provider = match (self.provider.as_deref(), inline_provider) {
             (Some(p), Some(q)) if p != q => {
@@ -742,6 +768,7 @@ impl ModelFlags {
             provider,
             model: model.to_string(),
             thinking,
+            auto: false,
         })
     }
 }
@@ -3443,6 +3470,41 @@ mod tests {
         // 一致 ⇒ 成。
         let t = target_of(&["--thinking", "high", "--model", "m:high"]).expect("应成");
         assert_eq!(t.thinking.as_deref(), Some("high"));
+    }
+
+    /// **TC-MAT-5-3**：`--provider x --model auto` ⇒ `ArgsError`（D13：`auto` 没有
+    /// provider 语义，fail-loud 拒绝）。
+    #[test]
+    fn mat_5_3_provider_with_model_auto_is_rejected() {
+        let e = target_of(&["--provider", "jingyuan", "--model", "auto"]).expect_err("应拒");
+        assert!(
+            e.message(Lang::Zh).contains("不能与 --model auto 同用"),
+            "{e:?}"
+        );
+        // `--model auto` 单独 ⇒ 成，且 `auto=true`、`model` 为空（不写 defaultModel）。
+        let t = target_of(&["--model", "auto"]).expect("应成");
+        assert!(t.auto, "auto 旗标置位：{t:?}");
+        assert!(
+            t.model.is_empty(),
+            "auto 不是模型名（不写 defaultModel）：{t:?}"
+        );
+        assert_eq!(t.provider, None);
+        // 普通模型不受影响。
+        let t = target_of(&["--model", "glm-5.3"]).expect("应成");
+        assert!(!t.auto);
+        assert_eq!(t.model, "glm-5.3");
+    }
+
+    /// **TC-MAT-5-4**：`--model auto --models '*glm*'` ⇒ 不因白名单报错（auto 不是模型，
+    /// 不参与白名单匹配）。
+    #[test]
+    fn mat_5_4_model_auto_skips_models_whitelist() {
+        let t = target_of(&["--model", "auto", "--models", "*glm*"]).expect("不得因白名单报错");
+        assert!(t.auto, "{t:?}");
+        assert!(t.model.is_empty());
+        // 对照：具体模型仍受白名单约束（不回归）。
+        let e = target_of(&["--model", "gpt-4o", "--models", "*glm*"]).expect_err("应拒");
+        assert!(e.message(Lang::Zh).contains("不匹配"), "{e:?}");
     }
 
     /// `--models` 白名单：命中成 / 不命中 fail-loud / 空清单 fail-loud。
