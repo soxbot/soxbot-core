@@ -82,7 +82,7 @@ S1 ──┬── S2 ── S3 ──┐
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-15 | S1 | `a8514116` | unit,coverage,ci-check,i18n | 绿 | `AUTO_MODEL` + `decision_ready()` + `apply_auto_choice`；TC-MAT-1-1~1-4 全绿；顺带修 `p2_model_picker_*` 两条既有 lang flake |
-| 2026-12-15 | S2 | 本提交 | unit,coverage,ci-check,i18n | 绿 | `turn_routing_off` + `routing_off_note`；TC-MAT-2-1~2-5 全绿；coverage 首跑遇既有 intercom flake，复跑绿 |
+| 2026-12-15 | S2 | `27580af7` | unit,coverage,ci-check,i18n | 绿 | `turn_routing_off` + `routing_off_note`；TC-MAT-2-1~2-5 全绿；coverage 首跑遇既有 intercom flake，复跑绿 |
 | | S3 | | | | |
 | | S4 | | | | |
 | | S5 | | | | |
