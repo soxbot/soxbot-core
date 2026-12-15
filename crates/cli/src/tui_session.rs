@@ -1179,6 +1179,13 @@ pub fn split_attachments(line: &str) -> Pending {
 /// 本结构把置位搬到**进程级**（hook 随 TUI 进程存活）：
 /// - 置位后 [`Self::decide`] 直接返回 `AlwaysAllow`，**不再打扰 UI**（无提问往返）；
 /// - 未置位时执行调用方给的提问闭包；闭包答 `AlwaysAllow` ⇒ 置位。
+///
+/// **#221 收口（业主裁决 8B/11B）**：会话级短路**不得覆盖 Lane C 确认**。
+/// 旧实现的进程级布尔一置位就免掉**一切**后续提问，把 core 侧「Lane C 逐条弹确认、
+/// `a` 按完整命令文本记忆」的通道整个架空——业主放过删一个远端分支，等于放开了
+/// `rm -rf`。现改为：[`ApprovalRequest::is_lane_c`] 为真 ⇒ **无视置位、照常问 UI**，
+/// 且答 `AlwaysAllow` 时**不置位**（Lane C 的记忆由 core 按命令文本维护，粒度更细）。
+/// 非 Lane C 请求（普通 bash / fs 写 / 网络外发）维持原短路语义。
 #[derive(Debug, Default)]
 pub struct ApprovalBridge {
     always: std::sync::atomic::AtomicBool,
@@ -1198,6 +1205,9 @@ impl ApprovalBridge {
     }
 
     /// 审批决定：已置位 ⇒ 短路 `AlwaysAllow`（不调用 `ask`）；否则问 `ask` 并按需置位。
+    ///
+    /// **#221 收口例外**：[`ApprovalRequest::is_lane_c`] 为真时不走短路、也不置位
+    /// （见 [`ApprovalBridge::decide_lane_c_aware`]）。
     pub fn decide<F>(&self, ask: F) -> soxbot_core::tools::approval::PromptAnswer
     where
         F: FnOnce() -> soxbot_core::tools::approval::PromptAnswer,
@@ -1211,6 +1221,26 @@ impl ApprovalBridge {
             self.always.store(true, O::SeqCst);
         }
         ans
+    }
+
+    /// **#221 收口（8B/11B）**：Lane C 感知的审批决定——难逆操作确认永不被短路。
+    ///
+    /// 分流规则（单一真源在 core：[`BlastRadiusGate::lane_c_decision`]）：
+    /// - `req.is_lane_c()` ⇒ 必问 UI；答 `AlwaysAllow` 只转给 core 记命令文本，
+    ///   **本桥不置位**（否则下一条 Lane C 命令会被本桥的布尔直接放掉）；
+    /// - 其余请求 ⇒ 与 [`Self::decide`] 同语义（已置位则短路）。
+    pub fn decide_lane_c_aware<F>(
+        &self,
+        req: &soxbot_core::tools::approval::ApprovalRequest,
+        ask: F,
+    ) -> soxbot_core::tools::approval::PromptAnswer
+    where
+        F: FnOnce() -> soxbot_core::tools::approval::PromptAnswer,
+    {
+        if req.is_lane_c() {
+            return ask();
+        }
+        self.decide(ask)
     }
 }
 
@@ -10404,6 +10434,8 @@ pub fn run_tui(
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
                             // 业主实测回流：按 `a` 后必须**说清后果**，否则用户仍以为「每条都要审」。
                             // 置位在 `ApprovalBridge`（进程级）⇒ 本会话后续 bash / net 不再提问。
+                            // **#221 收口（8B/11B）**：文案必须如实说明 Lane C 例外——
+                            // 难逆操作确认不受本置位影响，仍逐条弹、按命令文本记忆。
                             sb.push(&format!(
                                 "{}\n",
                                 crate::tui_style::line(
@@ -15247,6 +15279,73 @@ mod tests {
         );
     }
 
+    /// **#221 收口（业主裁决 8B/11B）**：Lane C（难逆操作）确认**不受**会话级短路影响。
+    ///
+    /// 钉住三件事（用**两个独立桥**分别验证，避免「普通请求先置位」污染 Lane C 断言）：
+    /// 1. 置位后 Lane C 请求**仍要问 UI**（旧实现会短路成 `AlwaysAllow`，等于一次
+    ///    「同意」放开 `rm -rf`——本用例就是那条回归的守卫）；
+    /// 2. Lane C 答 `a` **不置位**（记忆归 core 按命令文本管，桥不得越权放开后续）；
+    /// 3. 非 Lane C 请求维持原短路语义（置位后不再问）。
+    #[test]
+    fn approval_bridge_lane_c_bypasses_session_short_circuit() {
+        use soxbot_core::tools::approval::{ApprovalKind, ApprovalRequest, PromptAnswer};
+        let lane_c_req = ApprovalRequest::bash(
+            "git push origin --delete feature-x",
+            Some("lane-c"),
+        );
+        assert!(
+            lane_c_req.is_lane_c(),
+            "删远端分支必须被判为 Lane C（否则本用例守不住）"
+        );
+        let plain_req = ApprovalRequest::bash("cargo test", None);
+        assert!(!plain_req.is_lane_c(), "普通命令不得被判为 Lane C");
+
+        // —— 桥 A：验证性质 1（置位后 Lane C 仍要问）。先让普通请求置位。——
+        let bridge_a = ApprovalBridge::new();
+        assert_eq!(
+            bridge_a.decide_lane_c_aware(&plain_req, || PromptAnswer::AlwaysAllow),
+            PromptAnswer::AlwaysAllow
+        );
+        assert!(bridge_a.always_allow(), "普通请求的 a 应置位");
+        // 置位后 Lane C 仍走提问闭包（闭包答 Deny ⇒ 证明真的问了，而非短路放行）。
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let ans = bridge_a.decide_lane_c_aware(&lane_c_req, || {
+            asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            PromptAnswer::Deny
+        });
+        assert_eq!(
+            ans,
+            PromptAnswer::Deny,
+            "Lane C 置位后必须仍走提问闭包（不得被会话级短路架空）"
+        );
+        assert!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            "Lane C 在置位桥下必须真的问 UI"
+        );
+
+        // —— 桥 B：验证性质 2（Lane C 答 a 不置位）。全新桥，无前置置位。——
+        let bridge_b = ApprovalBridge::new();
+        assert_eq!(
+            bridge_b.decide_lane_c_aware(&lane_c_req, || PromptAnswer::AlwaysAllow),
+            PromptAnswer::AlwaysAllow
+        );
+        assert!(
+            !bridge_b.always_allow(),
+            "Lane C 答 a 不得置位（记忆归 core 按命令文本管）"
+        );
+        // 置位状态下（桥 A）普通请求仍短路：闭包答 Deny 也不被调用。
+        let called = std::sync::atomic::AtomicBool::new(false);
+        let ans = bridge_a.decide_lane_c_aware(&plain_req, || {
+            called.store(true, std::sync::atomic::Ordering::SeqCst);
+            PromptAnswer::Deny
+        });
+        assert_eq!(ans, PromptAnswer::AlwaysAllow);
+        assert!(
+            !called.load(std::sync::atomic::Ordering::SeqCst),
+            "普通请求置位后不得再问"
+        );
+    }
+
     /// ADR-027（业主裁定「对齐 pi」）：审批策略**随 `TuiInfo` 入 runner**；
     /// `auto`（缺省）⇒ **不给桥、不出现审批态**（旧实现恒 `Ask` + 恒装桥）。
     #[test]
@@ -15557,6 +15656,105 @@ mod tests {
 
         assert_eq!(exit, TuiExit::Quit);
         assert!(backend.frames_contain("Run 已取消"), "取消契约应入流");
+    }
+
+    /// **#221 收口（遗留②，业主选 C）**：`auto-mode` / `strict` 档在 TUI 下也接桥——
+    /// Lane C（难逆操作）命中时弹确认、`y` 放行。
+    ///
+    /// 旧门控只给 `ask` 接桥 ⇒ 这两档命中 Lane C 时弹不了确认、落到哑 `Deny` 硬拒，
+    /// 与业主裁决 7A「交互三档全弹确认」矛盾。本用例按档参数化钉住接桥生效。
+    #[test]
+    fn auto_mode_and_strict_bridge_lane_c_prompts() {
+        for policy in [
+            soxbot_runtime::ApprovalPolicy::AutoFs,
+            soxbot_runtime::ApprovalPolicy::Strict,
+        ] {
+            let mut backend = MockBackend::with_approval_gate(
+                text_keys("任务")
+                    .into_iter()
+                    .chain([Key::Enter, Key::Char('y')])
+                    .collect(),
+                true,
+                "bash 审批",
+            );
+            let (config, paths, workspace, mut info, _deps_tmp) = deps();
+            info.approval_policy = policy;
+            let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+            let (ans_tx, ans_rx) =
+                std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+            let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
+            let hook: soxbot_core::tools::approval::PromptHook =
+                Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
+                    let _ = ask_tx.send(cmd.text.clone());
+                    let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
+                    match rx {
+                        Some(rx) => rx
+                            .recv()
+                            .unwrap_or(soxbot_core::tools::approval::PromptAnswer::Deny),
+                        None => soxbot_core::tools::approval::PromptAnswer::Deny,
+                    }
+                });
+            let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, on_ask| {
+                on_event(&RunEvent::ToolStarted {
+                    name: "bash".into(),
+                    args: serde_json::Value::Null,
+                });
+                if let Some(h) = &on_ask {
+                    // Lane C（L2：删远端分支）——必须弹确认，不得静默放行/硬拒。
+                    let _ = h(&soxbot_core::tools::approval::ApprovalRequest::bash(
+                        "git push origin --delete feature-x",
+                        Some("lane-c"),
+                    ));
+                }
+                on_event(&RunEvent::ToolFinished {
+                    name: "bash".into(),
+                    ok: true,
+                    summary: String::new(),
+                    duration_ms: 0,
+                });
+                on_event(&RunEvent::TextDelta("已执行。".into()));
+                on_event(&RunEvent::Finished(
+                    soxbot_core::agent::RunOutcome::Succeeded,
+                ));
+                Ok(RunOnceOutcome {
+                    session_id: String::new(),
+                    compact_cost_tokens: 0,
+                    model_text: String::new(),
+                    ok: true,
+                    contract: "── 交付契约 ──\n① 结论：ok\n".into(),
+                })
+            });
+            let exit = run_tui(
+                &mut backend,
+                config,
+                paths,
+                std::sync::Arc::new(std::sync::Mutex::new(None)),
+                std::sync::Arc::new(std::sync::Mutex::new(None)),
+                std::sync::Arc::new(std::sync::Mutex::new(
+                    soxbot_core::session::model::SessionMode::Normal,
+                )), // ADR-043 #186
+                workspace,
+                info,
+                runner,
+                Some(hook),
+                &ask_rx,
+                &ans_tx,
+                None,
+                soxbot_core::prompt::SkillRoots::default(),
+                None,
+                None,
+            );
+
+            assert_eq!(exit, TuiExit::Quit);
+            assert!(
+                backend.frames_contain("bash 审批"),
+                "{policy:?} 档 Lane C 必须弹确认（旧门控会静默硬拒）"
+            );
+            assert!(
+                backend.frames_contain("结论：ok"),
+                "{policy:?} 档 `y` 放行后 run 应走完并交付契约"
+            );
+        }
     }
 
     /// TC-A1-1（T5）：运行中输入入队 → 上一任务结束后自动出队（保留原顺序）。

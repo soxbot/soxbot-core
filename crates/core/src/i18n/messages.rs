@@ -5902,7 +5902,11 @@ catalog! { Key:
     /// TuiParseFail。
     TuiParseFail = { zh: "输入解析失败：{}\n", en: "input parse failed: {}\n", ja: "入力解析失敗: {}\n" },
     /// TuiApprovalAlways。
-    TuiApprovalAlways = { zh: "审批：本会话后续 bash / 网络外发不再提问（退出重开恢复提问）", en: "Approval: further bash / network in this session will not prompt (prompting restored after restart)", ja: "承認: 本セッション以降の bash / ネットワーク外信は問合せなし（再起動で復帰）" },
+    ///
+    /// **#221 收口（业主裁决 8B/11B）**：文案须如实反映 Lane C 例外——难逆操作
+    /// （`push --force` / 删远端引用 / `rm -rf` 出工作区 / 管道进 shell / 改凭据 /
+    /// kill 他进程）的确认**不受**本置位影响，仍逐条弹、按该命令记忆。
+    TuiApprovalAlways = { zh: "审批：本会话后续 bash / 网络外发不再提问；难逆操作（Lane C）仍逐条确认、按命令记住（退出重开恢复提问）", en: "Approval: further bash / network in this session will not prompt; hard-to-reverse operations (Lane C) still prompt one by one and are remembered per command (prompting restored after restart)", ja: "承認: 本セッション以降の bash / ネットワーク外信は問合せなし。不可逆操作（Lane C）は引き続き一件ずつ確認し、コマンドごとに記憶（再起動で復帰）" },
     /// TuiTermWriteFail。
     TuiTermWriteFail = { zh: "终端写入失败：{}", en: "terminal write failed: {}", ja: "端末書き出し失敗: {}" },
     /// TuiGoalUnnamed。

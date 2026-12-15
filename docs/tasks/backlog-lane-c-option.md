@@ -5,7 +5,7 @@
 
 - 计划文档：`docs/tasks/plan-lane-c-option.md`
 - 确认日期：2026-07-19
-- 状态：done（S1–S5 全部落地；遗留两项见 §5）
+- 状态：done（S1–S5 全部落地；§5 遗留两项已于收口切片解决）
 
 ## 1. 范围摘要
 
@@ -48,5 +48,6 @@
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
-| TUI 生产桥 `ApprovalBridge` 的 always 短路覆盖 core 层记忆 | **未解决** | `cli/src/main.rs` 的 hook 在 UI 层置位后直接返回 `AlwaysAllow`，不再问 UI；对 Lane C 效果是「`a` 之后同档位后续 Lane C 命令直接放行」。core 的命令文本记忆在 TUI 生产路径被覆盖（daemon RPC 路径无此短路，与 core 一致）。收口需改 `ApprovalBridge` 短路语义，波及所有审批类型 ⇒ 另立切片。详见 ADR-060「已知边界」 |
+| TUI 生产桥 `ApprovalBridge` 的 always 短路覆盖 core 层记忆 | **已解决（收口切片）** | 新增 `ApprovalBridge::decide_lane_c_aware`：`ApprovalRequest::is_lane_c()` 为真时无视会话级置位、照常问 UI，且答 `a` 不置位（Lane C 记忆归 core 按完整命令文本管）；非 Lane C 请求维持原短路语义。`TuiApprovalAlways` 三语文案同步明示例外。测试：`approval_bridge_lane_c_bypasses_session_short_circuit`（cli）+ `t221_request_is_lane_c_criterion`（core）。详见 ADR-060「后果」 |
+| `auto-mode` / `strict` 档在 TUI 下没有接 UI 桥 | **已解决（收口切片）** | `main.rs` 接桥门控由「仅 `ask`」扩为 `Ask`/`AutoFs`/`Strict` 三档；`auto`（bypass）与 `deny*` 维持无桥。**行为变化如实登记**：这两档的 fs 写接桥后也会弹确认——本就是这两档的设计语义（`AutoFsGate`/`StrictGate` 要求 fs 写同意），旧门控属接线缺口。`-p` 非交互路径不受影响。测试：`auto_mode_and_strict_bridge_lane_c_prompts`（cli） |
 | `check-phasing-consistency.sh` 报 AC-6c③ 两处 FAIL | **已修（`69d66293`）** | 根因是 `bbe3f599`（model-auto-toggle S6）在 `cli-surface.md` §6 模型行加的说明文字用了反引号（`` `auto` ``），被 `extract_params` 当成参数 ⇒ 期望表 43 对不上 44，连带 negative TC-X-7/8 报红。修法 = 文档侧去掉反引号（散文不计入参数表），**未**改脚本期望表。修正后 negative 214/214 绿 |

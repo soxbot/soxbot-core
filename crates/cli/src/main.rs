@@ -1971,11 +1971,14 @@ fn cmd_tui(
     //（应答从另一头的 `ans_tx` 进，不经本锁）。
     let ans_rx_bridge = std::sync::Arc::new(std::sync::Mutex::new(ans_rx));
     // `a`（本会话总是允许）**跨轮保持**：置位后 hook 直接短路，不再打扰 UI（见 `ApprovalBridge`）。
+    // **#221 收口（业主裁决 8B/11B）**：走 `decide_lane_c_aware`——Lane C（难逆操作）
+    // 确认**不受**会话级短路影响，始终逐条弹 UI、由 core 按完整命令文本记忆；
+    // 普通 bash / fs 写 / 网络外发维持原「置位后不再问」语义。
     let bridge = std::sync::Arc::new(soxbot_cli::tui_session::ApprovalBridge::new());
     let bridge_h = std::sync::Arc::clone(&bridge);
     let hook: soxbot_core::tools::approval::PromptHook =
         std::sync::Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
-            bridge_h.decide(|| {
+            bridge_h.decide_lane_c_aware(cmd, || {
                 let _ = ask_tx.send(cmd.text.clone());
                 ans_rx_bridge
                     .lock()
@@ -1988,11 +1991,23 @@ fn cmd_tui(
         });
     // 会话级「总是允许」的只读句柄（TUI 退出前可回显；当前无消费者 ⇒ 显式忽略）。
     let _approval_bridge = bridge;
-    // 仅 `ask` 才把桥交给 TUI；`auto`（缺省）/ `deny-bash` ⇒ 无桥，闸门由策略决定。
-    let on_ask = if approval_policy == soxbot_runtime::ApprovalPolicy::Ask {
-        Some(hook)
-    } else {
-        None
+    // **#221 收口（遗留②，业主选 C）**：交互三档（`ask` / `auto-mode` / `strict`）都接桥。
+    // 旧门控只给 `ask` 接桥 ⇒ `auto-mode` / `strict` 在 TUI 里命中 Lane C 时弹不了确认、
+    // 落到哑 `Deny` 硬拒（与 7A「三档全弹确认」矛盾）。现在三档都接桥，`auto`（bypass）
+    // 与 `deny*` 维持无桥（前者 9A 直接放行、后者非交互面硬拒——见 `ApprovalStack::new`）。
+    //
+    // **行为变化如实登记**（ADR-060）：接桥后 `auto-mode` / `strict` 档的 fs 写也会弹确认
+    // ——这**正是这两档的设计语义**（`AutoFsGate` / `StrictGate` 本就要求 fs 写同意），
+    // 旧接桥门控让它们在 TUI 里静默放行，属接线缺口而非设计。
+    let on_ask = match approval_policy {
+        soxbot_runtime::ApprovalPolicy::Ask
+        | soxbot_runtime::ApprovalPolicy::AutoFs
+        | soxbot_runtime::ApprovalPolicy::Strict => Some(hook),
+        // `auto`（bypass）/ `deny` / `deny-readonly`：无桥——闸门由策略决定
+        //（bypass 含 Lane C 在内直接放行，deny 面硬拒）。
+        soxbot_runtime::ApprovalPolicy::Auto
+        | soxbot_runtime::ApprovalPolicy::Deny
+        | soxbot_runtime::ApprovalPolicy::DenyReadonly => None,
     };
     let (paths_r, workspace_r) = (
         std::sync::Arc::clone(&paths),

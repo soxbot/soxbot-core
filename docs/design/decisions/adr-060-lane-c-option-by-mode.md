@@ -89,13 +89,25 @@ ADR-059 §4 把「写配置键」列为不占编号的 Lane C 补充条目；该
   「档位分流」（deny 两档 + 交互档答 n ⇒ 拒；bypass ⇒ 放行且留痕）；
   `t196_m2_stack_modes` 的 bypass 断言反转；新增 `t221_*` 系列 12 例。
   断言强度不降：新增「弹确认次数」「记忆粒度」「留痕进契约」「档位映射全覆盖」四类断言。
-- **已知边界（诚实留痕，未解决）**：TUI 生产桥（`cli/src/main.rs`）在 UI 层
-  `ApprovalBridge` 有**轮级/进程级 always 短路**——置位后 hook 直接返回 `AlwaysAllow`
-  而不再问 UI。对 Lane C 而言，该短路落在 `BlastRadiusGate` 的确认分支内，
-  效果是「`a` 之后同档位后续 Lane C 命令直接放行」。core 层的命令文本记忆因此
-  在 TUI 生产路径上**被 UI 短路覆盖**（daemon RPC 路径无此短路，行为与 core 一致）。
-  收口需要改 `ApprovalBridge` 的短路语义（波及所有审批类型），本批次未做，
-  登记为待办，不在本 ADR 承诺范围内。
+- **`a` 的会话级短路不得覆盖 Lane C（业主裁决 8B/11B，收口于本批次后续切片）**：
+  TUI 生产桥 `ApprovalBridge` 原有**进程级 always 短路**——置位后 hook 直接返回
+  `AlwaysAllow` 而不再问 UI。若不收口，业主按一次 `a` 就会把**所有**后续难逆操作
+  一并放开（放过删一个远端分支 = 放开 `rm -rf`），架空 §3 的命令文本记忆。
+  收口方式：新增 `ApprovalBridge::decide_lane_c_aware`——`ApprovalRequest::is_lane_c()`
+  为真（判据 = `blast_radius::is_lane_c` 重判命令串，**不**解析中文文案）时**无视置位、
+  照常问 UI**，且答 `a` 时**不置位**（Lane C 的记忆由 core 按完整命令文本维护）；
+  非 Lane C 请求（普通 bash / fs 写 / 网络外发）维持原短路语义。
+  `TuiApprovalAlways` 文案同步明示该例外。测试：
+  `approval_bridge_lane_c_bypasses_session_short_circuit`（cli）、
+  `t221_request_is_lane_c_criterion`（core）。
+- **交互三档在 TUI 下都接桥（业主裁决 7A 的生产面收口）**：旧接桥门控只给 `ask` 装
+  `on_ask` 桥 ⇒ `auto-mode` / `strict` 在 TUI 里命中 Lane C 时弹不了确认、落到哑 `Deny`
+  硬拒，与 §1 的档位表矛盾。现 `Ask` / `AutoFs` / `Strict` 三档都接桥；`auto`（bypass）
+  与 `deny*` 维持无桥（前者 §1 直接放行、后者无人可问硬拒）。**行为变化如实登记**：
+  接桥后 `auto-mode` / `strict` 档的 fs 写也会弹确认——这**正是这两档的设计语义**
+  （`AutoFsGate` / `StrictGate` 本就要求 fs 写同意），旧门控让它们在 TUI 里静默放行，
+  属接线缺口而非设计。测试：`auto_mode_and_strict_bridge_lane_c_prompts`（cli）。
+  `-p` 非交互路径不受影响（该路径本就传 `None`，无桥）。
 - **覆盖率**：区域覆盖 94.08%（下限 94%）。
 
 ## 验收证据
@@ -114,3 +126,6 @@ ADR-059 §4 把「写配置键」列为不占编号的 Lane C 补充条目；该
 | `t206_ac1_lane_c_denied_in_all_modes`（改写） | 档位分流；bypass 放行且零提问 | `approval.rs` |
 | `t219_lane_c_decision_uses_structured_id`（改写） | 结构化命中 + 途径字面量，不得从文案反解 | `approval.rs` |
 | `TC-LCC-2-*`（config.rs，S1 改写） | 残留键忽略 + 告警一行；schema 不含该键 | `config.rs` |
+| `approval_bridge_lane_c_bypasses_session_short_circuit` | Lane C 不被会话级短路架空；答 `a` 不置位 | `tui_session.rs` |
+| `t221_request_is_lane_c_criterion` | `is_lane_c` 判据：L1–L6 + 替换体命中；普通/fs/net 不误判 | `approval.rs` |
+| `auto_mode_and_strict_bridge_lane_c_prompts` | `auto-mode`/`strict` 档 TUI 接桥，Lane C 弹确认且 `y` 放行 | `tui_session.rs` |

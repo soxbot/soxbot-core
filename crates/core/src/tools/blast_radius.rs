@@ -618,6 +618,16 @@ pub fn lane_c_reason(command: &str) -> Option<String> {
     lane_c_hit(command).map(LaneCHit::display_text)
 }
 
+/// #221 收口（业主裁决 8B/11B 的生产面）：命令串是否命中 Lane C。
+///
+/// 公开给 UI 审批桥（`ApprovalBridge`）：桥要区分「这条提问是难逆操作确认」与
+/// 「普通 bash / fs 写确认」，前者**不得**被会话级短路架空（须逐条弹、按命令文本
+/// 记忆）。判据与 [`lane_c_hit`] 同源（同一判定入口），**不**从显示文本反解。
+#[must_use]
+pub fn is_lane_c(command: &str) -> bool {
+    lane_c_hit(command).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
