@@ -3180,6 +3180,13 @@ catalog! { Key:
         en: "writing approval.laneCConfirm opens the Lane C manual confirmation channel — a hard-to-reverse config surface that must be edited by the owner in config.json",
         ja: "approval.laneCConfirm への書き込みは Lane C 手動確認チャネルを開くものです。不可逆に近い設定面のため、オーナーが config.json で直接編集する必要があります"
     },
+    /// #220：参数位命令替换体内命中 Lane C（`echo $(git push --force …)` 类）。
+    /// 不占 L 编号（白名单 L1–L6 条目数不变；`check-lane-c.sh` ③ 锚点比对不受影响）。
+    BlastLaneWhyCommandSubstitutionBody = {
+        zh: "命令替换体内含难逆命令，shell 执行时会实际运行",
+        en: "the command substitution body contains a hard-to-reverse command that the shell will actually execute",
+        ja: "コマンド置換の中に不可逆なコマンドが含まれており、シェル実行時に実際に動作します"
+    },
     /// Lane B 提示（表外写类；i18n 棘轮修复——原 LANE_B_NOTE 中文字面量）。
     BlastLaneBNote = {
         zh: "表外写类/未知命令：可逆面宽（Lane B），需确定性证据或审批确认",
