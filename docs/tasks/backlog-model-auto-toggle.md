@@ -81,7 +81,7 @@ S1 ──┬── S2 ── S3 ──┐
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-15 | S1 | 本提交 | unit,coverage,ci-check,i18n | 绿 | `AUTO_MODEL` + `decision_ready()` + `apply_auto_choice`；TC-MAT-1-1~1-4 全绿；顺带修 `p2_model_picker_*` 两条既有 lang flake |
+| 2026-12-15 | S1 | `a8514116` | unit,coverage,ci-check,i18n | 绿 | `AUTO_MODEL` + `decision_ready()` + `apply_auto_choice`；TC-MAT-1-1~1-4 全绿；顺带修 `p2_model_picker_*` 两条既有 lang flake |
 | | S2 | | | | |
 | | S3 | | | | |
 | | S4 | | | | |
