@@ -57,10 +57,16 @@ pub enum RunEvent {
     /// ADR-031：后台任务启动（`bash_bg` 注册到 BgTaskRegistry）。
     BackgroundTaskStarted { task_id: String, command: String },
     /// ADR-031：后台任务完成（监控线程 waitpid → 注入 task.finished）。
+    ///
+    /// **S2（#bg-governance）**：附资源摘要——`death_cause`（死因：退出码/信号/超时）、
+    /// `peak_rss_kb`（峰值 RSS，0=未知）、`elapsed_ms`（墙钟耗时）。
     BackgroundTaskFinished {
         task_id: String,
         exit_code: i32,
         summary: String,
+        death_cause: crate::agent::bg_registry::DeathCause,
+        peak_rss_kb: u64,
+        elapsed_ms: u64,
     },
     /// ADR-031：后台任务被孤儿化（Run 结束时未完成 ⇒ run() 清理阶段 kill + report）。
     BackgroundTaskOrphaned { task_id: String, command: String },

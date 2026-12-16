@@ -56,6 +56,10 @@ pub enum BgTaskEvent {
         task_id: String,
         exit_code: i32,
         summary: String,
+        /// **S2（#bg-governance）**：死因 + 资源摘要（通知行用）。
+        death_cause: soxbot_core::agent::bg_registry::DeathCause,
+        peak_rss_kb: u64,
+        elapsed_ms: u64,
     },
     Orphaned {
         task_id: String,
@@ -182,10 +186,16 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             task_id,
             exit_code,
             summary,
+            death_cause,
+            peak_rss_kb,
+            elapsed_ms,
         } => UiAction::BgTask(BgTaskEvent::Finished {
             task_id: task_id.clone(),
             exit_code: *exit_code,
             summary: summary.clone(),
+            death_cause: *death_cause,
+            peak_rss_kb: *peak_rss_kb,
+            elapsed_ms: *elapsed_ms,
         }),
         RunEvent::BackgroundTaskOrphaned { task_id, command } => {
             UiAction::BgTask(BgTaskEvent::Orphaned {
@@ -300,6 +310,9 @@ mod tests {
                     task_id: "bg-1".into(),
                     exit_code: 2,
                     summary: "boom".into(),
+                    death_cause: soxbot_core::agent::bg_registry::DeathCause::Exit(2),
+                    peak_rss_kb: 0,
+                    elapsed_ms: 0,
                 },
                 &st,
             ),
@@ -307,6 +320,9 @@ mod tests {
                 task_id: "bg-1".into(),
                 exit_code: 2,
                 summary: "boom".into(),
+                death_cause: soxbot_core::agent::bg_registry::DeathCause::Exit(2),
+                peak_rss_kb: 0,
+                elapsed_ms: 0,
             })
         );
         assert_eq!(

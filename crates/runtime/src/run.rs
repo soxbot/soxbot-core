@@ -454,6 +454,9 @@ fn make_journal_sink(
                 task_id,
                 exit_code,
                 summary,
+                death_cause,
+                peak_rss_kb,
+                elapsed_ms,
             } => {
                 let body = rtzh(
                     soxbot_core::i18n::Key::RtRunBgTaskFinished,
@@ -476,6 +479,10 @@ fn make_journal_sink(
                         "task_id": task_id,
                         "exit_code": exit_code,
                         "summary": summary,
+                        // **S2（#bg-governance）**：死因与资源摘要留痕（回放可见）。
+                        "death_cause": death_cause.label(soxbot_core::i18n::Lang::Zh),
+                        "peak_rss_kb": peak_rss_kb,
+                        "elapsed_ms": elapsed_ms,
                     }),
                 ))
             }
@@ -3246,10 +3253,12 @@ pub fn run_once(
         }
         // #176 T3：Azure OpenAI（api-version 以 models.json provider 级声明为准；
         // transport 缺省值仅为构造兜底——加载期已 fail-loud 保证存在）。
-        soxbot_core::provider::config::Api::AzureOpenai => std::sync::Arc::new(AzureOpenai::with_budget(
-            timeout_budget(config),
-            sel.api_version.clone().unwrap_or_default(),
-        )),
+        soxbot_core::provider::config::Api::AzureOpenai => {
+            std::sync::Arc::new(AzureOpenai::with_budget(
+                timeout_budget(config),
+                sel.api_version.clone().unwrap_or_default(),
+            ))
+        }
         // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
         // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
         soxbot_core::provider::config::Api::Bedrock
@@ -3831,10 +3840,12 @@ pub fn run_once_in_session(
         }
         // #176 T3：Azure OpenAI（api-version 以 models.json provider 级声明为准；
         // transport 缺省值仅为构造兜底——加载期已 fail-loud 保证存在）。
-        soxbot_core::provider::config::Api::AzureOpenai => std::sync::Arc::new(AzureOpenai::with_budget(
-            timeout_budget(config),
-            sel.api_version.clone().unwrap_or_default(),
-        )),
+        soxbot_core::provider::config::Api::AzureOpenai => {
+            std::sync::Arc::new(AzureOpenai::with_budget(
+                timeout_budget(config),
+                sel.api_version.clone().unwrap_or_default(),
+            ))
+        }
         // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
         // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
         soxbot_core::provider::config::Api::Bedrock
@@ -13119,6 +13130,9 @@ mod i165_tests {
             task_id: "t1".into(),
             exit_code: 0,
             summary: "构建完成".into(),
+            death_cause: soxbot_core::agent::bg_registry::DeathCause::Exit(0),
+            peak_rss_kb: 0,
+            elapsed_ms: 0,
         });
         let hist = store.load_messages(&meta.id).expect("读历史");
         assert_eq!(hist.len(), 2, "目标 + 后台任务消息：{hist:?}");
@@ -14609,8 +14623,12 @@ data: [DONE]\n\n";
             models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
         )
         .expect("models");
-        let out = run_with(&decision_cfg("cheap/haiku-class"), &root, "这个函数什么意思")
-            .expect("run");
+        let out = run_with(
+            &decision_cfg("cheap/haiku-class"),
+            &root,
+            "这个函数什么意思",
+        )
+        .expect("run");
         assert!(out.ok);
         assert_eq!(
             out.effective_model, "cheap/haiku-class",

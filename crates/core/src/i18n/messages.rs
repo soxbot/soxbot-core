@@ -2472,6 +2472,50 @@ catalog! { Key:
         en: "✗ background task {} was killed (not finished before session ended): {}",
         ja: "✗ バックグラウンドタスク {} は終了されました（セッション終了時に未完了）：{}"
     },
+    /// **S2（#bg-governance）**：后台任务完成/死亡通知行（资源摘要：死因 · 峰值 RSS · 耗时）。
+    ///
+    /// 注：en 面不得用 `·`（全角标点守卫）⇒ 用 ASCII `|`；ja 用 `・`（三语互异）。
+    TuiEvBgNoticeLine = {
+        zh: "[{}] {} · RSS {} · {}",
+        en: "[{}] {} | RSS {} | {}",
+        ja: "[{}] {}・RSS {}・{}"
+    },
+    /// **S2（#bg-governance）**：连续异常死亡升级提醒（≥2 次）。
+    TuiEvBgEscalate = {
+        zh: "⚠ 连续 {} 次后台任务异常死亡——请检查机器资源（内存/CPU）",
+        en: "⚠ {} consecutive abnormal background task deaths — check machine resources (memory/CPU)",
+        ja: "⚠ バックグラウンドタスク {} 回連続で異常終了 — マシンのリソース（メモリ/CPU）を確認してください"
+    },
+    /// **S2（#bg-governance）**：死因——正常退出（code）。
+    AgBgCauseExit = {
+        zh: "退出码 {}",
+        en: "exit {}",
+        ja: "終了コード {}"
+    },
+    /// **S2（#bg-governance）**：死因——信号杀死（信号号）。
+    AgBgCauseSignal = {
+        zh: "信号 {}（被杀死）",
+        en: "signal {} (killed)",
+        ja: "シグナル {}（キルされた）"
+    },
+    /// **S2（#bg-governance）**：死因——超时被终止。
+    AgBgCauseTimeout = {
+        zh: "超时被终止",
+        en: "terminated by timeout",
+        ja: "タイムアウトで終了"
+    },
+    /// **S2（#bg-governance）**：RSS 采样不可用。
+    AgBgRssUnknown = {
+        zh: "RSS 未知",
+        en: "RSS unknown",
+        ja: "RSS 不明"
+    },
+    /// **S2（#bg-governance）**：agent loop 注入的完成消息附资源行。
+    AgBgResourceLine = {
+        zh: "（{} · 峰值 RSS {} · 耗时 {}）",
+        en: "({}, peak RSS {}, elapsed {})",
+        ja: "（{}・ピーク RSS {}・経過 {}）"
+    },
     /// 子代理失败告警（ok=false；红）。
     TuiEvSubagentFailed = {
         zh: "✗ 子代理 {} 失败（{}ms）",

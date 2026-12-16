@@ -859,14 +859,38 @@ impl<'a> AgentLoop<'a> {
                         task_id: finished.task_id.clone(),
                         exit_code: finished.exit_code,
                         summary: finished.summary.clone(),
+                        death_cause: finished.death_cause,
+                        peak_rss_kb: finished.peak_rss_kb,
+                        elapsed_ms: finished.elapsed_ms,
                     });
-                    let body = Key::AgBgDone.render(
-                        crate::i18n::Lang::Zh,
-                        &[
-                            &finished.task_id,
-                            &finished.exit_code.to_string(),
-                            &finished.summary,
-                        ],
+                    // **S2（#bg-governance）**：完成消息附资源摘要行（死因 · 峰值 RSS · 耗时）——
+                    // 「死得明」进模型可见面，模型能据此判断是否该查资源。
+                    let cause = finished.death_cause.label(crate::i18n::Lang::Zh);
+                    let rss = if finished.peak_rss_kb == 0 {
+                        crate::i18n::Key::AgBgRssUnknown
+                            .get(crate::i18n::Lang::Zh)
+                            .to_string()
+                    } else {
+                        format!("{:.1} MiB", finished.peak_rss_kb as f64 / 1024.0)
+                    };
+                    let elapsed = if finished.elapsed_ms < 1000 {
+                        format!("{}ms", finished.elapsed_ms)
+                    } else {
+                        format!("{:.1}s", finished.elapsed_ms as f64 / 1000.0)
+                    };
+                    let resource = Key::AgBgResourceLine
+                        .render(crate::i18n::Lang::Zh, &[&cause, &rss, &elapsed]);
+                    let body = format!(
+                        "{}\n{}",
+                        Key::AgBgDone.render(
+                            crate::i18n::Lang::Zh,
+                            &[
+                                &finished.task_id,
+                                &finished.exit_code.to_string(),
+                                &finished.summary,
+                            ],
+                        ),
+                        resource
                     );
                     let mut msg = ChatMessage::new(Role::User, body);
                     msg.is_tool_output = true;
@@ -2080,6 +2104,9 @@ impl<'a> AgentLoop<'a> {
                     task_id: finished.task_id.clone(),
                     exit_code: finished.exit_code,
                     summary: finished.summary.clone(),
+                    death_cause: finished.death_cause,
+                    peak_rss_kb: finished.peak_rss_kb,
+                    elapsed_ms: finished.elapsed_ms,
                 });
                 bg.remove(&finished.task_id);
             }

@@ -1476,6 +1476,7 @@ fn handle_bg_task_event(ev: crate::tui_bridge::BgTaskEvent, bg_tasks: &mut Vec<B
             task_id,
             exit_code,
             summary,
+            ..
         } => {
             if let Some(row) = bg_tasks.iter_mut().find(|r| r.task_id == task_id) {
                 row.status = BgTaskStatus::Finished { exit_code, summary };
@@ -4891,7 +4892,12 @@ pub fn esc_stop_all(
     }
     if let Some((c, _, h)) = spawn_running.take() {
         c.store(true, std::sync::atomic::Ordering::SeqCst);
-        subagents.transition(&h, soxbot_runtime::subagent::SubagentState::Finished, "", "cancelled");
+        subagents.transition(
+            &h,
+            soxbot_runtime::subagent::SubagentState::Finished,
+            "",
+            "cancelled",
+        );
         n += 1;
     }
     if let Some((c, _)) = council_running.take() {
@@ -6079,6 +6085,22 @@ pub fn run_tui(
             frame_dirty = true;
         }
 
+        // **S2（#bg-governance）**：后台任务完成通知——每 tick 独立 drain 通知 tap
+        // （与 agent loop 的 `finished_rx` 消费互不干扰）：同 tick 多个完成事件合并为
+        // 一条（O3 去抖）；异常死亡 ⇒ 红行带资源摘要；连续 ≥2 次异常 ⇒ 升级提醒。
+        // 关键：不等 Run 下一轮工具调用——Run 空闲（`running.is_none()`）时也生效。
+        if let Some(bg) = bg_kill.as_ref() {
+            let batch = bg.take_pending_notices();
+            if let Some(notice) = bg.compose_tick_notification(&batch, crate::tui_style::lang()) {
+                push_event_line(
+                    &mut events,
+                    if notice.abnormal { EV_ERR } else { EV_OK },
+                    notice.text,
+                );
+                frame_dirty = true;
+            }
+        }
+
         // backlog#8：自动滚动 tick（拖到视口边缘时 50ms/行，pi 节拍）。
         if let Some((dir, last)) = autoscroll {
             if last.elapsed() >= std::time::Duration::from_millis(50) {
@@ -6395,17 +6417,41 @@ pub fn run_tui(
                             task_id,
                             exit_code,
                             summary,
-                        } if *exit_code != 0 => Some((
-                            EV_ERR.to_string(),
-                            soxbot_core::i18n::Key::TuiEvBgFailed.render(
-                                crate::tui_style::lang(),
-                                &[
-                                    task_id,
-                                    &exit_code.to_string(),
-                                    &trunc_for_event(summary, 60),
-                                ],
-                            ),
-                        )),
+                            death_cause,
+                            peak_rss_kb,
+                            elapsed_ms,
+                        } if *exit_code != 0 => {
+                            // **S2（#bg-governance）**：异常死亡告警带资源摘要
+                            // （死因 · 峰值 RSS · 耗时）——「死得明」。
+                            let lang = crate::tui_style::lang();
+                            let rss = if *peak_rss_kb == 0 {
+                                soxbot_core::i18n::Key::AgBgRssUnknown.get(lang).to_string()
+                            } else {
+                                format!("{:.1} MiB", *peak_rss_kb as f64 / 1024.0)
+                            };
+                            let elapsed = if *elapsed_ms < 1000 {
+                                format!("{}ms", elapsed_ms)
+                            } else {
+                                format!("{:.1}s", *elapsed_ms as f64 / 1000.0)
+                            };
+                            let resource = soxbot_core::i18n::Key::AgBgResourceLine
+                                .render(lang, &[&death_cause.label(lang), &rss, &elapsed]);
+                            Some((
+                                EV_ERR.to_string(),
+                                format!(
+                                    "{} {}",
+                                    soxbot_core::i18n::Key::TuiEvBgFailed.render(
+                                        lang,
+                                        &[
+                                            task_id,
+                                            &exit_code.to_string(),
+                                            &trunc_for_event(summary, 60),
+                                        ],
+                                    ),
+                                    resource
+                                ),
+                            ))
+                        }
                         crate::tui_bridge::BgTaskEvent::Orphaned { task_id, command } => Some((
                             EV_ERR.to_string(),
                             soxbot_core::i18n::Key::TuiEvBgOrphaned.render(
@@ -7534,9 +7580,9 @@ pub fn run_tui(
                     || chain_running.is_some()
                     || ask_running.is_some()
                     || running.is_some()
-                    || bg_kill.as_ref().is_some_and(|b| {
-                        b.running_count() > 0 || b.pending_count() > 0
-                    });
+                    || bg_kill
+                        .as_ref()
+                        .is_some_and(|b| b.running_count() > 0 || b.pending_count() > 0);
                 // 本次 Esc 是否走了「全停」路径（尾部计数据此跳过 +1——不能用
                 // `esc_streak >= 1` 复判：全停分支已把计数复位为 0，复判必为假 ⇒ 残留 1）。
                 let mut full_stop_done = false;
@@ -16342,9 +16388,7 @@ mod tests {
         let (ans_tx, ans_rx) = std::sync::mpsc::channel();
         let mut approval_wait = Some(ans_tx.clone());
         let cancel = || std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let handle = || {
-            std::thread::spawn(|| {})
-        };
+        let handle = || std::thread::spawn(|| {});
         let mut compact_running = Some((cancel(), handle()));
         let subagents = std::sync::Arc::new(soxbot_runtime::subagent::SubagentRegistry::new());
         let (sub_handle, _inbox) = subagents.register(Some("worker".to_string()), "目标".to_string());
@@ -21531,6 +21575,9 @@ mod tests {
                 task_id: "bg-1".into(),
                 exit_code: 101,
                 summary: "test failed: panic at lib.rs".into(),
+                death_cause: soxbot_core::agent::bg_registry::DeathCause::Exit(101),
+                peak_rss_kb: 0,
+                elapsed_ms: 0,
             },
         ];
         let backend = run_tui4(
@@ -21569,6 +21616,9 @@ mod tests {
                 task_id: "bg-1".into(),
                 exit_code: 0,
                 summary: "ok".into(),
+                death_cause: soxbot_core::agent::bg_registry::DeathCause::Exit(0),
+                peak_rss_kb: 0,
+                elapsed_ms: 0,
             },
         ];
         let backend = run_tui4(
@@ -26947,7 +26997,6 @@ mod lc_logs_tests {
             "注册表审计违规（I1 三形态）"
         );
     }
-
 }
 
 /// `intent-cache-echo` S2（AC-4/AC-5）：终态回显生效模型。

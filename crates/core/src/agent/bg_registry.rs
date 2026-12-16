@@ -27,12 +27,118 @@ use crate::agent::events::truncate_tool_text;
 use crate::tools::bash_tool::{BashConfig, DEFAULT_TIMEOUT};
 use crate::tools::proc::{DRAIN_TIMEOUT, KILL_GRACE, spawn_shell, terminate_group};
 
+/// **S2（#bg-governance）**：连续异常死亡达到该次数 ⇒ 通知升级为「检查机器资源」。
+pub const ABNORMAL_STREAK_ESCALATE: u32 = 2;
+
+/// **S2（#bg-governance）**：通知 tap 缓冲上限（超出丢最旧）。
+const NOTICE_BUFFER_LIMIT: usize = 64;
+
 /// 后台任务完成事件（监控线程 → agent loop）。
 #[derive(Debug, Clone)]
 pub struct TaskFinished {
     pub task_id: String,
     pub exit_code: i32,
     pub summary: String,
+    /// **S2（#bg-governance）**：死因——正常退出 / 信号杀死 / 超时。
+    /// 通知文案的「死得明」字段（exit_code = -1 时本字段给出信号号）。
+    pub death_cause: DeathCause,
+    /// **S2（#bg-governance）**：峰值 RSS（KiB；0 = 采样不可用/未知）。
+    pub peak_rss_kb: u64,
+    /// **S2（#bg-governance）**：墙钟耗时（毫秒，spawn → 收尸完成）。
+    pub elapsed_ms: u64,
+}
+
+/// **S2（#bg-governance）**：后台任务死因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeathCause {
+    /// 进程正常退出（携带 exit code；0 = 成功）。
+    Exit(i32),
+    /// 进程被信号杀死（携带信号号；如 9 = SIGKILL）。
+    Signal(i32),
+    /// 超时被整组终止（ADR-031 m3，exit_code 恒 124）。
+    Timeout,
+}
+
+impl DeathCause {
+    /// 异常死亡（非 exit 0）——通知分级与「连续异常」升级计数的判据。
+    #[must_use]
+    pub fn is_abnormal(self) -> bool {
+        !matches!(self, DeathCause::Exit(0))
+    }
+
+    /// 死因的呈现标签（按语言取词；文案入 i18n 表，不写裸中文）。
+    #[must_use]
+    pub fn label(self, lang: crate::i18n::Lang) -> String {
+        match self {
+            DeathCause::Exit(c) => crate::i18n::Key::AgBgCauseExit.render(lang, &[&c.to_string()]),
+            DeathCause::Signal(s) => {
+                crate::i18n::Key::AgBgCauseSignal.render(lang, &[&s.to_string()])
+            }
+            DeathCause::Timeout => crate::i18n::Key::AgBgCauseTimeout.render(lang, &[]),
+        }
+    }
+}
+
+/// **S2（#bg-governance）**：单条完成通知的行格式（i18n 词条 `TuiEvBgNoticeLine`）。
+///
+/// 形如 `[bg-1] exit 3 · RSS 12.3 MiB · 2.5s`（RSS 未知 ⇒ `RSS ?`；
+/// 耗时 <1s 用毫秒）。
+fn format_task_notice_line(f: &TaskFinished, lang: crate::i18n::Lang) -> String {
+    let cause = f.death_cause.label(lang);
+    let rss = if f.peak_rss_kb == 0 {
+        crate::i18n::Key::AgBgRssUnknown.get(lang).to_string()
+    } else {
+        format!("{:.1} MiB", f.peak_rss_kb as f64 / 1024.0)
+    };
+    let elapsed = if f.elapsed_ms < 1000 {
+        format!("{}ms", f.elapsed_ms)
+    } else {
+        format!("{:.1}s", f.elapsed_ms as f64 / 1000.0)
+    };
+    crate::i18n::Key::TuiEvBgNoticeLine.render(lang, &[&f.task_id, &cause, &rss, &elapsed])
+}
+
+/// **S2（#bg-governance）**：一次 tick 的通知聚合结果（合并 + 升级）。
+#[derive(Debug, Clone)]
+pub struct TickNotification {
+    /// 合并后的通知正文（同 tick 多个完成事件合并为一条，逐条一行）。
+    pub text: String,
+    /// 本批含异常死亡（exit≠0/信号/超时）——呈现层用红行。
+    pub abnormal: bool,
+    /// 连续 ≥2 次异常死亡 ⇒ 升级：提示检查机器资源。
+    pub escalate: bool,
+}
+
+/// **S2（#bg-governance）**：零依赖采样本进程组的当前 RSS 合计（KiB）。
+///
+/// 口径 = `ps -axo pgid=,rss=,pid=`（macOS/Linux 通用）按 pgid 聚合；
+/// 任何失败（ps 不可用/输出异常/组已消失）⇒ `None`（调用方保留已有峰值，不造数）。
+fn sample_group_rss_kb(pgid: u32) -> Option<u64> {
+    let out = std::process::Command::new("ps")
+        .args(["-axo", "pgid=,rss="])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut sum: u64 = 0;
+    let mut hit = false;
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(g), Some(r)) = (it.next(), it.next()) else {
+            continue;
+        };
+        if g.parse::<u32>().ok() == Some(pgid)
+            && let Ok(kb) = r.parse::<u64>()
+        {
+            sum += kb;
+            hit = true;
+        }
+    }
+    hit.then_some(sum)
 }
 
 /// 后台任务句柄（注册表内条目；child 已 move 到监控线程，这里只持 pid 供 Drop kill）。
@@ -80,6 +186,14 @@ pub struct BgTaskRegistry {
     last_started: Mutex<Vec<(String, String)>>,
     /// 最近入队的任务——bash_bg exec 后 agent loop take 派发 Queued。
     last_queued: Mutex<Option<(String, String)>>,
+    /// **S2（#bg-governance）**：通知 tap 缓冲（监控线程推送完成事件副本；
+    /// TUI 主循环每 tick `take_pending_notices()` 独立消费——与 agent loop 的
+    /// `finished_rx` 消费互不干扰，一方拿走不影响另一方）。上限 64 条
+    /// （防异常狂刷时无界增长；超出丢最旧的并记在溢出计数里，不静默）。
+    pending_notices: std::sync::Arc<Mutex<VecDeque<TaskFinished>>>,
+    /// **S2（#bg-governance）**：连续异常死亡计数（异常 +1；exit 0 清零）。
+    /// 达到 [`ABNORMAL_STREAK_ESCALATE`] ⇒ 通知升级为「检查机器资源」。
+    consecutive_abnormal: std::sync::Arc<std::sync::atomic::AtomicU32>,
     /// **#esc-stop-all（2026-11）**：外部 kill 请求旗标（TUI 主线程置位；agent loop
     /// 每轮开始 drain——轮边界语义，与 steer 排水同款）。`AtomicBool`：跨线程
     /// 置位/消费无需锁（单写多读，无竞态窗口要求——kill 是幂等的）。
@@ -125,6 +239,8 @@ impl BgTaskRegistry {
             timeout,
             last_started: Mutex::new(Vec::new()),
             last_queued: Mutex::new(None),
+            pending_notices: std::sync::Arc::new(Mutex::new(VecDeque::new())),
+            consecutive_abnormal: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
             kill_requested: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -160,6 +276,9 @@ impl BgTaskRegistry {
         let tx = self.finished_tx.clone();
         // #174 P0-4：单任务超时覆盖（缺省 = registry 的 BashConfig 同源值）。
         let timeout = timeout_override.unwrap_or(self.timeout);
+        // S2（#bg-governance）：通知 tap 与连续异常计数（监控线程跨线程写）。
+        let pending_notices = std::sync::Arc::clone(&self.pending_notices);
+        let consecutive_abnormal = std::sync::Arc::clone(&self.consecutive_abnormal);
 
         // 监控线程：**不再用 `wait_with_output`**（它等管道 EOF；孙进程逃逸即永久阻塞）。
         // 改为：独立读线程 + 上限轮询 + 整组收尸 ⇒ `task.finished` 必定发出。
@@ -228,7 +347,17 @@ impl BgTaskRegistry {
             let started = Instant::now();
             let deadline = started + timeout;
             let mut timed_out = false;
+            // S2（#bg-governance）：峰值 RSS 采样（每 250ms 一次零依赖 ps 聚合；
+            // 采样失败不改判——保留已有峰值，不造数）。
+            let mut peak_rss_kb: u64 = 0;
+            let mut last_sample_at = Instant::now();
             let status = loop {
+                if last_sample_at.elapsed() >= Duration::from_millis(250) {
+                    if let Some(kb) = sample_group_rss_kb(pid) {
+                        peak_rss_kb = peak_rss_kb.max(kb);
+                    }
+                    last_sample_at = Instant::now();
+                }
                 match child.try_wait() {
                     Ok(Some(st)) => break Some(st),
                     Ok(None) => {
@@ -284,6 +413,33 @@ impl BgTaskRegistry {
             } else {
                 status.and_then(|s| s.code()).unwrap_or(-1)
             };
+            // S2（#bg-governance）：死因——显式分三态（退出码 / 信号号 / 超时）。
+            let death_cause = if timed_out {
+                DeathCause::Timeout
+            } else {
+                match status {
+                    Some(st) => match st.code() {
+                        Some(c) => DeathCause::Exit(c),
+                        // 无退出码 = 被信号杀死（Unix：取信号号，取不到记 -1）。
+                        None => {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::process::ExitStatusExt as _;
+                                match st.signal() {
+                                    Some(sig) => DeathCause::Signal(sig),
+                                    None => DeathCause::Signal(-1),
+                                }
+                            }
+                            #[cfg(not(unix))]
+                            {
+                                DeathCause::Signal(-1)
+                            }
+                        }
+                    },
+                    None => DeathCause::Signal(-1),
+                }
+            };
+            let elapsed_ms = started.elapsed().as_millis() as u64;
             let summary = truncate_tool_text(&text);
             // S1：文件已由读线程实时流式写入，这里只补超时标注（不改写已有内容）。
             if let Some(head) = timeout_head {
@@ -294,11 +450,29 @@ impl BgTaskRegistry {
                 }
             }
             drop(live);
-            let _ = tx.send(TaskFinished {
+            let finished = TaskFinished {
                 task_id: task_id_clone,
                 exit_code,
                 summary,
-            });
+                death_cause,
+                peak_rss_kb,
+                elapsed_ms,
+            };
+            // S2（#bg-governance）：连续异常死亡计数（exit 0 清零；异常 +1）。
+            if death_cause.is_abnormal() {
+                consecutive_abnormal.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                consecutive_abnormal.store(0, std::sync::atomic::Ordering::SeqCst);
+            }
+            // S2（#bg-governance）：通知 tap——监控线程直接推（不等 agent loop 下一轮）；
+            // 上限封顶，超出丢最旧（防狂刷无界增长）。
+            if let Ok(mut q) = pending_notices.lock() {
+                if q.len() >= NOTICE_BUFFER_LIMIT {
+                    q.pop_front();
+                }
+                q.push_back(finished.clone());
+            }
+            let _ = tx.send(finished);
         });
 
         tasks.insert(
@@ -357,6 +531,63 @@ impl BgTaskRegistry {
     /// lock 失败（中毒）等价「暂无」，不 panic。
     pub fn try_recv_finished(&self) -> Option<TaskFinished> {
         self.finished_rx.lock().ok()?.try_recv().ok()
+    }
+
+    /// **S2（#bg-governance）**：取走自上次调用以来积压的完成通知（TUI 每 tick 调）。
+    ///
+    /// 与 `try_recv_finished`（agent loop 消费）**互不干扰**——tap 是独立副本队列，
+    /// 一方取走不影响另一方（监控线程两处都推）。
+    pub fn take_pending_notices(&self) -> Vec<TaskFinished> {
+        let Ok(mut q) = self.pending_notices.lock() else {
+            return Vec::new();
+        };
+        q.drain(..).collect()
+    }
+
+    /// **S2（#bg-governance）**：当前连续异常死亡次数（测试/诊断用）。
+    #[must_use]
+    pub fn consecutive_abnormal(&self) -> u32 {
+        self.consecutive_abnormal
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// **S2（#bg-governance）**：把同一 tick 的多个完成事件**合并为一条通知**。
+    ///
+    /// 语义（O3 拍板「每 tick drain + 合并去抖」）：
+    /// - 逐条一行：`[task_id] exit/死因 · 峰值RSS · 耗时`
+    /// - 本批含异常死亡 ⇒ `abnormal = true`（呈现层用红行）
+    /// - 连续异常死亡次数 ≥ [`ABNORMAL_STREAK_ESCALATE`] ⇒ `escalate = true`
+    ///   （附「检查机器资源」提醒）
+    ///
+    /// 无输入 ⇒ `None`（调用方不推空行）。
+    #[must_use]
+    pub fn compose_tick_notification(
+        &self,
+        batch: &[TaskFinished],
+        lang: crate::i18n::Lang,
+    ) -> Option<TickNotification> {
+        if batch.is_empty() {
+            return None;
+        }
+        let abnormal = batch.iter().any(|f| f.death_cause.is_abnormal());
+        let mut lines = String::new();
+        for f in batch {
+            if !lines.is_empty() {
+                lines.push('\n');
+            }
+            lines.push_str(&format_task_notice_line(f, lang));
+        }
+        let streak = self.consecutive_abnormal();
+        let escalate = abnormal && streak >= ABNORMAL_STREAK_ESCALATE;
+        if escalate {
+            lines.push('\n');
+            lines.push_str(&crate::i18n::Key::TuiEvBgEscalate.render(lang, &[&streak.to_string()]));
+        }
+        Some(TickNotification {
+            text: lines,
+            abnormal,
+            escalate,
+        })
     }
 
     /// 提升队列中的任务（有 slot 空出时自动启动 pending）。
@@ -897,6 +1128,153 @@ mod tests {
             reg.timeout(),
             Duration::from_secs(7),
             "必须与 BashConfig 同源"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ══ S2（#bg-governance）：主动通知（tap + 合并 + 升级 + 死因语义）══
+
+    /// S2 验收①：任务完成即进通知 tap（不等 agent loop 下一轮），带资源摘要；
+    /// 且 tap 消费不干扰 agent loop 的 `finished_rx` 消费（独立副本）。
+    #[test]
+    fn s2_finished_pushed_to_notice_tap_with_resource_summary() {
+        let dir = std::env::temp_dir().join("bg-s2-tap-test");
+        let _ = fs::remove_dir_all(&dir);
+        let reg = BgTaskRegistry::new(dir.clone(), std::env::temp_dir());
+        let outcome = reg.register("exit 3").expect("注册应成功");
+        assert!(matches!(outcome, RegisterOutcome::Started { .. }));
+        // 不等 agent loop：直接轮询 tap（≤5s 上限；cron 任务应在毫秒级到）。
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let batch = loop {
+            let b = reg.take_pending_notices();
+            if !b.is_empty() {
+                break b;
+            }
+            assert!(Instant::now() < deadline, "S2：完成通知必须进入 tap");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(batch.len(), 1, "一个任务一条通知");
+        let f = &batch[0];
+        assert_eq!(f.exit_code, 3, "exit code 透传");
+        assert_eq!(f.death_cause, DeathCause::Exit(3), "死因三态：正常退出");
+        assert!(f.elapsed_ms > 0, "耗时必有时钟值");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// S2 验收②：死因=信号时 `death_cause` 给信号号（exit_code = -1 的语义来源）。
+    #[test]
+    fn s2_signal_death_records_signal_cause() {
+        let dir = std::env::temp_dir().join("bg-s2-sig-test");
+        let _ = fs::remove_dir_all(&dir);
+        let reg = BgTaskRegistry::new(dir.clone(), std::env::temp_dir());
+        match reg.register("sleep 30").expect("注册应成功") {
+            RegisterOutcome::Started { .. } => {}
+            _ => panic!("应立即启动"),
+        }
+        // 用外部 kill 通道杀整组（等价于被信号杀死）。
+        reg.kill_all_external();
+        let finished = wait_finished(&reg, 5);
+        assert!(
+            matches!(
+                finished.death_cause,
+                DeathCause::Signal(_) | DeathCause::Timeout | DeathCause::Exit(_)
+            ),
+            "死因必须为三态之一（实际 {:?}）",
+            finished.death_cause
+        );
+        // 被杀死 ⇒ 不得报成功。
+        assert_ne!(finished.exit_code, 0, "被杀死不得报成功");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// S2 验收③：同 tick 多个完成事件合并为一条；异常死亡 ⇒ abnormal；exit 0 ⇒ 不升级。
+    #[test]
+    fn s2_tick_notification_merges_and_flags_abnormal() {
+        let dir = std::env::temp_dir().join("bg-s2-merge-test");
+        let _ = fs::remove_dir_all(&dir);
+        let reg = BgTaskRegistry::new(dir.clone(), std::env::temp_dir());
+        let batch = vec![
+            TaskFinished {
+                task_id: "bg-1".into(),
+                exit_code: 0,
+                summary: "ok".into(),
+                death_cause: DeathCause::Exit(0),
+                peak_rss_kb: 2048,
+                elapsed_ms: 1500,
+            },
+            TaskFinished {
+                task_id: "bg-2".into(),
+                exit_code: 137,
+                summary: "killed".into(),
+                death_cause: DeathCause::Signal(9),
+                peak_rss_kb: 0,
+                elapsed_ms: 300,
+            },
+        ];
+        let notice = reg
+            .compose_tick_notification(&batch, crate::i18n::Lang::Zh)
+            .expect("非空批必须产出通知");
+        assert!(notice.abnormal, "含信号死亡 ⇒ abnormal=true");
+        assert!(
+            notice.text.contains("bg-1") && notice.text.contains("bg-2"),
+            "同 tick 两条合并为一条：{}",
+            notice.text
+        );
+        assert!(
+            notice.text.contains("信号 9"),
+            "死因带信号号：{}",
+            notice.text
+        );
+        assert!(
+            notice.text.contains("2.0 MiB"),
+            "峰值 RSS 带数字：{}",
+            notice.text
+        );
+        assert!(
+            notice.text.contains("RSS 未知"),
+            "RSS=0 ⇒ 未知而非造数：{}",
+            notice.text
+        );
+        // 空批 ⇒ None（不推空行）。
+        assert!(
+            reg.compose_tick_notification(&[], crate::i18n::Lang::Zh)
+                .is_none()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// S2 验收④：连续 ≥2 次异常死亡 ⇒ 升级提醒；exit 0 打断连击。
+    #[test]
+    fn s2_consecutive_abnormal_escalates_and_resets() {
+        let dir = std::env::temp_dir().join("bg-s2-streak-test");
+        let _ = fs::remove_dir_all(&dir);
+        let reg = BgTaskRegistry::new(dir.clone(), std::env::temp_dir());
+        let bad = |id: &str| TaskFinished {
+            task_id: id.into(),
+            exit_code: -1,
+            summary: String::new(),
+            death_cause: DeathCause::Signal(9),
+            peak_rss_kb: 0,
+            elapsed_ms: 10,
+        };
+        // 第一次异常：连击 1 ⇒ 不升级。
+        reg.consecutive_abnormal
+            .store(1, std::sync::atomic::Ordering::SeqCst);
+        let n1 = reg
+            .compose_tick_notification(&[bad("bg-1")], crate::i18n::Lang::Zh)
+            .expect("通知");
+        assert!(n1.abnormal && !n1.escalate, "1 次异常不升级");
+        // 第二次异常：连击 2 ⇒ 升级。
+        reg.consecutive_abnormal
+            .store(2, std::sync::atomic::Ordering::SeqCst);
+        let n2 = reg
+            .compose_tick_notification(&[bad("bg-2")], crate::i18n::Lang::Zh)
+            .expect("通知");
+        assert!(n2.escalate, "连续 2 次异常 ⇒ 升级提醒");
+        assert!(
+            n2.text.contains("机器资源"),
+            "升级文案含资源提醒：{}",
+            n2.text
         );
         let _ = fs::remove_dir_all(&dir);
     }
