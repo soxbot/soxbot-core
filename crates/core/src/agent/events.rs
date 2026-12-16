@@ -128,6 +128,15 @@ pub enum RunEvent {
     },
     /// Run 结束（每次 Run 恰好一次）。
     Finished(RunOutcome),
+    /// `intent-cache-echo` S2（D3=A/D4=A）：**本轮实际生效模型**回显（`provider/model`）。
+    ///
+    /// 每 run 至多一次；**三终态（成功/失败/取消）都派发**——由 cli run 线程出口
+    /// （`tui_session.rs` 四处提交路径共用）按 `RunOnceOutcome::effective_model` 派发。
+    /// 路由启用 ⇒ 判定/缓存结论；路由未启用 ⇒ 运行侧回落主力模型（S1 兜底注释落地）。
+    /// **无真值不造数**：空串 ⇒ 不派发（呈现层同样不上屏）。
+    /// 呈现通道 = 瞬时行（`push_event_line_raw`）：不迁 7 态、不入 scrollback
+    ///（与 IntentRouted 同组——过程信息，不是正文）。不上 wire（同组判例）。
+    EffectiveModel { model: String },
     /// **流中断重试**（#166）：流中途错误 + 已收**纯文本**载荷（零工具执行）⇒
     /// 可安全重试（工具执行发生在流成功后，流中断 ⇒ 零工具副作用）。
     /// 通知呈现层：刚才那段正文是**中断的半截**（`partial_text`），正在重试。

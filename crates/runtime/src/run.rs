@@ -3041,6 +3041,9 @@ pub fn run_once(
     // 早于 sink，事件面承载不了「sink 建立前的事件」，#175 T3 旁路判例）。
     // `intent-cache-echo` S1：fresh 轮会话在判定之后才创建（新会话 journal 恒空，
     // 缓存面天然不命中）⇒ 此处照常判定；签名在留痕写入时补（见下方写点）。
+    // S2：判定前主力模型（`provider/model`）——路由未启用/派生链时的回显兜底用
+    //（路由后 `sel` 已被判定结论替换，不能承载「主力」语义；D4=A）。
+    let primary_spec = format!("{}/{}", sel.provider, sel.model);
     let (sel, mut route_trace, approval_router) = {
         // `on_event` 是 `&mut dyn FnMut`——闭包借用来派发 IntentRouted（AC-9 闸门内）。
         let (m, t, r) = apply_intent_routing(config, &models, overrides, sel, goal, on_event)
@@ -3058,11 +3061,16 @@ pub fn run_once(
     if let Some(tr) = route_trace.as_mut() {
         tr.sig = route_cache_sig(config, &models, overrides).unwrap_or_default();
     }
-    // `intent-cache-echo` S1：本轮生效模型（S2 回显面消费；路由未启用 ⇒ 空串不造数）。
-    let effective_model = route_trace
-        .as_ref()
-        .map(|tr| tr.to.clone())
-        .unwrap_or_default();
+    // `intent-cache-echo` S1：本轮生效模型（S2 回显面消费）。
+    // S2 兜底（D4=A，S1 留的「回显面另行兜底」注释在此落地）：路由有结论 ⇒ 判定结论
+    // `to`；路由未启用/派生链（无 trace）⇒ 回落**判定前主力**（D3=A/D4=A：回显与
+    // 路由开关解耦）；无真值不造数：主力串异常（无 `/` 段）⇒ 空串（回显面据此静默）。
+    // journal `intent-route` 行口径不动（from/to 仍只承载路由面——AC-5/AC-6 钉板不回归）。
+    let effective_model = match route_trace.as_ref() {
+        Some(tr) if !tr.to.is_empty() => tr.to.clone(),
+        _ if primary_spec.contains('/') => primary_spec,
+        _ => String::new(),
+    };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
             Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
@@ -3617,11 +3625,18 @@ pub fn run_once_in_session(
             route_trace = t;
         }
     }
-    // `intent-cache-echo` S1：本轮生效模型（S2 回显面消费；路由未启用 ⇒ 空串不造数）。
-    let effective_model = route_trace
-        .as_ref()
-        .map(|tr| tr.to.clone())
-        .unwrap_or_default();
+    // `intent-cache-echo` S1：本轮生效模型（S2 回显面消费）。
+    // S2 兜底（D4=A，S1 留的「回显面另行兜底」注释在此落地）：路由有结论 ⇒ 判定结论
+    // `to`；路由未启用/派生链（无 trace）⇒ 回落**判定前主力** `sel_provider/sel_model`（本入口 `sel` 已被路由结论替换，
+    // 不能用路由后的 `sel`——那是 `to` 的语义）；无真值不造数：任一空 ⇒ 空串。
+    // journal `intent-route` 行口径不动（from/to 仍只承载路由面——AC-5/AC-6 钉板不回归）。
+    let effective_model = if route_trace.as_ref().is_some_and(|tr| !tr.to.is_empty()) {
+        route_trace.as_ref().map(|tr| tr.to.clone()).unwrap_or_default()
+    } else if sel_provider.is_empty() || sel_model.is_empty() {
+        String::new()
+    } else {
+        format!("{sel_provider}/{sel_model}")
+    };
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
             Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
@@ -4788,7 +4803,10 @@ impl RpcProjector {
             | RunEvent::ConstraintLifecycle { .. }
             // #201 S4：准入拒绝不上 wire（终局 `RunOutcome::Failed` 已随
             // `RunStateChanged.detail` 上 wire；journal `prestep.rejected` 是观测面）。
-            | RunEvent::PreStepRejected { .. } => return None,
+            | RunEvent::PreStepRejected { .. }
+            // `intent-cache-echo` S2：生效模型回显是**进程内呈现事件**（同 IntentRouted
+            // 组——TUI 瞬时行消费；RPC 消费方经 `/status` 与 journal 观测面感知）。
+            | RunEvent::EffectiveModel { .. } => return None,
         })
     }
 }
@@ -14288,9 +14306,11 @@ data: [DONE]\n\n";
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// AC-6 邻接：路由未启用 ⇒ `effective_model` 空串（不造数）且行为零变化。
+    /// AC-6 邻接：路由未启用 ⇒ `effective_model` **回落主力模型**（`intent-cache-echo`
+    /// S2 兜底，D4=A：回显与路由开关解耦；S1 旧断言「空串不造数」已被 S2 推翻——
+    /// 「不造数」的语义保留为「无真值才空串」，主力模型是**真值**）。
     #[test]
-    fn ice_s1_routing_disabled_effective_model_empty() {
+    fn ice_s2_routing_disabled_effective_model_falls_back_to_primary() {
         let s = stubs(jev_body("trivial", 0.93, 0.95));
         let root = temp_root("ice-disabled");
         std::fs::write(
@@ -14314,8 +14334,65 @@ data: [DONE]\n\n";
         let out = run_with(&cfg, &root, "任意消息").expect("run");
         assert!(out.ok);
         assert_eq!(
-            out.effective_model, "",
-            "路由未启用 ⇒ 空串（无真值不造数；S2 回显面另行兜底）"
+            out.effective_model, "mock/m1",
+            "路由未启用 ⇒ 回显回落主力模型（provider/model 口径，与 /model、/status 一致）"
+        );
+    }
+
+    /// AC-5（S2 面）：路由启用 ⇒ `effective_model` = 判定结论（回落不抢判定语义）。
+    /// 与 S1 的 `ice_s1_second_turn_zero_verdict_and_cached_line` 共用 stub 判据：
+    /// 判定轮生效模型 = `to`（此处 cheap 命中 ⇒ `cheap/haiku-class`）。
+    #[test]
+    fn ice_s2_routing_enabled_effective_model_is_verdict() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("ice-enabled");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
+        )
+        .expect("models");
+        let out = run_with(&decision_cfg("cheap/haiku-class"), &root, "这个函数什么意思")
+            .expect("run");
+        assert!(out.ok);
+        assert_eq!(
+            out.effective_model, "cheap/haiku-class",
+            "路由命中 ⇒ 生效模型 = 判定结论（回落只在无 trace 时生效）"
+        );
+    }
+
+    /// 续跑面同款兜底（`run_once_in_session` 入口）：路由未启用 ⇒ 回落判定前主力。
+    /// 该入口的 `sel` 会被路由替换，回落必须用判定前主力串（实现注释已钉）。
+    #[test]
+    fn ice_s2_resume_routing_disabled_effective_model_falls_back_to_primary() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("ice-disabled-resume");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
+        )
+        .expect("models");
+        let cfg = Config::from_json_validated(
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/tmp-t197-sessions",
+                "approval": { "mode": "deny-bash" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/tmp-t197-logs" }
+            }"#,
+        )
+        .expect("无 decision 配置");
+        // 先建一个会话（fresh 轮同样走兜底），再续跑它。
+        let first = run_with(&cfg, &root, "任意消息").expect("fresh run");
+        assert!(first.ok);
+        let second =
+            run_session_with(&cfg, &root, &first.session_id, "再来一轮").expect("续跑");
+        assert!(second.ok);
+        assert_eq!(
+            second.effective_model, "mock/m1",
+            "续跑面路由未启用 ⇒ 同样回落判定前主力"
         );
     }
 }

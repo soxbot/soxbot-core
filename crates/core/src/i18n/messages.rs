@@ -5581,6 +5581,9 @@ catalog! { Key:
     TuiRunFail = { zh: "运行失败：{}", en: "Run failed: {}", ja: "実行失敗: {}" },
     /// TuiAbortHint。
     TuiAbortHint = { zh: "已中止：响应不完整（Ctrl+C/Esc 取消）", en: "Aborted: incomplete response (Ctrl+C/Esc to cancel)", ja: "中止: 応答が不完全（Ctrl+C/Esc で取消）" },
+    /// `intent-cache-echo` S2：每 run 结束的生效模型回显（D3=A；`{}` = `provider/model`，
+    /// 与 `/model`、`/status` 口径一致）。瞬时行（不入 transcript）；无真值不派发。
+    TuiEffModel = { zh: "⟳ 模型：{}", en: "⟳ model: {}", ja: "⟳ モデル: {}" },
     /// TuiCompactFail。
     TuiCompactFail = { zh: "✘ 压缩失败：{}\n", en: "✘ Compact failed: {}\n", ja: "✘ 圧縮失敗: {}\n" },
     /// TuiPickerGuard（恒 zh（expect 载荷/持久化 title 判例））。

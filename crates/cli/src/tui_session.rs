@@ -350,6 +350,8 @@ fn spawn_user_message_run(
             &mut on_event,
             on_ask,
         );
+        // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
+        emit_effective_model(&tx, &r);
         let _ = outcome_t.send(match r {
             Ok(o) => {
                 if !o.session_id.is_empty() {
@@ -2101,6 +2103,15 @@ pub(crate) fn push_event_line_raw(
         RunEvent::PreStepRejected { text, .. } => {
             use soxbot_core::i18n::Key;
             let msg = Key::TuiPreStepRejected.render(lang, &[text]);
+            push_event_line(events, EV_OK, msg);
+            return;
+        }
+        // `intent-cache-echo` S2（D3=A/D4=A）：每 run 结束的生效模型回显——瞬时行
+        //（不迁 7 态、不入 scrollback；与 IntentRouted 同组：生效模型是过程信息，
+        // 不是正文）。派发侧已保证三终态恰一次 + 无真值不派发（`emit_effective_model`）。
+        RunEvent::EffectiveModel { model } => {
+            use soxbot_core::i18n::Key;
+            let msg = Key::TuiEffModel.render(lang, &[model]);
             push_event_line(events, EV_OK, msg);
             return;
         }
@@ -4856,6 +4867,11 @@ pub fn cancel_running(
 /// #152 T4-A2：`round` 内**任何 panic** 都必须折成 `Err`（→ 出口补发
 /// `Finished(Failed)`），否则该运行线程静默死亡、`Finished` 永不到达、`running` 永不清空，
 /// TUI 永久停在「思考中」——业主实测现象的最强放大器。
+///
+/// `intent-cache-echo` S2（D3=A/D4=A）：出口还按 `RunOnceOutcome::effective_model`
+/// 恰派发一次 [`RunEvent::EffectiveModel`]（**三终态都派**——成功/失败/取消；
+/// runner 返回 `Err` 时无 outcome 载荷 ⇒ 无真值不派发）。呈现 = 瞬时行
+///（`push_event_line_raw` 臂），不入 transcript。
 pub fn run_round_with_backfill(
     round: impl FnOnce(&mut dyn FnMut(&soxbot_core::agent::RunEvent)) -> Result<RunOnceOutcome, String>,
     on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
@@ -4880,7 +4896,35 @@ pub fn run_round_with_backfill(
     if let Some(ev) = finished_backfill(got_finished.get(), &r) {
         wrapped(&ev);
     }
+    // `intent-cache-echo` S2：生效模型回显恰一次（三终态都派；`Err`/空串 ⇒ 不派）。
+    if let Ok(o) = &r
+        && !o.effective_model.is_empty()
+    {
+        wrapped(&soxbot_core::agent::RunEvent::EffectiveModel {
+            model: o.effective_model.clone(),
+        });
+    }
     r
+}
+
+/// `intent-cache-echo` S2（D3=A/D4=A）：run 线程出口的生效模型回显——`Ok` 且
+/// `effective_model` 非空 ⇒ 经事件通道派发 [`RunEvent::EffectiveModel`]（恰一次；
+/// 三终态共用——取消臂 runner 仍返回 `Ok(outcome)`）；`Err` / 空串 ⇒ 不派发
+///（无真值不造数）。
+///
+/// 时序保证：事件在**契约入流（4.5 段）之前**排空 ⇒ 回显行落在交付契约之前；
+/// 线程句柄 join 之后主循环必排空事件 ⇒ 取消路径（detach）同样可达。
+pub(crate) fn emit_effective_model(
+    ev_tx: &std::sync::mpsc::Sender<RunEvent>,
+    r: &Result<RunOnceOutcome, String>,
+) {
+    if let Ok(o) = r
+        && !o.effective_model.is_empty()
+    {
+        let _ = ev_tx.send(RunEvent::EffectiveModel {
+            model: o.effective_model.clone(),
+        });
+    }
 }
 
 /// #112-P4e（业主实测回流）：`/model <名>` 前移校验——models.json 里
@@ -10379,6 +10423,8 @@ pub fn run_tui(
                                 &mut on_event,
                                 on_ask,
                             );
+                            // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
+                            emit_effective_model(&tx, &r);
                             // 交付契约走专用 outcome 通道（#94：与 RunEvent 队列解耦）。
                             let _ = outcome_t.send(match r {
                                 Ok(o) => {
@@ -10700,6 +10746,8 @@ pub fn run_tui(
                         &mut on_event,
                         on_ask,
                     );
+                    // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
+                    emit_effective_model(&tx, &r);
                     let _ = outcome_t.send(match r {
                         Ok(o) => {
                             if !o.session_id.is_empty() {
@@ -10764,6 +10812,8 @@ pub fn run_tui(
                         &mut on_event,
                         on_ask,
                     );
+                    // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
+                    emit_effective_model(&tx, &r);
                     let _ = outcome_t.send(match r {
                         Ok(o) => {
                             if !o.session_id.is_empty() {
@@ -26671,6 +26721,224 @@ mod lc_logs_tests {
         assert!(
             soxbot_core::capabilities::audit().is_empty(),
             "注册表审计违规（I1 三形态）"
+        );
+    }
+
+}
+
+/// `intent-cache-echo` S2（AC-4/AC-5）：终态回显生效模型。
+///
+/// 夹具（`deps`/`text_keys`/`MockBackend`）住在 `mod tests`（`pub(super)` 复用，
+/// 与 `session_cli_tests` 同判例）。
+#[cfg(test)]
+mod ice_s2_tests {
+    use super::*;
+    // 夹具复用判例（同 `session_cli_tests`）：`deps`/`text_keys`/`MockBackend`
+    // 住在 `mod tests`，升 `pub(super)` 跨模块复用。
+    use super::tests::{MockBackend, deps, text_keys};
+
+    // ===== `intent-cache-echo` S2：终态回显生效模型（AC-4/AC-5） =====
+
+    /// 纯函数三臂：`Ok` 非空 ⇒ 恰一发 `EffectiveModel`；`Ok` 空串 ⇒ 不发；
+    /// `Err`（前置失败无 outcome 载荷）⇒ 不发（无真值不造数）。
+    #[test]
+    fn ice_s2_emit_effective_model_three_arms() {
+        let (tx, rx) = std::sync::mpsc::channel::<RunEvent>();
+        // ① Ok + 非空 ⇒ 恰一发。
+        emit_effective_model(
+            &tx,
+            &Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                effective_model: "jingyuan/glm-5.3".into(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            }),
+        );
+        // ② Ok + 空串（无真值）⇒ 不发。
+        emit_effective_model(
+            &tx,
+            &Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                model_text: String::new(),
+                ok: false,
+                contract: String::new(),
+            }),
+        );
+        // ③ Err ⇒ 不发。
+        emit_effective_model(&tx, &Err("前置失败".into()));
+        let mut got = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            got.push(ev);
+        }
+        assert_eq!(got.len(), 1, "只 ① 派发，②③ 静默：{got:?}");
+        match &got[0] {
+            RunEvent::EffectiveModel { model } => {
+                assert_eq!(model, "jingyuan/glm-5.3", "载荷 = provider/model 口径")
+            }
+            other => panic!("事件形态错：{other:?}"),
+        }
+    }
+
+    /// 回显行渲染（i18n 三语）：`TuiEffModel` 模板 + 生效模型串。
+    #[test]
+    fn ice_s2_eff_model_line_three_langs() {
+        use soxbot_core::i18n::{Key, Lang};
+        assert_eq!(
+            Key::TuiEffModel.render(Lang::Zh, &["jingyuan/glm-5.3"]),
+            "⟳ 模型：jingyuan/glm-5.3"
+        );
+        assert_eq!(
+            Key::TuiEffModel.render(Lang::En, &["jingyuan/glm-5.3"]),
+            "⟳ model: jingyuan/glm-5.3"
+        );
+        assert_eq!(
+            Key::TuiEffModel.render(Lang::Ja, &["jingyuan/glm-5.3"]),
+            "⟳ モデル: jingyuan/glm-5.3"
+        );
+    }
+
+    /// AC-4/AC-5 全链（lib 级）：runner 返回带 `effective_model` 的 outcome ⇒
+    /// 会话流恰一行 `⟳ 模型：…`（run 线程出口派发 → 瞬时行通道 → 渲染）。
+    /// 路由未启用也回显（D4=A——运行侧兜底主力模型后同样非空）。
+    #[test]
+    fn ice_s2_full_chain_echoes_effective_model_line() {
+        let mut backend = MockBackend::new(
+            text_keys("你好")
+                .into_iter()
+                .chain([Key::Enter])
+                .collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
+                soxbot_core::tools::approval::PromptAnswer::AllowOnce
+            },
+        ));
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
+            on_event(&RunEvent::TextDelta("你好！".into()));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                // D4=A：路由未启用也回显主力模型（运行侧兜底后的真值形态）。
+                effective_model: "jingyuan/glm-5.3".into(),
+                model_text: String::new(),
+                ok: true,
+                contract: "── 交付契约 ──\n① 结论：你好！\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 回显行入流（frames/文档/退出转写任一面可见即算上屏；瞬时行渲染在
+        // 活动区/文档窗口——`frames_contain` 三面口径与既有钉板测试一致）。
+        assert!(
+            backend.frames_contain("⟳ 模型：jingyuan/glm-5.3"),
+            "生效模型回显行必须入流（AC-4/AC-5）"
+        );
+        // 回显不夺契约位：交付契约照旧入流。
+        assert!(
+            backend.frames_contain("结论：你好！"),
+            "交付契约照旧入流（回显不夺契约位）"
+        );
+    }
+
+    /// AC-4 取消臂：Esc 取消后 runner 返回 `Ok`（取消语义）⇒ 回显行照旧派发
+    ///（三终态都回显——取消轮同样要回答「这轮用的哪个模型」）。
+    #[test]
+    fn ice_s2_cancelled_run_still_echoes_effective_model() {
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut backend = MockBackend::new(
+            text_keys("任务")
+                .into_iter()
+                .chain([Key::Enter, Key::Esc])
+                .collect(),
+            true,
+        )
+        .with_startup_gate(Arc::clone(&started));
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
+            |_cmd: &soxbot_core::tools::approval::ApprovalRequest| {
+                soxbot_core::tools::approval::PromptAnswer::AllowOnce
+            },
+        ));
+        let started2 = Arc::clone(&started);
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, cancel, on_event, _ask| {
+            started2.store(true, std::sync::atomic::Ordering::SeqCst);
+            // 有界等待取消旗标（与 esc_preserves_queue 同款判据）。
+            for _ in 0..500 {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Cancelled,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                effective_model: "jingyuan/glm-4.7".into(),
+                model_text: String::new(),
+                ok: false,
+                contract: "── 交付契约 ──\n① 结论：Run 已取消\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            workspace,
+            info,
+            runner,
+            on_ask,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert!(
+            backend.frames_contain("⟳ 模型：jingyuan/glm-4.7"),
+            "取消终态也须回显生效模型（AC-4 三终态各恰一行）"
         );
     }
 }

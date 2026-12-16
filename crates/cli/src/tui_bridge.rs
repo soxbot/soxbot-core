@@ -144,6 +144,10 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // #201 S2：粘性原因——过程信息（结算面而非正文），暂不上屏（journal
         // `run.stop_reason` 是消费面；TUI 呈现待后续需要时再接）。
         RunEvent::StopReason { .. } => UiAction::Ignored,
+        // `intent-cache-echo` S2（D3=A）：生效模型回显——**瞬时行**通道消费
+        //（`push_event_line_raw`：不迁 7 态、不入 scrollback；与 IntentRouted 同组，
+        // 判定/生效模型是过程信息，不是正文）。
+        RunEvent::EffectiveModel { .. } => UiAction::Ignored,
         // #207 M3：单元退回五元组——过程信息（结算面；journal `DelegateVerdict`
         // 行 + tool_result 的 [VERDICT] 段是消费面；不迁 7 态、不入 scrollback——
         // 失败信息已随 ToolFinished(ok=false) 呈现，避免双写）。
