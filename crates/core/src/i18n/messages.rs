@@ -3703,6 +3703,13 @@ catalog! { Key:
         en: "⚠ context compaction failed: {} — retry manually with /compact or start a new session",
         ja: "⚠ コンテキスト圧縮に失敗：{}——/compact で手動再試行するか、新しいセッションを開始してください"
     },
+    /// **#auto-compact-fix（2026-11）**：Run 内自动压缩触发（run 边界 seam；
+    /// 可观测面——「auto compact 从未触发」的根因之一是触发不可见，触发必留痕）。
+    RtRunMidCompactTriggered = {
+        zh: "📦 上下文达自动压缩阈值（{} / {} tokens，阈值 {}%）——本轮已压缩：{} → {} tokens",
+        en: "📦 context hit the auto-compact threshold ({} / {} tokens, {}%) — compacted this round: {} → {} tokens",
+        ja: "📦 コンテキストが自動圧縮しきい値到達（{} / {} トークン、しきい値 {}%）——今ラウンドで圧縮：{} → {} トークン"
+    },
     /// `run.rs` 顾问模型选择失败（`/view-prompt` 面）。
     RtRunAdvisorSelectFailedView = {
         zh: "⚠ 顾问模型「{}」选择失败：{}——/view-prompt 未含顾问段",

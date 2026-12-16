@@ -335,15 +335,21 @@ impl Selection {
     }
 }
 
-/// 取一行中可见列 `[from, to)` 的文本（跳过 SGR；宽字符整字包含或不含）。
+/// 取一行中可见列 `[from, to)` 的文本（**全量剥除呈现序列**；宽字符整字包含或不含）。
+///
+/// **#esc-stop-all / 原生体验（2026-11）**：剥除范围从「仅 SGR」升级为「**全部 CSI
+/// 序列 + 内部标记**（APC `ESC_…BEL`、块标记 `\u{1}`/`\u{2}`）」——复制出的文本是
+/// **纯可见文本**（无 ANSI 残留），与原生终端「选哪里就选哪里、复制即纯文本」一致。
+/// 旧实现只跳 SGR，但行内还有 markdown 语法色 / 链接收口等 CSI 与内部标记 ⇒
+/// 复制结果混入转义序列（业主实测「选不到想选的字」的复制面根因之一）。
 #[must_use]
 pub fn slice_visible_cols(line: &str, from: usize, to: usize) -> String {
     let mut out = String::new();
     let mut col = 0usize;
     let mut chars = line.chars().peekable();
     while let Some(ch) = chars.next() {
-        if sgr_seq(ch, &mut chars).is_some() {
-            continue; // SGR 不占列、不进剪贴板
+        if skip_presentation(ch, &mut chars) {
+            continue; // 呈现序列/标记不占列、不进剪贴板
         }
         let w = ch.width().unwrap_or(0);
         if w == 0 {
@@ -362,6 +368,39 @@ pub fn slice_visible_cols(line: &str, from: usize, to: usize) -> String {
     }
     out
 }
+
+/// 消费并跳过一段**呈现序列/内部标记**（返回 `true` = 已消费跳过）。
+///
+/// 处理：CSI（`ESC [` … 终止字节 `0x40..=0x7E`，含 SGR/光标/擦除等全部）、
+/// APC（`ESC _ … BEL`）、OSC（`ESC ] … BEL/ST`）、内部标记 `\u{1}`/`\u{2}`。
+fn skip_presentation(ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    match ch {
+        '\u{1}' | '\u{2}' => true,
+        '\u{1b}' => match chars.peek() {
+            Some('[') => {
+                chars.next();
+                for d in chars.by_ref() {
+                    if ('@'..='~').contains(&d) {
+                        break;
+                    }
+                }
+                true
+            }
+            Some('_') | Some(']') => {
+                let term = chars.next().unwrap();
+                for d in chars.by_ref() {
+                    if d == '\u{7}' || (term == ']' && d == '\u{1b}') {
+                        break;
+                    }
+                }
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 
 /// **反显高亮**（pi `applySelection`）：把行内可见列 `[from, to)` 反显。
 ///
@@ -434,6 +473,28 @@ fn sgr_seq(ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **#esc-stop-all / 原生体验（2026-11）**：复制文本必须剥除全部呈现序列——
+    /// SGR、CSI（光标/擦除）、APC/OSC 标记、内部标记 `\u{1}`/`\u{2}` 均不进剪贴板；
+    /// 宽字符按 2 列计（选区坐标是可见列）。
+    #[test]
+    fn slice_strips_all_presentation_sequences() {
+        // 行内混合：块背景 SGR + markdown 语法色 CSI + 内部标记 + 正文。
+        let line = "\u{1b}[48;5;236m \u{1b}[1m加粗\u{1b}[0m\u{1b}[32m绿\u{1b}[0m\u{1}\u{2}正文\u{1b}[0m";
+        // 可见列（全宽字符 2 列/字）：pad(0) + 加粗(1-4) + 绿(5-6) + 正文(7-10) = 11 列。
+        // [0,7) = pad + 加粗 + 绿（绿恰占满到列 7 边界）；整行取 = 全部可见文本。
+        assert_eq!(slice_visible_cols(line, 0, 7), " 加粗绿");
+        // 整行取（0..usize::MAX）⇒ 纯可见文本，无任何转义残留。
+        let full = slice_visible_cols(line, 0, usize::MAX);
+        assert_eq!(full, " 加粗绿正文");
+        assert!(!full.contains('\u{1b}'), "不得含 ESC：{full:?}");
+        assert!(!full.contains('\u{1}') && !full.contains('\u{2}'), "不得含内部标记");
+        // APC / OSC 标记同样剥除。
+        let osc = "a\u{1b}]0;title\u{7}b";
+        assert_eq!(slice_visible_cols(osc, 0, usize::MAX), "ab");
+        let apc = "a\u{1b}_anchor\u{7}b";
+        assert_eq!(slice_visible_cols(apc, 0, usize::MAX), "ab");
+    }
 
     /// 反向拖动 ⇒ 同一区间（排序稳定）；未按下 ⇒ 无区间。
     #[test]

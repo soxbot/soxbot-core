@@ -592,6 +592,7 @@ fn t5d_contract_face_is_always_zh() {
         retry_elapsed_ms: 0,
         degrade_count: 0,
         risk_notes: Vec::new(),
+        compact_cost_tokens: 0,
     };
     let lines = crate::agent::contract::build_contract(&rep);
     assert!(

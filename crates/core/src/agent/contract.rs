@@ -391,6 +391,7 @@ mod tests {
             retry_elapsed_ms: 0,
             degrade_count: 0,
             risk_notes: Vec::new(),
+            compact_cost_tokens: 0,
         }
     }
 
@@ -530,6 +531,7 @@ mod tests {
             retry_elapsed_ms: 0,
             degrade_count: 0,
             risk_notes: risk_notes.into_iter().map(String::from).collect(),
+            compact_cost_tokens: 0,
         }
     }
 

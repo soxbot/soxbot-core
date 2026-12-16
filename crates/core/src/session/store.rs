@@ -1048,7 +1048,12 @@ impl SessionStore {
     /// [`MessageRecord`] → [`ChatMessage`]：含图时**还原保序块**并校验 sha256。
     ///
     /// 旧文件无 `blocks` ⇒ 由 `text` 降级还原（读取路径只增不改）。
-    fn record_to_message(&self, m: &MessageRecord) -> Result<ChatMessage, SessionError> {
+    /// [`MessageRecord`] → [`ChatMessage`]（回放路径；#165 provenance 标记置位）。
+    ///
+    /// **#auto-compact-fix（2026-11）**：`pub` 化——Run 内自动压缩 seam 的重建面与
+    /// [`Self::load_assembled_history`] **同源**（避免两处各写一份转换逻辑而漂移；
+    /// 含图消息走同一 sha256 校验路径）。
+    pub fn record_to_message(&self, m: &MessageRecord) -> Result<ChatMessage, SessionError> {
         // **#165**：回放路径置位 provenance 标记（旧行 serde default=false ⇒ 零变化）。
         if m.blocks.is_empty() {
             let mut msg = ChatMessage::new(m.role, m.text.clone());

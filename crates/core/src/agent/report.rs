@@ -81,6 +81,10 @@ pub struct RunReport {
     /// **降档重试次数**（B3/#180：仅推理截断 ⇒ thinking 逐级降档重发；
     /// 与 [`Self::retry_count`] 分列——降档换参 ≠ 原样重发，ADR-041）。0 = 未降档。
     pub degrade_count: u32,
+    /// **#auto-compact-fix（2026-11）**：本 Run 内 Run 边界自动压缩的 token 成本
+    /// （摘要请求自身消耗；0 = 本 Run 未发生自动压缩）。runtime 聚合进
+    /// `RunOnceOutcome.compact_cost_tokens`（诚实计量，不隐藏成本）。
+    pub compact_cost_tokens: u64,
 }
 
 #[cfg(test)]
@@ -141,6 +145,7 @@ mod tests {
             retry_elapsed_ms: 0,
             degrade_count: 0,
             risk_notes: Vec::new(),
+            compact_cost_tokens: 0,
         };
         assert_eq!(r.artifacts.len(), 1);
         assert!(r.failure.is_none());

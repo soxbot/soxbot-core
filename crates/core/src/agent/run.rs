@@ -125,6 +125,32 @@ pub struct AgentLoop<'a> {
     /// 签名 =（本结算产出的全部五元组 + 触发工具名）。`None` = 未配置 = 现状
     /// （零蒸馏、零事件、字节级不变）。
     pub constraint_sink: Option<&'a crate::agent::learning_edge::ConstraintSink<'a>>,
+    /// **#auto-compact-fix（2026-11）**：Run 内自动压缩 seam（**闭包解耦**——
+    /// core 不依赖 store/transport 选型；与 `steer_source` 同款）。
+    ///
+    /// 轮边界（非重试轮、请求组装之前）调用：runtime 闭包内部判定
+    /// `should_compact`（阈值 = `compact.threshold × context_window`），命中 ⇒
+    /// 落盘 Compact 标记 + 返回（压缩成本, 重建后消息列表——摘要 + 保留段，
+    /// 与 `load_assembled_history` 同构）。主循环用返回值整体替换 `messages`。
+    /// `None` = 未触发/未配置/失败（fail-open：压缩失败不炸主 Run，告警由
+    /// runtime 闭包内部发出）。`None` = 未配置 = 现状（ADR-032 D2 语义不变）。
+    ///
+    /// **#esc-stop-all（2026-11）**：`&'a dyn Fn` → `Arc<dyn Fn>`——闭包内部需要
+    /// 跨调用共享可变状态（`Cell` 非线程安全 ⇒ 闭包本身必须 `Sync` 才能被
+    /// `Arc` 跨线程持有；`Mutex` 状态 + `Arc` 闭包同时满足）。调用语义不变。
+    pub mid_run_compact: Option<std::sync::Arc<dyn Fn() -> Option<(u64, Vec<ChatMessage>)>>>,
+    /// **#esc-stop-all（2026-11）**：Run 内后台任务 kill 通道（TUI 主线程经
+    /// `Arc<BgTaskRegistry>` 跨线程调用 `kill_all_external`；每轮开始 drain）。
+    ///
+    /// 与 `bg_registry`（Run 线程内消费面）分离：本字段只承载**外部 kill**语义，
+    /// Run 线程自己的 `bg_registry` 消费路径零变化。`None` = 未接线 = 现状。
+    pub bg_kill: Option<std::sync::Arc<crate::agent::bg_registry::BgTaskRegistry>>,
+    /// **#esc-stop-all（2026-11）**：取消位共享句柄（runtime 构造的 `Arc<AtomicBool>`；
+    /// 调用方线程持有同一 Arc 并负责把外部取消位镜像进来）。
+    ///
+    /// 用途：mid-run compact seam 闭包（`'static` 要求）读共享取消位决定「取消后
+    /// 不再压缩」。`None` = 未接线 = 现状（seam 不读取消位，只读传入的 cancel）。
+    pub cancel_shared: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// 重试退避计划（ADR-041 Amended：**单一真源**迁至 [`crate::provider::retry::RETRY_BACKOFF`]）。
@@ -509,6 +535,9 @@ impl<'a> AgentLoop<'a> {
             retry_backoff: &RETRY_BACKOFF,
             retry_max_attempts: crate::provider::retry::DEFAULT_MAX_ATTEMPTS,
             bg_registry: None,
+            mid_run_compact: None,
+            bg_kill: None,
+            cancel_shared: None,
             skills: None,
             steer_source: None,
             pre_step: crate::agent::admission::PreStepRegistry::empty(),
@@ -677,6 +706,10 @@ impl<'a> AgentLoop<'a> {
         // B3 台账：降档重试次数（与 retry_total 分列——换参 ≠ 原样重发，ADR-041）。
         let mut degrade_total: u32 = 0;
         let limit = self.model.caps.context_window;
+        // **#auto-compact-fix（2026-11）**：本 Run 内自动压缩累计成本（run 级局部——
+        // 轮边界 seam 触发时累加；`finish` 经参数带出写进 RunReport。声明在 plan
+        // 预检之前——预检失败路径的 finish 收口也要带它）。
+        let mut mid_run_compact_cost: u64 = 0;
 
         // 能力校验先行（TC-AC4-4/5 语义经循环生效；阻断 ⇒ 直接失败）。
         let mut est: Vec<&str> = vec![self.system];
@@ -712,6 +745,7 @@ impl<'a> AgentLoop<'a> {
                     retry_elapsed_ms,
                     degrade_total,
                     risk_notes,
+                    mid_run_compact_cost,
                     on_event,
                 );
             }
@@ -797,6 +831,26 @@ impl<'a> AgentLoop<'a> {
                 stop = crate::agent::report::StopReason::Error;
                 break;
             }
+            // **#esc-stop-all（2026-11）**：取消位镜像（轮边界）——把外部 cancel 的
+            // 当前值转发进共享位（seam 闭包读它决定「取消后不再压缩」）。
+            if let Some(cs) = self.cancel_shared.as_ref() {
+                cs.store(cancel.load(Ordering::SeqCst), Ordering::SeqCst);
+            }
+            // **#esc-stop-all（2026-11）**：外部 kill 通道（TUI 主线程跨线程置位）——
+            // 每轮开始 drain：有 kill 请求 ⇒ 立即终止全部在途后台任务 + 清空 pending，
+            // 并派发 `BackgroundTaskOrphaned`（诚实终态：被外部终止 ≠ 正常完成）。
+            // kill 只终止进程组、不改 tasks 集合——完成事件随后由监控线程发出，
+            // 仍走既有 `bg_registry` 消费路径收口（不双杀、不竞态）。
+            if !is_retry_pass
+                && let Some(k) = self.bg_kill.as_ref()
+                && k.take_kill_request()
+            {
+                let victims = k.orphaned();
+                k.kill_all_external();
+                for (task_id, command) in victims {
+                    on_event(&RunEvent::BackgroundTaskOrphaned { task_id, command });
+                }
+            }
             // ADR-031 D2：后台任务完成注入（非重试轮；Role::User + is_tool_output=true）。
             // 重试轮跳过（重试属于同一逻辑请求，不注入新 task.finished）。
             if !is_retry_pass && let Some(bg) = self.bg_registry {
@@ -879,6 +933,20 @@ impl<'a> AgentLoop<'a> {
             // #152 T3：重试重发不重复上报 Usage（不算新轮）。
             let input_est =
                 estimate_tokens(&messages.iter().map(|m| m.text_ref()).collect::<Vec<_>>());
+            // **#auto-compact-fix（2026-11）**：Run 内自动压缩——轮边界 seam（非重试轮、
+            // 请求组装之前）。触发判定 + 落盘 + 重建都在 runtime 闭包内（阈值/参数/
+            // store 单一真源在 runtime；core 不依赖它们——与 `steer_source` 同款解耦）。
+            // seam 返回 `Some((cost, 重建后 messages))` ⇒ 本处整体替换 `messages`
+            // 并累加成本；`None` = 未触发/未配置/失败（fail-open：不炸主 Run，
+            // 告警由闭包内部发出）。
+            if !is_retry_pass
+                && let Some(seam) = self.mid_run_compact.as_ref()
+            {
+                if let Some((cost, rebuilt)) = seam() {
+                    mid_run_compact_cost += cost;
+                    messages = rebuilt;
+                }
+            }
             // #173：轮首上报的是**上下文占用量**（= 本次请求的输入估算），不再是跨轮累计量。
             // 旧口径把「计费累计」除以「窗口大小」⇒ 必然 >100%（业主实测 125.9%/1.0M），
             // 且阈值告警（80%/95%）随之恒亮——属**口径错配**，非数据不准。
@@ -1587,6 +1655,7 @@ impl<'a> AgentLoop<'a> {
             retry_elapsed_ms,
             degrade_total,
             risk_notes,
+            mid_run_compact_cost,
             on_event,
         )
     }
@@ -1985,6 +2054,9 @@ impl<'a> AgentLoop<'a> {
         // B3（#180）：降档重试次数（与 retry_total 分列，ADR-041）。
         degrade_total: u32,
         risk_notes: Vec<String>,
+        // **#auto-compact-fix（2026-11）**：本 Run 内自动压缩累计成本（轮边界 seam
+        // 触发时累加；写进 [`crate::agent::report::RunReport::compact_cost_tokens`]）。
+        mid_run_compact_cost: u64,
         on_event: &mut dyn FnMut(&RunEvent),
     ) -> RunReport {
         // #108-T5 + #173：终局上报（轮首估算之外的收口帧——真值优先）。
@@ -2048,6 +2120,7 @@ impl<'a> AgentLoop<'a> {
             retry_elapsed_ms,
             degrade_count: degrade_total,
             risk_notes,
+            compact_cost_tokens: mid_run_compact_cost,
         }
     }
 }

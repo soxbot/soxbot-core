@@ -36,6 +36,157 @@ use crate::router::RouteTarget;
 pub use soxbot_core::agent::RunEvent;
 use soxbot_core::provider::client::{ChatMessage, ContentBlock};
 
+/// **#auto-compact-fix（2026-11）**：Run 内自动压缩的**共享会话上下文**（seam 闭包
+/// 捕获；`Option` 三态 = 未配置 / 未落盘 / 已落盘）。
+///
+/// 字段全部 `Option`：fresh 轮无会话 ⇒ `session`/`store` 为 `None`（seam 恒
+/// `None`——no-session 面不压缩，诚实不造数）；落盘失败 ⇒ `persisted=false`
+/// （**只重建内存史、不落盘**——下一轮不再触发同一压缩，避免重复摘要请求；
+/// 代价 = 崩溃后该次压缩丢失，与 Run 边界压缩的持久化语义一致降级）。
+pub struct MidRunCompactCtx {
+    /// 会话 id（`None` = no-session 面 ⇒ seam 恒不触发）。
+    pub session: Option<String>,
+    /// 会话库（`None` = no-session 面）。
+    pub store: Option<std::sync::Arc<soxbot_core::session::SessionStore>>,
+    /// 已落盘标记（`false` ⇒ 后续轮不再触发——防重复摘要）。
+    pub persisted: bool,
+}
+
+/// **#auto-compact-fix（2026-11）**：构造 Run 内自动压缩 seam（轮边界调用）。
+///
+/// 判定 → 压缩 → 落盘 → 重建，全部在本函数内（阈值/参数单一真源 = `config.compact`
+/// 经 `params_for`；与 Run 边界压缩、`/compact` 手动压缩同源）。
+///
+/// 返回 `Some((cost, 重建后 messages))` = 本轮已压缩（主循环整体替换 `messages`）；
+/// `None` = 未触发 / 未配置 / 失败（fail-open：不炸主 Run，告警已发出）。
+pub fn make_mid_run_compact(
+    config: Config,
+    sel: SelectedModel,
+    transport: std::sync::Arc<dyn ChatTransport>,
+    cancel: std::sync::Arc<AtomicBool>,
+    lang: Lang,
+    ctx: MidRunCompactCtx,
+) -> std::sync::Arc<dyn Fn() -> Option<(u64, Vec<ChatMessage>)> + Send + Sync>
+{
+    // **#esc-stop-all（2026-11）**：seam 闭包必须 `'static + Send + Sync`（经 `Arc`
+    // 跨线程持有——core `AgentLoop` 字段类型要求）⇒ 值入参全部 **owned**（克隆成本
+    // 每 Run 一次，可忽略）。`cancel` 是 **共享取消位**（runtime 构造、AgentLoop
+    // 每轮镜像外部 cancel——见 `sync_cancel_shared`；闭包读它判定「取消后不再压缩」）。
+    let session = ctx.session.clone();
+    let store = ctx.store.clone();
+    // **#esc-stop-all（2026-11）**：`Cell` → `Mutex<bool>`——`Cell` 非 `Sync`，
+    // seam 要经 `Arc<dyn Fn>` 跨线程持有（core `AgentLoop` 字段类型要求）；
+    // `Mutex` 同时满足 `Sync` 与「落盘成功才置位」的临界区语义。
+    let persisted = std::sync::Mutex::new(ctx.persisted);
+    std::sync::Arc::new(move || {
+        // 前置：有会话 + 未落盘过（落盘失败后不再重复触发——见 `MidRunCompactCtx`）。
+        let (Some(sid), Some(store)) = (session.as_ref(), store.as_ref()) else {
+            return None;
+        };
+        let already = *persisted.lock().unwrap_or_else(|e| e.into_inner());
+        if already {
+            return None;
+        }
+        let params = config.compact.params_for(&sel.provider, &sel.model);
+        // 已落盘的压缩标记 ⇒ 不再触发（与 Run 边界压缩同口径：只认末个标记）。
+        if store.last_compact_info(sid).ok().flatten().is_some() {
+            *persisted.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            return None;
+        }
+        // 估算口径 = journal 原始消息全量（与 `compact()` 内部同口径——含 system
+        // 由 `compact()` 补空串；此处粗估略低不影响切割点，与边界压缩同款取舍）。
+        let msgs = match store.load_raw_messages_with_seq(sid) {
+            Ok(m) => m,
+            Err(e) => {
+                warn_line(Key::RtRunCompactFailed, lang, &[&e.to_string()]);
+                return None;
+            }
+        };
+        let est_texts: Vec<&str> = msgs.iter().map(|m| m.text.as_str()).collect();
+        let est = soxbot_core::provider::capability::estimate_tokens(&est_texts);
+        if !soxbot_core::agent::compact::should_compact(est, sel.caps.context_window, &params) {
+            return None;
+        }
+        // 取消检查点（轮边界——取消后不再压缩）。
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        // 压缩（与 Run 边界 / 手动压缩同一 `compact()`——切割点/摘要/回退全同源）。
+        let result = match soxbot_core::agent::compact::compact(
+            transport.as_ref(),
+            &sel,
+            store,
+            sid,
+            "", // system prompt 此处不可得——用空串（估算略低，不影响切割点）
+            "", // Run 内压缩无新 goal
+            &params,
+            &cancel,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                // fail-open：压缩失败不炸主 Run——告警后继续（下一轮再试）。
+                warn_line(Key::RtRunCompactFailed, lang, &[&e.to_string()]);
+                return None;
+            }
+        };
+        // 落盘 Compact 标记（失败 ⇒ 只重建内存史、不落盘——防下一轮重复摘要）。
+        let mut ok = store
+            .append_compact(
+                sid,
+                result.cut_seq,
+                result.kept_from_seq,
+                &result.summary,
+                result.est_tokens_before,
+                result.est_tokens_after,
+                result.compact_cost_tokens,
+            )
+            .is_ok();
+        if ok {
+            // 参数来源旁路 Event（与边界/手动压缩同口径；source = "auto"）。
+            ok = store
+                .append_event(
+                    sid,
+                    "compact.params",
+                    compact_params_event_payload(&sel.provider, &sel.model, &params, "auto"),
+                )
+                .is_ok();
+        }
+        if !ok {
+            warn_line(
+                Key::RtRunCompactMarkWriteFailed,
+                lang,
+                &[&"mid-run".to_string()],
+            );
+            // 落盘失败：仍重建内存史（本轮已压过），persisted 保持 false ⇒ 下轮可重试。
+        } else {
+            *persisted.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        }
+        // 可观测：触发必留痕（「auto compact 从未触发」的根因之一是触发不可见）。
+        let threshold_pct = (params.threshold * 100.0) as u64;
+        warn_line(
+            Key::RtRunMidCompactTriggered,
+            lang,
+            &[
+                &est.to_string(),
+                &sel.caps.context_window.to_string(),
+                &threshold_pct.to_string(),
+                &result.est_tokens_before.to_string(),
+                &result.est_tokens_after.to_string(),
+            ],
+        );
+        // **#auto-compact-fix**：重建 = `load_assembled_history` 同口径（单一真源——
+        // 摘要前缀合并规则/含图块还原全在 store 一处；不再本函数自写一份转换）。
+        let rebuilt = match store.load_assembled_history(sid) {
+            Ok(h) => h,
+            Err(e) => {
+                warn_line(Key::RtRunCompactFailed, lang, &[&e.to_string()]);
+                return None;
+            }
+        };
+        Some((result.compact_cost_tokens, rebuilt))
+    })
+}
+
 /// 一次 `-p` 执行的结果：契约文本 + 是否成功（cli 据此定退出码）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOnceOutcome {
@@ -535,6 +686,15 @@ pub struct RunOverrides {
     /// 写组裁减 + 执行面 `ModeBlocked` 围栏）。`Default` = `Normal`（现状零变化）。
     /// resume 链（`run_once_in_session`）由调用方从 journal `last_mode` 恢复。
     pub session_mode: soxbot_core::session::model::SessionMode,
+    /// **#esc-stop-all（2026-11）**：后台任务 kill 通道（TUI 主线程跨线程共享）。
+    ///
+    /// `Some(Arc<BgTaskRegistry>)` ⇒ [`run_once_with_prompt`] 把它接到
+    /// [`soxbot_core::agent::run::AgentLoop`] 的 `bg_kill` seam——agent loop 每轮
+    /// 开始 drain：外部置位过 kill ⇒ 终止全部在途后台任务 + 派发 orphaned。
+    /// `None` = 未接线 = 现状零变化（CLI `-p` 面 / 派生链 / 测试面）。
+    ///
+    /// 定位与 `steer_inbox` 同族：**调用方持有的共享队列**，本结构只持引用面。
+    pub bg_kill: Option<std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>>,
 }
 
 /// 系统提示面 CLI 覆盖（#124 CLI-5；口径对齐 pi 的 `--system-prompt`/`--append-system-prompt`/`-nc`）。
@@ -2991,6 +3151,12 @@ pub fn run_once(
 ) -> Result<RunOnceOutcome, String> {
     // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+    // **#esc-stop-all（2026-11）**：cancel 共享句柄——seam 闭包 `'static` 要求。
+    // 调用方给的 `&AtomicBool` 在栈上、无法直接进 `'static` 闭包 ⇒ 本函数内
+    // `Arc<AtomicBool>` 包装 + **轮边界镜像**（AgentLoop 每轮开始把外部取消位转发
+    // 进共享位；见 run.rs 的 `sync_cancel_shared` 调用点——run 结束后共享位随本次
+    // 调用生命周期消亡，无泄漏、无镜像线程）。
+    let cancel_shared = std::sync::Arc::new(AtomicBool::new(false));
     // models.json 与 --init 同源：SOXBOT_HOME（T5 裁定 #8），非 workspace 本地。
     let models = ModelsConfig::load(&paths.root().join("models.json")).map_err(|e| {
         rtzh(
@@ -3071,16 +3237,16 @@ pub fn run_once(
         _ if primary_spec.contains('/') => primary_spec,
         _ => String::new(),
     };
-    let transport: Box<dyn ChatTransport> = match sel.api {
+    let transport: std::sync::Arc<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
-            Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
+            std::sync::Arc::new(OpenAiCompletions::with_budget(timeout_budget(config)))
         }
         soxbot_core::provider::config::Api::AnthropicMessages => {
-            Box::new(AnthropicMessages::with_budget(timeout_budget(config)))
+            std::sync::Arc::new(AnthropicMessages::with_budget(timeout_budget(config)))
         }
         // #176 T3：Azure OpenAI（api-version 以 models.json provider 级声明为准；
         // transport 缺省值仅为构造兜底——加载期已 fail-loud 保证存在）。
-        soxbot_core::provider::config::Api::AzureOpenai => Box::new(AzureOpenai::with_budget(
+        soxbot_core::provider::config::Api::AzureOpenai => std::sync::Arc::new(AzureOpenai::with_budget(
             timeout_budget(config),
             sel.api_version.clone().unwrap_or_default(),
         )),
@@ -3299,6 +3465,7 @@ pub fn run_once(
                 cancel,
                 &sel,
                 transport.as_ref(),
+                None, // **#esc-stop-all**：no-session 面 seam 未接线 ⇒ 无 transport_arc
                 &first_hist, // #132：附件前置（空 ⇒ 与既有行为逐字节一致）
                 on_event,
                 on_ask,
@@ -3316,6 +3483,11 @@ pub fn run_once(
                 None, // no-session 路径：无排水口（会话面才接——无会话即无子代理语境）
                 overrides.session_mode.clone(), // ADR-043 #186：会话模式真值
                 overrides.dangerously_bypass, // #196 M3：沙盒放宽旗（no-session 面同源）
+                None, // **#auto-compact-fix**：no-session 面无会话 ⇒ 不接 Run 内压缩（现状零变化）
+                // **#esc-stop-all（2026-11）**：cancel 共享句柄 + kill 通道（no-session
+                // 面同样接线——kill 通道与压缩无关，TUI 置位即生效）。
+                &cancel_shared,
+                overrides.bg_kill.as_ref(),
             );
             return Ok((
                 RunOnceOutcome {
@@ -3421,6 +3593,7 @@ pub fn run_once(
             cancel,
             &sel,
             transport.as_ref(),
+            Some(&transport),
             &first_msg.clone().into_iter().collect::<Vec<_>>(), // #132：附件前置
             &mut on_event_journal,
             on_ask,
@@ -3440,6 +3613,16 @@ pub fn run_once(
             steer_inj.as_ref(),
             overrides.session_mode.clone(), // ADR-043 #186：会话模式真值
             overrides.dangerously_bypass,   // #196 M3：沙盒放宽旗（主面同源）
+            // **#auto-compact-fix（2026-11）**：Run 内自动压缩接线（fresh 轮——
+            // 会话已建、store/meta.id 在手；轮边界 seam 触发判定/落盘/重建全在闭包内）。
+            Some(&MidRunCompactCtx {
+                session: Some(meta.id.clone()),
+                store: Some(std::sync::Arc::clone(&store)),
+                persisted: false,
+            }),
+            // **#esc-stop-all（2026-11）**：cancel 共享句柄 + kill 通道。
+            &cancel_shared,
+            overrides.bg_kill.as_ref(),
         );
         {
             let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -3523,6 +3706,8 @@ pub fn run_once_in_session(
 ) -> Result<RunOnceOutcome, String> {
     // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
+    // **#esc-stop-all（2026-11）**：cancel 共享句柄（同 run_once——seam 闭包 'static 要求）。
+    let cancel_shared = std::sync::Arc::new(AtomicBool::new(false));
     let models = ModelsConfig::load(&paths.root().join("models.json")).map_err(|e| {
         rtzh(
             soxbot_core::i18n::Key::RtRunModelsLoadFailed,
@@ -3637,16 +3822,16 @@ pub fn run_once_in_session(
     } else {
         format!("{sel_provider}/{sel_model}")
     };
-    let transport: Box<dyn ChatTransport> = match sel.api {
+    let transport: std::sync::Arc<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
-            Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
+            std::sync::Arc::new(OpenAiCompletions::with_budget(timeout_budget(config)))
         }
         soxbot_core::provider::config::Api::AnthropicMessages => {
-            Box::new(AnthropicMessages::with_budget(timeout_budget(config)))
+            std::sync::Arc::new(AnthropicMessages::with_budget(timeout_budget(config)))
         }
         // #176 T3：Azure OpenAI（api-version 以 models.json provider 级声明为准；
         // transport 缺省值仅为构造兜底——加载期已 fail-loud 保证存在）。
-        soxbot_core::provider::config::Api::AzureOpenai => Box::new(AzureOpenai::with_budget(
+        soxbot_core::provider::config::Api::AzureOpenai => std::sync::Arc::new(AzureOpenai::with_budget(
             timeout_budget(config),
             sel.api_version.clone().unwrap_or_default(),
         )),
@@ -3955,6 +4140,7 @@ pub fn run_once_in_session(
             cancel,
             &sel,
             transport.as_ref(),
+            Some(&transport),
             &hist,
             &mut on_event_journal,
             on_ask,
@@ -3972,6 +4158,16 @@ pub fn run_once_in_session(
             steer_inj.as_ref(),      // **ADR-033 D2**：子代理 resume 的插话排水口（None = 现状）
             overrides.session_mode.clone(), // ADR-043 #186：resume 链模式真值（调用方从 journal last_mode 恢复）
             overrides.dangerously_bypass,   // #196 M3：沙盒放宽旗（resume 面同源）
+            // **#auto-compact-fix（2026-11）**：Run 内自动压缩接线（resume 轮——
+            // 与 fresh 轮同口径；会话已存在、store 在手）。
+            Some(&MidRunCompactCtx {
+                session: Some(session_id.to_string()),
+                store: Some(std::sync::Arc::clone(store_ref)),
+                persisted: false,
+            }),
+            // **#esc-stop-all（2026-11）**：cancel 共享句柄 + kill 通道。
+            &cancel_shared,
+            overrides.bg_kill.as_ref(),
         );
         Ok(outcome)
     }); // scope 至此已 join 全部后台 worker（P1：scope 结束 = 强制 join，裁决 A）
@@ -4879,6 +5075,8 @@ pub fn run_once_with_selected(
         cancel,
         sel,
         transport,
+        // **#esc-stop-all（2026-11）**：兼容入口 seam 未接线 ⇒ 无 transport_arc。
+        None,
         history,
         on_event,
         on_ask,
@@ -4896,6 +5094,11 @@ pub fn run_once_with_selected(
         None, // steer 排水口（兼容入口不接——派生链经 RunOverrides.steer_inbox 承载）
         soxbot_core::session::model::SessionMode::Normal, // ADR-043 #186：兼容入口无 overrides ⇒ Normal
         false, // #196 M3：兼容入口无 overrides ⇒ 不放宽（现状零变化）
+        None, // **#auto-compact-fix**：兼容入口无会话语境 ⇒ 不接 Run 内压缩（现状零变化）
+        // **#esc-stop-all（2026-11）**：兼容入口无共享句柄 ⇒ 本地包装（行为零变化——
+        // 兼容入口无 TUI 跨线程取消需求；Arc 包装仅满足 seam 类型）。
+        &std::sync::Arc::new(AtomicBool::new(false)),
+        None, // 兼容入口无 kill 通道（现状零变化）
     )
 }
 
@@ -4928,6 +5131,10 @@ pub fn run_once_with_prompt(
     cancel: &AtomicBool,
     sel: &SelectedModel,
     transport: &dyn ChatTransport,
+    // **#esc-stop-all（2026-11）**：seam 专用 transport 共享句柄（`'static` 要求）。
+    // 生产面（run_once / run_once_in_session）传 `Some(&transport_arc)`；兼容入口
+    // （&dyn 无 Arc）传 `None`——seam 未接线时本参数无人消费（零行为变化）。
+    transport_arc: Option<&std::sync::Arc<dyn ChatTransport>>,
     history: &[ChatMessage],
     on_event: &mut dyn FnMut(&RunEvent),
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
@@ -4964,6 +5171,16 @@ pub fn run_once_with_prompt(
     session_mode: soxbot_core::session::model::SessionMode,
     // **#196 M3**：`--dangerously-bypass`（Q3A）——true ⇒ 沙盒放宽态。
     dangerously_bypass: bool,
+    // **#auto-compact-fix（2026-11）**：Run 内自动压缩的会话上下文（Some ⇒ 轮边界
+    // seam 接线——触发判定/落盘/重建全在 `make_mid_run_compact`；None = no-session
+    // 面或调用方未接线 ⇒ 现状零变化）。
+    mid_run_compact_ctx: Option<&MidRunCompactCtx>,
+    // **#esc-stop-all（2026-11）**：取消旗标的共享句柄（seam 闭包 `'static` 要求；
+    // 调用方把同一 `Arc` 交给 Run 线程与 TUI——取消语义跨线程一致）。
+    cancel_arc: &std::sync::Arc<AtomicBool>,
+    // **#esc-stop-all（2026-11）**：外部后台任务 kill 通道（TUI 主线程跨线程共享的
+    // `Arc<BgTaskRegistry>`；None = 未接线 = 现状零变化）。
+    bg_kill: Option<&std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>>,
 ) -> RunOnceOutcome {
     let sandbox = if dangerously_bypass {
         match PathSandbox::new_relaxed(workspace) {
@@ -5113,11 +5330,19 @@ pub fn run_once_with_prompt(
     let bash_config = BashConfig::default();
     // ADR-031 D7：BgTaskRegistry（runtime 构造；output_dir = soxbot_home/bg-tasks/，sandbox_root = workspace）。
     // #174 P0-3：超时口径与 bash **同源**（`BashConfig.timeout`）——ADR-031 m3 的承诺，旧实现没接。
-    let bg_registry = soxbot_core::agent::bg_registry::BgTaskRegistry::from_bash_config(
-        soxbot_home.join("bg-tasks"),
-        workspace.to_path_buf(),
-        &bash_config,
-    );
+    // **#esc-stop-all（2026-11）**：调用方携带共享注册表 ⇒ 直接用共享实例（TUI 主线程
+    // 与 Run 线程同一对象——kill 旗标跨线程可见，无镜像）；未携带 ⇒ 本轮私有实例
+    // （现状零变化：CLI -p 面 / 派生链 / 测试面）。
+    let bg_registry = match bg_kill {
+        Some(shared) => std::sync::Arc::clone(shared),
+        None => std::sync::Arc::new(
+            soxbot_core::agent::bg_registry::BgTaskRegistry::from_bash_config(
+                soxbot_home.join("bg-tasks"),
+                workspace.to_path_buf(),
+                &bash_config,
+            ),
+        ),
+    };
     // #106-T6 角色 + #107-T5 技能段 + #111-D2 六段整合：assemble 单一真源
     // （registry 已在其上装配——工具定义进层 2 能力段，MCP 条目同源）。
     let skill_lib = SkillLibrary::discover(skills);
@@ -5224,6 +5449,9 @@ pub fn run_once_with_prompt(
     loop_.delegate_spawn_executor = delegate_spawn;
     // ADR-031 D7：BgTaskRegistry → AgentLoop（注入点 + 析构 + bash_bg 工具面）。
     loop_.bg_registry = Some(&bg_registry);
+    // **#esc-stop-all（2026-11）**：kill 通道（共享实例时 = 同一对象；私有实例时
+    // 旗标恒 false ⇒ drain 恒不触发——零行为变化）。
+    loop_.bg_kill = Some(std::sync::Arc::clone(&bg_registry));
     // #168：技能库 → AgentLoop → ToolContext（层 4 索引的按需加载面；两者同源）。
     loop_.skills = Some(skill_lib.skills());
     // ADR-033 D2（B 批次）：steer 排水口 → AgentLoop（#171 seam；None = 未接线零变化）。
@@ -5358,6 +5586,34 @@ pub fn run_once_with_prompt(
             };
         loop_.constraint_sink = Some(&constraint_sink_fn);
     }
+    // **#auto-compact-fix（2026-11）**：Run 内自动压缩 seam → AgentLoop（轮边界）。
+    // 闭包在 `run_once_with_prompt` 内构造（store/transport/sel 都在作用域内），
+    // `mid_run_compact_ctx = None`（no-session 面 / 兼容入口）⇒ 不接线 = 现状零变化。
+    // **#esc-stop-all（2026-11）**：seam 现为 `Arc<dyn Fn>`（内部 `Mutex` 状态，
+    // `Sync` 可跨线程持有）——直接 move 进字段，无需栈上局部变量。
+    let mid_run_ctx = mid_run_compact_ctx;
+    if let (Some(ctx), Some(t_arc)) = (mid_run_ctx, transport_arc) {
+        // cancel 共享：调用方传入的 `Arc<AtomicBool>`（TUI 与 Run 线程同一取消位）。
+        loop_.mid_run_compact = Some(make_mid_run_compact(
+            config.clone(),
+            sel.clone(),
+            std::sync::Arc::clone(t_arc),
+            std::sync::Arc::clone(cancel_arc),
+            lang,
+            MidRunCompactCtx {
+                session: ctx.session.clone(),
+                store: ctx.store.clone(),
+                persisted: ctx.persisted,
+            },
+        ));
+    }
+    // **#esc-stop-all（2026-11）**：外部后台任务 kill 通道 → AgentLoop（调用方经
+    // `RunOverrides.bg_kill` 携带共享 `Arc<BgTaskRegistry>`；None = 未接线 = 现状零变化）。
+    if let Some(bg) = bg_kill.as_ref() {
+        loop_.bg_kill = Some(std::sync::Arc::clone(bg));
+    }
+    // **#esc-stop-all（2026-11）**：共享取消位 → AgentLoop（轮边界镜像外部 cancel）。
+    loop_.cancel_shared = Some(std::sync::Arc::clone(cancel_arc));
     // #106-T2：续跑历史注入（会话连续性——journal 消息重放面）。
     // #211 A3：审批辅助旁路队列 drain——每个 AgentLoop 事件派发前先把旁路到达的
     // 建议作为 RunEvent::ApprovalAdvised 派发（TUI 瞬时行 + journal 留痕；裁决不变）。
@@ -5392,7 +5648,8 @@ pub fn run_once_with_prompt(
         model_text: report.final_text.clone(),
         ok,
         session_id: String::new(),
-        compact_cost_tokens: 0,
+        // **#auto-compact-fix（2026-11）**：Run 内压缩成本诚实带出（0 = 未发生）。
+        compact_cost_tokens: report.compact_cost_tokens,
         effective_model: String::new(),
     }
 }
@@ -5415,6 +5672,7 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
         retry_elapsed_ms: 0,
         degrade_count: 0,
         risk_notes: Vec::new(),
+        compact_cost_tokens: 0,
     };
     RunOnceOutcome {
         contract: format_contract(&report),

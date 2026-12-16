@@ -15,8 +15,8 @@
 //! - P0-3：**接 `BashConfig.timeout`**（ADR-031 m3 承诺的语义，旧实现根本没接，`grep timeout`
 //!   在本文件 0 命中）：超时 ⇒ 整组终止 ⇒ `task.finished`（exit_code = 124）**照常发出**。
 
-use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -56,13 +56,19 @@ pub enum RegisterOutcome {
 /// 由 runtime 构造（`output_dir` 从 `RuntimePaths.bg-tasks/` 传入）；AgentLoop 持有
 /// `&BgTaskRegistry`，每轮开始 `try_recv_finished()` 消费完成 → 注入 `task.finished`
 /// → `try_promote()` 提升队列中的任务。
+///
+/// **#esc-stop-all（2026-11）**：`Debug` 手工实现（`Mutex` 字段不泄漏内部状态——
+/// 只报计数；`RunOverrides` derive Debug 需要）。
 pub struct BgTaskRegistry {
-    tasks: RefCell<HashMap<String, BgTask>>,
+    /// **#esc-stop-all（2026-11）**：`RefCell` → `Mutex`——TUI 主线程（Esc 全停）与
+    /// Run 线程（agent loop 消费/工具 register）跨线程共享同一注册表；`Mutex` 让
+    /// kill 通道可跨线程（`RefCell` 非 `Sync`，无法被 Arc 包给 TUI 侧）。
+    tasks: Mutex<HashMap<String, BgTask>>,
     /// 等待队列：(task_id, command, 该任务的超时覆盖)。
     /// #174 P0-4：`timeout` 随任务一起排队——否则提升后会用错超时口径。
-    pending: RefCell<VecDeque<(String, String, Option<Duration>)>>,
-    seq: RefCell<u64>,
-    finished_rx: Receiver<TaskFinished>,
+    pending: Mutex<VecDeque<(String, String, Option<Duration>)>>,
+    seq: Mutex<u64>,
+    finished_rx: Mutex<Receiver<TaskFinished>>,
     finished_tx: Sender<TaskFinished>,
     output_dir: PathBuf,
     sandbox_root: PathBuf,
@@ -71,9 +77,13 @@ pub struct BgTaskRegistry {
     timeout: Duration,
     /// 最近启动的任务列表——bash_bg exec 后 agent loop take 派发 Started。
     /// 改为 Vec：`try_promote()` 一次可提升多个。
-    last_started: RefCell<Vec<(String, String)>>,
+    last_started: Mutex<Vec<(String, String)>>,
     /// 最近入队的任务——bash_bg exec 后 agent loop take 派发 Queued。
-    last_queued: RefCell<Option<(String, String)>>,
+    last_queued: Mutex<Option<(String, String)>>,
+    /// **#esc-stop-all（2026-11）**：外部 kill 请求旗标（TUI 主线程置位；agent loop
+    /// 每轮开始 drain——轮边界语义，与 steer 排水同款）。`AtomicBool`：跨线程
+    /// 置位/消费无需锁（单写多读，无竞态窗口要求——kill 是幂等的）。
+    kill_requested: std::sync::atomic::AtomicBool,
 }
 
 impl BgTaskRegistry {
@@ -104,17 +114,18 @@ impl BgTaskRegistry {
         let (tx, rx) = mpsc::channel();
         fs::create_dir_all(&output_dir).ok();
         Self {
-            tasks: RefCell::new(HashMap::new()),
-            pending: RefCell::new(VecDeque::new()),
-            seq: RefCell::new(0),
-            finished_rx: rx,
+            tasks: Mutex::new(HashMap::new()),
+            pending: Mutex::new(VecDeque::new()),
+            seq: Mutex::new(0),
+            finished_rx: Mutex::new(rx),
             finished_tx: tx,
             output_dir,
             sandbox_root,
             max_concurrent,
             timeout,
-            last_started: RefCell::new(Vec::new()),
-            last_queued: RefCell::new(None),
+            last_started: Mutex::new(Vec::new()),
+            last_queued: Mutex::new(None),
+            kill_requested: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -252,32 +263,34 @@ impl BgTaskRegistry {
         command: &str,
         timeout: Option<Duration>,
     ) -> Result<RegisterOutcome, String> {
-        let mut tasks = self.tasks.borrow_mut();
-        let mut seq = self.seq.borrow_mut();
+        let mut tasks = self.lock_tasks();
+        let mut seq = self.lock_seq();
         *seq += 1;
         let task_id = format!("bg-{}", *seq);
         drop(seq);
 
         if tasks.len() >= self.max_concurrent {
             // 并发满 → 入队等待（不报错、不拒绝）。
-            self.pending
-                .borrow_mut()
+            self.lock_pending()
                 .push_back((task_id.clone(), command.to_string(), timeout));
-            *self.last_queued.borrow_mut() = Some((task_id.clone(), command.to_string()));
+            *self.lock_last_queued() = Some((task_id.clone(), command.to_string()));
             return Ok(RegisterOutcome::Queued { task_id });
         }
 
-        // 有空位 → 立即 spawn。
+        // 有空位 → 立即 spawn（同一临界区内登记——#esc-stop-all：锁序 tasks→其余，
+        // 与 kill_all/try_promote 同序，无死锁环）。
         self.spawn_internal(&task_id, command, timeout, &mut tasks)?;
-        self.last_started
-            .borrow_mut()
+        self.lock_last_started()
             .push((task_id.clone(), command.to_string()));
         Ok(RegisterOutcome::Started { task_id })
     }
 
     /// 非阻塞消费完成队列（agent loop 每轮开始调）。
+    ///
+    /// **#esc-stop-all**：`finished_rx` 加 `Mutex`（跨线程 kill 面要求 `Sync`）——
+    /// lock 失败（中毒）等价「暂无」，不 panic。
     pub fn try_recv_finished(&self) -> Option<TaskFinished> {
-        self.finished_rx.try_recv().ok()
+        self.finished_rx.lock().ok()?.try_recv().ok()
     }
 
     /// 提升队列中的任务（有 slot 空出时自动启动 pending）。
@@ -287,8 +300,8 @@ impl BgTaskRegistry {
     /// 返回本次提升的 (task_id, command) 列表（agent loop 为每个派发 Started）。
     pub fn try_promote(&self) -> Vec<(String, String)> {
         let mut promoted = Vec::new();
-        let mut tasks = self.tasks.borrow_mut();
-        let mut pending = self.pending.borrow_mut();
+        let mut tasks = self.lock_tasks();
+        let mut pending = self.lock_pending();
         while tasks.len() < self.max_concurrent {
             let Some((task_id, command, timeout)) = pending.pop_front() else {
                 break;
@@ -304,39 +317,35 @@ impl BgTaskRegistry {
         drop(pending);
         // 把提升的推入 last_started，agent loop 逐个 take_started 派发。
         if !promoted.is_empty() {
-            self.last_started
-                .borrow_mut()
-                .extend(promoted.iter().cloned());
+            self.lock_last_started().extend(promoted.iter().cloned());
         }
         promoted
     }
 
     /// 标记任务已处理（agent loop 注入 task.finished 后调；从 tasks 移除）。
     pub fn remove(&self, task_id: &str) {
-        self.tasks.borrow_mut().remove(task_id);
+        self.lock_tasks().remove(task_id);
     }
 
     /// running 任务数（不含 pending）。
     pub fn running_count(&self) -> usize {
-        self.tasks.borrow().len()
+        self.lock_tasks().len()
     }
 
     /// pending 队列长度。
     pub fn pending_count(&self) -> usize {
-        self.pending.borrow().len()
+        self.lock_pending().len()
     }
 
     /// 任务快照（running + pending），供 TUI 渲染。
     pub fn snapshot(&self) -> (Vec<(String, String)>, Vec<(String, String)>) {
         let running: Vec<_> = self
-            .tasks
-            .borrow()
+            .lock_tasks()
             .values()
             .map(|t| (t.task_id.clone(), t.command.clone()))
             .collect();
         let pending: Vec<_> = self
-            .pending
-            .borrow()
+            .lock_pending()
             .iter()
             .map(|(id, cmd, _t)| (id.clone(), cmd.clone()))
             .collect();
@@ -348,8 +357,7 @@ impl BgTaskRegistry {
     /// **调用约定**：先 `try_recv_finished` 消费所有已完成 + `remove`，再调本方法——
     /// 否则已完成但未消费的会被误报为孤儿。
     pub fn orphaned(&self) -> Vec<(String, String)> {
-        self.tasks
-            .borrow()
+        self.lock_tasks()
             .values()
             .map(|t| (t.task_id.clone(), t.command.clone()))
             .collect()
@@ -357,8 +365,7 @@ impl BgTaskRegistry {
 
     /// drain pending 队列（run() 清理阶段：pending 任务也标记为孤儿）。
     pub fn drain_pending(&self) -> Vec<(String, String)> {
-        self.pending
-            .borrow_mut()
+        self.lock_pending()
             .drain(..)
             .map(|(id, cmd, _t)| (id, cmd))
             .collect()
@@ -366,27 +373,90 @@ impl BgTaskRegistry {
 
     /// kill 所有残留进程（run() 清理阶段 + Drop 兜底）。
     pub fn kill_all(&self) {
-        let tasks = self.tasks.borrow();
+        let tasks = self.lock_tasks();
         for t in tasks.values() {
             // #174 P0-1：**整组** TERM→宽限→KILL（旧实现只杀组长 `sh`，`cargo`/`rustc` 逃逸）。
             terminate_group(t.pid, KILL_GRACE);
         }
     }
 
+    /// **#esc-stop-all（2026-11）**：TUI 主线程置位「外部 kill 请求」旗标。
+    ///
+    /// 旗标语义（与 steer 排水同型）：只置位、不立即杀——agent loop 在**轮边界**
+    /// drain（`take_kill_request`）后执行 kill + orphaned 派发。run 已结束时
+    /// 旗标无人消费 ⇒ 无副作用（registry 随 Run 析构）。
+    pub fn request_kill(&self) {
+        self.kill_requested
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// **#esc-stop-all（2026-11）**：消费 kill 请求旗标（agent loop 轮边界调）。
+    /// 返回 `true` = 本轮需要执行 kill（调用方随后 `orphaned` + `kill_all_external`）。
+    pub fn take_kill_request(&self) -> bool {
+        self.kill_requested
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// **#esc-stop-all（2026-11）**：跨线程 kill 全部在途后台任务 + 清空 pending。
+    ///
+    /// TUI 主线程（Esc 连按全停）调用；与 agent loop 线程的 `register`/`try_recv`
+    /// 并发安全（`Mutex` 内部可变性；锁序 = 单锁临界区，无嵌套 ⇒ 无死锁环）。
+    /// 被 kill 的监控线程随后发出 `TaskFinished`（exit_code = -1/信号码）⇒
+    /// agent loop 照常收口（不双杀：kill 只终止进程组，不改 tasks 集合——
+    /// 完成事件驱动 remove，避免与 Run 清理阶段的 orphaned 报告竞态）。
+    pub fn kill_all_external(&self) {
+        let tasks = self.lock_tasks();
+        for t in tasks.values() {
+            terminate_group(t.pid, KILL_GRACE);
+        }
+        drop(tasks);
+        self.lock_pending().clear();
+    }
+
     /// 取一个最近启动的任务（agent loop 派发 Started 用）。
     pub fn take_started(&self) -> Option<(String, String)> {
-        self.last_started.borrow_mut().pop()
+        self.lock_last_started().pop()
     }
 
     /// 取最近入队的任务（agent loop 派发 Queued 用）。
     pub fn take_queued(&self) -> Option<(String, String)> {
-        self.last_queued.borrow_mut().take()
+        self.lock_last_queued().take()
+    }
+
+    // **#esc-stop-all**：锁辅助（中毒 ⇒ 恢复空值继续——后台任务是增强面，
+    // 不因一次 poison 让整条链 panic；与 TUI 侧 lock 纪律同款）。
+    fn lock_tasks(&self) -> std::sync::MutexGuard<'_, HashMap<String, BgTask>> {
+        self.tasks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn lock_pending(&self) -> std::sync::MutexGuard<'_, VecDeque<(String, String, Option<Duration>)>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn lock_seq(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.seq.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn lock_last_started(&self) -> std::sync::MutexGuard<'_, Vec<(String, String)>> {
+        self.last_started.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn lock_last_queued(&self) -> std::sync::MutexGuard<'_, Option<(String, String)>> {
+        self.last_queued.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 impl Drop for BgTaskRegistry {
     fn drop(&mut self) {
         self.kill_all();
+    }
+}
+
+/// **#esc-stop-all（2026-11）**：手工 `Debug`（`Mutex` 字段不展开内部状态——
+/// 只报 running/pending 计数；锁中毒不 panic，只报占位）。
+impl std::fmt::Debug for BgTaskRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BgTaskRegistry")
+            .field("running", &self.running_count())
+            .field("pending", &self.pending_count())
+            .field("max_concurrent", &self.max_concurrent)
+            .finish_non_exhaustive()
     }
 }
 
@@ -512,6 +582,42 @@ mod tests {
         reg.kill_all();
         // kill 后进程应终止（轮询探活，最多 2s）。
         thread::sleep(Duration::from_millis(200));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **#esc-stop-all**：跨线程 kill——TUI 线程经 `Arc<BgTaskRegistry>` 调
+    /// `kill_all_external`，在途任务被终止（进程组收掉），pending 队列清空。
+    #[test]
+    fn esc_stop_all_kills_across_threads() {
+        let dir = std::env::temp_dir().join("bg-esc-stop-test");
+        let _ = fs::remove_dir_all(&dir);
+        let reg = std::sync::Arc::new(BgTaskRegistry::with_concurrency(
+            dir.clone(),
+            std::env::temp_dir(),
+            2,
+        ));
+        // 占满 2 个 slot（长任务）+ 1 个排队。
+        let _id1 = reg.register("sleep 30").expect("第 1 个应启动");
+        let _id2 = reg.register("sleep 30").expect("第 2 个应启动");
+        let _q = reg.register("echo queued").expect("第 3 个应排队");
+        assert_eq!(reg.running_count(), 2);
+        assert_eq!(reg.pending_count(), 1);
+        // TUI 线程语义：跨线程全停（kill 在途 + 清空 pending）。
+        let reg2 = std::sync::Arc::clone(&reg);
+        std::thread::spawn(move || reg2.kill_all_external()).join().expect("kill 线程");
+        assert_eq!(reg.pending_count(), 0, "pending 应被清空");
+        // 在途进程被终止：监控线程随后发 TaskFinished（轮询探活，最多 3s）。
+        let mut saw_finished = false;
+        for _ in 0..60 {
+            while reg.try_recv_finished().is_some() {
+                saw_finished = true;
+            }
+            if saw_finished && reg.running_count() == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(saw_finished, "kill 后监控线程应发出完成事件");
         let _ = fs::remove_dir_all(&dir);
     }
 

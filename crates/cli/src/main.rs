@@ -828,6 +828,8 @@ fn cmd_run_print(
         model_spec: None,
         // ADR-033 M2：CLI 主面恒 false（缺省 ⇒ 现状字节级不变；派生链经 clone 后置 true）。
         skip_recover: false,
+        // **#esc-stop-all（2026-11）**：-p 面无 TUI 跨线程取消需求 ⇒ 不接 kill 通道。
+        bg_kill: None,
         steer_inbox: None,  // CLI 主面：无 /send 排水口（TUI 派生链专属）
         origin_label: None, // CLI 主面 origin 如实为 spawn/send 语义；chain 标签由 /chain 入口自带
         // ADR-043 #186：新建会话缺省 Normal（会话内 `/plan` 切换在 TUI 面）。
@@ -1586,6 +1588,9 @@ fn run_tui_round(
     // **ADR-033 M3（D3 传送）**：intercom 共享 steer 队列（本会话 serve 线程入队 ⇒
     // 远端 `/tell` 的 RunSteer 在主 Run 轮边界排水）。`None` = intercom 未启用。
     steer: Option<std::sync::Arc<std::sync::Mutex<soxbot_runtime::steer::SteerQueue>>>,
+    // **#esc-stop-all（2026-11）**：后台任务 kill 通道（cmd_tui 构造、TUI 主线程
+    // 与 Run 线程共享同一 `Arc<BgTaskRegistry>`；每轮重放——与 steer 同款纪律）。
+    bg_kill: Option<std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>>,
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
@@ -1654,6 +1659,9 @@ fn run_tui_round(
         // #196 M3（Q3A）：`--dangerously-bypass` 每轮重放（与 models/session_mode 同款
         // 纪律——TUI 每轮重读 config ⇒ 旗面覆盖须随每轮下达，否则第二轮起静默失效）。
         dangerously_bypass,
+        // **#esc-stop-all（2026-11）**：后台任务 kill 通道（TUI 主线程跨线程共享；
+        // 由 cmd_tui 构造经 run_tui_round 传入——None = 未接线）。
+        bg_kill: bg_kill.clone(),
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
@@ -2077,9 +2085,20 @@ fn cmd_tui(
         }
     };
     let intercom_steer_r = intercom.as_ref().map(|ic| std::sync::Arc::clone(&ic.steer));
+    // **#esc-stop-all（2026-11）**：后台任务 kill 通道——本会话级共享注册表句柄。
+    // TUI 主线程（Esc 连按全停）与 Run 线程（agent loop 轮边界 drain）共享同一实例；
+    // runtime 侧 `run_once_with_prompt` 检测到 `overrides.bg_kill` 非空 ⇒ 直接复用
+    // 该实例（不再私有新建）——kill 旗标跨线程可见，无镜像。
+    let bg_kill_r: Option<std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>> = Some(
+        std::sync::Arc::new(soxbot_core::agent::bg_registry::BgTaskRegistry::new(
+            paths.root().join("bg-tasks"),
+            workspace.to_path_buf(),
+        )),
+    );
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = {
         let cell_r = std::sync::Arc::clone(&cell_r);
         let intercom_steer = intercom_steer_r.clone();
+        let bg_kill = bg_kill_r.clone();
         std::sync::Arc::new(
             move |goal,
                   attachments,
@@ -2088,6 +2107,7 @@ fn cmd_tui(
                   on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
                   on_ask| {
                 let steer = intercom_steer.clone();
+                let bg_kill = bg_kill.clone();
                 soxbot_cli::tui_session::run_round_with_backfill(
                     |on_event| {
                         run_tui_round(
@@ -2111,6 +2131,7 @@ fn cmd_tui(
                             offline_r,
                             bypass_r,
                             steer,
+                            bg_kill,
                         )
                     },
                     on_event_raw,
@@ -2227,6 +2248,8 @@ fn cmd_tui(
         skill_roots,
         Some(&sessions_dir),
         intercom.as_mut(),
+        // **#esc-stop-all（2026-11）**：后台任务 kill 通道（TUI 主线程 Esc 全停用）。
+        bg_kill_r.clone(),
     );
     if let Some(ic) = intercom.as_mut() {
         let _ = ic.stop();
