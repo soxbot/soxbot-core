@@ -16,9 +16,9 @@
 //!   在本文件 0 命中）：超时 ⇒ 整组终止 ⇒ `task.finished`（exit_code = 124）**照常发出**。
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -163,22 +163,67 @@ impl BgTaskRegistry {
 
         // 监控线程：**不再用 `wait_with_output`**（它等管道 EOF；孙进程逃逸即永久阻塞）。
         // 改为：独立读线程 + 上限轮询 + 整组收尸 ⇒ `task.finished` 必定发出。
+        // S1（#bg-governance）：**运行中实时可见**——spawn 时先建空文件，两个读线程
+        // 边读边 append，`tail -f {task_id}.out` 随时可见；结束时只追加超时标注（不改写全文）。
+        let _ = fs::write(&out_path, "");
+        let live = std::sync::Arc::new(Mutex::new(
+            fs::OpenOptions::new().append(true).open(&out_path).ok(),
+        ));
+
         thread::spawn(move || {
-            let mut stdout_pipe = child.stdout.take();
-            let mut stderr_pipe = child.stderr.take();
+            let stdout_pipe = child.stdout.take();
+            let stderr_pipe = child.stderr.take();
             let (out_tx, out_rx) = mpsc::channel::<(Vec<u8>, Vec<u8>)>();
+            // stdout 读线程：实时落盘 + 收集（结束汇总用）。
+            let f = std::sync::Arc::clone(&live);
+            let out_tx2 = out_tx.clone();
             thread::spawn(move || {
-                use std::io::Read as _;
+                use std::io::{Read as _, Write as _};
                 let mut o = Vec::new();
-                let mut e = Vec::new();
-                if let Some(p) = stdout_pipe.as_mut() {
-                    let _ = p.read_to_end(&mut o);
+                if let Some(mut p) = stdout_pipe {
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match p.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                o.extend_from_slice(&buf[..n]);
+                                if let Some(file) = f.lock().expect("live file lock").as_mut() {
+                                    let _ = file.write_all(&buf[..n]);
+                                }
+                            }
+                        }
+                    }
                 }
-                if let Some(p) = stderr_pipe.as_mut() {
-                    let _ = p.read_to_end(&mut e);
-                }
-                let _ = out_tx.send((o, e));
+                let _ = out_tx2.send((o, Vec::new()));
             });
+            // stderr 读线程：首个 chunk 前写 [stderr] 标记（与 summary 同格式），同样实时落盘。
+            let f = std::sync::Arc::clone(&live);
+            let out_tx3 = out_tx.clone();
+            thread::spawn(move || {
+                use std::io::{Read as _, Write as _};
+                let mut e = Vec::new();
+                let mut header_written = false;
+                if let Some(mut p) = stderr_pipe {
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match p.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                e.extend_from_slice(&buf[..n]);
+                                if let Some(file) = f.lock().expect("live file lock").as_mut() {
+                                    if !header_written {
+                                        let _ = file.write_all(b"\n[stderr]\n");
+                                        header_written = true;
+                                    }
+                                    let _ = file.write_all(&buf[..n]);
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = out_tx3.send((Vec::new(), e));
+            });
+            drop(out_tx);
 
             let started = Instant::now();
             let deadline = started + timeout;
@@ -201,8 +246,18 @@ impl BgTaskRegistry {
             };
             // 收尸：组长已退出（或整组被终止）⇒ 管道写端关闭 ⇒ 读线程毫秒级完成；
             // 带上限兜底，防「脱离进程组仍握管道」的永挂。
-            let (out, err) =
-                crate::tools::proc::recv_with_deadline(&out_rx, DRAIN_TIMEOUT).unwrap_or_default();
+            // S1：两个读线程各发一条 ⇒ 收两条（带同一个 deadline，总等待仍有上限）。
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            for _ in 0..2 {
+                match crate::tools::proc::recv_with_deadline(&out_rx, DRAIN_TIMEOUT) {
+                    Some((o, e)) => {
+                        out.extend_from_slice(&o);
+                        err.extend_from_slice(&e);
+                    }
+                    None => break,
+                }
+            }
 
             let mut text = String::new();
             if !out.is_empty() {
@@ -215,11 +270,14 @@ impl BgTaskRegistry {
                 text.push_str("[stderr]\n");
                 text.push_str(&String::from_utf8_lossy(&err));
             }
-            if timed_out {
+            let timeout_head = if timed_out {
                 let head = crate::i18n::Key::AgBgTimeout
                     .render(crate::i18n::Lang::Zh, &[&timeout.as_secs().to_string()]);
                 text.insert_str(0, &head);
-            }
+                Some(head)
+            } else {
+                None
+            };
             let exit_code = if timed_out {
                 // ADR-031 m3：超时以 124 收口（与 GNU timeout 约定一致）。
                 124
@@ -227,7 +285,15 @@ impl BgTaskRegistry {
                 status.and_then(|s| s.code()).unwrap_or(-1)
             };
             let summary = truncate_tool_text(&text);
-            fs::write(&out_path, &summary).ok();
+            // S1：文件已由读线程实时流式写入，这里只补超时标注（不改写已有内容）。
+            if let Some(head) = timeout_head {
+                if let Some(file) = live.lock().expect("live file lock").as_mut() {
+                    use std::io::Write as _;
+                    let _ = file.write_all(b"\n");
+                    let _ = file.write_all(head.as_bytes());
+                }
+            }
+            drop(live);
             let _ = tx.send(TaskFinished {
                 task_id: task_id_clone,
                 exit_code,
@@ -428,7 +494,9 @@ impl BgTaskRegistry {
     fn lock_tasks(&self) -> std::sync::MutexGuard<'_, HashMap<String, BgTask>> {
         self.tasks.lock().unwrap_or_else(|e| e.into_inner())
     }
-    fn lock_pending(&self) -> std::sync::MutexGuard<'_, VecDeque<(String, String, Option<Duration>)>> {
+    fn lock_pending(
+        &self,
+    ) -> std::sync::MutexGuard<'_, VecDeque<(String, String, Option<Duration>)>> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn lock_seq(&self) -> std::sync::MutexGuard<'_, u64> {
@@ -604,7 +672,9 @@ mod tests {
         assert_eq!(reg.pending_count(), 1);
         // TUI 线程语义：跨线程全停（kill 在途 + 清空 pending）。
         let reg2 = std::sync::Arc::clone(&reg);
-        std::thread::spawn(move || reg2.kill_all_external()).join().expect("kill 线程");
+        std::thread::spawn(move || reg2.kill_all_external())
+            .join()
+            .expect("kill 线程");
         assert_eq!(reg.pending_count(), 0, "pending 应被清空");
         // 在途进程被终止：监控线程随后发 TaskFinished（轮询探活，最多 3s）。
         let mut saw_finished = false;
@@ -618,6 +688,53 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         assert!(saw_finished, "kill 后监控线程应发出完成事件");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **S1（#bg-governance）**：输出**运行中实时落盘**——任务还在跑就能读到已产出的内容；
+    /// 结束后文件含全部输出（增量写入，不丢）。
+    #[test]
+    fn s1_output_streamed_to_artifact_while_running() {
+        let dir = std::env::temp_dir().join("bg-s1-test");
+        let _ = fs::remove_dir_all(&dir);
+        let reg = BgTaskRegistry::new(dir.clone(), std::env::temp_dir());
+        // 先输出一行、再等一小会儿、再输出一行后退出 ⇒ 中间态可观察。
+        let id = match reg
+            .register("echo FIRST-LINE; sleep 1; echo SECOND-LINE")
+            .expect("注册应成功")
+        {
+            RegisterOutcome::Started { task_id } => task_id,
+            _ => panic!("应启动"),
+        };
+        let out_path = dir.join(format!("{id}.out"));
+        // 任务运行中（未发完成事件前）：文件必须已含第一行。
+        let deadline = Instant::now() + Duration::from_millis(900);
+        let mut mid = String::new();
+        while Instant::now() < deadline {
+            if let Ok(c) = fs::read_to_string(&out_path) {
+                if c.contains("FIRST-LINE") {
+                    mid = c;
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            mid.contains("FIRST-LINE"),
+            "运行中 tail 应可见第一行输出，实际：{mid:?}"
+        );
+        assert!(
+            !mid.contains("SECOND-LINE"),
+            "此时第二行尚未产出，实际：{mid:?}"
+        );
+        // 结束后：两行都在（增量写入不丢）。
+        let finished = wait_finished(&reg, 10);
+        assert_eq!(finished.task_id, id);
+        let final_content = fs::read_to_string(&out_path).expect("读工件");
+        assert!(
+            final_content.contains("FIRST-LINE") && final_content.contains("SECOND-LINE"),
+            "结束后工件含全部输出：{final_content:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
