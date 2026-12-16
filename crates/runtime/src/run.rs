@@ -53,6 +53,10 @@ pub struct RunOnceOutcome {
     pub session_id: String,
     /// **ADR-032**：本 Run 前发生的压缩消耗（session 级累计由此聚合；0 = 未压缩）。
     pub compact_cost_tokens: u64,
+    /// `intent-cache-echo` S1：**本轮实际生效模型**（`provider/model` 串，与 `/model`、
+    /// `/status` 口径一致）。路由启用 = 判定/缓存结论；路由未启用/派生链/前置失败
+    /// = 空串（S2 回显面消费；无真值不造数）。
+    pub effective_model: String,
 }
 
 /// 生产入口：按 config/models 真实加载并分派 transport（裁定 #5）。
@@ -1309,6 +1313,7 @@ pub fn run_delegate_spawn(
         ok,
         session_id: child.session_id,
         compact_cost_tokens: 0,
+        effective_model: child.effective_model,
     })
 }
 
@@ -1753,6 +1758,7 @@ pub fn run_delegate_resume(
         ok,
         session_id: outcome.session_id,
         compact_cost_tokens: outcome.compact_cost_tokens,
+        effective_model: outcome.effective_model,
     })
 }
 
@@ -1946,6 +1952,8 @@ struct ChildRunResult {
     model_text: String,
     contract: String,
     session_id: String,
+    /// `intent-cache-echo` S1：子 Run 生效模型（`RunOnceOutcome` 透传面）。
+    effective_model: String,
     /// 预算判定信息（None = 无墙钟/token 护栏生效；批量 worker 借 `ChildRunInfo`
     /// 回传后自行判定）。
     budget_guard_info: Option<ChildRunInfo>,
@@ -2193,6 +2201,7 @@ fn run_delegate_child(
         model_text: child.model_text,
         contract: child.contract,
         session_id: child.session_id,
+        effective_model: child.effective_model,
         budget_guard_info: Some(ChildRunInfo {
             deadline,
             tokens_cap,
@@ -2512,6 +2521,10 @@ fn apply_intent_routing(
                 format!("{}/{}", p.provider, p.model)
             }
         },
+        // `intent-cache-echo` S1：真实判定轮不带缓存标记（`cached:false` 不落键、
+        // `sig` 空不落键——旧行字节零变化）；签名由调用方在留痕时补（见下）。
+        cached: false,
+        sig: String::new(),
     };
     // TUI 呈现面（AC-9）：`showInTui=false` ⇒ **不派发事件**（渲染逐字节不变）。
     if router.show_in_tui {
@@ -2545,6 +2558,163 @@ struct IntentRouteTrace {
     from: String,
     /// 判定后实际生效模型（`provider/model`）。
     to: String,
+    /// `intent-cache-echo` S1：本轮是否沿用缓存（观测面，恒落 `cached` 键：
+    /// 判定轮 `false` / 缓存轮 `true`——AC-1）。**可缓存性不以此开关**：
+    /// 任何带 `sig` 的行都是下一轮的合法缓存源。
+    cached: bool,
+    /// `intent-cache-echo` S1：判定时的配置签名（缓存失效判据，D2=A）。
+    /// 空串 = 未参与缓存面（路由未启用/派生链）——不落 `sig` 键。
+    sig: String,
+}
+
+/// `intent-cache-echo` S1（D1=A/D5=A）：路由配置是否满足缓存前置——
+/// 路由已启用（`decision` 段存在且 `enabled=true`）且非派生链
+/// （`overrides.model_spec` 缺省；派生链本就跳过路由，不进缓存面）。
+fn route_cache_eligible(config: &Config, overrides: &RunOverrides) -> bool {
+    overrides.model_spec.is_none() && config.decision.as_ref().is_some_and(|d| d.enabled)
+}
+
+/// `intent-cache-echo` S1：本会话当前配置签名（`route_cache::signature` 的
+/// env 闭包同款——`overrides.api_key` > 环境变量）。不适用 ⇒ `None`
+/// （调用方跳过缓存面，照常判定/留痕）。
+fn route_cache_sig(
+    config: &Config,
+    models: &soxbot_core::provider::config::ModelsConfig,
+    overrides: &RunOverrides,
+) -> Option<String> {
+    if !route_cache_eligible(config, overrides) {
+        return None;
+    }
+    let dec = config.decision.as_ref()?;
+    let env = |name: &str| match &overrides.api_key {
+        Some(k) => Some(k.clone()),
+        None => std::env::var(name).ok(),
+    };
+    Some(crate::route_cache::signature(
+        config,
+        dec,
+        models,
+        &env,
+        config.use_keychain,
+    ))
+}
+
+/// `intent-cache-echo` S1：会话 journal 路径（`<sessions_dir>/<session_id>.jsonl`，
+/// 与 `SessionStore::journal_path` 同约定——缓存读点在 store 建立前，不经库句柄）。
+fn session_journal_path(sessions_dir: &Path, session_id: &str) -> std::path::PathBuf {
+    sessions_dir.join(format!("{session_id}.jsonl"))
+}
+
+/// `intent-cache-echo` S1：`intent-route` journal 行载荷（两处写点共用单一真源；
+/// **存结构不存渲染句**——journal 持久层不焊死语种）。
+/// `sig` 仅在缓存面适用时落键（空不落——旧行字节零变化，判例 #165）；
+/// `cached` **恒落键**（判定轮 false / 缓存轮 true——读面据此区分，
+/// 缺键 = 旧形态行不命中）。
+fn intent_route_payload(t: &IntentRouteTrace) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "routed": t.routed,
+        "status": t.status.as_str(),
+        "confidence": t.confidence,
+        "from": t.from,
+        "to": t.to,
+        "detail": t.journal,
+        "cached": t.cached,
+    });
+    if !t.sig.is_empty() {
+        v[crate::route_cache::FIELD_SIG] = serde_json::json!(t.sig);
+    }
+    v
+}
+
+/// `intent-cache-echo` S1：缓存命中 ⇒ 复用上一轮判定结论，构造与真实判定
+/// **同形**的 trace（journal 行/事件面载荷一致，只多 `cached:true` + `sig`；
+/// AC-1）。`routed` 以 `to != from` 复算（命中面 = 生效模型偏离主力）。
+fn trace_from_cache(
+    c: crate::route_cache::CachedRoute,
+    sig: &str,
+    show_in_tui: bool,
+    on_event: &mut dyn FnMut(&RunEvent),
+) -> IntentRouteTrace {
+    let routed = c.effective_model != c.from_model;
+    let status = match c.status.as_str() {
+        "unclear" => soxbot_core::agent::classifier::ClassifyStatus::Unclear,
+        "unavailable" => soxbot_core::agent::classifier::ClassifyStatus::Unavailable,
+        // 缺省/未知 ⇒ classified（行由本模块写入，形态受控；防御性回落不造错）。
+        _ => soxbot_core::agent::classifier::ClassifyStatus::Classified,
+    };
+    // TUI 呈现面（AC-9）：与真实判定同闸门——showInTui=false ⇒ 不派发。
+    if show_in_tui {
+        on_event(&RunEvent::IntentRouted {
+            routed,
+            from: c.from_model.clone(),
+            to: c.effective_model.clone(),
+            status,
+            confidence: c.confidence,
+        });
+    }
+    IntentRouteTrace {
+        routed,
+        status,
+        confidence: c.confidence,
+        journal: c.detail,
+        from: c.from_model,
+        to: c.effective_model,
+        cached: true,
+        sig: sig.to_string(),
+    }
+}
+
+/// `intent-cache-echo` S1：路由判定缓存接线（两 run 入口共用）。
+///
+/// 语义：
+/// - 前置不满足（路由未启用/派生链）⇒ `None`（调用方走 [`apply_intent_routing`] 原路径）；
+/// - journal 最新 `intent-route` 行签名一致 ⇒ `Some(缓存 trace)`——**零裁断请求**（AC-1）；
+/// - 缺失/损坏/签名不一致 ⇒ `None`（fail-open，照常判定，AC-2/AC-3）。
+///
+/// 判定（`apply_intent_routing`）仍由调用方执行——本函数只做「要不要跳过」的决策。
+fn try_cached_intent_route(
+    config: &Config,
+    models: &soxbot_core::provider::config::ModelsConfig,
+    overrides: &RunOverrides,
+    sessions_dir: &Path,
+    session_id: &str,
+    on_event: &mut dyn FnMut(&RunEvent),
+) -> Option<IntentRouteTrace> {
+    let sig = route_cache_sig(config, models, overrides)?;
+    let path = session_journal_path(sessions_dir, session_id);
+    let cached = crate::route_cache::lookup(&path, &sig)?;
+    let show_in_tui = config.decision.as_ref().is_some_and(|d| d.show_in_tui);
+    Some(trace_from_cache(cached, &sig, show_in_tui, on_event))
+}
+
+/// `intent-cache-echo` S1：缓存命中后替换 `sel`——按上一轮生效模型串
+/// （`provider/model`）经同一 select 链重选（base_url/caps/凭据全刷新；
+/// 与派生链同款归一语义）。失败 ⇒ fail-open 返回原 `sel`（路由永不使会话变差）。
+fn apply_cached_route_sel(
+    models: &soxbot_core::provider::config::ModelsConfig,
+    overrides: &RunOverrides,
+    use_keychain: bool,
+    sel: SelectedModel,
+    effective_model: &str,
+) -> SelectedModel {
+    let Some((p, m)) = effective_model.split_once('/') else {
+        return sel;
+    };
+    let env = |name: &str| match &overrides.api_key {
+        Some(k) => Some(k.clone()),
+        None => std::env::var(name).ok(),
+    };
+    let out = if use_keychain {
+        models.select_with_store(
+            p,
+            m,
+            &env,
+            Some(&soxbot_core::provider::keychain::MacKeychain),
+        )
+    } else {
+        models.select(p, m, &env)
+    };
+    out.unwrap_or(sel)
 }
 
 /// #151 AC-5：rank 配对校验（声明制；两方都声明 rank 时，顾问 rank 须 ≥ 主模型 rank）。
@@ -2869,7 +3039,9 @@ pub fn run_once(
     // 替换后的 `sel`（就地替换 = 接缝零改动）；派生链（model_spec）不路由。
     // T4：trace 带出（journal `intent-route` 行在 store 建立后直写——判定发生
     // 早于 sink，事件面承载不了「sink 建立前的事件」，#175 T3 旁路判例）。
-    let (sel, route_trace, approval_router) = {
+    // `intent-cache-echo` S1：fresh 轮会话在判定之后才创建（新会话 journal 恒空，
+    // 缓存面天然不命中）⇒ 此处照常判定；签名在留痕写入时补（见下方写点）。
+    let (sel, mut route_trace, approval_router) = {
         // `on_event` 是 `&mut dyn FnMut`——闭包借用来派发 IntentRouted（AC-9 闸门内）。
         let (m, t, r) = apply_intent_routing(config, &models, overrides, sel, goal, on_event)
             .map_err(|e| {
@@ -2880,6 +3052,17 @@ pub fn run_once(
             })?;
         (m, t, r)
     };
+    // 真实判定轮：补签名 + 缓存标记（缓存失效判据，D2=A）；不适用缓存面 ⇒
+    // 空串（sig 不落键）+ `cached=false`（不落键）。**判定轮即写缓存**——
+    // fresh 轮会话在判定后才创建，但留痕写点在会话建立后（下方），签名在此先备好。
+    if let Some(tr) = route_trace.as_mut() {
+        tr.sig = route_cache_sig(config, &models, overrides).unwrap_or_default();
+    }
+    // `intent-cache-echo` S1：本轮生效模型（S2 回显面消费；路由未启用 ⇒ 空串不造数）。
+    let effective_model = route_trace
+        .as_ref()
+        .map(|tr| tr.to.clone())
+        .unwrap_or_default();
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
             Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
@@ -2904,7 +3087,6 @@ pub fn run_once(
         }
     };
     // #151：顾问模型选择（overrides.advisor > config.advisor_model；"provider/model" 或短名）。
-    // 选择失败 ⇒ 不挂载 + stderr 告警（不静默）；AC-5 rank 配对不满足 ⇒ 同样不挂载。
     let advisor: Option<SelectedModel> =
         resolve_advisor(config, &models, overrides).and_then(|a| {
             match check_advisor_rank(&sel, &a) {
@@ -2982,6 +3164,7 @@ pub fn run_once(
         (
             RunOnceOutcome,
             Option<std::sync::Arc<soxbot_core::session::SessionStore>>,
+            String,
         ),
         String,
     > = std::thread::scope(|scope| {
@@ -3129,9 +3312,11 @@ pub fn run_once(
             return Ok((
                 RunOnceOutcome {
                     session_id: String::new(),
+                    effective_model: String::new(),
                     ..outcome
                 },
                 None,
+                String::new(),
             ));
         }
         // **ADR-033 D2（B 批次）**：steer 排水口构造（overrides.steer_inbox Some ⇒ 注入器；
@@ -3204,18 +3389,7 @@ pub fn run_once(
         // 写失败不静默（同 sink 的 dropped 计数语义——诊断面非正确性面）。
         if let Some(t) = route_trace.as_ref()
             && store
-                .append_event(
-                    &meta.id,
-                    "intent-route",
-                    serde_json::json!({
-                        "routed": t.routed,
-                        "status": t.status.as_str(),
-                        "confidence": t.confidence,
-                        "from": t.from,
-                        "to": t.to,
-                        "detail": t.journal,
-                    }),
-                )
+                .append_event(&meta.id, "intent-route", intent_route_payload(t))
                 .is_err()
         {
             warn_line(
@@ -3277,6 +3451,7 @@ pub fn run_once(
                 ..outcome
             },
             Some(store),
+            effective_model,
         ))
     }); // scope 至此已 join 全部后台 worker（P1：scope 结束 = 强制 join，裁决 A）
     // —— join 完成后才可能收齐「主 run 最后一轮之后才完成的 worker」的迟到唤醒；
@@ -3289,7 +3464,7 @@ pub fn run_once(
             soxbot_core::i18n::Key::RtRunLateSubagentWakeups.render(lang, &[&late_n.to_string()])
         );
     }
-    let (mut outcome, post_store) = scope_result?;
+    let (mut outcome, post_store, effective_model) = scope_result?;
     if late_n > 0 {
         // P2：迟到的 worker 结果落会话记忆（User 装配——下一轮模型可见）+ 契约尾巴。
         if let Some(store) = post_store.as_ref() {
@@ -3307,6 +3482,8 @@ pub fn run_once(
         }
         outcome.contract.push_str(&late_text);
     }
+    // `intent-cache-echo` S1：生效模型随 outcome 带出（S2 回显面消费）。
+    outcome.effective_model = effective_model;
     Ok(outcome)
 }
 /// 既有会话续跑（#106-T2 会话连续性）：装载 journal 历史 → loop 注入 → 本轮落盘。
@@ -3386,17 +3563,65 @@ pub fn run_once_in_session(
     // 替换后的 `sel`（就地替换 = 接缝零改动）；派生链（model_spec）不路由。
     // T4：trace 带出（journal `intent-route` 行在 store 建立后直写——判定发生
     // 早于 sink，事件面承载不了「sink 建立前的事件」，#175 T3 旁路判例）。
-    let (sel, route_trace, approval_router) = {
-        // `on_event` 是 `&mut dyn FnMut`——闭包借用来派发 IntentRouted（AC-9 闸门内）。
-        let (m, t, r) = apply_intent_routing(config, &models, overrides, sel, goal, on_event)
+    // `intent-cache-echo` S1：续跑轮 session_id 已知 ⇒ 缓存读点先于判定：
+    // 命中 ⇒ 沿用上一轮分档（零裁断请求）并替换 `sel`；未命中 ⇒ 照常判定。
+    // 判定/缓存结论都经同一 trace 面留痕（下方 `intent-route` 写点）。
+    let sessions_dir = overrides
+        .sessions_dir
+        .clone()
+        .unwrap_or_else(|| paths.root().join("sessions"));
+    let mut sel = sel;
+    let mut approval_router: Option<crate::router::ModelRouter> = None;
+    let route_trace;
+    {
+        if let Some(t) = try_cached_intent_route(
+            config,
+            &models,
+            overrides,
+            &sessions_dir,
+            session_id,
+            on_event,
+        ) {
+            // 命中：sel 按上一轮生效模型重选（fail-open：重选失败保留原 sel）。
+            sel = apply_cached_route_sel(&models, overrides, config.use_keychain, sel, &t.to);
+            // 缓存面同样供出审批辅助路由器（#211 A3 复用同一 transport——
+            // 判定轮有、缓存轮不得静默消失）。
+            approval_router = crate::router::ModelRouter::assemble(
+                config.decision.as_ref().expect("缓存前置已查 enabled"),
+                &models,
+                &|name: &str| match &overrides.api_key {
+                    Some(k) => Some(k.clone()),
+                    None => std::env::var(name).ok(),
+                },
+                config.use_keychain,
+            )
+            .ok()
+            .flatten();
+            route_trace = Some(t);
+        } else {
+            let (m, mut t, r) = apply_intent_routing(
+                config, &models, overrides, sel, goal, on_event,
+            )
             .map_err(|e| {
                 rtzh(
                     soxbot_core::i18n::Key::RtRunIntentRouteAssembleFailed,
                     &[&e],
                 )
             })?;
-        (m, t, r)
-    };
+            sel = m;
+            // 真实判定轮：补签名（缓存失效判据，D2=A）；不适用缓存面 ⇒ 空串。
+            if let Some(tr) = t.as_mut() {
+                tr.sig = route_cache_sig(config, &models, overrides).unwrap_or_default();
+            }
+            approval_router = r;
+            route_trace = t;
+        }
+    }
+    // `intent-cache-echo` S1：本轮生效模型（S2 回显面消费；路由未启用 ⇒ 空串不造数）。
+    let effective_model = route_trace
+        .as_ref()
+        .map(|tr| tr.to.clone())
+        .unwrap_or_default();
     let transport: Box<dyn ChatTransport> = match sel.api {
         soxbot_core::provider::config::Api::OpenAiCompletions => {
             Box::new(OpenAiCompletions::with_budget(timeout_budget(config)))
@@ -3431,10 +3656,6 @@ pub fn run_once_in_session(
                 }
             }
         });
-    let sessions_dir = overrides
-        .sessions_dir
-        .clone()
-        .unwrap_or_else(|| paths.root().join("sessions"));
     // `--no-session` 与「续跑既有会话」语义互斥（解析期已拒；此处防御性 fail-loud）。
     if overrides.no_session {
         return Err(rtzh(soxbot_core::i18n::Key::RtRunNoSessionExclusive, &[]));
@@ -3565,21 +3786,12 @@ pub fn run_once_in_session(
             &[&e.to_string()],
         )));
     }
-    // #197 T4（AC-2/AC-7）：路由判定留痕（同 run_once——结构载荷，每 run 至多一条）。
+    // #197 T4（AC-2/AC-7）：路由判定留痕（同 run_once——结构载荷，每 run 至多一条；
+    // `intent-cache-echo` S1：缓存轮 `cached:true`，判定轮 `cached:false`；
+    // `sig` 仅缓存面适用时落键）。
     if let Some(t) = route_trace.as_ref()
         && store
-            .append_event(
-                session_id,
-                "intent-route",
-                serde_json::json!({
-                    "routed": t.routed,
-                    "status": t.status.as_str(),
-                    "confidence": t.confidence,
-                    "from": t.from,
-                    "to": t.to,
-                    "detail": t.journal,
-                }),
-            )
+            .append_event(session_id, "intent-route", intent_route_payload(t))
             .is_err()
     {
         warn_line(
@@ -3764,6 +3976,7 @@ pub fn run_once_in_session(
     Ok(RunOnceOutcome {
         session_id: session_id.to_string(),
         compact_cost_tokens: compact_cost,
+        effective_model,
         ..outcome
     })
 }
@@ -5162,6 +5375,7 @@ pub fn run_once_with_prompt(
         ok,
         session_id: String::new(),
         compact_cost_tokens: 0,
+        effective_model: String::new(),
     }
 }
 
@@ -5190,6 +5404,7 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
         ok: false,
         session_id: String::new(),
         compact_cost_tokens: 0,
+        effective_model: String::new(),
     }
 }
 
@@ -6086,6 +6301,7 @@ mod tests {
                 ok: true,
                 session_id: meta.id.clone(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
             },
         );
         // ② 无模型正文（失败/取消）：system = 运行结论（契约是唯一说明载体 ⇒ 不能丢）。
@@ -6098,6 +6314,7 @@ mod tests {
                 ok: false,
                 session_id: meta.id.clone(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
             },
         );
         let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
@@ -12365,6 +12582,7 @@ data: [DONE]\n\n";
             contract: "契约".into(),
             session_id: "s1".into(),
             budget_guard_info: None,
+            effective_model: String::new(),
         };
         let s = settle_child(&ok_child);
         assert_eq!(s.text, "子正文");
@@ -12382,6 +12600,7 @@ data: [DONE]\n\n";
             contract: "截断契约文本".into(),
             session_id: "s2".into(),
             budget_guard_info: None,
+            effective_model: String::new(),
         };
         let s = settle_child(&trunc);
         assert_eq!(s.text, "截断契约文本");
@@ -12404,6 +12623,7 @@ data: [DONE]\n\n";
                 token_counter: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 timeout_secs: 1,
             }),
+            effective_model: String::new(),
         };
         let s = settle_child(&over);
         assert!(!s.ok, "超限 ⇒ ok=false（拦停）");
@@ -12422,6 +12642,7 @@ data: [DONE]\n\n";
             contract: String::new(),
             session_id: "s4".into(),
             budget_guard_info: Some(info_ok),
+            effective_model: String::new(),
         };
         let s = settle_child(&not_over);
         assert!(s.ok, "未超限 ⇒ ok 保持");
@@ -13860,5 +14081,241 @@ data: [DONE]\n\n";
                 assert_eq!(got, 0, "[{tag}] showInTui=false ⇒ 零事件（AC-9）");
             }
         }
+    }
+
+    // ───── `intent-cache-echo` S1：路由判定缓存（AC-1/2/3）────────────────────────
+
+    /// 续跑面执行核（缓存 AC-1/2 的观测面：第二轮必须**零裁断请求**）。
+    fn run_session_with(
+        cfg: &Config,
+        root: &std::path::Path,
+        session_id: &str,
+        goal: &str,
+    ) -> Result<RunOnceOutcome, String> {
+        let paths = RuntimePaths::from_root(root);
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("ws");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut on_event = |_: &RunEvent| {};
+        run_once_in_session(
+            cfg,
+            &paths,
+            ws.as_path(),
+            goal,
+            ApprovalPolicy::Deny,
+            &cancel,
+            session_id,
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None,
+        )
+    }
+
+    /// journal 里全部 `intent-route` 行载荷（按行序）。
+    fn intent_route_lines(root: &std::path::Path, session_id: &str) -> Vec<serde_json::Value> {
+        let path = root.join("sessions").join(format!("{session_id}.jsonl"));
+        std::fs::read_to_string(&path)
+            .expect("journal 文件")
+            .lines()
+            .filter(|l| l.contains("\"intent-route\""))
+            .map(|l| serde_json::from_str(l).expect("合法 JSON"))
+            .collect()
+    }
+
+    /// AC-1：同会话第二轮、配置未变 ⇒ **零裁断请求** + journal 行带 `cached:true`。
+    ///
+    /// 判据：Jev stub 只回放**一轮**判定（choice + Noul 两发）——第二轮若再发
+    /// 裁断请求，stub 线程已退出 ⇒ 请求挂起 ⇒ 测试超时失败（天然计数）。
+    #[test]
+    fn ice_s1_second_turn_zero_verdict_and_cached_line() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("ice-hit");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
+        )
+        .expect("models");
+        let cfg = decision_cfg("cheap/haiku-class");
+        // 第一轮：真实判定（trivial 命中 ⇒ cheap）。fresh 轮（run_once）自建会话。
+        let first = run_with(&cfg, &root, "这个函数什么意思").expect("第一轮 run");
+        assert!(first.ok, "第一轮：{}", first.contract);
+        assert_eq!(
+            first.effective_model, "cheap/haiku-class",
+            "第一轮生效模型 = 判定结论"
+        );
+        // 第二轮：**同会话**续跑（run_once_in_session）——缓存必须命中（零裁断请求）。
+        // 注意：fresh 轮的 `intent-route` 行写在自建会话里；续跑面读同一 journal。
+        let second = run_session_with(&cfg, &root, &first.session_id, "再来一轮").expect("第二轮");
+        assert!(second.ok, "第二轮：{}", second.contract);
+        assert_eq!(
+            second.effective_model, "cheap/haiku-class",
+            "第二轮沿用缓存结论"
+        );
+        let lines = intent_route_lines(&root, &first.session_id);
+        // fresh 轮（run_once）与续跑轮（run_once_in_session）各自留痕——共两条。
+        assert_eq!(
+            lines.len(),
+            2,
+            "每轮恰一条 intent-route 行：{}",
+            lines.len()
+        );
+        let p1 = &lines[0]["payload"];
+        let p2 = &lines[1]["payload"];
+        // 判定轮：`cached:false` + `sig`（缓存源——下一轮凭 sig 复用）。
+        assert_eq!(
+            p1["cached"],
+            serde_json::json!(false),
+            "判定轮 cached:false：{p1}"
+        );
+        assert!(
+            p1["sig"].as_str().is_some_and(|v| !v.is_empty()),
+            "判定轮带签名（缓存源）：{p1}"
+        );
+        assert_eq!(
+            p2["cached"],
+            serde_json::json!(true),
+            "缓存轮带 cached:true：{p2}"
+        );
+        assert!(
+            p2["sig"].as_str().is_some_and(|v| !v.is_empty()),
+            "缓存轮带签名：{p2}"
+        );
+        assert_eq!(p2["to"], p1["to"], "缓存轮 to 沿用上一轮结论：{p2}");
+    }
+
+    /// AC-2：签名相关字段变化（主力模型）⇒ 缓存失效 ⇒ 第二轮重判（stub 回放
+    /// 第二轮判定 ⇒ 请求必发生）。
+    #[test]
+    fn ice_s1_config_change_invalidates_cache() {
+        // 两发判定回放（两轮各一次 choice + Noul）。
+        let s = stubs(format!(
+            "{}\n{}",
+            jev_body("trivial", 0.93, 0.95),
+            jev_body("work", 0.99, 0.99)
+        ));
+        let root = temp_root("ice-invalidate");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
+        )
+        .expect("models");
+        let cfg = decision_cfg("cheap/haiku-class");
+        let first = run_with(&cfg, &root, "这个函数什么意思").expect("第一轮");
+        assert!(first.ok);
+        // 主力模型变化（m1 → m2）：models.json 增补 m2 条目。
+        let models2 = std::fs::read_to_string(root.join("models.json"))
+            .expect("读 models")
+            .replace("\"m1\":{\"reasoning\":false", "\"m1\":{\"reasoning\":false")
+            .replace(
+                r#""models":{
+                    "m1""#,
+                r#""models":{
+                    "m1""#,
+            );
+        let _ = models2;
+        // 直接改 config 的 defaultModel 为不存在的 m9 ⇒ 选型失败会炸——改用
+        // 更诚实的失效面：threshold 变化（decision 段字段，AC-2 明列）。
+        let cfg2 = Config::from_json_validated(&format!(
+            r#"{{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/tmp-t197-sessions",
+                "approval": {{ "mode": "deny-bash" }},
+                "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
+                "logging": {{ "level": "info", "dir": "~/tmp-t197-logs" }},
+                "decision": {{
+                    "model": "decider/jev-latest",
+                    "low": "cheap/haiku-class",
+                    "enabled": true,
+                    "threshold": 0.95,
+                    "midThreshold": 0.96
+                }}
+            }}"#
+        ))
+        .expect("cfg2");
+        // 第二轮：threshold 0.7→0.95 ⇒ 签名变化 ⇒ 重判（work ⇒ 回落主力）。
+        // stub 只有一轮 trivial 回放——第二轮判定拿到的是 work 应答（按序回放）。
+        let second =
+            run_session_with(&cfg2, &root, &first.session_id, "改阈值再跑").expect("第二轮");
+        assert!(second.ok, "第二轮：{}", second.contract);
+        // 重判 ⇒ 第二轮行 `cached:false`（真实判定轮）+ 新签名（threshold 0.95）。
+        let lines = intent_route_lines(&root, &first.session_id);
+        assert_eq!(lines.len(), 2);
+        let p1 = &lines[0]["payload"];
+        let p2 = &lines[1]["payload"];
+        assert_eq!(
+            p2["cached"],
+            serde_json::json!(false),
+            "配置变化 ⇒ 重判（cached:false）：{p2}"
+        );
+        assert_ne!(
+            p1["sig"], p2["sig"],
+            "签名随配置变化（失效判据生效）：{p1} vs {p2}"
+        );
+        assert_eq!(
+            p2["routed"],
+            serde_json::json!(false),
+            "重判结论 = 回落主力：{p2}"
+        );
+    }
+
+    /// AC-3：缓存读点遇**缺失/损坏** ⇒ fail-open（`lookup` 返回 `None`，
+    /// 调用方照常判定——不报错、不静默崩溃）。
+    ///
+    /// 注：journal 整体损坏时 `SessionStore`/`SessionJournal::open` 本身 fail-closed
+    /// （续跑前置即拒——那是会话面的既有纪律，不属缓存面）；本测试钉住**缓存读点**
+    /// 的 fail-open 语义（`route_cache::lookup` 对缺失/损坏路径返回 `None`）。
+    #[test]
+    fn ice_s1_cache_read_fail_open() {
+        let dir = std::env::temp_dir().join(format!("soxbot-ice-failopen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        // ① 缺失 ⇒ None（首轮/换会话天然路径）。
+        assert!(crate::route_cache::lookup(&dir.join("nope.jsonl"), "SIG").is_none());
+        // ② 损坏内容 ⇒ None（不 panic、不报错）。
+        let path = dir.join("corrupt.jsonl");
+        std::fs::write(&path, "这不是 JSON\n").expect("写坏文件");
+        assert!(
+            crate::route_cache::lookup(&path, "SIG").is_none(),
+            "损坏 ⇒ 照常判定"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// AC-6 邻接：路由未启用 ⇒ `effective_model` 空串（不造数）且行为零变化。
+    #[test]
+    fn ice_s1_routing_disabled_effective_model_empty() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("ice-disabled");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
+        )
+        .expect("models");
+        let cfg = Config::from_json_validated(
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/tmp-t197-sessions",
+                "approval": { "mode": "deny-bash" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/tmp-t197-logs" }
+            }"#,
+        )
+        .expect("无 decision 配置");
+        let out = run_with(&cfg, &root, "任意消息").expect("run");
+        assert!(out.ok);
+        assert_eq!(
+            out.effective_model, "",
+            "路由未启用 ⇒ 空串（无真值不造数；S2 回显面另行兜底）"
+        );
     }
 }

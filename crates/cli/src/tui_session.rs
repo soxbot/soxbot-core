@@ -11745,6 +11745,7 @@ mod tests {
         let (v, b) = spawn_done_parts(Ok(RunOnceOutcome {
             session_id: "s".into(),
             compact_cost_tokens: 0,
+            effective_model: String::new(),
             model_text: "模型原文".into(),
             ok: true,
             contract: "契约甲".into(),
@@ -11755,6 +11756,7 @@ mod tests {
         let (v2, b2) = spawn_done_parts(Ok(RunOnceOutcome {
             session_id: "s".into(),
             compact_cost_tokens: 0,
+            effective_model: String::new(),
             model_text: String::new(),
             ok: true,
             contract: "契约乙".into(),
@@ -11833,6 +11835,7 @@ mod tests {
                 model_text: String::new(),
                 ok: true,
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
             })
         });
         let (ev_tx, _ev_rx) = std::sync::mpsc::channel::<RunEvent>();
@@ -12967,6 +12970,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -13026,6 +13030,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -13101,6 +13106,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract:
@@ -13156,6 +13162,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: "① ok\n".into(),
@@ -14257,6 +14264,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -14447,6 +14455,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -14633,6 +14642,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -14730,6 +14740,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：hi！\n".into(),
@@ -14811,6 +14822,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract:
@@ -14901,6 +14913,7 @@ mod tests {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: false,
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
             })
         });
@@ -14960,6 +14973,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -15017,6 +15031,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -15100,6 +15115,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -15167,6 +15183,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -15225,6 +15242,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -15385,6 +15403,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -15474,6 +15493,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -15559,6 +15579,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -15637,6 +15658,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: false,
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n".into(),
@@ -15728,6 +15750,7 @@ mod tests {
                 Ok(RunOnceOutcome {
                     session_id: String::new(),
                     compact_cost_tokens: 0,
+                    effective_model: String::new(),
                     model_text: String::new(),
                     ok: true,
                     contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -15834,6 +15857,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!(
@@ -15937,6 +15961,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!("── 交付契约 ──\n① 结论：完成[{goal}]\n"),
@@ -16003,6 +16028,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
@@ -16048,6 +16074,7 @@ mod tests {
                 Ok(RunOnceOutcome {
                     session_id: String::new(),
                     compact_cost_tokens: 0,
+                    effective_model: String::new(),
                     model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
                     contract: "失败契约".into(),
@@ -16075,6 +16102,7 @@ mod tests {
                 Ok(RunOnceOutcome {
                     session_id: String::new(),
                     compact_cost_tokens: 0,
+                    effective_model: String::new(),
                     model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
                     contract: "c".into(),
@@ -16192,6 +16220,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -16280,6 +16309,7 @@ mod tests {
         let ok = Ok(RunOnceOutcome {
             session_id: "s".into(),
             compact_cost_tokens: 0,
+            effective_model: String::new(),
             model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
             ok: true,
             contract: String::new(),
@@ -16287,6 +16317,7 @@ mod tests {
         let fail = Ok(RunOnceOutcome {
             session_id: String::new(),
             compact_cost_tokens: 0,
+            effective_model: String::new(),
             model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
             ok: false,
             contract: "失败契约".into(),
@@ -16337,6 +16368,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -16412,6 +16444,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -16503,6 +16536,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -16872,6 +16906,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
@@ -16963,6 +16998,7 @@ mod tests {
                 model_text: String::new(),
                 ok: false,
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
             })
         });
@@ -17061,6 +17097,7 @@ mod tests {
                 session_id: String::new(), model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                     ok: false,
                     compact_cost_tokens: 0,
+                    effective_model: String::new(),
                     contract: "── 交付契约 ──\n① 结论：Run 已取消\n② 产物：（无产物）\n③ 未完成/风险：（无）\n".into(),
                 });
             }
@@ -17074,6 +17111,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!(
@@ -17158,6 +17196,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract:
@@ -17229,6 +17268,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -17313,6 +17353,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -17411,6 +17452,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: sid.clone(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：完成\n".into(),
@@ -17491,6 +17533,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -17558,6 +17601,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -17635,6 +17679,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -17728,6 +17773,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -17792,6 +17838,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -17876,6 +17923,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -17945,6 +17993,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -18034,6 +18083,7 @@ mod tests {
                 Ok(RunOnceOutcome {
                     session_id: String::new(),
                     compact_cost_tokens: 0,
+                    effective_model: String::new(),
                     model_text: String::new(),
                     ok: true,
                     contract: String::new(),
@@ -18114,6 +18164,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -18214,6 +18265,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: format!("── 交付契约 ──\n① 结论：{verdict}\n"),
@@ -18270,6 +18322,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -18325,6 +18378,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -18387,6 +18441,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -18461,6 +18516,7 @@ mod tests {
                 Ok(RunOnceOutcome {
                     session_id: String::new(),
                     compact_cost_tokens: 0,
+                    effective_model: String::new(),
                     model_text: String::new(),
                     ok: true,
                     contract: String::new(),
@@ -18529,6 +18585,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -18649,6 +18706,7 @@ mod tests {
                 Ok(RunOnceOutcome {
                     session_id: String::new(),
                     compact_cost_tokens: 0,
+                    effective_model: String::new(),
                     model_text: String::new(),
                     ok: true,
                     contract: String::new(),
@@ -18719,6 +18777,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -18930,6 +18989,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -19002,6 +19062,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -19089,6 +19150,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(), // #128(a)：mock 字段（TUI 不消费）
                 ok: true,
                 contract: String::new(),
@@ -20025,6 +20087,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -20122,6 +20185,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -20501,6 +20565,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -21717,6 +21782,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -21781,6 +21847,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -21944,6 +22011,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -22019,6 +22087,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -22198,6 +22267,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -22267,6 +22337,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: "sess-s2-a".to_string(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -22343,6 +22414,7 @@ mod tests {
                 session_id: String::new(),
                 model_text: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 ok: true,
                 contract: String::new(),
             })
@@ -22408,6 +22480,7 @@ mod tests {
             Ok(RunOnceOutcome {
                 session_id: "sess-s2-h".to_string(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -22511,6 +22584,7 @@ data: [DONE]\n\n";
             Ok(RunOnceOutcome {
                 session_id: sid.clone(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -22746,6 +22820,7 @@ data: [DONE]\n\n";
             Ok(RunOnceOutcome {
                 session_id: sid.clone(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -22802,6 +22877,7 @@ data: [DONE]\n\n";
             Ok(RunOnceOutcome {
                 session_id: sid.clone(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -23709,6 +23785,7 @@ mod session_cli_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -23763,6 +23840,7 @@ mod session_cli_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -23945,6 +24023,7 @@ mod session_cli_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -24019,6 +24098,7 @@ mod session_cli_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: format!("── 交付契约 ──\n① 结论：完成[{goal}]\n"),
@@ -24091,6 +24171,7 @@ mod session_cli_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -24149,6 +24230,7 @@ mod session_cli_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -24915,6 +24997,7 @@ mod session_cli_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -25055,6 +25138,7 @@ mod session_cli_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -25128,6 +25212,7 @@ mod session_cli_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -25198,6 +25283,7 @@ mod session_cli_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -25697,6 +25783,7 @@ mod tc_tsf_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：ok\n".into(),
@@ -25770,6 +25857,7 @@ mod tc_tsf_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: "── 交付契约 ──\n① 结论：延迟送达但仍须上屏\n".into(),
@@ -25886,6 +25974,7 @@ mod tc_tsf_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: format!("── 交付契约 ──\n① 结论：{goal}\n"),
@@ -26266,6 +26355,7 @@ mod tc_tsf_defect_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),
@@ -26406,6 +26496,7 @@ mod tc_tsf_defect_tests {
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
+                effective_model: String::new(),
                 model_text: String::new(),
                 ok: true,
                 contract: String::new(),

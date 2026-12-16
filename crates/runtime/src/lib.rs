@@ -25,6 +25,8 @@ pub mod logging;
 pub mod paths;
 pub mod pi_migrate;
 pub mod queue;
+/// `intent-cache-echo` S1：意图路由判定缓存（配置未变 = 跳过判定；journal 载体）。
+pub mod route_cache;
 pub mod router;
 /// `-p` 单次 Run 组合层（T10）：config→models→沙箱→审批→循环→交付契约。
 pub mod run;
