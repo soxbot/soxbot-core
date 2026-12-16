@@ -90,6 +90,9 @@ mod tests {
         // 两个传输实现可构造（Default + new 一致）。
         let _: OpenAiCompletions = OpenAiCompletions::default();
         let _: AnthropicMessages = AnthropicMessages::default();
+        // **#auto-compact-fix（2026-11）**：宽度感知口径（回归修订）——4 个 ASCII
+        // 字符 = ceil(4/4) 字节基线 + 0 宽字符 = 1（ASCII 只走字节基线，不高估；
+        // 宽字符才额外 +1，见 capability.rs）。
         assert!(estimate_tokens(&["abcd"]) == 1);
     }
 }

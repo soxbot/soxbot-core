@@ -840,9 +840,11 @@ mod tests {
     #[test]
     fn tc11b_fallback_retry_succeeds() {
         // 回退成功路径：第一次超窗 ⇒ 减半重试 ⇒ 第二次不超窗。
-        // 参数精确构造：6 条消息(各 ~15 token) + ctx=60 + keep_ratio=0.5 + 摘要 40 token。
-        // 第一次：kept=2(30t) + summary(40t) + goal(5t) = 75 > 60 ⇒ 超窗。
-        // 减半：kept=1(15t) + summary(40t) + goal(5t) = 60 ≤ 60 ⇒ 成功。
+        // 参数按**估算口径（回归修订：bytes/4 + 宽字符数，见 capability.rs）**精确构造：
+        // 6 条消息(各 8 token：13B ⇒ ceil(13/4)=4 + 4 宽) + ctx=60 + keep_ratio=0.5
+        // + 摘要 160 字符 ASCII(=40 token) + goal(2 token)。
+        // 第一次：budget=30 ⇒ kept=3(24t) + summary(40t) + goal(2t) = 66 > 60 ⇒ 超窗。
+        // 减半：budget=15 ⇒ kept=1(8t) + 40 + 2 = 50 ≤ 60 ⇒ 成功。
         let (_dir, store) = open_store();
         let meta = store.create_session("TC-11b").expect("建会话");
         for i in 1..=6 {
@@ -854,12 +856,12 @@ mod tests {
                     } else {
                         Role::Assistant
                     },
-                    &format!("消息{i}占位占位占位"),
+                    &format!("消息{i}占位"),
                 )
                 .expect("写");
         }
         let sel = test_sel(60);
-        // 摘要 = 160 字符 ASCII ≈ 40 token。
+        // 摘要 = 160 字符 ASCII ⇒ ceil(160/4)=40 字节基线 + 0 宽 = 40 token。
         let transport = ScriptedTransport::new(&"a".repeat(160));
         let cancel = AtomicBool::new(false);
         let params = CompactParams {
@@ -1051,10 +1053,10 @@ mod tests {
             keep_recent_tokens: 50,
             summary: SummaryParams::default(),
         };
-        // keep_ratio 预算只有 5 token，但 keepRecent 下限 50 ⇒ 从末尾扩展至 ≥50
-        // （每条 ~18 token ⇒ 3 条即满足，54 ≥ 50）。
+        // keep_ratio 预算只有 25 token（0.25×100），但 keepRecent 下限 50 ⇒ 从末尾
+        // 扩展至 ≥50（估算口径每条 ~18 token ⇒ 3 条即满足，54 ≥ 50）。
         let (_, kept_from, n) = compute_cut_seq_params(&msgs, 100, &params_floor);
-        assert_eq!(n, 3, "keepRecent=50 ⇒ 恰好扩展到 3 条（54≥50）");
+        assert_eq!(n, 3, "keepRecent=50 ⇒ 扩展到 3 条（54≥50）");
         assert_eq!(kept_from, msgs.last().unwrap().seq - (n as u64) + 1);
         // 全部消息 tokens < 下限 ⇒ 全保留（不凭空造消息）。
         let params_all = CompactParams {

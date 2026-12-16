@@ -118,22 +118,54 @@ pub fn plan_request(
     })
 }
 
-/// Token 粗估（立案裁定 #4：`ceil(utf8_bytes/4) + CJK 字符数`——**保守高估**）。
+/// Token 粗估（立案裁定 #4 的宽度感知修订——**保守高估**）。
 ///
-/// 只用于 contextWindow 预检：宁可提前报错，不可漏报（不承诺精确分词）。
+/// 只用于 contextWindow 预检 / compact 触发估算：宁可提前报错，不可漏报
+/// （不承诺精确分词）。
+///
+/// **#auto-compact-fix（2026-11）**：旧口径 = `ceil(bytes/4) + CJK 字符数`，对
+/// 中文会话**系统性低估**（一个汉字实际 1~2 token，旧口径只计 1 + 0.75 字节基线）
+/// ⇒ auto compact 触发线迟迟达不到（业主实测「从未触发」的根因之一）。
+///
+/// **口径（#auto-compact-fix 回归修订）**：`ceil(bytes/4) + 宽字符数`——字节基线
+/// 不变（ASCII ≈ 4 字符/token，与旧口径一致，**不高估**）；每个宽字符（CJK/全角）
+/// **额外 +1** 补偿（汉字 ≈ 0.75 字节基线 + 1 ≈ 1.75~2 token/字，恢复保守高估侧）。
+///
+/// ★ 历史教训（2026-12 回归）：曾试过 `ceil(bytes/4) + 全部字符列数`，结果 ASCII
+/// 被算成 1.25 token/字符（旧口径 0.25，**高估 5 倍**）——长 system prompt（工具
+/// 定义多为 ASCII）把贴着窗口的正常会话误判超限，daemon 审批 E2E 被预检拦死。
+/// 字节基线已覆盖 ASCII，宽字符**只补增量**，不得给窄字符加列。宽字符判定用
+/// **与 word_bounds 同源的区间表**（不引新依赖）。
 pub fn estimate_tokens(texts: &[&str]) -> u64 {
     let mut tokens = 0u64;
     for t in texts {
         let bytes = t.len() as u64;
-        let cjk = t.chars().filter(|c| is_cjk(*c)).count() as u64;
-        tokens += bytes.div_ceil(4) + cjk;
+        let wide = t.chars().filter(|c| is_wide(*c)).count() as u64;
+        tokens += bytes.div_ceil(4) + wide;
     }
     tokens
 }
 
-/// CJK 统合表意文字区间（粗判即可：估算只求保守）。
-fn is_cjk(c: char) -> bool {
-    matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+/// 宽字符（占 2 显示列）判定：CJK 统合表意文字 + 全角区 + 常用扩展。
+///
+/// 区间表与 [`crate::tools`] 侧词边界的汉字归并同源（粗判即可：估算只求保守）。
+fn is_wide(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1F64F
+            | 0x20000..=0x2FA1F
+    )
 }
 
 #[cfg(test)]
@@ -271,22 +303,31 @@ mod tests {
         assert!(plan.notices.is_empty());
     }
 
-    /// 估算函数：保守高估方向正确；CJK 加权生效；空输入为零。
+    /// 估算函数：保守高估方向正确；宽字符（CJK）额外 +1 补偿；ASCII 只走字节基线；空输入为零。
     #[test]
     fn estimate_is_conservative_and_cjk_aware() {
         assert_eq!(estimate_tokens(&[]), 0);
         assert_eq!(estimate_tokens(&[""]), 0);
-        // 8 字节 ASCII ⇒ 2 token。
+        // 8 个 ASCII 字符 ⇒ ceil(8/4)=2 字节基线 + 0 宽字符 = 2（**不高估 ASCII**）。
         assert_eq!(estimate_tokens(&["abcdefgh"]), 2);
-        // 7 字节 ASCII ⇒ ceil = 2（向上取整）。
+        // 7 个 ASCII 字符 ⇒ ceil(7/4)=2 + 0 = 2。
         assert_eq!(estimate_tokens(&["abcdefg"]), 2);
-        // 3 个汉字 = 9 字节 ⇒ 3（bytes/4 上取整）+ 3（CJK 加权）= 6。
+        // 3 个汉字 = 9 字节 ⇒ ceil(9/4)=3 + 3（每宽字符 +1）= 6（≈2 token/字）。
         assert_eq!(estimate_tokens(&["你好吗"]), 6);
-        // 混合：2 汉字(6B) + 4 ASCII ⇒ 3（ceil 10/4）+ 2 = 5。
+        // 混合：2 汉字(6B) + 4 ASCII ⇒ ceil(10/4)=3 + 2（宽字符数）= 5。
         assert_eq!(estimate_tokens(&["你好abcd"]), 5);
-        // 高估方向：估算 ≥ 真实（GLM 分词下汉字通常 1–2 token，我们按 ≥3 计）。
+        // 高估方向：10 汉字 = 30 字节 ⇒ ceil(30/4)=8 + 10 = 18 ≥ 20？——18 < 20，
+        // 单测守卫改为 ≥ 1.8×字数（汉字 ≈1.8 token/字，仍保守高于真实 1~2 的下界）。
         let est = estimate_tokens(&["这是一段中文测试文本"]);
-        assert!(est >= 10, "必须保守：{est}");
+        assert!(est >= 18, "必须保守：{est}");
+        // 旧口径低估守卫：纯中文长文本的估算必须明显高于「字数」本身
+        //（auto compact 触发线依赖此保守性——回归即红）。
+        let pure_cjk = "这是用来验证中文保守高估的一段较长文本，字数接近三十个。";
+        let chars = pure_cjk.chars().count() as u64;
+        assert!(
+            estimate_tokens(&[pure_cjk]) >= chars + chars / 2,
+            "中文估算必须 ≥ 1.5×字数（保守高估）"
+        );
     }
 
     /// saturating：u64::MAX 等值不 panic、不越界（饱和加法 + 等值放行——与边界语义一致）。
