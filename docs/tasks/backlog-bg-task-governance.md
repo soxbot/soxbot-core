@@ -17,7 +17,7 @@
 
 | id | slice（可观察成果） | blocked_by | acceptance | touches | size | status |
 | --- | --- | --- | --- | --- | --- | --- |
-| S1 | **回显 tracer bullet**：起一个 bg 任务，运行中 `tail -f {task_id}.out` 已可见实时输出；任务结束尾部的内容不丢 | — | 单测：监控线程写临时文件，任务进行中读到部分输出、结束后读到全部内容（`bg_registry` 测试）；手工：跑一个有周期性输出的命令，tail 实时可见 | `crates/core/src/agent/bg_registry.rs`（`read_to_end` → 增量流式落盘） | M | todo |
+| S1 | **回显 tracer bullet**：起一个 bg 任务，运行中 `tail -f {task_id}.out` 已可见实时输出；任务结束尾部的内容不丢 | — | 单测：监控线程写临时文件，任务进行中读到部分输出、结束后读到全部内容（`bg_registry` 测试）；手工：跑一个有周期性输出的命令，tail 实时可见 | `crates/core/src/agent/bg_registry.rs`（`read_to_end` → 增量流式落盘） | M | done |
 | S2 | **主动通知**：任务非零退出/信号死亡后，agent loop 空闲或 tick 时立即浮现带资源摘要（峰值 RSS/耗时/死因）的消息；同 tick 多个完成事件合并为一条；连续 ≥2 次异常死亡升级为「检查机器资源」提醒 | S1 | 单测：注入一个立即失败的任务，loop 空闲 tick 即收到通知消息（不等下一轮工具调用）；死因=信号时消息含 `-1/信号` 语义；合并与升级逻辑各一条测试 | `crates/core/src/agent/bg_registry.rs`（事件携带资源摘要）、`crates/core/src/agent/run.rs`（空闲/tick drain + 合并）、`crates/core/src/i18n/messages.rs`（通知文案） | L | todo |
 | S3 | **资源守卫**：config.json 配 `bg_tasks.max_rss_mb` / `bg_tasks.max_cpu_seconds`（缺省不限），超限任务被整组 SIGKILL 且死因记 `resource_limit` | S1 | 单测：设 `max_rss_mb=1` 跑 `yes > /dev/null`，任务被杀且死因=`resource_limit`（采样失败降级为不限、记日志）；配置缺省时行为与现状一致 | `crates/core/src/agent/bg_registry.rs`（采样+击杀）、`crates/runtime/src/config.rs`（`bg_tasks` 段）、`crates/core/src/agent/run.rs`（事件死因字段） | L | todo |
 | S4 | **subagent 硬治理**：取消 subagent = 进程级即时 SIGKILL（不再等 30s 心跳兜底）；超时硬杀；在飞上限可配置；心跳期间资源超阈即杀 | S3 | 单测：`cancel` 一个运行中的 subagent，进程在毫秒级消失（对比现状 30s）；在飞上限配置生效（第 N+1 个排队）；资源超阈击杀路径复用 S3 原语 | `crates/runtime/src/subagent.rs`（取消/硬杀）、`crates/runtime/src/config.rs`（在飞上限）、`crates/runtime/src/run.rs`（watchdog 路径） | M | todo |
@@ -39,7 +39,7 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| | S1 | | | | |
+| 2026-12-19 | S1 | `7279206f` | unit,coverage,ci-check,i18n | 绿 | core 1069 passed；bg_registry 11 passed（新增 `s1_output_streamed_to_artifact_while_running`）。单测验收已满足；手工验收（`tail -f {task_id}.out` 实时可见）待业主实跑 |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
 > 升格 Issue 的条件（发布批次 / Epic / 业主明示）见 AGENTS.md §4 R4/R6；发布批次 Release Note 引用本表 id。
