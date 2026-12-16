@@ -5,7 +5,7 @@
 
 - 计划文档：`docs/tasks/plan-intent-cache-echo.md`
 - 确认日期：2026-12-18
-- 状态：active（S1 进行中）
+- 状态：done（S1+S2+S3 全部收口，2026-12-19）
 
 ## 1. 范围摘要
 
@@ -25,7 +25,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | S1 | **tracer**：路由判定结果缓存端到端——同会话第二轮零裁断请求、journal 行带 `cached:true`，配置变化/缓存损坏即失效重判 | — | 单测：mock 计数（第二轮 0 发裁断 HTTP）+ journal 回放见 `cached:true`；失效矩阵（decision 段/主力模型/key 存在性任一变化 ⇒ 重判）；fail-open（缺失/损坏 ⇒ 判定）；`RunOnceOutcome` 带出 `effective_model`（`provider/model` 串）供 S2 消费 | `crates/runtime/src/run.rs`（`apply_intent_routing` 接线 + 缓存读写）、`crates/core/src/session/journal.rs`（行形态扩展） | M | done |
 | S2 | **回显**：每个 run 结束（成功/失败/取消终态）TUI 会话流恰一行 `⟳ 模型：<provider/model>`；路由未启用照显主力模型 | S1 | 单测：终态三臂（Succeeded/Failed/Cancelled）各恰一行；`decision.enabled=false` 仍有回显；i18n 三语入 `messages.rs`；状态栏既有钉板与 `intent-route` 行纪律测试不回归 | `crates/cli/src/tui_session.rs`、`crates/cli/src/tui_bridge.rs`、`crates/core/src/i18n/messages.rs` | M | done |
-| S3 | **记账收口**：`fastlane.md` 追加各行 + 台账 §2 打勾 + 受影响门禁集合全绿 + `classify-change.sh` 复核 | S1, S2 | `bash scripts/gate.sh all` 或受影响门禁子集全绿；fastlane 每 commit 一行；本表 §4 执行记录完整 | `docs/tasks/fastlane.md`、本文件 | S | todo |
+| S3 | **记账收口**：`fastlane.md` 追加各行 + 台账 §2 打勾 + 受影响门禁集合全绿 + `classify-change.sh` 复核 | S1, S2 | `bash scripts/gate.sh all` 或受影响门禁子集全绿；fastlane 每 commit 一行；本表 §4 执行记录完整 | `docs/tasks/fastlane.md`、本文件 | S | done |
 
 > 纪律（to-backlog §1–§2）：
 > - 每条切片独立可演示、独立可验收，大小适配单个上下文窗口；
@@ -43,6 +43,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-19 | S1 | `07eaa094` | unit,coverage,ci-check,i18n,contract | 绿 | 缓存源语义修正一处（`cached` 是观测面非开关）；ADR-061 同提交；S2 解锁 |
 | 2026-12-19 | S2 | `c3377f5` | unit,coverage,ci-check,i18n | 绿 | 回显落地：`RunEvent::EffectiveModel`（瞬时行，不迁 7 态/不上 wire）+ `TuiEffModel` 三语 + runtime 两入口兜底（路由未启用 ⇒ 回落判定前主力，S1「另行兜底」注释落地；journal 行口径不动）+ cli 四处 run 线程出口接线；测试 +7（runtime 3 + cli 4，含旧断言按 S2 语义更新） |
+| 2026-12-19 | S3 | `99e8c3e`+收口追认行 | ci-check | 绿 | 验收项已随 S2 收口提交满足（fastlane 行 + 台账打勾 + 门禁全绿 + classify 复核）；S1 fastlane 漏记行由追认行补齐 |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
 > 升格 Issue 的条件（发布批次 / Epic / 业主明示）见 AGENTS.md §4 R4/R6；发布批次 Release Note 引用本表 id。
