@@ -23,7 +23,7 @@
 
 | id | slice（可观察成果） | blocked_by | acceptance | touches | size | status |
 | --- | --- | --- | --- | --- | --- | --- |
-| S1 | **tracer**：路由判定结果缓存端到端——同会话第二轮零裁断请求、journal 行带 `cached:true`，配置变化/缓存损坏即失效重判 | — | 单测：mock 计数（第二轮 0 发裁断 HTTP）+ journal 回放见 `cached:true`；失效矩阵（decision 段/主力模型/key 存在性任一变化 ⇒ 重判）；fail-open（缺失/损坏 ⇒ 判定）；`RunOnceOutcome` 带出 `effective_model`（`provider/model` 串）供 S2 消费 | `crates/runtime/src/run.rs`（`apply_intent_routing` 接线 + 缓存读写）、`crates/core/src/session/journal.rs`（行形态扩展） | M | active |
+| S1 | **tracer**：路由判定结果缓存端到端——同会话第二轮零裁断请求、journal 行带 `cached:true`，配置变化/缓存损坏即失效重判 | — | 单测：mock 计数（第二轮 0 发裁断 HTTP）+ journal 回放见 `cached:true`；失效矩阵（decision 段/主力模型/key 存在性任一变化 ⇒ 重判）；fail-open（缺失/损坏 ⇒ 判定）；`RunOnceOutcome` 带出 `effective_model`（`provider/model` 串）供 S2 消费 | `crates/runtime/src/run.rs`（`apply_intent_routing` 接线 + 缓存读写）、`crates/core/src/session/journal.rs`（行形态扩展） | M | done |
 | S2 | **回显**：每个 run 结束（成功/失败/取消终态）TUI 会话流恰一行 `⟳ 模型：<provider/model>`；路由未启用照显主力模型 | S1 | 单测：终态三臂（Succeeded/Failed/Cancelled）各恰一行；`decision.enabled=false` 仍有回显；i18n 三语入 `messages.rs`；状态栏既有钉板与 `intent-route` 行纪律测试不回归 | `crates/cli/src/tui_session.rs`、`crates/cli/src/tui_bridge.rs`、`crates/core/src/i18n/messages.rs` | M | todo |
 | S3 | **记账收口**：`fastlane.md` 追加各行 + 台账 §2 打勾 + 受影响门禁集合全绿 + `classify-change.sh` 复核 | S1, S2 | `bash scripts/gate.sh all` 或受影响门禁子集全绿；fastlane 每 commit 一行；本表 §4 执行记录完整 | `docs/tasks/fastlane.md`、本文件 | S | todo |
 
@@ -41,7 +41,7 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| | S1 | | | | |
+| 2026-12-19 | S1 | `07eaa094` | unit,coverage,ci-check,i18n,contract | 绿 | 缓存源语义修正一处（`cached` 是观测面非开关）；ADR-061 同提交；S2 解锁 |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
 > 升格 Issue 的条件（发布批次 / Epic / 业主明示）见 AGENTS.md §4 R4/R6；发布批次 Release Note 引用本表 id。
