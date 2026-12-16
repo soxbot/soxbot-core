@@ -1128,7 +1128,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "读不到")]
     fn guard_panics_when_source_unreadable() {
-        let dir = std::env::temp_dir().join(format!("soxbot-i216-guard-bin-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("soxbot-i216-guard-bin-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("建夹具目录");
         // 0xFF 0xFE 不是合法 UTF-8 ⇒ `read_to_string` 返回 Err ⇒ 守卫 panic。

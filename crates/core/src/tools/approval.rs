@@ -936,9 +936,8 @@ impl BlastRadiusGate {
                 let req = if crate::tools::blast_radius::has_command_substitution(command) {
                     // S3（6B/10A）：嵌套体同样可确认，但必须附一行替换提示——
                     // 框里的命令文本不等于执行结果。
-                    ApprovalRequest::bash(command, Some("lane-c")).with_note(
-                        Key::ApprLaneCConfirmSubstitution.render(Lang::Zh, &[]),
-                    )
+                    ApprovalRequest::bash(command, Some("lane-c"))
+                        .with_note(Key::ApprLaneCConfirmSubstitution.render(Lang::Zh, &[]))
                 } else {
                     ApprovalRequest::bash(command, Some("lane-c"))
                 };
@@ -958,7 +957,7 @@ impl BlastRadiusGate {
                     PromptAnswer::Deny => {
                         return Some(Decision::Deny {
                             reason: Key::ApprLaneCConfirmUserDenied.render(Lang::Zh, &[&why]),
-                        })
+                        });
                     }
                 }
             }
@@ -1087,10 +1086,7 @@ impl ApprovalStack {
     /// 难逆操作（[`ApprovalStack::contract_lines`]）。
     #[must_use]
     pub fn released(&self) -> Vec<LaneCReleasedRecord> {
-        self.released
-            .lock()
-            .expect("Lane C 放行台账锁")
-            .clone()
+        self.released.lock().expect("Lane C 放行台账锁").clone()
     }
 
     /// #221：**单一真源**——哪些档位命中 Lane C 时走「弹一次确认」通道。
@@ -1366,13 +1362,12 @@ mod tests {
                 );
             }
             // 非交互面：连问都不问（无人可问）；交互面：每条恰问一次。
-            let expected_asks = if mode == ApprovalMode::DenyReadonly
-                || mode == ApprovalMode::DenyBash
-            {
-                0
-            } else {
-                lane_c.len() * 2 // approve_bash + approve_bash_assessed
-            };
+            let expected_asks =
+                if mode == ApprovalMode::DenyReadonly || mode == ApprovalMode::DenyBash {
+                    0
+                } else {
+                    lane_c.len() * 2 // approve_bash + approve_bash_assessed
+                };
             assert_eq!(
                 asks.load(std::sync::atomic::Ordering::SeqCst),
                 expected_asks,
@@ -1384,10 +1379,11 @@ mod tests {
         // 但业主已在档位上明示授权 ⇒ 不打扰）。
         let bypass_asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let bypass_in = bypass_asks.clone();
-        let bypass = ApprovalStack::new(ApprovalMode::AutoApprove, move |_req: &ApprovalRequest| {
-            bypass_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            PromptAnswer::Deny
-        });
+        let bypass =
+            ApprovalStack::new(ApprovalMode::AutoApprove, move |_req: &ApprovalRequest| {
+                bypass_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                PromptAnswer::Deny
+            });
         for cmd in lane_c {
             assert_eq!(
                 bypass.gate().approve_bash(cmd),
@@ -1462,11 +1458,16 @@ mod tests {
         // 别的命令（同为 L2，但命令文本不同）：仍要问 ⇒ 也放行，但证明它走了确认路径。
         let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let asks_in = asks.clone();
-        let counting = ApprovalStack::new(ApprovalMode::Interactive, move |req: &ApprovalRequest| {
-            asks_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            assert!(req.text.contains("git push origin --delete"), "{}", req.text);
-            PromptAnswer::Deny
-        });
+        let counting =
+            ApprovalStack::new(ApprovalMode::Interactive, move |req: &ApprovalRequest| {
+                asks_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                assert!(
+                    req.text.contains("git push origin --delete"),
+                    "{}",
+                    req.text
+                );
+                PromptAnswer::Deny
+            });
         let _ = counting.gate().approve_bash(cmd_a);
         assert_eq!(
             asks.load(std::sync::atomic::Ordering::SeqCst),
@@ -1474,7 +1475,9 @@ mod tests {
             "首个命令必问"
         );
         // 换一条不同的 L2 命令 ⇒ 仍问。
-        let _ = counting.gate().approve_bash("git push origin --delete other-branch");
+        let _ = counting
+            .gate()
+            .approve_bash("git push origin --delete other-branch");
         assert_eq!(
             asks.load(std::sync::atomic::Ordering::SeqCst),
             2,
@@ -1493,7 +1496,11 @@ mod tests {
         let stack = ApprovalStack::new(ApprovalMode::Interactive, move |req: &ApprovalRequest| {
             seen_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             // 原始完整命令原样上框（不做拆解）。
-            assert!(req.text.starts_with("echo "), "应展示原始命令：{}", req.text);
+            assert!(
+                req.text.starts_with("echo "),
+                "应展示原始命令：{}",
+                req.text
+            );
             let note = req.note.as_deref().unwrap_or("");
             assert!(
                 note.contains("命令替换"),
@@ -1514,7 +1521,9 @@ mod tests {
             assert!(req.note.is_none(), "普通命令不该带提示：{:?}", req.note);
             PromptAnswer::Deny
         });
-        let _ = plain.gate().approve_bash("git push origin --delete feature-x");
+        let _ = plain
+            .gate()
+            .approve_bash("git push origin --delete feature-x");
     }
 
     /// #221 S2 / AC-5：非交互面（deny-bash / deny-readonly）⇒ 硬拒，理由明示「无可提问的
@@ -1614,10 +1623,7 @@ mod tests {
         for m in all {
             let confirms = ApprovalStack::lane_c_confirms_in(m);
             let bypasses = matches!(m, ApprovalMode::AutoApprove);
-            assert!(
-                !(confirms && bypasses),
-                "{m:?} 不得同时既问又放行"
-            );
+            assert!(!(confirms && bypasses), "{m:?} 不得同时既问又放行");
         }
     }
 
@@ -1636,10 +1642,11 @@ mod tests {
         for (cmd, tag) in cmds {
             let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let asked_in = asked.clone();
-            let stack = ApprovalStack::new(ApprovalMode::Interactive, move |_req: &ApprovalRequest| {
-                asked_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                PromptAnswer::AllowOnce
-            });
+            let stack =
+                ApprovalStack::new(ApprovalMode::Interactive, move |_req: &ApprovalRequest| {
+                    asked_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    PromptAnswer::AllowOnce
+                });
             assert_eq!(stack.gate().approve_bash(cmd), Decision::Allow, "{tag}");
             assert_eq!(
                 asked.load(std::sync::atomic::Ordering::SeqCst),
@@ -1720,7 +1727,9 @@ mod tests {
     #[test]
     fn t221_lane_c_release_enters_contract() {
         let stack = ApprovalStack::new(ApprovalMode::Interactive, |_| PromptAnswer::AllowOnce);
-        let _ = stack.gate().approve_bash("git push origin --delete feature-x");
+        let _ = stack
+            .gate()
+            .approve_bash("git push origin --delete feature-x");
         let released = stack.released();
         assert_eq!(released.len(), 1, "放行须留痕：{released:?}");
         assert_eq!(released[0].command, "git push origin --delete feature-x");
@@ -1728,7 +1737,9 @@ mod tests {
         assert!(released[0].entry.contains("L2"), "{:?}", released[0]);
         let lines = stack.contract_lines();
         assert!(
-            lines.iter().any(|l| l.contains("git push origin --delete feature-x")),
+            lines
+                .iter()
+                .any(|l| l.contains("git push origin --delete feature-x")),
             "放行须进交付契约：{lines:?}"
         );
     }
@@ -2584,10 +2595,8 @@ mod tests {
             assert!(!req.is_lane_c(), "普通命令不得判为 Lane C：{cmd}");
         }
         // 非 bash 面（fs / net）即使文本含 Lane C 字样也不判——判据限定 bash kind。
-        let fs_req = ApprovalRequest::new(
-            ApprovalKind::FsWrite,
-            "git push origin --delete feature-x",
-        );
+        let fs_req =
+            ApprovalRequest::new(ApprovalKind::FsWrite, "git push origin --delete feature-x");
         assert!(!fs_req.is_lane_c(), "fs 请求不得判为 Lane C");
         let net_req = ApprovalRequest::new(ApprovalKind::Net, "https://x/git-push--delete");
         assert!(!net_req.is_lane_c(), "net 请求不得判为 Lane C");

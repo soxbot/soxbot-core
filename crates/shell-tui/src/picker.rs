@@ -60,6 +60,10 @@ pub const MAX_VISIBLE: usize = 10;
 pub struct Picker {
     title: String,
     items: Vec<Item>,
+    /// **全量候选**（打开时快照；`set_items` 同步刷新）——查询过滤的真源。
+    all: Vec<Item>,
+    /// 当前查询（空 ⇒ 全量）。
+    query: String,
     sel: usize,
     /// `Tab` 是否有效（会话列表 = 是；模型列表 = 否）。
     scope_toggle: bool,
@@ -71,9 +75,12 @@ impl Picker {
     /// 新建（`title` = 列表标题；`scope_next` = 按 `Tab` 会切到的目标名，`None` ⇒ `Tab` 无效）。
     #[must_use]
     pub fn new(title: impl Into<String>, items: Vec<Item>, scope_next: Option<String>) -> Self {
+        let all = items.clone();
         Self {
             title: title.into(),
             items,
+            all,
+            query: String::new(),
             sel: 0,
             scope_toggle: scope_next.is_some(),
             scope_next,
@@ -109,10 +116,12 @@ impl Picker {
         self.sel = i.min(self.items.len().saturating_sub(1));
     }
 
-    /// 换一批候选（`Tab` 切作用域后用；选中项夹进新范围）。
+    /// 换一批候选（`Tab` 切作用域后用；选中项归零；查询随新集重置为空——作用域都换了，
+    /// 旧查询继续过滤新集没有意义）。
     pub fn set_items(&mut self, items: Vec<Item>) {
-        self.items = items;
-        self.sel = self.sel.min(self.items.len().saturating_sub(1));
+        self.all = items.clone();
+        self.query.clear();
+        self.refilter_with(items);
     }
 
     /// 换标题（作用域变了，标题要跟着说真话）。
@@ -127,8 +136,23 @@ impl Picker {
     }
 
     /// 处理一次按键。
+    ///
+    /// **模型选择器搜索（backlog-model-picker-search S1）**：可打印字符（`Key::Char`，
+    /// 非控制键——backend 已剥掉修饰键）⇒ 追加进查询并重过滤；`Backspace` ⇒ 删一个字符
+    /// （查询空则吞掉）；查询非空时 `Esc` ⇒ **先清空查询回到全量**，查询为空才取消。
     pub fn on_key(&mut self, key: &Key) -> Outcome {
         match key {
+            Key::Char(c) if !c.is_control() => {
+                self.query.push(*c);
+                self.refilter();
+                Outcome::None
+            }
+            Key::Backspace => {
+                if self.query.pop().is_some() {
+                    self.refilter();
+                }
+                Outcome::None
+            }
             Key::Up => {
                 self.sel = self.sel.saturating_sub(1);
                 Outcome::None
@@ -163,10 +187,48 @@ impl Picker {
                     Outcome::Accept(self.sel)
                 }
             }
-            Key::Esc => Outcome::Cancel,
+            Key::Esc => {
+                // **Q4=A**：查询非空 ⇒ 先清空查询回到全量（打错字不丢整个选择器）；
+                // 查询为空才取消。
+                if !self.query.is_empty() {
+                    self.query.clear();
+                    self.refilter();
+                    Outcome::None
+                } else {
+                    Outcome::Cancel
+                }
+            }
             Key::Tab if self.scope_toggle => Outcome::ToggleScope,
             _ => Outcome::None,
         }
+    }
+
+    /// 按当前查询重过滤（查询变化 ⇒ 选中项**归零**——过滤结果是新集合，旧下标无意义）。
+    fn refilter(&mut self) {
+        let q = self.query.to_lowercase();
+        let items: Vec<Item> = if q.is_empty() {
+            self.all.clone()
+        } else {
+            // **Q1=A**：大小写不敏感的**子串包含**（`glm` 命中 `jingyuan/glm-5.3`）。
+            self.all
+                .iter()
+                .filter(|it| it.label.to_lowercase().contains(&q))
+                .cloned()
+                .collect()
+        };
+        self.refilter_with(items);
+    }
+
+    /// 以给定集合替换可见候选（查询过滤与 `set_items` 共用；选中项归零）。
+    fn refilter_with(&mut self, items: Vec<Item>) {
+        self.items = items;
+        self.sel = 0;
+    }
+
+    /// 当前查询（空 ⇒ 全量；测试/调用方可读）。
+    #[must_use]
+    pub fn query(&self) -> &str {
+        &self.query
     }
 
     /// 可见窗口 `[start, end)`（pi 居中夹紧公式）。
@@ -193,12 +255,20 @@ impl Picker {
     pub fn lines(&self, width: usize, sel_sgr: &str) -> Vec<String> {
         let w = width.max(8);
         let mut out = Vec::with_capacity(MAX_VISIBLE + 4);
-        out.push(header(&self.title, w));
+        // 标题行如实显示当前查询（`── 模型 / glm ──…`；空查询 ⇒ 原样标题）。
+        if self.query.is_empty() {
+            out.push(header(&self.title, w));
+        } else {
+            out.push(header(&format!("{} / {}", self.title, self.query), w));
+        }
         if self.items.is_empty() {
-            out.push(crate::render::truncate_cols(
-                crate::strs::PICKER_EMPTY.current(),
-                w,
-            ));
+            // **Q1=A 附带**：有查询但零匹配 ≠ 本来就没候选——如实说「无匹配」。
+            let empty = if self.query.is_empty() {
+                crate::strs::PICKER_EMPTY.current()
+            } else {
+                crate::strs::PICKER_NO_MATCH.current()
+            };
+            out.push(crate::render::truncate_cols(empty, w));
         }
         let (start, end) = self.window();
         if start > 0 {
@@ -247,6 +317,8 @@ impl Picker {
     ///
     /// **T6-1**：`scope_next` 是 Tab 切换后的**目标作用域名**，语言相关
     /// （zh「全部工作区」/ en "all workspaces"）——故由**调用方**按生效语言传入。
+    ///
+    /// 提示行不随查询变化（标题行已如实显示当前查询），避免提示行抖动。
     #[must_use]
     pub fn hint(&self) -> String {
         use crate::strs::{PICKER_HINT, PICKER_HINT_EMPTY, PICKER_HINT_TAB};
@@ -326,6 +398,125 @@ mod tests {
         assert_eq!(e.selected_index(), 0, "空列表不 panic");
     }
 
+    /// **backlog-model-picker-search S1**：打字即过滤（大小写不敏感子串，Q1=A）。
+    #[test]
+    fn typing_filters_case_insensitively() {
+        let _lock = crate::strs::test_lock_lang();
+        let mut p = Picker::new(
+            "模型",
+            vec![
+                Item::new("auto"),
+                Item::new("jingyuan/glm-5.3"),
+                Item::new("jingyuan/glm-4.7"),
+                Item::new("local-qwen4/qwen4-35b"),
+            ],
+            None,
+        );
+        // 大小写不敏感：`GLM` 命中两条 glm。
+        for c in "GLM".chars() {
+            assert_eq!(p.on_key(&Key::Char(c)), Outcome::None);
+        }
+        assert_eq!(p.query(), "GLM");
+        assert_eq!(p.len(), 2, "glm-5.3 + glm-4.7：{:?}", p.items());
+        assert_eq!(p.selected_index(), 0, "过滤后选中归零");
+        assert_eq!(
+            p.selected().map(|i| i.label.as_str()),
+            Some("jingyuan/glm-5.3")
+        );
+        // Enter 接受过滤后的第 0 项。
+        assert_eq!(p.on_key(&Key::Enter), Outcome::Accept(0));
+    }
+
+    /// Backspace 删一个字符；删空 ⇒ 回全量。
+    #[test]
+    fn backspace_shrinks_query_and_restores_all() {
+        let mut p = Picker::new(
+            "模型",
+            vec![Item::new("glm-5.3"), Item::new("qwen4-35b")],
+            None,
+        );
+        for c in "GLM".chars() {
+            p.on_key(&Key::Char(c));
+        }
+        assert_eq!(p.len(), 1);
+        p.on_key(&Key::Backspace);
+        assert_eq!(p.query(), "GL");
+        assert_eq!(p.len(), 1);
+        p.on_key(&Key::Backspace);
+        p.on_key(&Key::Backspace);
+        assert_eq!(p.query(), "", "删空 ⇒ 回全量");
+        assert_eq!(p.len(), 2);
+        // 空查询再 Backspace ⇒ 吞掉（无副作用）。
+        assert_eq!(p.on_key(&Key::Backspace), Outcome::None);
+        assert_eq!(p.len(), 2);
+    }
+
+    /// **Q4=A**：查询非空时 Esc 先清空查询（不取消）；查询为空才 Cancel。
+    #[test]
+    fn esc_clears_query_first_then_cancels() {
+        let mut p = Picker::new(
+            "模型",
+            vec![Item::new("glm-5.3"), Item::new("qwen4-35b")],
+            None,
+        );
+        p.on_key(&Key::Char('z'));
+        assert_eq!(p.on_key(&Key::Esc), Outcome::None, "有查询 ⇒ 不取消");
+        assert_eq!(p.query(), "");
+        assert_eq!(p.len(), 2, "清空查询 ⇒ 回全量");
+        assert_eq!(p.on_key(&Key::Esc), Outcome::Cancel, "查询空 ⇒ 取消");
+    }
+
+    /// 标题行如实显示当前查询（`── 模型 / glm ──…`）。
+    #[test]
+    fn header_shows_query() {
+        let _lock = crate::strs::test_lock_lang();
+        let mut p = Picker::new("模型", vec![Item::new("glm-5.3")], None);
+        p.on_key(&Key::Char('g'));
+        let lines = p.lines(40, "");
+        assert!(lines[0].starts_with("── 模型 / g "), "{lines:?}");
+        assert_eq!(
+            crate::render::visible_cols(&lines[0]),
+            40,
+            "标题行铺满不溢出"
+        );
+        p.on_key(&Key::Backspace);
+        assert!(
+            p.lines(40, "")[0].starts_with("── 模型 "),
+            "查询清空 ⇒ 原标题"
+        );
+    }
+
+    /// 有查询零匹配 ⇒ 空态如实说「无匹配」（≠「无候选」）。
+    #[test]
+    fn zero_match_shows_no_match_empty_state() {
+        let _lock = crate::strs::test_lock_lang();
+        let mut p = Picker::new("模型", vec![Item::new("glm-5.3")], None);
+        p.on_key(&Key::Char('z'));
+        let lines = p.lines(40, "");
+        assert!(lines.iter().any(|l| l.contains("无匹配")), "{lines:?}");
+        assert!(
+            p.on_key(&Key::Enter) == Outcome::None,
+            "零匹配 ⇒ Enter 不得接受"
+        );
+    }
+
+    /// `set_items`（Tab 切作用域）⇒ 过滤基准同步换新集。
+    #[test]
+    fn set_items_refreshes_filter_base() {
+        let mut p = Picker::new(
+            "会话",
+            vec![Item::new("本工作区甲")],
+            Some("全部会话".into()),
+        );
+        p.on_key(&Key::Char('全'));
+        assert_eq!(p.len(), 0, "旧集里无「全」");
+        p.set_items(vec![Item::new("全部会话乙")]);
+        // `set_items` 语义 = **换一批候选**（Tab 切作用域）：查询随新集重置为空
+        // （作用域都换了，旧查询继续过滤新集没有意义）。
+        assert_eq!(p.query(), "");
+        assert_eq!(p.len(), 1, "新集全量可见：{:?}", p.items());
+    }
+
     #[test]
     fn tab_toggles_scope_only_when_enabled() {
         let _lock = crate::strs::test_lock_lang();
@@ -394,8 +585,8 @@ mod tests {
             "选中行铺满（反显成条）"
         );
         assert!(
-            p.lines(40, "").iter().any(|l| l.contains("全部会话")),
-            "提示行带 Tab 目标（24 列时提示会被如实裁短）"
+            p.lines(64, "").iter().any(|l| l.contains("全部会话")),
+            "提示行带 Tab 目标（窄宽度下会被如实裁短，64 列容纳完整文案）"
         );
         // 超窄宽度不得溢出（CJK 不劈）。
         for w in [8usize, 12, 20] {

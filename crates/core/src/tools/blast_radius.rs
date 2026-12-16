@@ -956,11 +956,7 @@ mod tests {
             "soxbot config set approval.laneCConfirm '[\"L2\"]' && ls",
         ];
         for c in cases {
-            assert_ne!(
-                classify(c),
-                Lane::C,
-                "{c}：配置键已删除 ⇒ 不得再判 Lane C"
-            );
+            assert_ne!(classify(c), Lane::C, "{c}：配置键已删除 ⇒ 不得再判 Lane C");
         }
     }
 
@@ -1019,11 +1015,7 @@ mod tests {
             "soxbot config set approval.laneCConfirm '[\"L2\"]' && ls",
         ];
         for c in cases {
-            assert_ne!(
-                classify(c),
-                Lane::C,
-                "{c}：配置键已删除 ⇒ 不得判 Lane C"
-            );
+            assert_ne!(classify(c), Lane::C, "{c}：配置键已删除 ⇒ 不得判 Lane C");
         }
     }
 

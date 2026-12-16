@@ -2412,7 +2412,9 @@ fn activity_body(
 /// **backlog-model-auto-toggle S4 起退役**（仅保留给旧调用方/单测）：热切换后状态栏每帧
 /// 从 `config.decision` 派生（见 [`intent_footer_parts`]），不再用启动时的静态快照。
 #[must_use]
-pub fn intent_initial_model(decision: Option<&soxbot_runtime::config::DecisionConfig>) -> Option<String> {
+pub fn intent_initial_model(
+    decision: Option<&soxbot_runtime::config::DecisionConfig>,
+) -> Option<String> {
     decision
         .filter(|d| d.enabled)
         .and_then(|d| d.model.clone())
@@ -2430,11 +2432,7 @@ pub fn intent_initial_model(decision: Option<&soxbot_runtime::config::DecisionCo
 /// 仅为 #218 的单测保留。
 #[cfg(test)]
 fn intent_str<'a>(active: bool, model: Option<&'a str>) -> Option<&'a str> {
-    if active {
-        model
-    } else {
-        None
-    }
+    if active { model } else { None }
 }
 
 /// **backlog-model-auto-toggle S4**：状态栏 intent 段的**每帧派生**（纯函数）。
@@ -3500,7 +3498,8 @@ fn truncate_skill_body(content: &str, limit: usize) -> (String, Option<String>) 
 /// 每次按键都读盘（命令名阶段短路）。
 struct TuiArgCompletions<'a> {
     paths: &'a RuntimePaths,
-    /// 当前 provider（`/model` 只列本 provider 的模型）。
+    /// 当前 provider（**backlog-model-picker-search S2** 起仅保留字段兼容；
+    /// `/model` 补全已改为列**全部 provider** 的 `provider/model`）。
     provider: &'a str,
     store: Option<&'a soxbot_core::session::SessionStore>,
     /// 本工作区作用域键（`/resume` 只列本工作区会话；与 P1 同源）。
@@ -3614,8 +3613,12 @@ fn theme_arg_candidates(
         .collect()
 }
 
-/// 模型候选（`/model`）：`auto` 保留字（齐备时，首位）+ **当前 provider** 下的模型 id
-/// （按 id 排序，确定性）。
+/// 模型候选（`/model`）：`auto` 保留字（齐备时，首位）+ **全部 provider** 下的模型
+/// （`provider/model` 形态，按 (provider, model) 字典序排序，与模型选择器同源同序）。
+///
+/// **backlog-model-picker-search S2（业主裁决 Q3=A）**：补全面列全部 provider——
+/// `provider` 入参仅为兼容保留（不再用于过滤候选面）；插入文本一律 `provider/model`
+/// （与选择器载荷同形，提交侧 [`apply_model_choice`] 已打通 `/` 拆分路径）。
 ///
 /// 读盘失败（models.json 缺失/损坏）⇒ 仅剩 `auto`（若齐备）或**空**（不弹错候选；
 /// `/model <名>` 的 fail-loud 校验仍在提交侧，本处不抢）。
@@ -3625,7 +3628,7 @@ fn theme_arg_candidates(
 /// （仍可用 `provider/auto` 全名从选择器选中）。
 fn model_arg_candidates(
     paths: &RuntimePaths,
-    provider: &str,
+    _provider: &str,
     prefix: &str,
     auto_ready: bool,
 ) -> Vec<soxbot_shell_tui::slash::Candidate> {
@@ -3639,27 +3642,23 @@ fn model_arg_candidates(
     else {
         return out;
     };
-    let Some(entry) = cfg.providers.get(provider) else {
-        return out;
-    };
-    let mut rows: Vec<(String, String)> = entry
-        .models
-        .iter()
-        .map(|(id, def)| {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for (p, entry) in &cfg.providers {
+        for (id, def) in &entry.models {
             let mut d = format!("ctx {} / out {}", def.context_window, def.max_tokens);
             if def.reasoning {
                 d.push_str(" · reasoning");
             }
-            (id.clone(), d)
-        })
-        .collect();
+            rows.push((format!("{p}/{id}"), d));
+        }
+    }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     out.extend(
         rows.into_iter()
-            .filter(|(id, _)| prefix.is_empty() || id.starts_with(prefix))
-            .map(|(id, d)| Candidate {
-                insert: format!("/model {id}"),
-                label: id,
+            .filter(|(full, _)| prefix.is_empty() || full.starts_with(prefix))
+            .map(|(full, d)| Candidate {
+                insert: format!("/model {full}"),
+                label: full,
                 desc: Some(d),
             }),
     );
@@ -4173,12 +4172,20 @@ fn open_model_picker(
 
 /// `/model <名>` 与**模型选择器**共用的落盘路径：先校验 `models.json`（当场拒绝 ⇒ 不掉配置）。
 ///
+/// **backlog-model-picker-search S2（Q3=A）**：名字含 `/` ⇒ `provider/model` 全名形态，
+/// 走 [`apply_model_pick`] 的全量校验 + 跨 provider 切换（与选择器同一落盘路径）；
+/// 不含 `/` ⇒ 按当前 provider 的模型名处理（旧形态不变）。
+///
 /// **backlog-model-auto-toggle S1**：`name == "auto"`（[`AUTO_MODEL`]）是**保留字**，
 /// 走 [`apply_auto_choice`]——把 `decision.enabled` 翻成 `true`（`defaultModel` 不动）。
 /// 保留字优先于同名真实模型（D2）。
 fn apply_model_choice(paths: &RuntimePaths, config: &mut Arc<Config>, name: &str) -> String {
     if name.trim() == soxbot_runtime::config::AUTO_MODEL {
         return apply_auto_choice(paths, config);
+    }
+    if name.contains('/') {
+        // `provider/model` 全名 ⇒ 与选择器同一落盘路径（全量校验 + 先换 provider 再换模型）。
+        return apply_model_pick(paths, config, name.trim());
     }
     if let Err(e) = validate_model_choice(paths, name, &config.default_provider) {
         return soxbot_core::i18n::Key::TuiSwitchReject.render(crate::tui_style::lang(), &[&e]);
@@ -15076,9 +15083,13 @@ mod tests {
         ] {
             keys.extend(text_keys(cmd));
             keys.push(Key::Enter);
+            // **每条命令后补 Esc×2**：部分命令会打开**选择器**（裸 `/login` 的登录向导
+            // （#107-T6）、`/resume` 会话列表）——选择器吞掉后续按键，不关掉则后面的
+            // 命令全被吞（马拉松走不完）。Esc×2 双保险：S1 语义下查询非空时第一次 Esc
+            // 只清查询、第二次才取消；查询恒空时多一个 Esc 落到编辑器无副作用。
+            keys.push(Key::Esc);
+            keys.push(Key::Esc);
         }
-        // #149 P2：`/resume` 无参会打开**选择器**（吞掉后续按键）⇒ 显式关掉再退出。
-        keys.push(Key::Esc);
         keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, true);
         let (config, paths, workspace, info, _deps_tmp) = deps();
@@ -15289,10 +15300,8 @@ mod tests {
     #[test]
     fn approval_bridge_lane_c_bypasses_session_short_circuit() {
         use soxbot_core::tools::approval::{ApprovalKind, ApprovalRequest, PromptAnswer};
-        let lane_c_req = ApprovalRequest::bash(
-            "git push origin --delete feature-x",
-            Some("lane-c"),
-        );
+        let lane_c_req =
+            ApprovalRequest::bash("git push origin --delete feature-x", Some("lane-c"));
         assert!(
             lane_c_req.is_lane_c(),
             "删远端分支必须被判为 Lane C（否则本用例守不住）"
@@ -15787,8 +15796,9 @@ mod tests {
                 .chain(text_keys("/logs"))
                 .chain([Key::Enter])
                 .chain(text_keys("/model"))
-                // #149 P2：无参 `/model` 打开选择器 ⇒ 补 Esc 关（否则后续键被吞）。
-                .chain([Key::Enter, Key::Esc])
+                // #149 P2：无参 `/model` 打开选择器 ⇒ 补 **Esc×2** 关（S1：Esc 语义
+                // 变化后保险——查询非空时第一次 Esc 只清查询，多补一次不丢键）。
+                .chain([Key::Enter, Key::Esc, Key::Esc])
                 .chain(text_keys("/thinking"))
                 .chain([Key::Enter])
                 // 会话类（handled=false）与未知命令（parse Err）——回落排队，出队执行。
@@ -16166,6 +16176,9 @@ mod tests {
                 .chain([Key::Enter])
                 .chain(text_keys("/settings"))
                 .chain([Key::Enter])
+                // **`/settings` 无参 = 打开设置选择器**（#178，吞掉后续按键）⇒ Esc×2
+                // 关掉（S1 语义：查询非空时第一次 Esc 只清查询、第二次才取消）。
+                .chain([Key::Esc, Key::Esc])
                 .chain(text_keys("/quit"))
                 .chain([Key::Enter])
                 .collect(),
@@ -18010,20 +18023,23 @@ mod tests {
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         // runner 慢 300ms ⇒ 保证 `/quit` 提交时 running 仍为 Some（复现缺陷的必要条件）。
         // 睡醒后采样取消标志：运行中退出必须先向当前 run 发取消信号（否则 runner 把这一轮跑完）。
-        let cancel_seen: Arc<std::sync::Mutex<Option<bool>>> = Arc::new(std::sync::Mutex::new(None));
+        let cancel_seen: Arc<std::sync::Mutex<Option<bool>>> =
+            Arc::new(std::sync::Mutex::new(None));
         let cancel_seen_in = Arc::clone(&cancel_seen);
-        let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, cancel: &std::sync::atomic::AtomicBool, _e, _a2| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            *cancel_seen_in.lock().unwrap() =
-                Some(cancel.load(std::sync::atomic::Ordering::SeqCst));
-            Ok(RunOnceOutcome {
-                session_id: String::new(),
-                compact_cost_tokens: 0,
-                model_text: String::new(),
-                ok: true,
-                contract: String::new(),
-            })
-        });
+        let runner: Arc<RunFn> = Arc::new(
+            move |_g, _a, _p, cancel: &std::sync::atomic::AtomicBool, _e, _a2| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                *cancel_seen_in.lock().unwrap() =
+                    Some(cancel.load(std::sync::atomic::Ordering::SeqCst));
+                Ok(RunOnceOutcome {
+                    session_id: String::new(),
+                    compact_cost_tokens: 0,
+                    model_text: String::new(),
+                    ok: true,
+                    contract: String::new(),
+                })
+            },
+        );
         let exit = run_tui(
             &mut backend,
             config,
@@ -23456,6 +23472,99 @@ mod session_cli_tests {
         assert!(err.contains("models.json 加载失败"), "{err}");
     }
 
+    /// **backlog-model-picker-search S2（Q3=A）**：`/model ` 补全列**全部 provider**
+    /// （`provider/model` 形态、(provider, model) 字典序）——当前 provider 不再过滤候选面。
+    #[test]
+    fn model_arg_candidates_lists_all_providers() {
+        use soxbot_shell_tui::slash::ArgCompletions as _;
+        let tmp = tempfile::tempdir().expect("tmp");
+        std::fs::write(
+            tmp.path().join("models.json"),
+            r#"{"providers":{
+                "local-qwen4":{"api":"openai-completions","baseUrl":"https://l","models":{"qwen4-35b":{"contextWindow":8000,"maxTokens":2000}}},
+                "jingyuan":{"api":"openai-completions","baseUrl":"https://j","models":{"glm-5.3":{"contextWindow":32000,"maxTokens":4096},"glm-4.7":{"contextWindow":32000,"maxTokens":4096}}}
+            }}"#,
+        )
+        .expect("写模型");
+        let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
+        let src = TuiArgCompletions {
+            paths: &paths,
+            provider: "jingyuan",
+            store: None,
+            scope: "",
+            auto_ready: false,
+        };
+        let ins: Vec<String> = src
+            .args_for("/model", "")
+            .iter()
+            .map(|c| c.insert.clone())
+            .collect();
+        // 字典序：jingyuan/* 在 local-qwen4/* 之前（j < l）。
+        assert_eq!(
+            ins,
+            [
+                "/model jingyuan/glm-4.7",
+                "/model jingyuan/glm-5.3",
+                "/model local-qwen4/qwen4-35b"
+            ]
+        );
+        // 前缀过滤作用于全名。
+        let q: Vec<String> = src
+            .args_for("/model", "local-qwen4/")
+            .iter()
+            .map(|c| c.insert.clone())
+            .collect();
+        assert_eq!(q, ["/model local-qwen4/qwen4-35b"]);
+    }
+
+    /// **backlog-model-picker-search S2（Q3=A）**：文本 `/model <provider>/<model>`
+    /// 与选择器同一落盘路径（全量校验 + 跨 provider 切换）。
+    #[test]
+    fn apply_model_choice_text_full_name_switches_provider() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let cfg = format!(
+            r#"{{
+                "schema_version": 1,
+                "defaultProvider": "prA",
+                "defaultModel": "a1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "{}",
+                "approval": {{ "mode": "ask" }},
+                "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
+                "logging": {{ "level": "info", "dir": "{}" }}
+            }}"#,
+            tmp.path().join("sessions").display(),
+            tmp.path().join("logs").display()
+        );
+        std::fs::write(tmp.path().join("config.json"), &cfg).expect("写配置");
+        std::fs::write(
+            tmp.path().join("models.json"),
+            r#"{"providers":{"prA":{"api":"openai-completions","baseUrl":"https://a","models":{"a1":{"contextWindow":1000,"maxTokens":10}}},"prB":{"api":"openai-completions","baseUrl":"https://b","models":{"b1":{"contextWindow":2000,"maxTokens":20}}}}}"#,
+        )
+        .expect("写模型");
+        let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
+        let mut config = Arc::new(Config::from_json_validated(&cfg).expect("配置合法"));
+        // 未知 provider/模型 ⇒ 拒绝且不动盘。
+        let bad = apply_model_choice(&paths, &mut config, "prB/nope");
+        assert!(bad.contains("切换拒绝"), "{bad}");
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        assert!(
+            on_disk.contains("\"defaultProvider\": \"prA\""),
+            "拒绝时不得改配置：{on_disk}"
+        );
+        // 跨 provider 全名 ⇒ 两键都换（与选择器落盘同口径）。
+        let ok = apply_model_choice(&paths, &mut config, "prB/b1");
+        assert!(ok.contains('✔'), "{ok}");
+        assert_eq!(config.default_provider, "prB");
+        assert_eq!(config.default_model, "b1");
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
+        assert!(
+            on_disk.contains("\"defaultProvider\": \"prB\"")
+                && on_disk.contains("\"defaultModel\": \"b1\""),
+            "两键都必须落盘：{on_disk}"
+        );
+    }
+
     /// 助手层：`apply_model_choice` 与 `/model <名>` **同一路径**（校验在前 ⇒ 未知模型当场拒绝、不掉配置）。
     #[test]
     fn p2_apply_model_choice_validates_first() {
@@ -23508,20 +23617,32 @@ mod session_cli_tests {
         );
         // 前缀过滤。
         assert_eq!(ins(&src.args_for("/thinking", "me")), ["/thinking medium"]);
-        // `/model ` ⇒ 本 provider 的模型（按 id 排序）+ ctx/out 说明。
+        // `/model ` ⇒ **全部 provider** 的模型（`provider/model` 形态、(provider, model)
+        // 字典序，与模型选择器同源——backlog-model-picker-search S2）。
+        // 测试 fixtures 只有 jingyuan 一个 provider ⇒ 前缀仍是 jingyuan；
+        // 跨 provider 形态在下方 `model_arg_candidates_lists_all_providers` 专测。
         let models = src.args_for("/model", "");
-        assert_eq!(ins(&models), ["/model glm-4.7", "/model glm-5.3"]);
+        assert_eq!(
+            ins(&models),
+            ["/model jingyuan/glm-4.7", "/model jingyuan/glm-5.3"]
+        );
         assert!(
             models[0].desc.as_deref().unwrap().contains("ctx 32000"),
             "{models:?}"
         );
-        assert!(src.args_for("/model", "glm-5").len() == 1);
-        // 未知 provider / 无 models.json ⇒ 空（不弹错候选）。
-        let no_provider = TuiArgCompletions {
-            provider: "nope",
+        // 前缀过滤作用于 `provider/model` 全名（`jingyuan/glm-5` 命中 1 条；裸 `glm-5`
+        // 不再命中——Q3=A 形态变更后如实）。
+        assert_eq!(
+            ins(&src.args_for("/model", "jingyuan/glm-5")),
+            ["/model jingyuan/glm-5.3"]
+        );
+        assert!(src.args_for("/model", "glm-5").is_empty());
+        // 无 models.json ⇒ 空（不弹错候选）。
+        let no_cfg = TuiArgCompletions {
+            paths: &RuntimePaths::from_root(std::path::PathBuf::from("/nonexistent-dir")),
             ..src
         };
-        assert!(no_provider.args_for("/model", "").is_empty());
+        assert!(no_cfg.args_for("/model", "").is_empty());
         let src = TuiArgCompletions {
             paths: &paths,
             provider: "jingyuan",
@@ -23618,9 +23739,10 @@ mod session_cli_tests {
         // 空格后确有候选（修的就是「敲了空格就什么都不补」）。
         assert!(backend.frames_contain("glm-5.3"), "参数候选应上屏");
         // Tab 接受 ⇒ 输入行是**整行**结果（insert 语义：清空 + 写入）。
+        // **S2（Q3=A）**：候选一律 `provider/model` 形态 ⇒ 首条 = `jingyuan/glm-4.7`。
         assert!(
-            backend.frames_contain("> /model glm-4.7"),
-            "Tab 后输入行应为整行 /model glm-4.7；末帧：{:?}",
+            backend.frames_contain("> /model jingyuan/glm-4.7"),
+            "Tab 后输入行应为整行 /model jingyuan/glm-4.7；末帧：{:?}",
             backend.last_frame()
         );
     }
@@ -24519,10 +24641,10 @@ mod session_cli_tests {
             ins,
             vec![
                 "/model auto".to_string(),
-                "/model glm-4.7".to_string(),
-                "/model glm-5.3".to_string()
+                "/model jingyuan/glm-4.7".to_string(),
+                "/model jingyuan/glm-5.3".to_string()
             ],
-            "齐备 ⇒ auto 首位 + 本 provider 模型（按 id 排序）"
+            "齐备 ⇒ auto 首位 + 全 provider 模型（provider/model 形态、字典序——S2）"
         );
         assert!(
             got[0].desc.as_deref().unwrap().contains("意图路由"),
@@ -24551,7 +24673,10 @@ mod session_cli_tests {
             .collect();
         assert_eq!(
             ins2,
-            vec!["/model glm-4.7".to_string(), "/model glm-5.3".to_string()],
+            vec![
+                "/model jingyuan/glm-4.7".to_string(),
+                "/model jingyuan/glm-5.3".to_string()
+            ],
             "未齐备 ⇒ 不含 auto"
         );
         let _ = config;
@@ -24974,6 +25099,79 @@ mod session_cli_tests {
         assert!(backend.frames_contain("（当前）"), "标注当前档");
         let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读配置");
         assert!(on_disk.contains("glm-4.7"), "选择器切换必须落盘：{on_disk}");
+    }
+
+    /// **backlog-model-picker-search S1 全链路**：模型选择器打开后**直接打字**过滤，
+    /// 过滤后 Enter ⇒ 切换落盘；Esc（查询非空）先清查询再取消。
+    #[test]
+    fn p2_picker_model_typing_filters_and_switches() {
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let mut keys: Vec<Key> = Vec::new();
+        // ① /model ⇒ 选择器；打字 `4`（过滤出 glm-4.7）⇒ Enter ⇒ 切换落盘。
+        keys.extend(text_keys("/model"));
+        keys.extend([Key::Enter]);
+        keys.extend(text_keys("4"));
+        keys.extend([Key::Enter]);
+        // ② 再开 ⇒ 打 `zzz`（零匹配 ⇒ 无匹配空态）⇒ Esc 清查询 ⇒ Esc 取消。
+        keys.extend(text_keys("/model"));
+        keys.extend([Key::Enter]);
+        keys.extend(text_keys("zzz"));
+        keys.extend([Key::Esc, Key::Esc]);
+        // ③ 退出。
+        keys.extend(text_keys("/quit"));
+        keys.push(Key::Enter);
+        let mut backend = MockBackend::new(keys, false);
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            Arc::clone(&paths),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 标题行如实显示查询。
+        assert!(backend.frames_contain("模型 / 4"), "标题显示查询");
+        assert!(
+            backend.frames_contain("模型 / zzz"),
+            "零匹配帧也如实显示查询"
+        );
+        assert!(backend.frames_contain("无匹配"), "零匹配空态");
+        // 过滤后 Enter ⇒ glm-4.7 落盘（原默认 glm-5.3 被换）。
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).expect("读配置");
+        assert!(
+            on_disk.contains("\"defaultModel\": \"glm-4.7\""),
+            "打字过滤后切换必须落盘：{on_disk}"
+        );
+        // ② 的两次 Esc：第一次清查询（不取消）、第二次取消 ⇒ 出现取消回显。
+        assert!(
+            backend.frames_contain("已取消选择"),
+            "Esc×2 = 清查询 + 取消 ⇒ 最终取消"
+        );
     }
 
     /// **#149 P2 全链路（全屏）**：同一套选择器在备用屏自绘模式下同样可用
@@ -26009,7 +26207,10 @@ mod tc_tsf_defect_tests {
             "提问入流且提示上屏后必须放行（不得把门焊死）"
         );
         assert!(
-            matches!(be.poll_key(Duration::ZERO).expect("poll"), Some(Key::Char('n'))),
+            matches!(
+                be.poll_key(Duration::ZERO).expect("poll"),
+                Some(Key::Char('n'))
+            ),
             "本条提示上屏后应交付 n"
         );
     }

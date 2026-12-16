@@ -4871,10 +4871,9 @@ pub fn run_once_with_prompt(
             None,
         ),
         (None, _) => (
-            ApprovalStack::new(
-                policy.to_mode(),
-                |_| soxbot_core::tools::approval::PromptAnswer::Deny,
-            ),
+            ApprovalStack::new(policy.to_mode(), |_| {
+                soxbot_core::tools::approval::PromptAnswer::Deny
+            }),
             None,
         ),
     };

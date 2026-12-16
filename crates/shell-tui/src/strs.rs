@@ -229,6 +229,13 @@ pub const PICKER_EMPTY: Str = Str {
     ja: "    （候補なし）",
 };
 
+/// 查询无命中空态行（backlog-model-picker-search S1；同缩进布局）。
+pub const PICKER_NO_MATCH: Str = Str {
+    zh: "    （无匹配）",
+    en: "    (no matches)",
+    ja: "    （該当なし）",
+};
+
 /// 上翻提示，`{n}` = 上方剩余条目数。
 pub const PICKER_MORE_ABOVE: Str = Str {
     zh: "    ↑ 上面还有 {n} 个",
@@ -244,17 +251,18 @@ pub const PICKER_MORE_BELOW: Str = Str {
 };
 
 /// 提示行（有作用域切换键），`{t}` = Tab 的目标作用域名（cli 传入）。
+/// **backlog-model-picker-search S1**：加入「打字过滤」提示（所有选择器通用——Q2=A）。
 pub const PICKER_HINT_TAB: Str = Str {
-    zh: "  ↑/↓ 选择 · Enter 确认 · Tab {t} · Esc 取消",
-    en: "  ↑/↓ select · Enter confirm · Tab {t} · Esc cancel",
-    ja: "  ↑/↓ 選択 · Enter 確定 · Tab {t} · Esc 取消",
+    zh: "  ↑/↓ 选择 · 打字过滤 · Enter 确认 · Tab {t} · Esc 取消",
+    en: "  ↑/↓ select · type to filter · Enter confirm · Tab {t} · Esc cancel",
+    ja: "  ↑/↓ 選択 · 入力で絞り込み · Enter 確定 · Tab {t} · Esc 取消",
 };
 
 /// 提示行（无作用域切换键、有候选）。
 pub const PICKER_HINT: Str = Str {
-    zh: "  ↑/↓ 选择 · Enter 确认 · Esc 取消",
-    en: "  ↑/↓ select · Enter confirm · Esc cancel",
-    ja: "  ↑/↓ 選択 · Enter 確定 · Esc 取消",
+    zh: "  ↑/↓ 选择 · 打字过滤 · Enter 确认 · Esc 取消",
+    en: "  ↑/↓ select · type to filter · Enter confirm · Esc cancel",
+    ja: "  ↑/↓ 選択 · 入力で絞り込み · Enter 確定 · Esc 取消",
 };
 
 /// 提示行（空列表）。
