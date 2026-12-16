@@ -6,7 +6,7 @@
 
 - 计划文档：会话确认稿（无独立 plan 文件；决策四项已在会话中固化）
 - 确认日期：2026-12-16
-- 状态：in_progress
+- 状态：done
 
 ## 1. 范围摘要
 
@@ -25,8 +25,8 @@
 
 | id | slice（可观察成果） | blocked_by | acceptance | touches | size | status |
 | --- | --- | --- | --- | --- | --- | --- |
-| S1 | 选择器打开即可打字过滤：标题行显示 `/ 查询`，过滤大小写不敏感子串，Esc 先清查询；模型/会话/设置/登录选择器全部生效 | — | `picker.rs` 新增单测（过滤/退格/Esc 语义/选中归零）+ `p2_picker_flow_*` 全链路测试增补打字路径 | `crates/shell-tui/src/picker.rs`、`strs.rs`、`crates/cli/src/tui_session.rs` | M | todo |
-| S2 | `/model ` 补全列全 provider（`provider/model` 形态、排序同源），文本 `/model <provider>/<model>` 可提交并跨 provider 切换 | — | 改写 `p4b_arg_completions_cover_the_named_commands` + 新增跨 provider 提交测试 | `crates/cli/src/tui_session.rs` | S | todo |
+| S1 | 选择器打开即可打字过滤：标题行显示 `/ 查询`，过滤大小写不敏感子串，Esc 先清查询；模型/会话/设置/登录选择器全部生效 | — | `picker.rs` 新增单测（过滤/退格/Esc 语义/选中归零）+ `p2_picker_flow_*` 全链路测试增补打字路径 | `crates/shell-tui/src/picker.rs`、`strs.rs`、`crates/cli/src/tui_session.rs` | M | done |
+| S2 | `/model ` 补全列全 provider（`provider/model` 形态、排序同源），文本 `/model <provider>/<model>` 可提交并跨 provider 切换 | — | 改写 `p4b_arg_completions_cover_the_named_commands` + 新增跨 provider 提交测试 | `crates/cli/src/tui_session.rs` | S | done |
 
 > 纪律（to-backlog §1–§2）：S1 与 S2 无依赖可并行，但同文件（`tui_session.rs`）——实际顺序执行 S1 → S2。
 
@@ -39,7 +39,6 @@
 
 | 日期 | 任务 | commit | 门禁 | 结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| | S1 | | | | |
-| | S2 | | | | |
+| 2026-12-16 | S1+S2（同提交） | `6d3c780` | unit,coverage,ci-check,i18n,check-lane-c | 全绿 | 连带回归修复 3 个既有测试（选择器吞键语义变化）；coverage 首跑 flake 复跑绿 |
 
 > 每完成一条：本表追加一行 + §2 状态改 `done` + `fastlane.md` 记一行。
