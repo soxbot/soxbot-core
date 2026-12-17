@@ -97,6 +97,7 @@ mod t_f2_note_line {
     /// 且选项仍独占最后一行（长命令不挤掉 y/a/n）。
     #[test]
     fn t_f2_note_is_rendered_between_title_and_options() {
+        let _lock = crate::strs::test_lock_lang();
         let with =
             approval_prompt_line_with_note("echo $(rm -rf /)", Some("命令替换体内含难逆操作"));
         let lines: Vec<&str> = with.lines().collect();
@@ -121,6 +122,7 @@ mod t_f2_note_line {
     /// 反向：无 note / 空白 note ⇒ 与旧题面逐字节一致（不改普通命令的呈现）。
     #[test]
     fn t_f2_no_note_is_byte_identical_to_legacy() {
+        let _lock = crate::strs::test_lock_lang();
         assert_eq!(
             approval_prompt_line_with_note("ls", None),
             approval_prompt_line("ls")
