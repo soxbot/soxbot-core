@@ -582,6 +582,11 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "Iterate the goal (mechanical next-step and stop)",
             ja: "goal を回す（次の手と停止を機械判定）",
         },
+        "/bg" => Str {
+            zh: "查看后台任务输出（可滚动/搜索）",
+            en: "View background task output (scroll/search)",
+            ja: "バックグラウンドタスクの出力を表示（スクロール/検索）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",
