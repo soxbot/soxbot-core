@@ -229,6 +229,11 @@ pub enum RunEvent {
         role: Option<String>,
         goal: String,
         parent_id: String,
+        /// **状态区显示（业主 2B 裁定）**：子代理**实际生效的模型名**。
+        ///
+        /// 由 runtime 在派发前解析（role 的 `[model] preferred`，无则主会话默认模型），
+        /// 呈现层只显示不猜。`None` = 未知/解析失败（照旧显示，不编造）。
+        model: Option<String>,
     },
     /// **子代理进度**（ADR-033 D1）：子 Run 内的工具执行转发给父事件流。
     ///

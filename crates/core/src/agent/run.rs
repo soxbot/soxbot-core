@@ -151,6 +151,13 @@ pub struct AgentLoop<'a> {
     /// 用途：mid-run compact seam 闭包（`'static` 要求）读共享取消位决定「取消后
     /// 不再压缩」。`None` = 未接线 = 现状（seam 不读取消位，只读传入的 cancel）。
     pub cancel_shared: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// **状态区显示（业主 2B 裁定）**：子代理**生效模型名**解析 seam。
+    ///
+    /// 入参 = 角色名（`Option<&str>`），回该角色实际生效的模型名（role 的
+    /// `[model] preferred`，无则主会话默认模型）。core 不认识模型配置（那是
+    /// runtime 的面），故用闭包解耦——与 `steer_source` 同款。`None` = 未接线
+    /// ⇒ `SubagentStarted.model` 恒 `None`（状态区照旧只显示目标，不编造）。
+    pub subagent_model: Option<&'a dyn Fn(Option<&str>) -> Option<String>>,
 }
 
 /// 重试退避计划（ADR-041 Amended：**单一真源**迁至 [`crate::provider::retry::RETRY_BACKOFF`]）。
@@ -538,6 +545,7 @@ impl<'a> AgentLoop<'a> {
             mid_run_compact: None,
             bg_kill: None,
             cancel_shared: None,
+            subagent_model: None,
             skills: None,
             steer_source: None,
             pre_step: crate::agent::admission::PreStepRegistry::empty(),
@@ -1496,6 +1504,7 @@ impl<'a> AgentLoop<'a> {
                                     role: role.clone(),
                                     goal: goal.lines().next().unwrap_or(&goal).to_string(),
                                     parent_id: String::new(),
+                                    model: self.subagent_model.and_then(|f| f(role.as_deref())),
                                 });
                                 match self.delegate_spawn_executor {
                                     None => {
@@ -1821,6 +1830,7 @@ impl<'a> AgentLoop<'a> {
                     role: t.role.clone(),
                     goal: t.goal.lines().next().unwrap_or(&t.goal).to_string(),
                     parent_id: String::new(),
+                    model: self.subagent_model.and_then(|f| f(t.role.as_deref())),
                 });
             }
             let (batch_text, batch_ok, mut verdicts) = if dispatch.is_empty() {
@@ -1980,6 +1990,7 @@ impl<'a> AgentLoop<'a> {
             role: role.clone(),
             goal: goal.lines().next().unwrap_or(&goal).to_string(),
             parent_id: String::new(),
+            model: self.subagent_model.and_then(|f| f(role.as_deref())),
         });
         let mut fwd = |ev: &RunEvent| {
             if let RunEvent::ToolStarted { name, .. } = ev {

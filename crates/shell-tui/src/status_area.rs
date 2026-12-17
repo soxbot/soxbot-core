@@ -25,8 +25,11 @@
 use crate::render::StatusColors;
 use crate::strs;
 
-/// 状态区硬行数上界（正文可见区优先；超出的任务以 `… +N` 显式提示）。
-pub const MAX_LINES: usize = 6;
+/// 状态区行数上界——**折叠态**（缺省；正文可见区优先，超出的任务以 `… +N` 显式提示）。
+pub const MAX_LINES: usize = 5;
+
+/// 状态区行数上界——**展开态**（业主按快捷键展开到 15 行；见 [`StatusArea::expanded`]）。
+pub const MAX_LINES_EXPANDED: usize = 15;
 
 /// **彩色任务态（业主需求）**：临近超时阈值（已用时长占超时预算的百分比）。
 ///
@@ -45,6 +48,28 @@ pub enum TaskKind {
     /// **TUI-layout M3**：前台 shell 命令（`bash` 工具调用；每轮 Run 的
     /// `ToolStarted(name="bash")` → 节点入树，`ToolFinished` → 终态 + 时长/exit）。
     Shell,
+}
+
+impl TaskKind {
+    /// 所属分组：子代理归「主会话」组，后台任务与前台 shell 归「主进程」组。
+    ///
+    /// 分组的依据是**归属语义**（会话级派生 vs 进程级命令），不是图标——
+    /// 这正是业主示例里 `Main Session -` / `Main Process -` 两棵子树的分法。
+    #[must_use]
+    pub fn is_session_group(self) -> bool {
+        matches!(self, Self::Subagent)
+    }
+
+    /// 节点行的种类前缀（进程组用：`BASH` / `Background`；子代理行不用前缀，
+    /// 改走「SubagentN (模型): 目标」形态）。
+    #[must_use]
+    pub fn kind_prefix(self) -> Option<&'static str> {
+        match self {
+            Self::Shell => Some(strs::STATUS_KIND_SHELL.current()),
+            Self::Background => Some(strs::STATUS_KIND_BACKGROUND.current()),
+            Self::Subagent => None,
+        }
+    }
 }
 
 /// 任务生命周期状态（呈现只需这五态；与 7 态状态机无关——那是**主 Run** 的状态）。
@@ -97,12 +122,17 @@ pub struct TaskNode {
     pub kind: TaskKind,
     /// 单行摘要（后台任务 = 命令；子代理 = 目标首行）。**不得含 `\n`**（调用方保证）。
     pub label: String,
-    /// 补充细节（子代理 = 角色名；后台任务 = 无）。None = 不显示。
+    /// 补充细节（子代理 = 当前工具/进度；shell = 时长与 exit）。None = 不显示。
     pub detail: Option<String>,
+    /// **子代理的生效模型名**（如 `deepseek-v4.1-flash`；None = 未知/不显示）。
+    ///
+    /// 来源 = runtime 在派发 `SubagentStarted` 前解析好的角色 preferred 模型
+    /// （无 preferred 则为主会话默认模型）——呈现层不猜配置。
+    pub model: Option<String>,
     pub state: TaskState,
     /// **彩色任务态（业主需求）**：已运行秒数（消费方每拍写入；纯逻辑模块无时钟）。
     ///
-    /// 只在 [`TaskKind::Shell`] 的 Running 节点上有意义；其余态/种类恒 0。
+    /// 三种 kind 都计时：Running 态实时走、终态定格（时长由消费方写入终值）。
     pub elapsed_secs: u64,
     /// **彩色任务态（业主需求）**：超时预算秒数（bash 工具有效 timeout；None = 未知）。
     ///
@@ -125,6 +155,7 @@ impl TaskNode {
             kind,
             label: label.into(),
             detail: None,
+            model: None,
             state: TaskState::Running,
             elapsed_secs: 0,
             budget_secs: None,
@@ -141,6 +172,16 @@ impl TaskNode {
         }
         self
     }
+
+    /// 带上生效模型名（子代理行显示用；空串 ⇒ 不设）。
+    #[must_use]
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        let m = model.into();
+        if !m.is_empty() {
+            self.model = Some(m);
+        }
+        self
+    }
 }
 
 /// 状态区整体：一棵根 + 若干任务节点。
@@ -148,11 +189,15 @@ impl TaskNode {
 /// 根标签是可选的（如主 agent 角色名）；None ⇒ 直接从任务层画起（省一行）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatusArea {
-    /// 根标签（None = 不画根行，任务直接作为第一层）。
+    /// 表示「当前有任务」的真值由 `nodes` 决定；本字段保留兼容（见 [`Self::render`]）。
     pub root_label: Option<String>,
     pub nodes: Vec<TaskNode>,
     /// 动画帧号（消费方按时间推进；纯加数，不参与任何相等性判定）。
     pub anim_tick: usize,
+    /// **业主裁定（5C）**：状态区是否展开（折叠 5 行 / 展开 15 行）。
+    ///
+    /// 由 cli 侧按键切换；本模块纯逻辑，只按它选行数上界。
+    pub expanded: bool,
 }
 
 impl StatusArea {
@@ -313,44 +358,62 @@ impl StatusArea {
         prune(&mut self.nodes, exempt)
     }
 
-    /// 渲染成行（含 SGR；**已按 [`MAX_LINES`] 截断**并附溢出标记）。
+    /// 渲染成行（含 SGR；**已按行数上界截断**并附溢出标记）。
     ///
     /// `width` = 每行可用显示列（调用方已扣除右留白）。
+    ///
+    /// # 分组（业主 2026-11 裁定）
+    ///
+    /// 状态区分两棵子树：**主会话**（[`TaskKind::Subagent`]）与**主进程**
+    /// （[`TaskKind::Background`] + [`TaskKind::Shell`]）。**空组不画**（1B 裁定）：
+    /// 只有子代理时只出现会话表头，只有进程任务时只出现进程表头。
     ///
     /// # 截断语义（单一预算，不静默）
     ///
     /// 整棵树先**按前序展开成扁平行列表**（每个节点一行，记录其前缀信息），
-    /// 再取前 `MAX_LINES - 1` 行（若有剩余则末行让给溢出标记）。这样截断只在一处发生，
+    /// 再取前 `budget - 1` 行（若有剩余则末行让给溢出标记）。这样截断只在一处发生，
     /// 无论溢出落在第几层，计数都一致；溢出数 = 未画出的**节点**数（不是行数）。
     #[must_use]
     pub fn render(&self, width: usize, c: &StatusColors) -> Vec<String> {
         if self.is_empty() || width == 0 {
             return Vec::new();
         }
+        let cap = self.max_lines();
         // 1) 前序展开：每个节点 = 一条 `Flat`（渲染所需的全部上下文）。
         let mut flat: Vec<Flat> = Vec::new();
-        if let Some(root) = &self.root_label {
-            flat.push(Flat::Root(root.clone()));
+        let session: Vec<&TaskNode> = self
+            .nodes
+            .iter()
+            .filter(|n| n.kind.is_session_group())
+            .collect();
+        let process: Vec<&TaskNode> = self
+            .nodes
+            .iter()
+            .filter(|n| !n.kind.is_session_group())
+            .collect();
+        if !session.is_empty() {
+            flat.push(Flat::Group(strs::STATUS_GROUP_SESSION.current()));
+            flatten_refs(&session, &[], &mut flat);
         }
-        let indent_children = self.root_label.is_some();
-        flatten(&self.nodes, indent_children, &[], &mut flat);
+        if !process.is_empty() {
+            flat.push(Flat::Group(strs::STATUS_GROUP_PROCESS.current()));
+            flatten_refs(&process, &[], &mut flat);
+        }
         let node_total = flat
             .iter()
             .filter(|f| matches!(f, Flat::Node { .. }))
             .count();
 
         // 2) 单一预算：超界 ⇒ 留末行给溢出标记。
-        let budget = if flat.len() > MAX_LINES {
-            MAX_LINES - 1
-        } else {
-            MAX_LINES
-        };
+        let budget = if flat.len() > cap { cap - 1 } else { cap };
         let kept: Vec<&Flat> = flat.iter().take(budget).collect();
-        let mut out: Vec<String> = Vec::with_capacity(MAX_LINES);
+        let mut out: Vec<String> = Vec::with_capacity(cap);
         let mut nodes_shown = 0usize;
+        // 子代理序号（按会话组内出现序：Subagent1/2/3…，与业主示例一致）。
+        let mut sub_index = 0usize;
         for f in &kept {
             match f {
-                Flat::Root(label) => {
+                Flat::Group(label) => {
                     out.push(crate::render::truncate_cols(
                         &c.paint(&c.label, label),
                         width,
@@ -358,11 +421,23 @@ impl StatusArea {
                 }
                 Flat::Node { node, lead } => {
                     nodes_shown += 1;
-                    out.push(render_node_line(node, lead, width, self.anim_tick, c));
+                    if node.kind == TaskKind::Subagent {
+                        sub_index += 1;
+                        out.push(render_subagent_line(
+                            node,
+                            lead,
+                            width,
+                            self.anim_tick,
+                            sub_index,
+                            c,
+                        ));
+                    } else {
+                        out.push(render_node_line(node, lead, width, self.anim_tick, c));
+                    }
                 }
             }
         }
-        // 3) 溢出：未画出的**节点**数（根不计）。
+        // 3) 溢出：未画出的**节点**数（组表头不计）。
         let hidden = node_total.saturating_sub(nodes_shown);
         if hidden > 0 {
             out.push(crate::render::truncate_cols(
@@ -375,24 +450,29 @@ impl StatusArea {
                 width,
             ));
         }
-        out.truncate(MAX_LINES);
+        out.truncate(cap);
         out
+    }
+
+    /// 当前行数上界：折叠态 [`MAX_LINES`] / 展开态 [`MAX_LINES_EXPANDED`]。
+    #[must_use]
+    pub fn max_lines(&self) -> usize {
+        if self.expanded {
+            MAX_LINES_EXPANDED
+        } else {
+            MAX_LINES
+        }
     }
 }
 
-/// 扁平化后的一行：根标签，或一个任务节点（带其前缀 `lead`）。
+/// 扁平化后的一行：分组表头，或一个任务节点（带其前缀 `lead`）。
 enum Flat<'a> {
-    Root(String),
+    Group(&'static str),
     Node { node: &'a TaskNode, lead: String },
 }
 
-/// 前序展开。`prefix` = 祖先层的竖线槽（true = 该祖先后仍有兄弟 ⇒ `│`）。
-fn flatten<'a>(
-    nodes: &'a [TaskNode],
-    draw_connector: bool,
-    prefix: &[bool],
-    out: &mut Vec<Flat<'a>>,
-) {
+/// 前序展开（借用切片形态；`prefix` = 祖先层的竖线槽）。
+fn flatten_refs<'a>(nodes: &[&'a TaskNode], prefix: &[bool], out: &mut Vec<Flat<'a>>) {
     let n = nodes.len();
     for (i, node) in nodes.iter().enumerate() {
         let is_last = i + 1 == n;
@@ -400,18 +480,59 @@ fn flatten<'a>(
         for &has_more in prefix {
             lead.push_str(if has_more { "│  " } else { "   " });
         }
-        if draw_connector {
-            lead.push_str(if is_last { "└─ " } else { "├─ " });
-        }
+        lead.push_str(if is_last { "└─ " } else { "├─ " });
         out.push(Flat::Node { node, lead });
-        // 子层：本节点若非末位，其子层需保留竖线槽。
         let mut next = prefix.to_vec();
         next.push(!is_last);
-        flatten(&node.children, true, &next, out);
+        let children: Vec<&TaskNode> = node.children.iter().collect();
+        flatten_refs(&children, &next, out);
     }
 }
 
-/// 画一个节点行（前缀已算好）。
+/// 状态色（橙 > 红 > 绿 > 蓝 > 灰）。
+fn state_color(node: &TaskNode, c: &StatusColors) -> Option<String> {
+    let is_urgent = node.state == TaskState::Running
+        && node
+            .budget_secs
+            .is_some_and(|b| b > 0 && node.elapsed_secs * 100 >= b * URGENT_PCT);
+    if is_urgent {
+        return c.hot.clone();
+    }
+    match node.state {
+        TaskState::Failed | TaskState::Orphaned => c.err.clone(),
+        TaskState::Succeeded => c.ok.clone(),
+        TaskState::Running => c.info.clone(),
+        TaskState::Queued => c.label.clone(),
+    }
+}
+
+/// 状态文案（业主 4A：`进行中`/`已完成`/`失败`…，紧跟时长前）。
+fn state_text(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Running => strs::STATUS_STATE_RUNNING.current(),
+        TaskState::Succeeded => strs::STATUS_STATE_SUCCEEDED.current(),
+        TaskState::Failed => strs::STATUS_STATE_FAILED.current(),
+        TaskState::Orphaned => strs::STATUS_STATE_ORPHANED.current(),
+        TaskState::Queued => strs::STATUS_STATE_QUEUED.current(),
+    }
+}
+
+/// 时长字形：`2m30s` / `1h20m30s` / `12s`（业主示例口径；< 60s 只给秒）。
+#[must_use]
+pub fn format_elapsed(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}h{m}m{s}s")
+    } else if m > 0 {
+        format!("{m}m{s}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
+/// 画一个**进程组**节点行：`├─ BASH: cmd · 进行中 3m30s`。
 fn render_node_line(
     node: &TaskNode,
     lead: &str,
@@ -420,28 +541,53 @@ fn render_node_line(
     c: &StatusColors,
 ) -> String {
     let icon = node.state.icon(anim_tick);
-    let mut body = format!("{icon} {}", node.label);
+    let mut body = format!("{icon} ");
+    if let Some(p) = node.kind.kind_prefix() {
+        body.push_str(p);
+        body.push_str(": ");
+    }
+    body.push_str(&node.label);
+    // 终态/运行态文案 + 时长（业主 4A）。
+    let suffix = format!(
+        "{} {}",
+        state_text(node.state),
+        format_elapsed(node.elapsed_secs)
+    );
     if let Some(d) = &node.detail {
         body.push_str(strs::STATUS_DETAIL_SEP.current());
         body.push_str(d);
     }
-    // 彩色任务态（业主需求）：橙（临近超时）> 红（失败/孤儿）> 绿（成功）>
-    // 蓝（运行中）> 灰（排队/未知）。优先级：告警类 > 终态 > 活动态——
-    // 橙只可能出现在 Running 节点上（终态即出结果），与红绿天然互斥。
-    let is_urgent = node.state == TaskState::Running
-        && node
-            .budget_secs
-            .is_some_and(|b| b > 0 && node.elapsed_secs * 100 >= b * URGENT_PCT);
-    let color = if is_urgent {
-        c.hot.clone()
-    } else {
-        match node.state {
-            TaskState::Failed | TaskState::Orphaned => c.err.clone(),
-            TaskState::Succeeded => c.ok.clone(),
-            TaskState::Running => c.info.clone(),
-            TaskState::Queued => c.label.clone(),
-        }
-    };
+    body.push_str(" (");
+    body.push_str(&suffix);
+    body.push(')');
+    let color = state_color(node, c);
+    crate::render::truncate_cols(&format!("{lead}{}", c.paint(&color, &body)), width)
+}
+
+/// 画一个**会话组**节点行：`├─ Subagent1 (model): goal (12m20s)`。
+fn render_subagent_line(
+    node: &TaskNode,
+    lead: &str,
+    width: usize,
+    anim_tick: usize,
+    index: usize,
+    c: &StatusColors,
+) -> String {
+    let icon = node.state.icon(anim_tick);
+    let mut body = format!("{icon} Subagent{index}");
+    if let Some(m) = &node.model {
+        body.push_str(" (");
+        body.push_str(m);
+        body.push(')');
+    }
+    body.push_str(": ");
+    body.push_str(&node.label);
+    body.push_str(" (");
+    body.push_str(state_text(node.state));
+    body.push(' ');
+    body.push_str(&format_elapsed(node.elapsed_secs));
+    body.push(')');
+    let color = state_color(node, c);
     crate::render::truncate_cols(&format!("{lead}{}", c.paint(&color, &body)), width)
 }
 
@@ -451,6 +597,15 @@ mod tests {
 
     fn colors() -> StatusColors {
         StatusColors::default()
+    }
+
+    /// 取「节点行」（含指定子串的第一行）——分组表头行不带节点内容，
+    /// 新布局下 `lines[0]` 是表头，故测试统一按子串取节点行。
+    fn node_line<'a>(lines: &'a [String], needle: &str) -> &'a str {
+        lines
+            .iter()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("找不到含 {needle:?} 的行: {lines:?}"))
     }
 
     /// **彩色任务态（业主需求）**：四态配色矩阵——运行蓝 / 成功绿 / 失败红 /
@@ -469,7 +624,7 @@ mod tests {
             let mut n = TaskNode::new(id, TaskKind::Shell, "cmd");
             n.state = state;
             a.nodes.push(n);
-            a.render(80, &c).remove(0)
+            node_line(&a.render(80, &c), "cmd").to_string()
         };
         // 运行（取 spinner 中间帧避开首帧字符不确定性，只看 SGR）。
         assert!(
@@ -500,7 +655,7 @@ mod tests {
             n.elapsed_secs = elapsed;
             n.budget_secs = budget;
             a.nodes.push(n);
-            a.render(80, &c).remove(0)
+            node_line(&a.render(80, &c), "cmd").to_string()
         };
         // 80% 边界内：95/120 = 79.2% ⇒ 蓝。
         assert!(mk(95, Some(120), TaskState::Running).contains("\u{1b}[34m"));
@@ -524,7 +679,7 @@ mod tests {
         n.elapsed_secs = 200;
         n.budget_secs = Some(120);
         a.nodes.push(n);
-        assert!(a.render(80, &c2).remove(0).contains("\u{1b}[31m"));
+        assert!(node_line(&a.render(80, &c2), "cmd").contains("\u{1b}[31m"));
     }
 
     /// 空状态区不占行。
@@ -535,36 +690,70 @@ mod tests {
         assert!(a.render(80, &colors()).is_empty());
     }
 
-    /// 单任务：无根标签 ⇒ 不画连接符（省一层噪声）。
+    /// **双分组（业主 2026-11）**：只画*有内容*的组表头（空组不画），
+    /// 节点在组下带连接符（末项 `└─`）。
     #[test]
-    fn single_node_without_root_has_no_connector() {
+    fn single_node_draws_only_its_group_header() {
+        let _lock = crate::strs::test_lock_lang();
         let mut a = StatusArea::default();
         a.nodes
             .push(TaskNode::new("bg-1", TaskKind::Background, "sleep 10"));
         let lines = a.render(80, &colors());
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("sleep 10"), "{:?}", lines);
-        assert!(!lines[0].contains("├─"), "无根不该有连接符: {:?}", lines);
-        assert!(!lines[0].contains("└─"), "无根不该有连接符: {:?}", lines);
+        assert_eq!(lines.len(), 2, "组表头 + 1 节点行: {lines:?}");
+        assert!(
+            lines[0].contains(strs::STATUS_GROUP_PROCESS.current()),
+            "进程任务 ⇒ 进程组表头: {lines:?}"
+        );
+        assert!(
+            !lines
+                .join("\n")
+                .contains(strs::STATUS_GROUP_SESSION.current()),
+            "无子代理 ⇒ 不画会话组表头: {lines:?}"
+        );
+        assert!(lines[1].contains("sleep 10"), "{lines:?}");
+        assert!(lines[1].contains("└─"), "末项应为 └─: {lines:?}");
+        assert!(
+            lines[1].contains(strs::STATUS_KIND_BACKGROUND.current()),
+            "进程组带种类前缀: {lines:?}"
+        );
     }
 
-    /// 有根标签 ⇒ 任务作为子层，最后一个用 └─。
+    /// **双分组（业主 2026-11）**：两组成员各自成组，组内末项用 `└─`、
+    /// 非末项 `├─`；子代理行带 `SubagentN (模型): 目标 (状态 时长)` 形态。
     #[test]
-    fn root_label_indents_children_with_connectors() {
-        let mut a = StatusArea {
-            root_label: Some("main".into()),
-            nodes: Vec::new(),
-            ..StatusArea::default()
-        };
+    fn session_and_process_groups_render_separately() {
+        let _lock = crate::strs::test_lock_lang();
+        let mut a = StatusArea::default();
+        let s1 =
+            TaskNode::new("s1", TaskKind::Subagent, "research").with_model("deepseek-v4.1-flash");
+        let s2 = TaskNode::new("s2", TaskKind::Subagent, "draft");
+        a.nodes.push(s1);
+        a.nodes.push(s2);
         a.nodes
-            .push(TaskNode::new("s1", TaskKind::Subagent, "research"));
-        a.nodes
-            .push(TaskNode::new("s2", TaskKind::Subagent, "draft"));
-        let lines = a.render(80, &colors());
-        assert_eq!(lines.len(), 3, "{:?}", lines);
-        assert!(lines[0].contains("main"));
-        assert!(lines[1].contains("├─"), "{:?}", lines);
-        assert!(lines[2].contains("└─"), "末项应为 └─: {:?}", lines);
+            .push(TaskNode::new("bg-1", TaskKind::Background, "cargo test"));
+        let lines = a.render(120, &colors());
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains(strs::STATUS_GROUP_SESSION.current()),
+            "会话组表头: {joined}"
+        );
+        assert!(
+            joined.contains(strs::STATUS_GROUP_PROCESS.current()),
+            "进程组表头: {joined}"
+        );
+        // 子代理行：序号 + 模型 + 目标 + 状态/时长。
+        let l1 = node_line(&lines, "research");
+        assert!(l1.contains("Subagent1"), "{l1}");
+        assert!(l1.contains("(deepseek-v4.1-flash)"), "{l1}");
+        assert!(l1.contains("research"), "{l1}");
+        assert!(l1.contains("├─"), "非末子代理: {l1}");
+        let l2 = node_line(&lines, "draft");
+        assert!(l2.contains("Subagent2"), "{l2}");
+        assert!(l2.contains("└─"), "末子代理: {l2}");
+        // 进程组只有一项 ⇒ 末项 └─ 且带种类前缀。
+        let lb = node_line(&lines, "cargo test");
+        assert!(lb.contains("└─"), "{lb}");
+        assert!(lb.contains(strs::STATUS_KIND_BACKGROUND.current()), "{lb}");
     }
 
     /// 三层嵌套：末层父节点无竖线槽；兄弟父节点之间才有。
@@ -860,17 +1049,22 @@ mod tests {
         };
         let lines = a.render(80, &colors());
         assert!(lines.len() <= MAX_LINES, "{lines:?}");
-        assert!(lines[0].contains("main"));
+        assert!(
+            lines
+                .first()
+                .is_some_and(|l| l.contains(strs::STATUS_GROUP_SESSION.current())),
+            "首行应为会话组表头: {lines:?}"
+        );
         assert!(
             lines.iter().any(|l| l.contains("…")),
             "子节点溢出应有标记: {lines:?}"
         );
-        // 顺带：一个完整的根+一层任务（不截断）路径。
+        // 顺带：一个完整的一层任务（不截断）路径 = 组表头 + 1 节点行。
         a.nodes.clear();
         a.nodes
             .push(TaskNode::new("q", TaskKind::Background, "only"));
         let short = a.render(80, &colors());
-        assert_eq!(short.len(), 2, "根 + 单任务 ⇒ 2 行: {short:?}");
+        assert_eq!(short.len(), 2, "组表头 + 单任务 ⇒ 2 行: {short:?}");
     }
 
     /// render：带 detail 与各终态着色路径（err/ok/info/label）都能画出且含标签。
@@ -899,8 +1093,10 @@ mod tests {
             n.state = st;
             a.nodes.push(n);
         }
+        // 5 个节点 + 1 个进程组表头 = 6 行 > 折叠上限 5 ⇒ 展开态才全画得下。
+        a.expanded = true;
         let lines = a.render(120, &c);
-        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert_eq!(lines.len(), 6, "组表头 + 5 节点: {lines:?}");
         assert!(
             lines.iter().any(|l| l.contains("\u{1b}[31m")),
             "失败/孤儿应着 err 色"
@@ -919,10 +1115,122 @@ mod tests {
         );
     }
 
+    /// **业主 3A**：时长字形 `2m30s` / `1h20m30s` / `12s`。
+    #[test]
+    fn format_elapsed_shapes() {
+        assert_eq!(format_elapsed(0), "0s");
+        assert_eq!(format_elapsed(12), "12s");
+        assert_eq!(format_elapsed(90), "1m30s");
+        assert_eq!(format_elapsed(150), "2m30s");
+        assert_eq!(format_elapsed(3600), "1h0m0s");
+        assert_eq!(format_elapsed(4830), "1h20m30s");
+    }
+
+    /// **业主 4A**：节点行文案 `进行中/已完成/失败/已终止/排队` + 时长。
+    #[test]
+    fn node_line_shows_state_text_and_elapsed() {
+        let _lock = crate::strs::test_lock_lang();
+        let mut a = StatusArea::default();
+        let mut n = TaskNode::new("sh-1", TaskKind::Shell, "make");
+        n.state = TaskState::Failed;
+        n.elapsed_secs = 310;
+        a.nodes.push(n);
+        let lines = a.render(120, &colors());
+        let node = node_line(&lines, "make");
+        assert!(node.contains("BASH"), "{node}");
+        assert!(node.contains(strs::STATUS_STATE_FAILED.current()), "{node}");
+        assert!(node.contains("5m10s"), "{node}");
+    }
+
+    /// **业主 5C**：折叠 5 行 / 展开 15 行——同一批任务在展开态能多显示。
+    #[test]
+    fn expanded_area_shows_more_lines() {
+        let _lock = crate::strs::test_lock_lang();
+        let mut a = StatusArea::default();
+        for i in 0..20 {
+            a.nodes.push(TaskNode::new(
+                format!("bg-{i}"),
+                TaskKind::Background,
+                format!("cmd{i}"),
+            ));
+        }
+        let collapsed = a.render(80, &colors()).len();
+        assert_eq!(collapsed, MAX_LINES, "折叠态到上界");
+        a.expanded = true;
+        let expanded = a.render(80, &colors()).len();
+        assert_eq!(expanded, MAX_LINES_EXPANDED, "展开态到展开上界");
+        assert!(expanded > collapsed);
+        assert_eq!(a.max_lines(), MAX_LINES_EXPANDED);
+    }
+
+    /// **业主 2B**：子代理行显示生效模型名；无模型时不画括号（不编造）。
+    #[test]
+    fn subagent_row_shows_model_when_known() {
+        let _lock = crate::strs::test_lock_lang();
+        let mut a = StatusArea::default();
+        a.nodes
+            .push(TaskNode::new("s1", TaskKind::Subagent, "review").with_model("glm-5.4"));
+        a.nodes
+            .push(TaskNode::new("s2", TaskKind::Subagent, "impl"));
+        let lines = a.render(120, &colors());
+        let l1 = node_line(&lines, "review");
+        assert!(l1.contains("Subagent1 (glm-5.4): review"), "{l1}");
+        let l2 = node_line(&lines, "impl");
+        assert!(l2.contains("Subagent2: impl"), "无模型不画括号: {l2}");
+    }
+
     /// with_detail 空串不占位（None）。
     #[test]
     fn with_detail_empty_is_none() {
         let n = TaskNode::new("x", TaskKind::Subagent, "g").with_detail("");
         assert_eq!(n.detail, None);
+    }
+    /// 折叠摘要：排队/失败/完成计数各自出现，且「完成数」只在无运行无排队时显示。
+    #[test]
+    fn collapse_summary_counts_each_state() {
+        let mut a = StatusArea::default();
+        let mut mk = |id: &str, st: TaskState| {
+            let mut n = TaskNode::new(id, TaskKind::Shell, "cmd");
+            n.state = st;
+            n
+        };
+        a.nodes.push(mk("q", TaskState::Queued));
+        a.nodes.push(mk("f", TaskState::Failed));
+        a.nodes.push(mk("d", TaskState::Succeeded));
+        let s = a.collapse_summary().expect("非空树必须有摘要");
+        assert!(s.contains("\u{23f3}1"), "排队计数: {s}");
+        assert!(s.contains("\u{2717}1"), "失败计数: {s}");
+        assert!(!s.contains("\u{2713}"), "混跑时不显示完成数: {s}");
+
+        // 只有完成态时才显示完成数。
+        let mut b = StatusArea::default();
+        b.nodes.push(mk("d", TaskState::Succeeded));
+        let s2 = b.collapse_summary().expect("摘要");
+        assert!(s2.contains("\u{2713}1"), "全完成显示完成数: {s2}");
+    }
+
+    /// 未知 id 的 set_state / set_detail 返回 false；子节点递归命中返回 true。
+    #[test]
+    fn set_state_and_detail_recurse_into_children() {
+        let mut a = StatusArea::default();
+        let mut root = TaskNode::new("main", TaskKind::Subagent, "root");
+        root.children.push(TaskNode::new("child", TaskKind::Shell, "inner"));
+        a.nodes.push(root);
+        assert!(!a.set_state("nope", TaskState::Failed), "未知 id 返回 false");
+        assert!(a.set_state("child", TaskState::Failed), "子节点可命中");
+        assert!(!a.set_detail("nope", "x"), "未知 id 返回 false");
+        assert!(a.set_detail("child", "正在跑"), "子节点 detail 可命中");
+        assert_eq!(a.nodes[0].children[0].detail.as_deref(), Some("正在跑"));
+    }
+
+    /// 单态树折叠摘要：只有运行态时摘要含运行计数。
+    #[test]
+    fn collapse_summary_running_only() {
+        let mut a = StatusArea::default();
+        let mut n = TaskNode::new("r", TaskKind::Shell, "cmd");
+        n.state = TaskState::Running;
+        a.nodes.push(n);
+        let s = a.collapse_summary().expect("摘要");
+        assert!(s.contains('\u{25d0}') || s.contains('\u{25d1}'), "运行计数: {s}");
     }
 }

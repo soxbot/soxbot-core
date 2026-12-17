@@ -2902,6 +2902,7 @@ mod footer_tests {
                 ..TaskNode::new("bash-1", TaskKind::Background, "cargo test")
             }],
             anim_tick: 0,
+            ..Default::default()
         };
         let events = vec![(String::new(), "ⓘ Copied 12 chars to clipboard".to_string())];
         let mut c = ctx("流", 80, 24);
@@ -2918,24 +2919,32 @@ mod footer_tests {
             .collect();
         assert_eq!(borders.len(), 2, "上下边框：{lines:?}");
         let below = borders[1];
-        // 下边框之后：状态区树 → events → 统计行 → footer
+        // 下边框之后：状态区树（**组表头 + 节点行**）→ events → 统计行 → footer
         assert!(
-            lines[below + 1].contains("cargo test"),
-            "下边框下第一行 = 状态区树：{lines:?}"
+            lines[below + 1].contains(crate::strs::STATUS_GROUP_PROCESS.current()),
+            "下边框下第一行 = 状态区组表头：{lines:?}"
         );
         assert!(
-            lines[below + 2].contains("Copied 12 chars"),
+            lines[below + 2].contains("cargo test"),
+            "组表头之后 = 状态区节点行：{lines:?}"
+        );
+        assert!(
+            lines[below + 3].contains("Copied 12 chars"),
             "状态区之后 = events：{lines:?}"
         );
         assert!(
-            lines[below + 3].contains("29.1%/1.0k"),
+            lines[below + 4].contains("29.1%/1.0k"),
             "events 之后 = token 统计行：{lines:?}"
         );
         assert!(
-            lines[below + 4].contains("~/soxbot (main)"),
+            lines[below + 5].contains("~/soxbot (main)"),
             "最后一行 = footer cwd：{lines:?}"
         );
-        assert_eq!(lines.len(), below + 5, "下方区恰 5 行：{lines:?}");
+        assert_eq!(
+            lines.len(),
+            below + 6,
+            "下方区恰 6 行（树 2 行）：{lines:?}"
+        );
     }
 
     /// **TUI-layout M2**：`bg_task_line` 摘要行已退役——帧内不再出现

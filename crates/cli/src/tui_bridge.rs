@@ -30,6 +30,8 @@ pub enum SubagentEvent {
         id: String,
         role: Option<String>,
         goal: String,
+        /// **状态区显示（业主 2B 裁定）**：子代理生效模型名（None = 未知）。
+        model: Option<String>,
     },
     /// 子代理当前在跑什么工具（就地更新节点的 detail 段）。
     Progress { id: String, tool: String },
@@ -247,13 +249,18 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // （下方 StreamInterrupted / Retrying / ThinkingDegraded 三臂语义不变。）
         // ADR-033 D1：subagent 生命周期 ⇒ 状态区树（不混入 scrollback——树是活状态，
         // 历史留在 transcript 的 `delegate` 工具块里）。
-        RunEvent::SubagentStarted { id, role, goal, .. } => {
-            UiAction::Subagent(SubagentEvent::Started {
-                id: id.clone(),
-                role: role.clone(),
-                goal: goal.clone(),
-            })
-        }
+        RunEvent::SubagentStarted {
+            id,
+            role,
+            goal,
+            model,
+            ..
+        } => UiAction::Subagent(SubagentEvent::Started {
+            id: id.clone(),
+            role: role.clone(),
+            goal: goal.clone(),
+            model: model.clone(),
+        }),
         RunEvent::SubagentProgress { id, tool } => UiAction::Subagent(SubagentEvent::Progress {
             id: id.clone(),
             tool: tool.clone(),
@@ -350,6 +357,7 @@ mod tests {
                 role: Some("reviewer".into()),
                 goal: "review the diff".into(),
                 parent_id: "sess-p".into(),
+                model: Some("deepseek-v4.1-flash".into()),
             },
             &st,
         );
@@ -359,6 +367,7 @@ mod tests {
                 id: "sub-1".into(),
                 role: Some("reviewer".into()),
                 goal: "review the diff".into(),
+                model: Some("deepseek-v4.1-flash".into()),
             })
         );
 
@@ -405,6 +414,7 @@ mod tests {
                 role: None,
                 goal: "g".into(),
                 parent_id: String::new(),
+                model: None,
             },
             RunEvent::SubagentProgress {
                 id: "x".into(),

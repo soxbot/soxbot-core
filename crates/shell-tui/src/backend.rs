@@ -84,6 +84,8 @@ pub enum Key {
     CtrlO,
     /// Ctrl+T：折叠/展开思考块（#136 TUI-4；pi `app.thinking.toggle` 缺省键位）。
     CtrlT,
+    /// **Ctrl+B**（业主 5C 裁定）：折叠/展开**状态区**（默认 5 行 / 展开 15 行）。
+    CtrlB,
     /// 粘贴开始标记（bracketed paste）：会话层在 PasteStart..PasteEnd 之间
     /// 批量插入字符、**跳过补全菜单**（避免粘贴 `/` 或 `@` 触发候选弹出）。
     PasteStart,
@@ -262,6 +264,7 @@ fn translate_event_with(ev: &Event, keymap: Option<&crate::keymap::Keymap>) -> V
                 (KeyCode::Char('g'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlG,
                 (KeyCode::Char('o'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlO,
                 (KeyCode::Char('t'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlT,
+                (KeyCode::Char('b'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlB,
                 // **backlog#5**：模型选择/循环 + 思考档位循环（pi `app.model.*`/`app.thinking.cycle`）。
                 // `ctrl+p` 与 `ctrl+shift+p` 必须先于裸键臂判定（带 SHIFT 先判）。
                 (KeyCode::Char('l'), m) if m.contains(KeyModifiers::CONTROL) => Key::CtrlL,

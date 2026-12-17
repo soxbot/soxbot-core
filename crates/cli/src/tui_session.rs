@@ -1466,6 +1466,51 @@ impl BgTaskStatus {
     }
 }
 
+/// **状态区时钟（业主 3A 裁定）**：给三种 kind 的节点计已用时长。
+///
+/// 纯逻辑模块（`status_area`）无时钟 ⇒ 由消费方按节点 id 记 start 时刻，每拍
+/// 写回 `elapsed_secs`。终态节点的 elapsed 定格在最后写入值（不再增长）。
+///
+/// 为什么不用 `TaskNode` 自带时间戳：那会让「纯逻辑、Eq、可单测」的呈现结构
+/// 携带时钟（单测不可控），且 `Instant` 无法跨进程序列化。
+#[derive(Default)]
+struct NodeClock {
+    started: std::collections::HashMap<String, std::time::Instant>,
+}
+
+impl NodeClock {
+    /// 记一个节点的开始时刻（重复 id 不覆盖——首次为准）。
+    fn start(&mut self, id: &str) {
+        self.started
+            .entry(id.to_string())
+            .or_insert_with(std::time::Instant::now);
+    }
+
+    /// 推进把每天 Running 节点的 `elapsed_secs`（返回 true = 有变化）。
+    /// 已终态节点：把 elapsed 定格在 `now - start`（终态时刻以最后一次 tick 为准）。
+    fn tick(&mut self, area: &mut soxbot_shell_tui::status_area::StatusArea) -> bool {
+        let mut changed = false;
+        fn walk(
+            nodes: &mut [soxbot_shell_tui::status_area::TaskNode],
+            clock: &NodeClock,
+            changed: &mut bool,
+        ) {
+            for n in nodes {
+                if let Some(t) = clock.started.get(&n.id) {
+                    let secs = t.elapsed().as_secs();
+                    if n.elapsed_secs != secs {
+                        n.elapsed_secs = secs;
+                        *changed = true;
+                    }
+                }
+                walk(&mut n.children, clock, changed);
+            }
+        }
+        walk(&mut area.nodes, self, &mut changed);
+        changed
+    }
+}
+
 /// 处理 subagent 事件，更新状态区树（ADR-033 D1）。
 ///
 /// 与 [`handle_bg_task_event`] 的区别：subagent 与后台任务在**同一棵树**上呈现
@@ -1478,10 +1523,19 @@ fn handle_subagent_event(
     use crate::tui_bridge::SubagentEvent;
     use soxbot_shell_tui::status_area::{TaskKind, TaskNode, TaskState};
     match ev {
-        SubagentEvent::Started { id, role, goal } => {
+        SubagentEvent::Started {
+            id,
+            role,
+            goal,
+            model,
+        } => {
             let mut node = TaskNode::new(id, TaskKind::Subagent, goal);
             if let Some(r) = role {
                 node = node.with_detail(r);
+            }
+            // **状态区显示（业主 2B 裁定）**：模型名来自 runtime 解析的生效模型。
+            if let Some(m) = model {
+                node = node.with_model(m);
             }
             area.nodes.push(node);
         }
@@ -5570,6 +5624,9 @@ pub fn run_tui(
     let mut status_area = soxbot_shell_tui::status_area::StatusArea::default();
     // **TUI-layout M3**：前台 shell 命令（bash 工具调用）入树追踪器。
     let mut shell_tracker = ShellToolTracker::new();
+    // **状态区时钟（业主 3A）**：三种 kind 的节点都计已用时长（subagent/后台任务
+    // 此前从不计时——只有前台 shell 在走）。
+    let mut node_clock = NodeClock::default();
     // #136 TUI-4：活动区活块 + 折叠开关（pi `app.tools.expand` / `app.thinking.toggle`）。
     let mut live_thinking = String::new();
     let mut live_tool: Option<LiveTool> = None;
@@ -6189,6 +6246,7 @@ pub fn run_tui(
                 // 这里避免 elapsed 秒数无变化时的额外置位——其实置两次无害，
                 // 但保持「变化才 dirty」的口径一致）。
                 let _ = shell_tracker.tick_elapsed(&mut status_area);
+                let _ = node_clock.tick(&mut status_area);
                 frame_dirty = true;
             }
         } else if status_area.total_nodes() > 0 {
@@ -6345,6 +6403,9 @@ pub fn run_tui(
                     // Running 节点；业主 Q1——shell 命令任务要在列表里看得见）。
                     if name == "bash" {
                         shell_tracker.on_started(args, &mut status_area);
+                        if let Some(last) = status_area.nodes.last() {
+                            node_clock.start(&last.id.clone());
+                        }
                         frame_dirty = true;
                     }
                 }
@@ -6603,6 +6664,9 @@ pub fn run_tui(
                     // ADR-033 D1：后台任务同时进状态区树（与 subagent 同树——业主需求
                     // 「一次看清所有在跑的东西」）。摘要行保留给「有多少」的一眼结论。
                     sync_bg_into_tree(&bg_tasks, &mut status_area);
+                    for t in &bg_tasks {
+                        node_clock.start(&t.task_id);
+                    }
                     if let Some((sgr, msg)) = alarm {
                         push_event_line(&mut events, &sgr, msg);
                     }
@@ -6634,7 +6698,14 @@ pub fn run_tui(
                     if status_area.root_label.is_none() {
                         status_area.root_label = Some(root_label.clone());
                     }
+                    let started_id = match &sub_ev {
+                        crate::tui_bridge::SubagentEvent::Started { id, .. } => Some(id.clone()),
+                        _ => None,
+                    };
                     handle_subagent_event(sub_ev, &mut status_area);
+                    if let Some(id) = started_id {
+                        node_clock.start(&id);
+                    }
                     if let Some((sgr, msg)) = alarm {
                         push_event_line(&mut events, &sgr, msg);
                     }
@@ -7798,6 +7869,13 @@ pub fn run_tui(
                         },
                     ],
                 ));
+            }
+            // **业主 5C 裁定**：`ctrl+b` 折叠/展开状态区（默认 5 行 / 展开 15 行）。
+            // 展开让 fanout 时能看到更多子代理/任务行；态由 `StatusArea.expanded`
+            // 承载（纯逻辑模块只按它选行数上界）。
+            Key::CtrlB => {
+                status_area.expanded = !status_area.expanded;
+                frame_dirty = true;
             }
             // #136 TUI-4：`ctrl+t` 折叠/展开思考块（pi `app.thinking.toggle`）。
             // 活块可逆（文本仍留在缓冲里，再按即恢复）；落盘时才决定去留。
@@ -11862,6 +11940,7 @@ mod tests {
             SubagentEvent::Started {
                 id: "sub-1".into(),
                 role: Some("reviewer".into()),
+                model: None,
                 goal: "review diff".into(),
             },
             &mut area,
@@ -11902,6 +11981,7 @@ mod tests {
             SubagentEvent::Started {
                 id: "sub-1".into(),
                 role: None,
+                model: None,
                 goal: "a".into(),
             },
             &mut area,
@@ -11910,6 +11990,7 @@ mod tests {
             SubagentEvent::Started {
                 id: "sub-2".into(),
                 role: None,
+                model: None,
                 goal: "b".into(),
             },
             &mut area,
@@ -12026,11 +12107,15 @@ mod tests {
             height: 24,
         };
         let frame = soxbot_shell_tui::render::build_frame(&ctx);
-        // 帧里含状态区树行（Shell 任务）⇒ fullscreen 文档区自动让位 1 行。
+        // 帧里含状态区树行（进程组表头 + Shell 节点行 = 2 行）⇒ fullscreen
+        // 文档区自动让位 2 行。
         assert!(frame.contains("cargo build"), "帧含状态区树：{frame:?}");
         let rows = frame.split("\r\n").count();
-        assert_eq!(rows, 7, "base 5 + tree 1 + 正文保底 1 = 7：{frame:?}");
-        assert_eq!(doc_rows_for(24, rows), 17, "文档区让位（24−7）");
+        assert_eq!(
+            rows, 8,
+            "base 5 + tree 2（表头+节点）+ 正文保底 1 = 8：{frame:?}"
+        );
+        assert_eq!(doc_rows_for(24, rows), 16, "文档区让位（24−8）");
     }
 
     /// **TUI-layout M3**：bash 工具调用全生命周期入树——Running → Succeeded
@@ -22052,6 +22137,7 @@ mod tests {
         let events = vec![
             RunEvent::SubagentStarted {
                 id: "sa-1".into(),
+                model: None,
                 parent_id: String::new(),
                 role: None,
                 goal: "查资料".into(),

@@ -597,6 +597,7 @@ fn make_journal_sink(
                 role,
                 goal,
                 parent_id,
+                model,
             } => Some((
                 "subagent.started",
                 serde_json::json!({
@@ -604,6 +605,7 @@ fn make_journal_sink(
                     "role": role,
                     "goal": goal,
                     "parent_id": parent_id,
+                    "model": model,
                 }),
             )),
             E::SubagentFinished {
@@ -1392,6 +1394,7 @@ pub fn run_delegate_spawn(
         role: child_role.map(str::to_string),
         goal: goal.lines().next().unwrap_or(goal).to_string(),
         parent_id: parent_session_id.to_string(),
+        model: resolve_subagent_model(config, paths.root(), child_role),
     });
     // 子 Run 事件转发：Progress 逐条透传（状态区据此显示子代理当前工具），
     // TextDelta 等正文不倒灌（ADR-033 D1 上下文隔离，同 core 拦截臂口径）。
@@ -2025,6 +2028,7 @@ pub fn run_delegate_chain(
                 role: child_role.map(str::to_string),
                 goal: step.lines().next().unwrap_or(step).to_string(),
                 parent_id: parent_session_id.to_string(),
+                model: resolve_subagent_model(config, paths.root(), child_role),
             });
         }
         let out = if i == 0 {
@@ -2637,6 +2641,32 @@ fn resolve_classifier(
 fn load_models_for_classifier(soxbot_home: &Path) -> soxbot_core::provider::config::ModelsConfig {
     soxbot_core::provider::config::ModelsConfig::load(&soxbot_home.join("models.json"))
         .unwrap_or_default()
+}
+
+/// **状态区显示（业主 2B 裁定）**：子代理**生效模型名**解析（`SubagentStarted.model`）。
+///
+/// 口径与选模链一致：角色 `[model] preferred`（`provider/model` 或短名）优先，
+/// 无 preferred ⇒ 主会话默认模型。失败（sidecar 坏）⇒ `None`（呈现层不编造，
+/// 照旧显示角色与目标）。
+///
+/// 字形：只回**模型名**（不强制带 provider 前缀——短名原样显示，与业主示例
+/// `(deepseek-v4.1-flash)` 同形）。
+fn resolve_subagent_model(
+    config: &Config,
+    soxbot_home: &Path,
+    role: Option<&str>,
+) -> Option<String> {
+    let pref = match role {
+        Some(rn) => soxbot_core::prompt::load_role_preferred(soxbot_home, rn).ok()?,
+        None => None,
+    };
+    let spec = pref
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| config.default_model.clone());
+    Some(
+        spec.split_once('/')
+            .map_or(spec.clone(), |(_, m)| m.to_string()),
+    )
 }
 
 /// #197 T3 / decision-model D2/D3：意图路由装配 + 判定（run 入口单一真源；
@@ -5527,6 +5557,10 @@ pub fn run_once_with_prompt(
     // **#esc-stop-all（2026-11）**：kill 通道（共享实例时 = 同一对象；私有实例时
     // 旗标恒 false ⇒ drain 恒不触发——零行为变化）。
     loop_.bg_kill = Some(std::sync::Arc::clone(&bg_registry));
+    // **状态区显示（业主 2B 裁定）**：子代理生效模型名解析 seam——状态区据此显示
+    // 「SubagentN (模型): 目标」，不显示则留空（呈现层不编造）。
+    let model_fn = |role: Option<&str>| resolve_subagent_model(config, soxbot_home, role);
+    loop_.subagent_model = Some(&model_fn);
     // #168：技能库 → AgentLoop → ToolContext（层 4 索引的按需加载面；两者同源）。
     loop_.skills = Some(skill_lib.skills());
     // ADR-033 D2（B 批次）：steer 排水口 → AgentLoop（#171 seam；None = 未接线零变化）。
@@ -6489,6 +6523,42 @@ mod tests {
         assert!(soxbot_core::exposure::check_prompt_chars_limit(chars_gov, mid).is_ok());
     }
 
+    /// **状态区显示（业主 2B 裁定）**：子代理生效模型名解析——
+    /// role 的 `[model] preferred` 优先、无则主会话默认；短名原样、`provider/model`
+    /// 取模型段；sidecar 坏 ⇒ None（不编造）。
+    #[test]
+    fn resolve_subagent_model_prefers_role_then_default() {
+        let root = std::env::temp_dir().join(format!(
+            "soxbot-resolve-subagent-model-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("roles")).expect("建 roles");
+        std::fs::write(
+            root.join("roles").join("coder.toml"),
+            "can_delegate = true\n\n[model]\npreferred = \"mock/deepseek-v4.1-flash\"\n",
+        )
+        .expect("写 role");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = config();
+        // 有 preferred ⇒ 取模型段（去 provider 前缀，与业主示例同形）。
+        assert_eq!(
+            resolve_subagent_model(&cfg, paths.root(), Some("coder")).as_deref(),
+            Some("deepseek-v4.1-flash")
+        );
+        // 无角色 ⇒ 主会话默认模型。
+        assert_eq!(
+            resolve_subagent_model(&cfg, paths.root(), None).as_deref(),
+            Some(cfg.default_model.as_str())
+        );
+        // sidecar 不存在（未知角色）⇒ 回默认，不报错（呈现层不炸）。
+        assert_eq!(
+            resolve_subagent_model(&cfg, paths.root(), Some("nobody")).as_deref(),
+            Some(cfg.default_model.as_str())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn config() -> Config {
         Config::from_json_validated(
             r#"{
@@ -6792,6 +6862,7 @@ mod tests {
             role: Some("coder".into()),
             goal: "fix".into(),
             parent_id: "sess-p".into(),
+            model: Some("mock/m1".into()),
         });
         sink(&RunEvent::SubagentFinished {
             id: "sess-x".into(),

@@ -190,6 +190,69 @@ pub const STATUS_DETAIL_SEP: Str = Str {
     ja: " · ",
 };
 
+/// 状态区「主会话」分组表头（子代理组；空组不画）。
+pub const STATUS_GROUP_SESSION: Str = Str {
+    zh: "主会话 -",
+    en: "Main Session -",
+    ja: "メインセッション -",
+};
+
+/// 状态区「主进程」分组表头（后台任务 + 前台 shell 组；空组不画）。
+pub const STATUS_GROUP_PROCESS: Str = Str {
+    zh: "主进程 -",
+    en: "Main Process -",
+    ja: "メインプロセス -",
+};
+
+/// 任务种类前缀：前台 shell 命令。
+pub const STATUS_KIND_SHELL: Str = Str {
+    zh: "BASH",
+    en: "BASH",
+    ja: "BASH",
+};
+
+/// 任务种类前缀：后台任务。
+pub const STATUS_KIND_BACKGROUND: Str = Str {
+    zh: "后台",
+    en: "Background",
+    ja: "バックグラウンド",
+};
+
+/// 终态/运行态文案（业主示例：`已完成 2m30s` / `进行中 3m30s` / `失败 5m10s`）。
+pub const STATUS_STATE_RUNNING: Str = Str {
+    zh: "进行中",
+    en: "running",
+    ja: "実行中",
+};
+
+/// 成功终态文案。
+pub const STATUS_STATE_SUCCEEDED: Str = Str {
+    zh: "已完成",
+    en: "done",
+    ja: "完了",
+};
+
+/// 失败终态文案。
+pub const STATUS_STATE_FAILED: Str = Str {
+    zh: "失败",
+    en: "failed",
+    ja: "失敗",
+};
+
+/// 孤儿终态文案（Run 结束时未完成 ⇒ kill）。
+pub const STATUS_STATE_ORPHANED: Str = Str {
+    zh: "已终止",
+    en: "terminated",
+    ja: "終了",
+};
+
+/// 排队态文案。
+pub const STATUS_STATE_QUEUED: Str = Str {
+    zh: "排队",
+    en: "queued",
+    ja: "待機",
+};
+
 // ── 排队行 / 用量行（`render::queued_line` / `usage_line`） ──────────────────
 
 /// 排队行整句，`{p}` = 位次。
