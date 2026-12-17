@@ -5347,10 +5347,14 @@ pub fn run_once_with_prompt(
     let bg_registry = match bg_kill {
         Some(shared) => std::sync::Arc::clone(shared),
         None => std::sync::Arc::new(
-            soxbot_core::agent::bg_registry::BgTaskRegistry::from_bash_config(
+            // **S3（#bg-governance）**：资源上限从 `config.bgTasks` 折算注入
+            // （缺省全 None ⇒ 守卫旁路，与 S3 之前逐字节一致）。
+            soxbot_core::agent::bg_registry::BgTaskRegistry::with_limits(
                 soxbot_home.join("bg-tasks"),
                 workspace.to_path_buf(),
-                &bash_config,
+                4,
+                bash_config.timeout,
+                config.bg_tasks.limits(),
             ),
         ),
     };

@@ -2504,6 +2504,18 @@ catalog! { Key:
         en: "terminated by timeout",
         ja: "タイムアウトで終了"
     },
+    /// **S3（#bg-governance）**：死因——超资源上限被整组终止。
+    AgBgCauseResourceLimit = {
+        zh: "超资源上限被终止",
+        en: "terminated by resource limit",
+        ja: "リソース上限超過で終了"
+    },
+    /// **S3（#bg-governance）**：超资源上限收口标注（附生效上限：RSS MiB / CPU 秒）。
+    AgBgResourceLimitHit = {
+        zh: "[资源上限] 后台任务超上限被整组终止（RSS 上限 {} MiB · CPU 上限 {}s；bgTasks.* 可调）\n",
+        en: "[resource limit] background task exceeded its limit and the group was terminated (RSS limit {} MiB, CPU limit {}s; tune bgTasks.*)\n",
+        ja: "[リソース上限] バックグラウンドタスクが上限超過でグループ終了（RSS 上限 {} MiB · CPU 上限 {}s；bgTasks.* で調整可）\n"
+    },
     /// **S2（#bg-governance）**：RSS 采样不可用。
     AgBgRssUnknown = {
         zh: "RSS 未知",

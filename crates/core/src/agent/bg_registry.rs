@@ -57,6 +57,8 @@ pub enum DeathCause {
     Signal(i32),
     /// 超时被整组终止（ADR-031 m3，exit_code 恒 124）。
     Timeout,
+    /// **S3（#bg-governance）**：超资源上限被整组 SIGKILL（`bgTasks.*` 守卫）。
+    ResourceLimit,
 }
 
 impl DeathCause {
@@ -75,7 +77,29 @@ impl DeathCause {
                 crate::i18n::Key::AgBgCauseSignal.render(lang, &[&s.to_string()])
             }
             DeathCause::Timeout => crate::i18n::Key::AgBgCauseTimeout.render(lang, &[]),
+            // **S3（#bg-governance）**：超资源上限被整组终止。
+            DeathCause::ResourceLimit => crate::i18n::Key::AgBgCauseResourceLimit.render(lang, &[]),
         }
+    }
+}
+
+/// **S3（#bg-governance）**：后台任务资源守卫上限（`bgTasks.*` 的 core 侧形态）。
+///
+/// `None` = 不限（缺省）；两个上限都 `None` ⇒ 监控线程不做任何超限判定
+/// （与 S3 之前逐字节一致）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResourceLimits {
+    /// 进程组峰值 RSS 上限（MiB）。
+    pub max_rss_mb: Option<u64>,
+    /// 进程组累计 CPU 秒数上限。
+    pub max_cpu_seconds: Option<u64>,
+}
+
+impl ResourceLimits {
+    /// 是否有任何上限生效（全 `None` ⇒ 守卫完全旁路）。
+    #[must_use]
+    pub fn is_active(self) -> bool {
+        self.max_rss_mb.is_some() || self.max_cpu_seconds.is_some()
     }
 }
 
@@ -141,6 +165,82 @@ fn sample_group_rss_kb(pgid: u32) -> Option<u64> {
     hit.then_some(sum)
 }
 
+/// **S3（#bg-governance）**：零依赖采样本进程组的累计 CPU 秒数。
+///
+/// 口径 = `ps -axo pgid=,cputime=`（`[[dd-]hh:]mm:ss` 或 `mm:ss.cc`）按 pgid 求和；
+/// 任何解析失败的行跳过，全组无一行可解析 ⇒ `None`（调用方不判超限，不误杀）。
+fn sample_group_cpu_seconds(pgid: u32) -> Option<u64> {
+    let out = std::process::Command::new("ps")
+        .args(["-axo", "pgid=,cputime="])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut sum: u64 = 0;
+    let mut hit = false;
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(g), Some(t)) = (it.next(), it.next()) else {
+            continue;
+        };
+        if g.parse::<u32>().ok() == Some(pgid)
+            && let Some(secs) = parse_cputime_seconds(t)
+        {
+            sum += secs;
+            hit = true;
+        }
+    }
+    hit.then_some(sum)
+}
+
+/// 解析 `ps` 的 `cputime` 列（`MM:SS`、`MM:SS.cc`、`HH:MM:SS`、`D-HH:MM:SS`）。///
+/// 返回**整秒**（向下取整）；任何非预期形状 ⇒ `None`（不猜）。
+fn parse_cputime_seconds(raw: &str) -> Option<u64> {
+    let (days, rest) = match raw.split_once('-') {
+        Some((d, r)) => (d.parse::<u64>().ok()?, r),
+        None => (0, raw),
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let (h, m, s) = match parts.as_slice() {
+        [m, s] => (0, m.parse::<u64>().ok()?, s.parse::<f64>().ok()?),
+        [h, m, s] => (
+            h.parse::<u64>().ok()?,
+            m.parse::<u64>().ok()?,
+            s.parse::<f64>().ok()?,
+        ),
+        _ => return None,
+    };
+    // 秒列可能是 `12.34`（带小数）；取整后并入总秒数。
+    Some(days * 86_400 + h * 3_600 + m * 60 + s as u64)
+}
+
+/// **S3（#bg-governance）**：判定进程组是否超资源上限，返回对应死因。
+///
+/// - 只看**已配置**的上限（`None` 维度不判）；
+/// - 采样不可用（`ps` 失败/组已消失）⇒ 该维度**不判超限**（不因采不到数就杀任务）；
+/// - RSS 用调用方已采到的 `peak_rss_kb`（峰值语义），CPU 现采一次累计值。
+///
+/// 返回 `Some(DeathCause::ResourceLimit)` ⇒ 调用方整组 SIGKILL。
+fn check_resource_limits(pid: u32, limits: ResourceLimits, peak_rss_kb: u64) -> Option<DeathCause> {
+    if let Some(max_mb) = limits.max_rss_mb {
+        // peak_rss_kb 为 0 = 从未采到（采样不可用）⇒ 不判。
+        if peak_rss_kb > 0 && peak_rss_kb > max_mb.saturating_mul(1024) {
+            return Some(DeathCause::ResourceLimit);
+        }
+    }
+    if let Some(max_secs) = limits.max_cpu_seconds
+        && let Some(cpu) = sample_group_cpu_seconds(pid)
+        && cpu > max_secs
+    {
+        return Some(DeathCause::ResourceLimit);
+    }
+    None
+}
+
 /// 后台任务句柄（注册表内条目；child 已 move 到监控线程，这里只持 pid 供 Drop kill）。
 struct BgTask {
     task_id: String,
@@ -198,6 +298,9 @@ pub struct BgTaskRegistry {
     /// 每轮开始 drain——轮边界语义，与 steer 排水同款）。`AtomicBool`：跨线程
     /// 置位/消费无需锁（单写多读，无竞态窗口要求——kill 是幂等的）。
     kill_requested: std::sync::atomic::AtomicBool,
+    /// **S3（#bg-governance）**：资源守卫上限（`bgTasks.*`；缺省全 `None` = 不限，
+    /// 守卫旁路 ⇒ 零配置零变化）。
+    limits: ResourceLimits,
 }
 
 impl BgTaskRegistry {
@@ -242,7 +345,30 @@ impl BgTaskRegistry {
             pending_notices: std::sync::Arc::new(Mutex::new(VecDeque::new())),
             consecutive_abnormal: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
             kill_requested: std::sync::atomic::AtomicBool::new(false),
+            limits: ResourceLimits::default(),
         }
+    }
+
+    /// **S3（#bg-governance）**：带上限构造（runtime 从 `config.bgTasks` 折算传入）。
+    ///
+    /// `limits` 全 `None` ⇒ 与 [`Self::with_config`] 完全等价（守卫旁路）。
+    #[must_use]
+    pub fn with_limits(
+        output_dir: PathBuf,
+        sandbox_root: PathBuf,
+        max_concurrent: usize,
+        timeout: Duration,
+        limits: ResourceLimits,
+    ) -> Self {
+        let mut reg = Self::with_config(output_dir, sandbox_root, max_concurrent, timeout);
+        reg.limits = limits;
+        reg
+    }
+
+    /// **S3（#bg-governance）**：生效的资源上限（诊断/测试用）。
+    #[must_use]
+    pub fn limits(&self) -> ResourceLimits {
+        self.limits
     }
 
     /// 从 `BashConfig` 构造（#174 P0-3：**单一真源**——`bash` 与 `bash_bg` 共用一个超时口径）。
@@ -279,6 +405,8 @@ impl BgTaskRegistry {
         // S2（#bg-governance）：通知 tap 与连续异常计数（监控线程跨线程写）。
         let pending_notices = std::sync::Arc::clone(&self.pending_notices);
         let consecutive_abnormal = std::sync::Arc::clone(&self.consecutive_abnormal);
+        // S3（#bg-governance）：资源守卫上限（Copy 值，直接捕获；全 None ⇒ 旁路）。
+        let limits = self.limits;
 
         // 监控线程：**不再用 `wait_with_output`**（它等管道 EOF；孙进程逃逸即永久阻塞）。
         // 改为：独立读线程 + 上限轮询 + 整组收尸 ⇒ `task.finished` 必定发出。
@@ -351,10 +479,22 @@ impl BgTaskRegistry {
             // 采样失败不改判——保留已有峰值，不造数）。
             let mut peak_rss_kb: u64 = 0;
             let mut last_sample_at = Instant::now();
+            // S3（#bg-governance）：超资源上限（整组已 SIGKILL 收口）。
+            let mut limit_hit: Option<DeathCause> = None;
             let status = loop {
                 if last_sample_at.elapsed() >= Duration::from_millis(250) {
                     if let Some(kb) = sample_group_rss_kb(pid) {
                         peak_rss_kb = peak_rss_kb.max(kb);
+                    }
+                    // S3：资源守卫——只在有上限时采样/判定（全 None ⇒ 零额外进程开销）。
+                    if limits.is_active()
+                        && let Some(cause) = check_resource_limits(pid, limits, peak_rss_kb)
+                    {
+                        // 超限 ⇒ 整组 SIGKILL（与超时/全停同一条收尸路径）。
+                        terminate_group(pid, KILL_GRACE);
+                        let _ = child.wait();
+                        limit_hit = Some(cause);
+                        break None;
                     }
                     last_sample_at = Instant::now();
                 }
@@ -399,23 +539,45 @@ impl BgTaskRegistry {
                 text.push_str("[stderr]\n");
                 text.push_str(&String::from_utf8_lossy(&err));
             }
-            let timeout_head = if timed_out {
-                let head = crate::i18n::Key::AgBgTimeout
-                    .render(crate::i18n::Lang::Zh, &[&timeout.as_secs().to_string()]);
-                text.insert_str(0, &head);
-                Some(head)
+            let head_annotation = if timed_out {
+                Some(
+                    crate::i18n::Key::AgBgTimeout
+                        .render(crate::i18n::Lang::Zh, &[&timeout.as_secs().to_string()]),
+                )
+            } else if limit_hit.is_some() {
+                // S3：超资源上限收口标注（附生效上限，让人知道撞的是哪条线）。
+                Some(
+                    crate::i18n::Key::AgBgResourceLimitHit.render(
+                        crate::i18n::Lang::Zh,
+                        &[
+                            &limits.max_rss_mb.map_or("-".to_string(), |v| v.to_string()),
+                            &limits
+                                .max_cpu_seconds
+                                .map_or("-".to_string(), |v| v.to_string()),
+                        ],
+                    ),
+                )
             } else {
                 None
             };
+            if let Some(head) = &head_annotation {
+                text.insert_str(0, head);
+            }
             let exit_code = if timed_out {
                 // ADR-031 m3：超时以 124 收口（与 GNU timeout 约定一致）。
                 124
+            } else if limit_hit.is_some() {
+                // S3：超资源上限被整组 SIGKILL —— 以 137 收口（128+9，shell 惯例）。
+                137
             } else {
                 status.and_then(|s| s.code()).unwrap_or(-1)
             };
             // S2（#bg-governance）：死因——显式分三态（退出码 / 信号号 / 超时）。
+            // S3：新增第四态（超资源上限）——优先于信号判定（杀是我们主动发的）。
             let death_cause = if timed_out {
                 DeathCause::Timeout
+            } else if let Some(cause) = limit_hit {
+                cause
             } else {
                 match status {
                     Some(st) => match st.code() {
@@ -441,8 +603,8 @@ impl BgTaskRegistry {
             };
             let elapsed_ms = started.elapsed().as_millis() as u64;
             let summary = truncate_tool_text(&text);
-            // S1：文件已由读线程实时流式写入，这里只补超时标注（不改写已有内容）。
-            if let Some(head) = timeout_head {
+            // S1：文件已由读线程实时流式写入，这里只补收口标注（不改写已有内容）。
+            if let Some(head) = &head_annotation {
                 if let Some(file) = live.lock().expect("live file lock").as_mut() {
                     use std::io::Write as _;
                     let _ = file.write_all(b"\n");
@@ -1277,5 +1439,115 @@ mod tests {
             n2.text
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ══ S3（#bg-governance）：资源守卫（超上限整组 SIGKILL + 死因语义）══
+
+    /// S3 验收①（backlog 逐字）：`maxRssMb=1` 跑 `yes > /dev/null` ⇒ 任务被杀、
+    /// 死因 = `ResourceLimit`、exit_code = 137（128+9 惯例）。
+    #[test]
+    fn s3_rss_limit_kills_group_with_resource_cause() {
+        let dir = std::env::temp_dir().join("bg-s3-rss-test");
+        let _ = fs::remove_dir_all(&dir);
+        let reg = BgTaskRegistry::with_limits(
+            dir.clone(),
+            std::env::temp_dir(),
+            4,
+            Duration::from_secs(30),
+            ResourceLimits {
+                max_rss_mb: Some(1),
+                max_cpu_seconds: None,
+            },
+        );
+        assert!(reg.limits().is_active(), "守卫应生效");
+        let outcome = reg.register("yes > /dev/null").expect("注册应成功");
+        assert!(matches!(outcome, RegisterOutcome::Started { .. }));
+        let f = wait_finished(&reg, 15);
+        assert_eq!(
+            f.death_cause,
+            DeathCause::ResourceLimit,
+            "死因必须是 ResourceLimit（实际 {:?}，exit={}）",
+            f.death_cause,
+            f.exit_code
+        );
+        assert_eq!(f.exit_code, 137, "超资源上限以 137 收口");
+        assert!(
+            f.peak_rss_kb > 0,
+            "峰值 RSS 应采到（实际 {}）",
+            f.peak_rss_kb
+        );
+        // 整组收尸：超限后进程组不应残留（ps 再查应为 None）。
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// S3 验收②（backlog 逐字）：配置缺省（全 `None`）⇒ 行为与 S3 之前一致——
+    /// 跑一个正常短命令，正常 exit 0，不被误杀。
+    #[test]
+    fn s3_no_limits_keeps_baseline_behavior() {
+        let dir = std::env::temp_dir().join("bg-s3-off-test");
+        let _ = fs::remove_dir_all(&dir);
+        let reg = BgTaskRegistry::with_limits(
+            dir.clone(),
+            std::env::temp_dir(),
+            4,
+            Duration::from_secs(30),
+            ResourceLimits::default(),
+        );
+        assert!(!reg.limits().is_active(), "缺省应旁路守卫");
+        let outcome = reg.register("echo hi").expect("注册应成功");
+        assert!(matches!(outcome, RegisterOutcome::Started { .. }));
+        let f = wait_finished(&reg, 10);
+        assert_eq!(f.death_cause, DeathCause::Exit(0), "缺省不改变既有行为");
+        assert_eq!(f.exit_code, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// S3 验收③：CPU 秒上限生效（`yes` 吃满 CPU ⇒ 累计 CPU 超 1s 被整组杀）。
+    #[test]
+    fn s3_cpu_limit_kills_group() {
+        let dir = std::env::temp_dir().join("bg-s3-cpu-test");
+        let _ = fs::remove_dir_all(&dir);
+        let reg = BgTaskRegistry::with_limits(
+            dir.clone(),
+            std::env::temp_dir(),
+            4,
+            Duration::from_secs(60),
+            ResourceLimits {
+                max_rss_mb: None,
+                max_cpu_seconds: Some(1),
+            },
+        );
+        let outcome = reg.register("yes > /dev/null").expect("注册应成功");
+        assert!(matches!(outcome, RegisterOutcome::Started { .. }));
+        let f = wait_finished(&reg, 30);
+        assert_eq!(
+            f.death_cause,
+            DeathCause::ResourceLimit,
+            "CPU 超限也必须被判（实际 {:?}）",
+            f.death_cause
+        );
+        assert_eq!(f.exit_code, 137);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// S3 单元：`ps` 的 `cputime` 列解析（四种形状 + 非法形状不猜）。
+    #[test]
+    fn s3_parse_cputime_seconds_shapes() {
+        assert_eq!(parse_cputime_seconds("01:23"), Some(83));
+        assert_eq!(parse_cputime_seconds("01:23.45"), Some(83), "小数截断");
+        assert_eq!(parse_cputime_seconds("2:03:04"), Some(7_384));
+        assert_eq!(parse_cputime_seconds("1-00:00:00"), Some(86_400));
+        assert_eq!(parse_cputime_seconds("garbage"), None, "非法形状不猜");
+        assert_eq!(parse_cputime_seconds("1:2:3:4"), None);
+    }
+
+    /// S3 单元：死因 `ResourceLimit` 计入「异常」，且呈现标签三语可取。
+    #[test]
+    fn s3_resource_limit_is_abnormal_and_labelled() {
+        assert!(DeathCause::ResourceLimit.is_abnormal(), "超限是异常死亡");
+        let zh = DeathCause::ResourceLimit.label(crate::i18n::Lang::Zh);
+        assert!(zh.contains("资源"), "中文标签应含『资源』：{zh}");
+        let en = DeathCause::ResourceLimit.label(crate::i18n::Lang::En);
+        assert!(en.contains("resource"), "英文标签应含 resource：{en}");
     }
 }

@@ -164,6 +164,12 @@ pub struct Config {
     /// 不注入、journal 无 `intent-route` 行 ⇒ 主环行为逐字节一致。
     #[serde(default)]
     pub decision: Option<DecisionConfig>,
+    /// **S3（#bg-governance）**：后台任务资源守卫（`bgTasks.*`）。
+    ///
+    /// 缺省 = 两个上限都不设 ⇒ **行为与 S3 之前逐字节一致**（AC：零配置零变化）。
+    /// 超限 ⇒ 整组 SIGKILL 收口，死因记 [`soxbot_core::agent::bg_registry::DeathCause::ResourceLimit`]。
+    #[serde(default)]
+    pub bg_tasks: BgTasksConfig,
 }
 
 /// **decision-model D2**：决策面配置段（`decision.*`，camelCase）。
@@ -554,6 +560,55 @@ impl Default for CompactConfig {
             keep_recent_tokens: 0,
             model_overrides: Vec::new(),
             branch_summary: BranchSummaryConfig::default(),
+        }
+    }
+}
+
+/// **S3（#bg-governance）**：后台任务资源守卫配置（`bgTasks.*`，camelCase）。
+///
+/// 语义（业主 O1 拍板「零依赖保守实现」、S3 验收列）：
+/// - 两个上限**都缺省 = 不限**（`None`）⇒ 零配置零变化；
+/// - 任一上限被设置 ⇒ 监控线程在既有 250ms 采样节拍上比对，**超限即整组 SIGKILL**
+///   （走 `terminate_group`，不留残余），死因记 `ResourceLimit`；超时口径不受影响；
+/// - 采样**失败**（`ps` 不可用等）⇒ 该次不判超限（降级为「不设限」并留诊断），
+///   **绝不**因为采不到数就杀任务——避免误杀。
+///
+/// 用 `i64` 承接负值：serde 对负输入只给行列号不定位字段，负值由
+/// [`Config::validate`] fail-closed 并定位到字段（同 `compact.reserveTokens` 判例）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BgTasksConfig {
+    /// 单任务进程组峰值 RSS 上限（MiB）。`None`（缺省）= 不限。
+    #[serde(default)]
+    pub max_rss_mb: Option<i64>,
+    /// 单任务进程组累计 CPU 秒数上限。`None`（缺省）= 不限。
+    #[serde(default)]
+    pub max_cpu_seconds: Option<i64>,
+}
+
+impl Default for BgTasksConfig {
+    fn default() -> Self {
+        Self {
+            max_rss_mb: None,
+            max_cpu_seconds: None,
+        }
+    }
+}
+
+impl BgTasksConfig {
+    /// 折算成 core 侧的资源上限（`None` = 不限；非正值一律视为「不限」——
+    /// `0` 在语义上是「一启动就杀」，无意义，按不限处理并在 validate 里 fail-closed）。
+    #[must_use]
+    pub fn limits(&self) -> soxbot_core::agent::bg_registry::ResourceLimits {
+        soxbot_core::agent::bg_registry::ResourceLimits {
+            max_rss_mb: self
+                .max_rss_mb
+                .and_then(|v| u64::try_from(v).ok())
+                .filter(|v| *v > 0),
+            max_cpu_seconds: self
+                .max_cpu_seconds
+                .and_then(|v| u64::try_from(v).ok())
+                .filter(|v| *v > 0),
         }
     }
 }
@@ -1004,6 +1059,24 @@ impl Config {
                 }
             }
         }
+        // **S3（#bg-governance）**：`bgTasks.*` 值域 fail-closed——负数/0 无意义
+        // （0 = 一启动就杀），显式拒并定位字段（同 compact 判例）。
+        {
+            let check_positive = |field: &str, got: Option<i64>| -> Result<(), RuntimeError> {
+                if let Some(v) = got
+                    && v <= 0
+                {
+                    return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                        field: field.to_string(),
+                        got: v.to_string(),
+                        domain: "> 0 (omit to disable)".to_string(),
+                    }));
+                }
+                Ok(())
+            };
+            check_positive("bgTasks.maxRssMb", self.bg_tasks.max_rss_mb)?;
+            check_positive("bgTasks.maxCpuSeconds", self.bg_tasks.max_cpu_seconds)?;
+        }
         // #173：lang 值域 fail-closed（写配置即拒；不静默存脏值）。
         if let Some(raw) = &self.lang
             && soxbot_core::i18n::Lang::parse(raw).is_none()
@@ -1143,7 +1216,8 @@ impl Config {
             "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("councilMembers","integer"),("chainMaxSteps","integer"),("enabled","boolean"),("intercom","object")])},
             "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])},
             "jev": {"type":"object","properties": props(&[("provider","string"),("apiKeyRef","string"),("baseUrl","string"),("intentRouting","object")])},
-            "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("midThreshold","number"),("timeoutMs","integer"),("showInTui","boolean")])}
+            "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("midThreshold","number"),("timeoutMs","integer"),("showInTui","boolean")])},
+            "bgTasks": {"type":"object","properties": props(&[("maxRssMb","integer"),("maxCpuSeconds","integer")])}
         })
         .as_object()
         .cloned()
@@ -2570,5 +2644,54 @@ mod tests {
             !with_seg(r#"{"enabled": true}"#).decision_ready(),
             "都缺 ⇒ false"
         );
+    }
+
+    // ══ S3（#bg-governance）：bgTasks 段（缺省旁路 + 值域 fail-closed）══
+
+    /// S3 验收：缺省 `bgTasks` ⇒ 两个上限都不设（守卫旁路，零配置零变化）。
+    #[test]
+    fn s3_bg_tasks_default_is_unlimited() {
+        let c = Config::from_json(&GOLDEN).expect("黄金配置应可解析");
+        c.validate().expect("缺省 bgTasks 必须合法");
+        let limits = c.bg_tasks.limits();
+        assert_eq!(limits.max_rss_mb, None, "缺省不设 RSS 上限");
+        assert_eq!(limits.max_cpu_seconds, None, "缺省不设 CPU 上限");
+        assert!(!limits.is_active(), "缺省 ⇒ 守卫完全旁路");
+    }
+
+    /// S3 验收：显式配置 ⇒ 正确折算（camelCase 键名逐字）。
+    #[test]
+    fn s3_bg_tasks_explicit_limits_mapped() {
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"bgTasks\": {\"maxRssMb\": 2048, \"maxCpuSeconds\": 600}, \"logging\":",
+        );
+        let c = Config::from_json(&json).expect("解析应成功");
+        c.validate().expect("正值必须合法");
+        let limits = c.bg_tasks.limits();
+        assert_eq!(limits.max_rss_mb, Some(2048));
+        assert_eq!(limits.max_cpu_seconds, Some(600));
+        assert!(limits.is_active());
+    }
+
+    /// S3 验收：负值与 0 一律 fail-closed，错误文案定位到字段路径。
+    #[test]
+    fn s3_bg_tasks_invalid_values_fail_closed() {
+        for (body, field) in [
+            ("{\"maxRssMb\": -1}", "bgTasks.maxRssMb"),
+            ("{\"maxCpuSeconds\": -3}", "bgTasks.maxCpuSeconds"),
+            ("{\"maxRssMb\": 0}", "bgTasks.maxRssMb"),
+            ("{\"maxCpuSeconds\": 0}", "bgTasks.maxCpuSeconds"),
+        ] {
+            let json = GOLDEN.replace(
+                "\"logging\":",
+                &format!("\"bgTasks\": {body}, \"logging\":"),
+            );
+            let e = Config::from_json(&json)
+                .expect("解析应成功（校验在 validate）")
+                .validate()
+                .expect_err("非法值必须拒");
+            assert!(e.to_string().contains(field), "{field} 未定位：{e}");
+        }
     }
 }

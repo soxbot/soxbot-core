@@ -2089,12 +2089,18 @@ fn cmd_tui(
     // TUI 主线程（Esc 连按全停）与 Run 线程（agent loop 轮边界 drain）共享同一实例；
     // runtime 侧 `run_once_with_prompt` 检测到 `overrides.bg_kill` 非空 ⇒ 直接复用
     // 该实例（不再私有新建）——kill 旗标跨线程可见，无镜像。
-    let bg_kill_r: Option<std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>> = Some(
-        std::sync::Arc::new(soxbot_core::agent::bg_registry::BgTaskRegistry::new(
-            paths.root().join("bg-tasks"),
-            workspace.to_path_buf(),
-        )),
-    );
+    let bg_kill_r: Option<std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>> =
+        Some(std::sync::Arc::new(
+            // **S3（#bg-governance）**：资源上限从 `config.bgTasks` 折算注入
+            // （缺省全 None ⇒ 守卫旁路，与 S3 之前逐字节一致）。
+            soxbot_core::agent::bg_registry::BgTaskRegistry::with_limits(
+                paths.root().join("bg-tasks"),
+                workspace.to_path_buf(),
+                4,
+                soxbot_core::tools::bash_tool::DEFAULT_TIMEOUT,
+                config.bg_tasks.limits(),
+            ),
+        ));
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = {
         let cell_r = std::sync::Arc::clone(&cell_r);
         let intercom_steer = intercom_steer_r.clone();
