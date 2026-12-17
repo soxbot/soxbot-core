@@ -1005,7 +1005,10 @@ fn start_chain(
         crate::tui_style::lang(),
         &[&steps.len().to_string(), &sub_handle, &goal_head],
     ));
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // S4：cancel 句柄由注册表持有（登记时创建）——`/cancel <handle>` 与子 Run 共享同一 Arc。
+    let cancel = registry
+        .cancel_of(&sub_handle)
+        .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
     let cfg = std::sync::Arc::clone(config);
     let pth = std::sync::Arc::clone(paths);
     let wks = std::sync::Arc::clone(workspace);
@@ -1048,6 +1051,37 @@ pub fn parse_chain_steps(args: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// **S4**：`/cancel <handle>` 的 TUI 路由半边（独立函数——与 `chain_done_render`
+/// 同判例，可单测而不依赖主循环时序）。
+///
+/// - `args` 为空 ⇒ 返回 `false`（无参 `/cancel` 走既有的主 Run 取消臂）；
+/// - `args` 是注册表中有记录的 handle ⇒ 按子代理取消处理（`Running` ⇒ 置该子代理
+///   自己的 cancel 旗标，子 Run 在**下一个轮次安全点**退出；`Idle`/`Finished` ⇒
+///   回显拒），返回 `true`（调用方不再回落）；
+/// - `args` 在注册表里无记录 ⇒ 返回 `false` 回落原语义（`#106-T5` 的
+///   `/cancel <run-id>`：参数仅记入回显）——不打破既有契约。
+fn slash_cancel_subagent(
+    args: &str,
+    subagents: &soxbot_runtime::subagent::SubagentRegistry,
+    sb: &mut soxbot_shell_tui::render::StreamBuffer,
+) -> bool {
+    if args.is_empty() || subagents.state_of(args).is_none() {
+        return false;
+    }
+    if subagents.cancel(args) {
+        sb.push(&soxbot_core::i18n::Key::TuiCancelSubagentReq.render(
+            crate::tui_style::lang(),
+            &[args],
+        ));
+    } else {
+        sb.push(&soxbot_core::i18n::Key::TuiCancelSubagentIdle.render(
+            crate::tui_style::lang(),
+            &[args],
+        ));
+    }
+    true
 }
 
 /// **ADR-033 M4（D4 rolling）**：chain done 回执渲染核（1.4b 轮询块单源；独立函数
@@ -7950,6 +7984,18 @@ pub fn run_tui(
                                 ));
                             }
                             SA::Cancel => {
+                                // **S4**：`/cancel <handle>`——可寻址取消指定子代理
+                                // （协作式：子 Run 在其下一个轮次安全点退出）。无参仍走
+                                // 既有的主 Run 取消（单飞）。
+                                if slash_cancel_subagent(
+                                    args.trim(),
+                                    &subagents,
+                                    &mut sb,
+                                ) {
+                                    line.clear();
+                                    frame_dirty = true;
+                                    continue;
+                                }
                                 // 排队态拦截块内 running 必 Some——expect fail-loud。
                                 let (cancel, _) = running.as_ref().unwrap_or_else(|| {
                                     panic!(
@@ -8711,7 +8757,13 @@ pub fn run_tui(
                                     crate::tui_style::lang(),
                                     &[&goal_head, &role_seg, &sub_handle],
                                 ));
-                                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                // S4：用注册表持有的 cancel 旗标（不再另建一个）——
+                                // `/cancel <handle>` 因此能寻址到这个在跑的子代理。
+                                let cancel = subagents
+                                    .cancel_of(&sub_handle)
+                                    .unwrap_or_else(|| {
+                                        Arc::new(std::sync::atomic::AtomicBool::new(false))
+                                    });
                                 let handle = spawn_delegate_run(
                                     goal.clone(),
                                     role.clone(),
@@ -8816,8 +8868,11 @@ pub fn run_tui(
                                             &soxbot_core::i18n::Key::TuiSendResumed
                                                 .render(crate::tui_style::lang(), &[&h, &msg]),
                                         );
-                                        let cancel =
-                                            Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                        let cancel = subagents
+                                            .cancel_of(&h)
+                                            .unwrap_or_else(|| {
+                                                Arc::new(std::sync::atomic::AtomicBool::new(false))
+                                            });
                                         let inbox = subagents_inbox_of(&subagents, &h);
                                         let done_tx = spawn_done_tx.clone();
                                         let ev_t = ev_tx.clone();
@@ -9387,6 +9442,18 @@ pub fn run_tui(
                                 }
                             }
                             SA::Cancel => {
+                                // **S4**：`/cancel <handle>`——可寻址取消指定子代理
+                                // （协作式：子 Run 在其下一个轮次安全点退出）。无参仍走
+                                // 既有的主 Run 取消（单飞）。
+                                if slash_cancel_subagent(
+                                    args.trim(),
+                                    &subagents,
+                                    &mut sb,
+                                ) {
+                                    line.clear();
+                                    frame_dirty = true;
+                                    continue;
+                                }
                                 // #106-T5：取消当前运行（§4.9 级联；单飞语义——run id 参数仅记入回显）。
                                 match &running {
                                     Some((cancel, _)) => {
@@ -14863,6 +14930,39 @@ mod tests {
             reg.state_of(&h4),
             Some(soxbot_runtime::subagent::SubagentState::Finished),
         );
+    }
+
+    /// **S4**：`/cancel <handle>` 路由半边——无参不接手（回落主 Run 取消）；
+    /// 有参则寻址到具体子代理，只置该子代理自己的 cancel 旗标。
+    #[test]
+    fn s4_slash_cancel_subagent_routes_by_handle() {
+        let reg = soxbot_runtime::subagent::SubagentRegistry::new();
+        let (a, _) = reg.register(None, "a".into());
+        let (b, _) = reg.register(None, "b".into());
+        // 无参：不接手（调用方继续走主 Run 取消臂）。
+        let mut sb0 = soxbot_shell_tui::render::StreamBuffer::new();
+        assert!(!slash_cancel_subagent("", &reg, &mut sb0), "无参不接手");
+        // 有参：只取消 A。
+        let mut sb = soxbot_shell_tui::render::StreamBuffer::new();
+        assert!(slash_cancel_subagent(&a, &reg, &mut sb), "按 handle 接手");
+        assert!(sb.text().contains("已请求取消子代理"), "受理回显：{}", sb.text());
+        assert!(reg.cancel_of(&a).unwrap().load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!reg.cancel_of(&b).unwrap().load(std::sync::atomic::Ordering::SeqCst));
+        // Idle / 未知：拒（不静默）。
+        reg.transition(&b, soxbot_runtime::subagent::SubagentState::Idle, "s", "");
+        let mut sb2 = soxbot_shell_tui::render::StreamBuffer::new();
+        assert!(slash_cancel_subagent(&b, &reg, &mut sb2), "Idle 仍按 handle 接手");
+        assert!(
+            sb2.text().contains("当前不在运行"),
+            "拒回显：{}",
+            sb2.text()
+        );
+        let mut sb3 = soxbot_shell_tui::render::StreamBuffer::new();
+        assert!(
+            !slash_cancel_subagent("nope", &reg, &mut sb3),
+            "未知 handle 回落原单飞语义（不打破既有 /cancel <run-id> 契约）"
+        );
+        assert!(sb3.text().is_empty(), "回落时不自行回显");
     }
 
     /// ADR-033 D2（B 批次）：`/send`/`/wait`/`/subagents` 确定性臂——用法缺参、

@@ -61,6 +61,11 @@ pub struct SubagentEntry {
     /// steer 排水口（与 [`crate::run::RunOverrides::steer_inbox`] 同一 Arc——
     /// `/send` 投递终点；`Finished` 后保留仅供诊断，不再消费）。
     pub inbox: Arc<Mutex<crate::steer::SteerQueue>>,
+    /// **S4**：该子代理的取消旗标（协作式——子 Run 在轮次安全点检查）。
+    ///
+    /// 注册表持有它，`/cancel <handle>` 因此能寻址任意一个在跑的子代理；
+    /// 此前全进程只保存**最近一个** `/spawn` 的旗标，其余无法单独停。
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
     /// 终态摘要（`Finished` 时的原因；`Running`/`Idle` 为空串）。
     pub finished_reason: String,
 }
@@ -98,6 +103,7 @@ impl SubagentRegistry {
     ) -> (String, Arc<Mutex<crate::steer::SteerQueue>>) {
         let handle = self.fresh_handle();
         let inbox = Arc::new(Mutex::new(crate::steer::SteerQueue::new()));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let entry = SubagentEntry {
             handle: handle.clone(),
             role,
@@ -105,6 +111,7 @@ impl SubagentRegistry {
             session_id: String::new(),
             state: SubagentState::Running,
             inbox: Arc::clone(&inbox),
+            cancel,
             finished_reason: String::new(),
         };
         self.entries
@@ -195,6 +202,36 @@ impl SubagentRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(handle)
             .map(|e| Arc::clone(&e.inbox))
+    }
+
+    /// **S4**：该子代理的取消旗标克隆（spawn/resume 接线用——注册表是唯一持有方，
+    /// `/cancel <handle>` 与子 Run 共享同一个 `Arc`）。
+    #[must_use]
+    pub fn cancel_of(&self, handle: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(handle)
+            .map(|e| Arc::clone(&e.cancel))
+    }
+
+    /// **S4**：可寻址取消（`/cancel <handle>` 的路由半边）。
+    ///
+    /// 仅 `Running` 受理：置该子代理自己的 cancel 旗标，由子 Run 在**下一个轮次
+    /// 安全点**观察到并退出（协作式语义——subagent 是同进程线程，不存在进程级硬杀）。
+    /// 返回是否受理；`Idle`/`Finished`/未知 handle ⇒ `false`（无可取消的运行）。
+    pub fn cancel(&self, handle: &str) -> bool {
+        let map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match map.get(handle) {
+            Some(e) if e.state == SubagentState::Running => {
+                e.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// 并发运行数（Q2：TUI 手动并发闸 = `delegate.maxConcurrent`）。
@@ -374,6 +411,51 @@ mod tests {
             r.session_id_of(&h2),
             None,
             "空 session_id 不回填 ⇒ 不可 resume"
+        );
+    }
+
+    /// **S4**：可寻址取消——两个在跑的子代理各自一个 cancel 旗标，取消 A 不影响 B
+    /// （此前全进程只保存最近一个 /spawn 的旗标，其余只能等超时）。
+    #[test]
+    fn s4_cancel_is_addressable_per_subagent() {
+        let r = reg();
+        let (a, _) = r.register(None, "a".into());
+        let (b, _) = r.register(None, "b".into());
+        assert!(r.cancel(&a), "Running 的 handle 受理取消");
+        assert!(
+            r.cancel_of(&a)
+                .expect("旗标可取")
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert!(
+            !r.cancel_of(&b)
+                .expect("旗标可取")
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "取消 A 不影响 B（可寻址）"
+        );
+        assert_eq!(r.state_of(&b), Some(SubagentState::Running), "B 仍在跑");
+        // 两个 handle 的旗标是不同实例（不是同一 Arc）。
+        assert!(!Arc::ptr_eq(
+            &r.cancel_of(&a).unwrap(),
+            &r.cancel_of(&b).unwrap()
+        ));
+    }
+
+    /// **S4**：非 Running / 未知 handle 不受理取消（Idle 已无运行可取消）。
+    #[test]
+    fn s4_cancel_only_when_running() {
+        let r = reg();
+        assert!(!r.cancel("ghost"), "未知 handle 不受理");
+        let (h, _) = r.register(None, "g".into());
+        r.transition(&h, SubagentState::Idle, "sess-1", "");
+        assert!(!r.cancel(&h), "Idle 无运行可取消");
+        r.transition(&h, SubagentState::Finished, "sess-1", "done");
+        assert!(!r.cancel(&h), "Finished 不受理");
+        assert!(
+            !r.cancel_of(&h)
+                .unwrap()
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "未受理的取消不得置旗标"
         );
     }
 }

@@ -5925,6 +5925,10 @@ catalog! { Key:
     TuiAdvisorTok = { zh: "顾问 token：in {} · out {}（单列，未混主模型）\n", en: "advisor tokens: in {}, out {} (separate column, not merged into the main model)\n", ja: "アドバイザー token: in {} · out {}（単独列、主モデルに非統合）\n" },
     /// TuiCancelUsage。
     TuiCancelUsage = { zh: "（/cancel {}：TUI 单飞——取消当前运行）\n", en: "(/cancel {}: TUI single-flight — cancels the current run)\n", ja: "（/cancel {}: TUI 単一実行 — 現在の実行を取消）\n" },
+    /// **S4**：`/cancel <handle>`——已向该子代理请求取消（协作式，下一个轮次检查点生效）。
+    TuiCancelSubagentReq = { zh: "已请求取消子代理 {}（协作式：下一个轮次检查点生效）\n", en: "Cancel requested for subagent {} (cooperative: takes effect at its next turn boundary)\n", ja: "サブエージェント {} の取消を要求しました（協調式：次のターン境界で有効）\n" },
+    /// **S4**：`/cancel <handle>`——该 handle 无运行中的子代理（Idle/Finished/未知）。
+    TuiCancelSubagentIdle = { zh: "（子代理 {} 当前不在运行，无法取消）\n", en: "(subagent {} is not running and cannot be cancelled)\n", ja: "（サブエージェント {} は実行中ではないため取消できません）\n" },
     /// TuiNoRun。
     TuiNoRun = { zh: "（无运行中任务）\n", en: "(no running task)\n", ja: "（実行中タスクなし）\n" },
     /// TuiOuterGuard。
