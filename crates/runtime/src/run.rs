@@ -899,6 +899,13 @@ fn execute_delegate_spawn<'scope, 'env>(
     // store 是调用点槽位克隆：都进 worker 的 move 闭包（config 等长寿命引用保持借用面）。
     goal: String,
     child_role: Option<String>,
+    // **#ghost-subagent（2026-11）**：观测面 id + 共享完成队列。
+    // `probe_id` = core 已派发 `SubagentStarted` 用过的 `sub-N`（收尾 Finished 必须
+    // 用同一个，否则状态区树按 id 找不到节点 ⇒ 幽灵 Running 节点常驻）。
+    // `done_queue` = worker 在自己的线程里推完成事件（`on_event` 是 `&mut dyn
+    // FnMut` 不可跨线程共享），主 run 返回后由主线程排空转发。
+    probe_id: String,
+    done_queue: std::sync::Arc<std::sync::Mutex<Vec<soxbot_core::agent::RunEvent>>>,
     policy: ApprovalPolicy,
     cancel: &'env AtomicBool,
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
@@ -922,6 +929,8 @@ fn execute_delegate_spawn<'scope, 'env>(
         ));
     }
     // handle：6 位十六进制短 id（subagent.rs 注册表同款形态）。
+    // **#ghost-subagent（2026-11）**：耗时起点（worker 收尾的 Finished 用它算 duration_ms）。
+    let started_at = std::time::Instant::now();
     let handle = format!(
         "{:06x}",
         std::time::SystemTime::now()
@@ -965,6 +974,7 @@ fn execute_delegate_spawn<'scope, 'env>(
         wakeup.inbox.is_some(),
     );
     let handle_for_ack = handle.clone();
+    let probe_for_worker = probe_id.clone();
     scope.spawn(move || {
         // RAII 预算守卫：线程任何退出路径都释放并发计数。
         let _guard = BudgetGuard(budget);
@@ -997,6 +1007,21 @@ fn execute_delegate_spawn<'scope, 'env>(
                 (s.ok, s.text, c.session_id, s.stop_reason)
             }
         };
+        // **#ghost-subagent（2026-11）**：观测面收尾——派发 `SubagentFinished`。
+        //
+        // 此前这一臂完全没有 Finished（worker 的 sink 是 `no_op`）⇒ core 派发的
+        // `SubagentStarted` 永远没有配对：状态区树里该节点永久 `Running`，而
+        // 「running_count() > 0 就复位驻留计时器」的机制让整棵树永不消失
+        // （2026-11 实测：TUI 挂着一个 2.5 小时前的幽灵 reviewer 节点）。
+        //
+        // id 用 `probe_id`（与 Started 同源）——用真子会话 id 会关联不上节点。
+        if let Ok(mut q) = done_queue.lock() {
+            q.push(soxbot_core::agent::RunEvent::SubagentFinished {
+                id: probe_for_worker,
+                ok: child_ok,
+                duration_ms: started_at.elapsed().as_millis() as u64,
+            });
+        }
         // 完成留痕（fail-open）：子会话 spawned + 父会话 finished（均带 async:true）。
         if let Some(cs) = &child_store {
             if !child_session_id.is_empty() {
@@ -1422,13 +1447,11 @@ pub fn run_delegate_spawn(
         }
         text.push_str(&guard.reason_text());
     }
-    // 观测面收尾：Finished（真子会话 id；空串回退 probe id——与 core 拦截臂同口径）。
+    // 观测面收尾：Finished —— **id 用 `probe_id`**（与同函数的 `SubagentStarted`
+    // 同源，`#ghost-subagent` 2026-11）：此前用真子会话 id，状态区树按 id 找不到
+    // 节点。真子会话 id 仍可经 puzzle / journal 查。
     on_event(&soxbot_core::agent::RunEvent::SubagentFinished {
-        id: if child.session_id.is_empty() {
-            probe_id.clone()
-        } else {
-            child.session_id.clone()
-        },
+        id: probe_id.clone(),
         ok,
         duration_ms,
     });
@@ -3337,6 +3360,12 @@ pub fn run_once(
     // 后台 worker 完成时投这里（`execute_delegate_spawn`），主 run 每轮经 `steer_inj`
     // 排水即注入；收尾兜底排水在 scope **外**，故本变量定义在 scope 之前。
     let wakeup_inbox = overrides.steer_inbox.clone();
+    // **#ghost-subagent（2026-11）**：异步 spawn worker 的完成事件队列。
+    // worker 跨线程不能碰 `on_event`（`&mut dyn FnMut`）⇒ 推这里，scope join 后
+    // 主线程排空转发（同 P2 的 drain 语义，只是事件而非文本）。定义在 scope 之前
+    // 以便闭包借用 + scope 之后排空。
+    let spawn_done_queue: std::sync::Arc<std::sync::Mutex<Vec<soxbot_core::agent::RunEvent>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     // **P1（异步派生）**：整个执行核构造 + 主 run 包进 `thread::scope`——
     // `wait:false` 的后台 worker 在**本 scope** 上 spawn（借用 config/paths/budget
     // 等父栈引用，零 unsafe、零 'static 约束）；scope 结束 = 强制 join（裁决 A：
@@ -3359,31 +3388,36 @@ pub fn run_once(
             let budget_ref = &budget_state;
             let store_slot_ref = &parent_store_slot;
             let inbox = overrides.steer_inbox.clone();
-            Some(&move |goal: &str, child_role: Option<&str>| {
-                // spawn seam 在主 run 期间被调 ⇒ 此刻必在 scope 内 ⇒ 直取本 scope。
-                // goal/child_role 转 owned（HRTB 短借用不能进 'env——见核签名注释）；
-                // store 句柄克隆 owned Arc（同上——借用锚定不过闭包体）。
-                execute_delegate_spawn(
-                    config,
-                    paths,
-                    workspace,
-                    goal.to_string(),
-                    child_role.map(str::to_string),
-                    policy,
-                    cancel,
-                    on_ask_cl.clone(),
-                    skills,
-                    mcp,
-                    overrides,
-                    budget_ref,
-                    store_slot_ref.borrow().clone(),
-                    SpawnWakeup {
-                        inbox: inbox.clone(),
-                        parent_session_id: slot_ref.borrow().clone(),
-                    },
-                    scope,
-                )
-            })
+            let done_q = std::sync::Arc::clone(&spawn_done_queue);
+            Some(
+                &move |goal: &str, child_role: Option<&str>, probe_id: &str| {
+                    // spawn seam 在主 run 期间被调 ⇒ 此刻必在 scope 内 ⇒ 直取本 scope。
+                    // goal/child_role 转 owned（HRTB 短借用不能进 'env——见核签名注释）；
+                    // store 句柄克隆 owned Arc（同上——借用锚定不过闭包体）。
+                    execute_delegate_spawn(
+                        config,
+                        paths,
+                        workspace,
+                        goal.to_string(),
+                        child_role.map(str::to_string),
+                        probe_id.to_string(),
+                        std::sync::Arc::clone(&done_q),
+                        policy,
+                        cancel,
+                        on_ask_cl.clone(),
+                        skills,
+                        mcp,
+                        overrides,
+                        budget_ref,
+                        store_slot_ref.borrow().clone(),
+                        SpawnWakeup {
+                            inbox: inbox.clone(),
+                            parent_session_id: slot_ref.borrow().clone(),
+                        },
+                        scope,
+                    )
+                },
+            )
         } else {
             None
         };
@@ -3654,6 +3688,17 @@ pub fn run_once(
             effective_model,
         ))
     }); // scope 至此已 join 全部后台 worker（P1：scope 结束 = 强制 join，裁决 A）
+    // **#ghost-subagent（2026-11）**：排空异步 spawn worker 的完成事件并转发。
+    //
+    // worker 跨线程碰不到 `on_event`（`&mut dyn FnMut`），所以完成时把
+    // `SubagentFinished` 推入 `spawn_done_queue`；此处（scope join 后）转发给
+    // 调用方的事件流——状态区树据此把节点从 Running 收成终态。
+    // 注意：此处 `on_event` 已不再被 scope 内闭包借用（scope 结束即释放）。
+    if let Ok(mut q) = spawn_done_queue.lock() {
+        for ev in q.drain(..) {
+            on_event(&ev);
+        }
+    }
     // —— join 完成后才可能收齐「主 run 最后一轮之后才完成的 worker」的迟到唤醒；
     // 此前版本排水在 scope 闭包内部（join 前），race 下必漏。定向排干落契约尾巴，
     // `-p` 面不丢结果。
@@ -4051,6 +4096,9 @@ pub fn run_once_in_session(
         running: std::sync::Mutex::new(0),
     };
     let wakeup_inbox = overrides.steer_inbox.clone();
+    // **#ghost-subagent（2026-11）**：异步 spawn worker 的完成事件队列（续跑轮同款）。
+    let spawn_done_queue: std::sync::Arc<std::sync::Mutex<Vec<soxbot_core::agent::RunEvent>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     // P1 异步派生在父 scope 上 spawn（fresh 轮同款）——续跑轮同样需要 thread::scope
     // 包住主 run（scope 结束 = 强制 join 后台 worker）。
     // 闭包借用面（fresh 轮同判例）：move 闭包只捕获 Copy 引用/克隆——
@@ -4065,28 +4113,33 @@ pub fn run_once_in_session(
             soxbot_core::agent::delegate::DelegateSpawnExecutor<'_>,
         > = if can_delegate && overrides.steer_inbox.is_some() {
             let inbox = overrides.steer_inbox.clone();
-            Some(&move |goal: &str, child_role: Option<&str>| {
-                execute_delegate_spawn(
-                    config,
-                    paths,
-                    workspace,
-                    goal.to_string(),
-                    child_role.map(str::to_string),
-                    policy,
-                    cancel,
-                    on_ask_spawn.clone(),
-                    skills,
-                    mcp,
-                    overrides,
-                    budget_ref,
-                    Some(std::sync::Arc::clone(store_ref)),
-                    SpawnWakeup {
-                        inbox: inbox.clone(),
-                        parent_session_id: session_id.to_string(),
-                    },
-                    scope,
-                )
-            })
+            let done_q = std::sync::Arc::clone(&spawn_done_queue);
+            Some(
+                &move |goal: &str, child_role: Option<&str>, probe_id: &str| {
+                    execute_delegate_spawn(
+                        config,
+                        paths,
+                        workspace,
+                        goal.to_string(),
+                        child_role.map(str::to_string),
+                        probe_id.to_string(),
+                        std::sync::Arc::clone(&done_q),
+                        policy,
+                        cancel,
+                        on_ask_spawn.clone(),
+                        skills,
+                        mcp,
+                        overrides,
+                        budget_ref,
+                        Some(std::sync::Arc::clone(store_ref)),
+                        SpawnWakeup {
+                            inbox: inbox.clone(),
+                            parent_session_id: session_id.to_string(),
+                        },
+                        scope,
+                    )
+                },
+            )
         } else {
             None
         };
@@ -4183,6 +4236,12 @@ pub fn run_once_in_session(
         );
         Ok(outcome)
     }); // scope 至此已 join 全部后台 worker（P1：scope 结束 = 强制 join，裁决 A）
+    // **#ghost-subagent（2026-11）**：排空异步 spawn worker 的完成事件（续跑轮同款）。
+    if let Ok(mut q) = spawn_done_queue.lock() {
+        for ev in q.drain(..) {
+            on_event(&ev);
+        }
+    }
     let outcome = scope_result?;
     {
         let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -8809,7 +8868,12 @@ data: [DONE]\n\n"
         let ws = std::env::temp_dir().join("soxbot-t210-ws");
         std::fs::create_dir_all(&ws).expect("建 workspace");
         let cancel = std::sync::atomic::AtomicBool::new(false);
-        let mut on_event = |_: &RunEvent| {};
+        // **#ghost-subagent（2026-11）**：收集事件，断言异步 spawn 的 Started/Finished 配对。
+        let evs: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = std::sync::Arc::default();
+        let evs_cl = std::sync::Arc::clone(&evs);
+        let mut on_event = move |ev: &RunEvent| {
+            evs_cl.lock().expect("事件锁").push(ev.clone());
+        };
         let inbox = std::sync::Arc::new(std::sync::Mutex::new(crate::steer::SteerQueue::new()));
         let overrides = RunOverrides {
             steer_inbox: Some(std::sync::Arc::clone(&inbox)),
@@ -8891,6 +8955,39 @@ data: [DONE]\n\n"
             parent_raw.contains("[subagent done]") && parent_raw.contains("后台子任务完成"),
             "P2 唤醒落父会话记忆：{parent_raw}"
         );
+        // **#ghost-subagent（2026-11）**：异步 spawn 的观测面配对。
+        // 修复前：worker sink 是 `no_op` ⇒ Started 永不配对 ⇒ TUI 状态区留幽灵节点。
+        {
+            let evs = evs.lock().expect("事件锁");
+            let started: Vec<&String> = evs
+                .iter()
+                .filter_map(|e| match e {
+                    RunEvent::SubagentStarted { id, .. } => Some(id),
+                    _ => None,
+                })
+                .collect();
+            let finished: Vec<&String> = evs
+                .iter()
+                .filter_map(|e| match e {
+                    RunEvent::SubagentFinished { id, .. } => Some(id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                started.len(),
+                1,
+                "异步 spawn 派 1 条 SubagentStarted：{started:?}"
+            );
+            assert_eq!(
+                finished.len(),
+                1,
+                "异步 spawn 必须配对 1 条 SubagentFinished（修复前 = 0）：{finished:?}"
+            );
+            assert_eq!(
+                started[0], finished[0],
+                "Finished id 必须与 Started 同源（probe id）——否则状态区树找不到节点"
+            );
+        }
         std::fs::remove_dir_all(&root).ok();
         std::fs::remove_dir_all(&ws).ok();
     }
@@ -8929,12 +9026,16 @@ data: [DONE]\n\n"
         let overrides = RunOverrides::default();
         let skills = SkillRoots::default();
         let spawned = std::thread::scope(|s| {
+            let done_q: std::sync::Arc<std::sync::Mutex<Vec<soxbot_core::agent::RunEvent>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let r = execute_delegate_spawn(
                 &cfg,
                 &paths,
                 ws.as_path(),
                 "未知角色后台任务".to_string(),
                 Some("nope".to_string()),
+                "sub-1".to_string(),
+                done_q,
                 ApprovalPolicy::Deny,
                 &cancel,
                 None,
@@ -9958,8 +10059,10 @@ data: [DONE]\n\n";
         assert!(progressed, "子 run 工具活动经 Progress 透传：{evs:?}");
         let (fid, fok) = finished.expect("SubagentFinished 事件");
         assert!(fok);
-        assert_eq!(fid, out.session_id, "Finished 用真子会话 id");
-        let _ = pid;
+        assert_eq!(
+            fid, pid,
+            "Finished 用与 Started 同源的 probe id（#ghost-subagent 2026-11）"
+        );
         // 留痕面：子 journal delegate.spawned 带 origin=tui:/spawn。
         let child_raw = std::fs::read_to_string(
             root.join("sessions")

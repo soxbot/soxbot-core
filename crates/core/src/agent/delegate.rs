@@ -83,11 +83,25 @@ pub struct DelegateSpawn {
 /// - 异步臂：**立即返回** [`DelegateSpawn`]，子 Run 在后台跑，完成后经唤醒通道
 ///   （runtime 侧 steer 队列 follow-up）把结果摘要送回主模型。
 ///
-/// 事件契约：`SubagentStarted` 仍由 core 臂在派生**前**派发（与同步臂同款观测面）；
-/// 异步臂无法在派生瞬间给出真子会话 id ⇒ 用句柄占位，`SubagentFinished` 由完成
-/// 钩子派发（`id` = 子会话 id 或句柄）。
+/// 事件契约：`SubagentStarted` 由 core 臂在派生**前**派发（与同步臂同款观测面），
+/// `id` 是 **probe id**（`sub-N`，派生瞬间真子会话 id 还不存在）。`SubagentProgress`
+/// 与 `SubagentFinished` 由执行核在子 Run 进行/结束时派发，**`id` 必须用同一个
+/// probe id**——状态区树按 id 关联节点，用真子会话 id 会找不到（2026-11 实测：
+/// 4 条 started / 3 条 finished，且 id 全对不上，导致「running 幽灵节点」常驻）。
+///
+/// 为什么完成事件不能由 core 这里派发：异步臂的 worker 在后台线程跑
+/// （`thread::scope` 派生），而父 `on_event` 是 `&mut dyn FnMut`——不可跨线程
+/// 共享。所以 worker 把 `SubagentFinished` 推进 runtime 侧的共享队列
+/// （`Arc<Mutex<Vec<RunEvent>>>`，由 `run_once` 创建并在 scope join 后转发）。
+///
+/// - `goal` / `role`：模型给出的参数（原样）。
+/// - `probe_id`：core 已派发 `SubagentStarted` 用过的 id（worker 收尾必须用它）。
+///
+/// 完成事件（`SubagentFinished`）由执行核自己写进 runtime 侧的共享队列
+/// （`Arc<Mutex<Vec<RunEvent>>>`，在 `run_once` 创建），主 run 返回后由同一线程
+/// 排空转发——`on_event` 是 `&mut dyn FnMut`，worker 线程碰不到它。
 pub type DelegateSpawnExecutor<'a> =
-    &'a dyn Fn(&str, Option<&str>) -> Result<DelegateSpawn, String>;
+    &'a dyn Fn(&str, Option<&str>, &str) -> Result<DelegateSpawn, String>;
 
 /// 委派执行 seam（**闭包解耦**——core 不依赖 runtime，与 steer_source 判例同款）。
 ///

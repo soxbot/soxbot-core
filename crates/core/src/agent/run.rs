@@ -1513,7 +1513,7 @@ impl<'a> AgentLoop<'a> {
                                             verdicts: Vec::new(),
                                         }
                                     }
-                                    Some(spawn) => match spawn(&goal, role.as_deref()) {
+                                    Some(spawn) => match spawn(&goal, role.as_deref(), &probe_id) {
                                         Ok(sp) => DelegateSettlement {
                                             out_text: sp.text,
                                             ok: true,
@@ -1873,11 +1873,12 @@ impl<'a> AgentLoop<'a> {
                                 for (cr, pid) in batch.results.iter().zip(&dispatch_ids) {
                                     let duration_ms = started_at.elapsed().as_millis() as u64;
                                     on_event(&RunEvent::SubagentFinished {
-                                        id: if cr.child_session_id.is_empty() {
-                                            pid.clone()
-                                        } else {
-                                            cr.child_session_id.clone()
-                                        },
+                                        // **#ghost-subagent（2026-11）**：用 `pid`
+                                        // （core 已派发 Started 的那条 `sub-N-i`），
+                                        // 与 Started 同源——此前用真子会话 id，树
+                                        // `set_state(&id)` 找不到节点（实测 4 started
+                                        // / 3 finished 全对不上）。
+                                        id: pid.clone(),
                                         ok: cr.ok,
                                         duration_ms,
                                     });
@@ -1998,12 +1999,11 @@ impl<'a> AgentLoop<'a> {
         let duration_ms = started_at.elapsed().as_millis() as u64;
         let (verdict, ok, text) = match &r {
             Ok(o) => {
+                // **#ghost-subagent（2026-11）**：id 用 `probe_id`（与 `SubagentStarted`
+                // 同源）——此前用真子会话 id，状态区树 `set_state(&id)` 找不到节点，
+                // 只能靠「收尾最后一个未终态节点」的兜底蒙对（fanout/并发下会蒙错）。
                 on_event(&RunEvent::SubagentFinished {
-                    id: if o.child_session_id.is_empty() {
-                        probe_id.clone()
-                    } else {
-                        o.child_session_id.clone()
-                    },
+                    id: probe_id.clone(),
                     ok: o.ok,
                     duration_ms,
                 });
@@ -6987,10 +6987,10 @@ mod tests {
         assert_eq!(
             finished,
             vec![
-                (&"child-a".to_string(), true),
-                (&"child-b".to_string(), false)
+                (&"sub-1-1".to_string(), true),
+                (&"sub-1-2".to_string(), false)
             ],
-            "Finished 带真子会话 id 与逐任务 ok"
+            "Finished 用 probe id（与 Started 同源；#ghost-subagent 2026-11）+ 逐任务 ok"
         );
         // tool_result 正文已逐任务交付（上方 ToolFinished summary 断言）。
         assert!(
@@ -7355,12 +7355,13 @@ mod tests {
         let spawned = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let spawned_cl = spawned.clone();
         let spawn_exec = |goal: &str,
-                          role: Option<&str>|
+                          role: Option<&str>,
+                          probe_id: &str|
          -> Result<crate::agent::delegate::DelegateSpawn, String> {
             spawned_cl
                 .lock()
                 .expect("锁")
-                .push(format!("{goal}|{}", role.unwrap_or("-")));
+                .push(format!("{goal}|{}|{probe_id}", role.unwrap_or("-")));
             Ok(crate::agent::delegate::DelegateSpawn {
                 handle: "sub-abc123".into(),
                 child_session_id: "child-bg".into(),
@@ -7392,8 +7393,8 @@ mod tests {
         assert_eq!(report.outcome, RunOutcome::Succeeded);
         assert_eq!(
             spawned.lock().expect("锁").as_slice(),
-            &["异步任务|-".to_string()],
-            "spawn seam 收到 goal|role"
+            &["异步任务|-|sub-1".to_string()],
+            "spawn seam 收到 goal|role|probe_id（probe id = Started 同源）"
         );
         assert_eq!(*sync_called.lock().expect("锁"), 0, "异步臂不碰同步 seam");
         let ev = ev_iter(&collector);
