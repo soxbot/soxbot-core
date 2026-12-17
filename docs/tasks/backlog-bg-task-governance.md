@@ -9,7 +9,7 @@
 
 ## 1. 范围摘要
 
-- Goal：后台任务与 subagent 的运行**看得见、死得明、管得住**——输出实时可 tail、完成/失败主动浮现（带资源摘要）、资源超阈可配置击杀并记录死因；subagent 取消升级为进程级硬杀。
+- Goal：后台任务与 subagent 的运行**看得见、死得明、管得住**——输出实时可 tail、完成/失败主动浮现（带资源摘要）、资源超阈可配置击杀并记录死因；subagent 取消补齐为「每个 subagent 可寻址地协作式取消」（非进程级硬杀，见下方修订记）。
 - Acceptance criteria：见 plan §Acceptance criteria（7 条，逐条映射到 S1–S5 的 acceptance 列）。
 - Out of scope：完整调度器（优先级/配额/隔离/抢占）；跨平台资源采样精细调优；subagent token/费用预算；工作区未提交批（Esc/鼠标/auto compact）的任何改动。
 
@@ -20,8 +20,10 @@
 | S1 | **回显 tracer bullet**：起一个 bg 任务，运行中 `tail -f {task_id}.out` 已可见实时输出；任务结束尾部的内容不丢 | — | 单测：监控线程写临时文件，任务进行中读到部分输出、结束后读到全部内容（`bg_registry` 测试）；手工：跑一个有周期性输出的命令，tail 实时可见 | `crates/core/src/agent/bg_registry.rs`（`read_to_end` → 增量流式落盘） | M | done |
 | S2 | **主动通知**：任务非零退出/信号死亡后，agent loop 空闲或 tick 时立即浮现带资源摘要（峰值 RSS/耗时/死因）的消息；同 tick 多个完成事件合并为一条；连续 ≥2 次异常死亡升级为「检查机器资源」提醒 | S1 | 单测：注入一个立即失败的任务，loop 空闲 tick 即收到通知消息（不等下一轮工具调用）；死因=信号时消息含 `-1/信号` 语义；合并与升级逻辑各一条测试 | `crates/core/src/agent/bg_registry.rs`（事件携带资源摘要）、`crates/core/src/agent/run.rs`（空闲/tick drain + 合并）、`crates/core/src/i18n/messages.rs`（通知文案） | L | done |
 | S3 | **资源守卫**：config.json 配 `bg_tasks.max_rss_mb` / `bg_tasks.max_cpu_seconds`（缺省不限），超限任务被整组 SIGKILL 且死因记 `resource_limit` | S1 | 单测：设 `max_rss_mb=1` 跑 `yes > /dev/null`，任务被杀且死因=`resource_limit`（采样失败降级为不限、记日志）；配置缺省时行为与现状一致 | `crates/core/src/agent/bg_registry.rs`（采样+击杀）、`crates/runtime/src/config.rs`（`bg_tasks` 段）、`crates/core/src/agent/run.rs`（事件死因字段） | L | done |
-| S4 | **subagent 硬治理**：取消 subagent = 进程级即时 SIGKILL（不再等 30s 心跳兜底）；超时硬杀；在飞上限可配置；心跳期间资源超阈即杀 | S3 | 单测：`cancel` 一个运行中的 subagent，进程在毫秒级消失（对比现状 30s）；在飞上限配置生效（第 N+1 个排队）；资源超阈击杀路径复用 S3 原语 | `crates/runtime/src/subagent.rs`（取消/硬杀）、`crates/runtime/src/config.rs`（在飞上限）、`crates/runtime/src/run.rs`（watchdog 路径） | M | todo |
+| S4 | **subagent 可寻址取消**：每个运行中的 subagent 都有 cancel 句柄，`/cancel <handle>` 可指定停掉任一个（协作式，在其 Run 轮次检查点生效）；在飞数上限可配置 | — | 单测：起 2 个 busy subagent，`cancel(handle_a)` 后 a 退出、b 仍运行（现状只能停最近一个）；在飞上限配置生效（第 N+1 个排队）；**不断言毫秒级退出**（协作式语义：下一个检查点生效） | `crates/runtime/src/subagent.rs`（`SubagentEntry.cancel` + `cancel(handle)`）、`crates/cli/src/tui_session.rs`（`/cancel` 路由）、`crates/runtime/src/config.rs`（在飞上限） | M | todo |
 | S5 | **TUI viewer**：状态树点开任一后台任务，可滚动、可搜索查看完整输出（内存分页，不整读大文件） | S1 | 手工：TUI 里点开一个长输出任务，滚动+搜索可用；单测：分页切片函数对超大文件只加载窗口内数据 | `crates/cli/src/tui_session.rs`（状态树+viewer）、`crates/cli/src/tui_document.rs`（如需） | L | todo |
+
+> **2026-12-19 事实修订（业主指令「先 B」）**：S4 原文「subagent 取消 = 进程级即时 SIGKILL（对比现状 30s 心跳）」两处均为误记——(1) subagent 是 `std::thread::scope` / `thread::spawn` 的**同进程线程**，无 pid，不存在进程级 SIGKILL；(2) 代码中不存在 `cancel_requested` / `subagent_watchdog` / 30s 心跳兜底，真实机制是 `Arc<AtomicBool>` 标志 + 子 Run 在轮次安全点协作式退出，超时由 `delegate.timeout_secs` 置同一标志。S4 目标据此重定义为「可寻址取消 + 在飞上限」。
 
 > 纪律（to-backlog §1–§2）：
 > - 每条切片独立可演示、独立可验收，大小适配单个上下文窗口；
@@ -30,10 +32,9 @@
 
 ## 3. 关键路径与并行度
 
-- 关键路径（最长 blocked_by 链）：**S1 → S3 → S4**（S3 的采样/击杀原语是 S4 的前置）。
-- 可并行：S2 与 S3/S4 无依赖（S2 只依赖 S1）；S5 只依赖 S1，与 S2/S3/S4 均可并行。
-- fanout 建议：S1 落地后，S2 ∥ S3 ∥ S5 三线并行；S4 等 S3。
-- 注意：S2/S3 都触碰 `bg_registry.rs` 与 `run.rs`，并行时以**提交顺序**错峰，避免同文件冲突（先 S2 后 S3，或约定 hunk 边界）。
+- 关键路径（最长 blocked_by 链）：**S1 → S3**（2026-12-19 修订：S4 原先于 S3 的依赖边基于错误前提——取消是协作式标志，不涉及 S3 的进程采样/击杀原语，故 **S4 无边**，与 S2/S3/S5 均可并行）。
+- 可并行：S2 ∥ S3 ∥ S4 ∥ S5（均只依赖 S1 或无依赖）。
+- fanout 建议：S1 落地后四线均可并行；S2/S3 都碰 `bg_registry.rs` 与 `run.rs`，并行时以**提交顺序**错峰。
 
 ## 4. 执行记录
 
