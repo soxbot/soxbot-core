@@ -65,15 +65,26 @@ git diff --shortstat v0.9.0 HEAD # 101 files changed, 18497 insertions(+), 621 d
 bash scripts/release-gate.sh --version 0.10.0
 ```
 
-`RELEASE GATE SUMMARY` 原文：
+`RELEASE GATE SUMMARY` 原文（2026-12-17，`docs/tasks/release-0.10.0.md` 记录时点，工作区干净，`CARGO_BUILD_JOBS=2`，耗时 1313.4s）：
 
 ```text
-（待发布门执行后填充——发布门需业主明示触发，见 AGENTS.md §1 轨道 B）
+RELEASE GATE SUMMARY  version=0.10.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 ```
+
+逐项结果：
+
+| 步 | 结果 |
+| --- | --- |
+| 1 PREFLIGHT | PASS：工作区干净；Release Note 存在；触发条件 = 人工显式调用 |
+| 2 GATE-ALL | PASS：`gate.sh all` **passed=11 failed=0 not_implemented=0** |
+| 3 CONTRACT | PASS：L1 前置未触及不可逆面；L4 conformance 回放 rc=0；`CONTRACT COMPAT SUMMARY passed=2 failed=0 warned=0` |
+| 4 NEGATIVE | PASS：全量 TC 回放 `NEGATIVE TESTS SUMMARY passed=214 failed=0 skipped=0` |
+| 5 MANUAL | 登记（不阻塞 rc）：独立评审子代理已启动，产出 `docs/tasks/release-0.10.0-review.md` |
 
 **`not_implemented` 处置**（必填，二选一）：
 
-- [ ] 本批**无** `not_implemented`；
+- [x] 本批**无** `not_implemented`（`not_implemented=0`）；
 - [ ] 本批**有** `not_implemented`，清单与接受理由：
 
 | 未实现门禁 | 判据缺口 | 业主接受理由 |
