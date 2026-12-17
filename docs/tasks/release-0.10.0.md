@@ -98,10 +98,34 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | 项 | 内容 |
 | --- | --- |
 | 评审者 | （待：独立于实现者的子代理 / 人） |
-| 评审范围 | `v0.9.0..release/0.10.0` diff（安全 / 资源 / 架构偏离） |
-| 结论 | （待填充） |
-| 产出文件 | （待填充：`release-0.10.0-review.md`） |
-| 未决 finding | （待填充） |
+| 评审范围 | `v0.9.0..HEAD` diff（安全 / 资源 / 架构偏离），**分三维度并行独立评审**（三个 reviewer 子代理，各自只读 + 只写自己的产出文件） |
+| 结论 | **可发布（修复后）**：首轮评审共 4 条 blocker，已全部修复（`054a65be`）并复跑全量测试 0 failed |
+| 产出文件 | `docs/tasks/release-0.10.0-review-security.md`、`release-0.10.0-review-resource.md`、`release-0.10.0-review-arch.md` |
+| 未决 finding | 安全 6（blocker 2 / major 1 / minor 3）；资源 10（blocker 2 / high 2 / medium 4 / low 2）；架构 4（blocker 0） |
+
+### 4.1 首轮 blocker（4 条，已修，`054a65be`）
+
+| # | 维度 | 事实（已由主会话独立复核） | 修法 |
+| --- | --- | --- | --- |
+| F1 | 安全 | `blast_radius.rs:434` 达 `MAX_SUBSTITUTION_DEPTH(8)` 时 `break` ⇒ 返回 None（fail-open）。注释称「上层 fail-closed 兜底」但 `classify` 对只读命令位（`echo`）直接返回 Lane A ⇒ `echo $(echo $(… $(rm -rf /) …))` 嵌套 9 层绕过 Lane C | 达上限时把剩余替换语法替换为 `;` 后**逐段复查**（fail-closed），保留「深层 `date` 不误判」反向测试 |
+| F2 | 安全 | `approval.rs:940` 已 `.with_note(...)`，但 `crates/cli` / `crates/shell-tui` 里 `.note` **零消费点**，`approval_prompt_line(command: &str)` 收不了 note ⇒ ADR-060 §4 要求的替换提示从未上屏 | 通道载荷 `String` → `ApprovalAsk{text, note}`；新增 `approval_prompt_line_with_note`（提示行在题面与选项之间，选项仍独占末行） |
+| F-1 | 资源 | `ps` 采样用 `Command::output()` **无超时**，且缺省配置（`limits` 全 None）下每 250ms 照跑全量 `ps -axo` ⇒ ps 卡住则监控线程挂死、`task.finished` 发不出（#174 P0-1 同类回归） | 采样带 500ms 硬超时；失败后退避到 2s；超时即放弃本次采样（按「采样不可用」处理，不误杀） |
+| F-2 | 资源 | 读线程收集缓冲 `o`/`e` 无界，末端再拼 `text` + `truncate_tool_text` 拷贝（峰值约 4× 输出） | 读线程就地封顶 `TOOL_EVENT_TEXT_LIMIT_BYTES`，管道继续 drain（子进程不被写端阻塞） |
+
+验证：core 1114 / shell-tui 349 / cli 543 / runtime 431 全绿；`coverage` 94.03%（≥94% ✓）；`ci-check` / `i18n` 绿。
+
+### 4.2 未修但已登记的 finding（不阻塞，业主已知悉）
+
+| 维度 | 条目 | 处置 |
+| --- | --- | --- |
+| 安全 major | F3：缺省档 `AutoApprove` 对 Lane C 直接放行（业主裁决 5C/9A，ADR-060 §后果 已如实登记） | 本文件 §6 风险已记；后续评估「首次进 bypass 一次性告知」 |
+| 安全 minor | F4：`sh -c` / `eval` 解释器中转不被 Lane C 判定（**非本批引入**，#217 S1 既有） | 列为 #220 后续 issue |
+| 安全 minor | F5：`ps cputime` 在 Linux 上可能字段名不符 ⇒ CPU 上限静默失效（macOS 可用） | 已在 §6 风险记；`F-1` 修复后 CPU 采样失败会退避不会挂线程 |
+| 安全 minor | F6：`/cancel <未知 handle>` 回落到取消主 Run（非越权，可误操作） | 已知；后续改进为「未知 handle 明确回显」 |
+| 资源 high | F-3：stdout/stderr 共用一个 append 句柄 ⇒ live 文件里 `[stderr]` 标记语义失效；`summary` 仍是两段式 ⇒ 两者格式不一致 | 已登记，后续统一 |
+| 资源 high | F-4：RSS 按 pgid 聚合（整棵进程树）而非按任务 ⇒ `maxRssMb` 可能对 `cargo`+多 `rustc` 提前触发 | 已登记为口径说明（§6 风险） |
+| 资源 medium | F-5/F-6/F-7/F-8 + low F-9/F-10（fs::write 失败无日志、超长行 3MiB 峰值、search 在主线程、通知 tap 按条数非字节） | 已登记 |
+| 架构 | F-1 版本号仍 0.9.0（发布门动作项）；F-2/F-3 断言强度；F-4 评审文件命名 | 前三项按 §7 处理；F-4 已由本节汇总三份文件解决 |
 
 ## 5. 评分与评级
 
