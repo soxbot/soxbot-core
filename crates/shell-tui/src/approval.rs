@@ -23,12 +23,22 @@ pub enum PromptAnswer3 {
 ///
 /// **Epic #169 T6-1**：文案迁 [`crate::strs::APPROVAL_TITLE`] / [`crate::strs::APPROVAL_OPTIONS`]。
 pub fn approval_prompt_line(command: &str) -> String {
+    approval_prompt_line_with_note(command, None)
+}
+
+/// **#221 复审 F2（blocker）**：带**附加提示行**的审批题面。
+///
+/// `note` 来自 [`soxbot_core::tools::approval::ApprovalRequest::note`]——Lane C 的命令
+/// 替换体（`echo $(rm -rf /)`）必须明示「框里的命令文本不等于执行结果」（ADR-060 §4）。
+/// 此前生产链路只把 `text` 送进 TUI 通道、`note` 无任何消费点，提示行从未上屏。
+/// 提示行插在题面之后、选项之前（选项必须独占最后一行，长命令不挤掉 `y/a/n`）。
+pub fn approval_prompt_line_with_note(command: &str, note: Option<&str>) -> String {
     use crate::strs::{APPROVAL_OPTIONS, APPROVAL_TITLE};
-    format!(
-        "{}\n{}\n",
-        APPROVAL_TITLE.current().replace("{c}", command),
-        APPROVAL_OPTIONS.current()
-    )
+    let title = APPROVAL_TITLE.current().replace("{c}", command);
+    match note.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => format!("{}\n{}\n{}\n", title, n, APPROVAL_OPTIONS.current()),
+        None => format!("{}\n{}\n", title, APPROVAL_OPTIONS.current()),
+    }
 }
 
 /// 键位 → 应答（裁定 #6）：`y`/`a`/`n`；其余（含 Esc 由调用方先行映射为 `n`）
@@ -76,5 +86,48 @@ mod tests {
         assert_eq!(answer_from_key('e'), None, "M1a 不含 e 编辑（§4.12）");
         assert_eq!(answer_from_key(' '), None);
         assert_eq!(answer_from_key('q'), None);
+    }
+}
+
+#[cfg(test)]
+mod t_f2_note_line {
+    use super::*;
+
+    /// #221 复审 F2（blocker）：带 note 的题面必须把提示行渲染出来，
+    /// 且选项仍独占最后一行（长命令不挤掉 y/a/n）。
+    #[test]
+    fn t_f2_note_is_rendered_between_title_and_options() {
+        let with =
+            approval_prompt_line_with_note("echo $(rm -rf /)", Some("命令替换体内含难逆操作"));
+        let lines: Vec<&str> = with.lines().collect();
+        assert!(
+            lines.iter().any(|l| l.contains("命令替换体内含难逆操作")),
+            "提示行必须出现在题面里: {with:?}"
+        );
+        assert!(
+            lines[0].contains("echo $(rm -rf /)"),
+            "首行仍是命令: {with:?}"
+        );
+        assert_eq!(
+            *lines.last().unwrap(),
+            approval_prompt_line("echo $(rm -rf /)")
+                .lines()
+                .last()
+                .unwrap(),
+            "选项必须独占最后一行"
+        );
+    }
+
+    /// 反向：无 note / 空白 note ⇒ 与旧题面逐字节一致（不改普通命令的呈现）。
+    #[test]
+    fn t_f2_no_note_is_byte_identical_to_legacy() {
+        assert_eq!(
+            approval_prompt_line_with_note("ls", None),
+            approval_prompt_line("ls")
+        );
+        assert_eq!(
+            approval_prompt_line_with_note("ls", Some("   ")),
+            approval_prompt_line("ls")
+        );
     }
 }

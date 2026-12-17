@@ -33,6 +33,20 @@ pub const ABNORMAL_STREAK_ESCALATE: u32 = 2;
 /// **S2（#bg-governance）**：通知 tap 缓冲上限（超出丢最旧）。
 const NOTICE_BUFFER_LIMIT: usize = 64;
 
+/// **#221 复审 F-1（blocker）**：`ps` 采样的单次硬超时预算。
+///
+/// 采样只是旁路信息（峰值 RSS / 累计 CPU）；它绝不能拖死完成收口。
+/// `ps` 在正常机器上 <10ms 就返回；500ms 还没返回视为异常，放弃本次采样。
+const SAMPLE_BUDGET: Duration = Duration::from_millis(500);
+
+/// **#221 复审 F-2（blocker）**：读线程收集缓冲的封顶（每个流独立）。
+///
+/// 旧实现里 `o`/`e` 两个 `Vec` 无界增长，结束时再拼成 `text`、再 `truncate_tool_text`
+/// 拷贝一次 ⇒ 峰值约为输出大小的 4 倍；而**截断发生在所有拷贝之后**，对峰值无约束。
+/// 现在在读线程里就地封顶（超过 [`crate::agent::events::TOOL_EVENT_TEXT_LIMIT_BYTES`]
+/// 后停止收集，管道仍继续 drain 以保持子进程不被写端阻塞）。
+const COLLECT_LIMIT_BYTES: usize = crate::agent::events::TOOL_EVENT_TEXT_LIMIT_BYTES;
+
 /// 后台任务完成事件（监控线程 → agent loop）。
 #[derive(Debug, Clone)]
 pub struct TaskFinished {
@@ -133,21 +147,55 @@ pub struct TickNotification {
     pub escalate: bool,
 }
 
-/// **S2（#bg-governance）**：零依赖采样本进程组的当前 RSS 合计（KiB）。
+/// **#221 复审 F-1（blocker）**：带**硬超时**的外部命令采样，返回 stdout（非 0/超时/失败 ⇒ None）。
 ///
-/// 口径 = `ps -axo pgid=,rss=,pid=`（macOS/Linux 通用）按 pgid 聚合；
-/// 任何失败（ps 不可用/输出异常/组已消失）⇒ `None`（调用方保留已有峰值，不造数）。
-fn sample_group_rss_kb(pgid: u32) -> Option<u64> {
-    let out = std::process::Command::new("ps")
-        .args(["-axo", "pgid=,rss="])
+/// 旧实现直接 `Command::output()`——`ps` 一旦卡住，监控线程就永远挂在那里，
+/// `task.finished` 发不出去（#174 P0-1 的同一失效形态）。采样只是**旁路信息**，
+/// 永远不值得让它拖死完成收口：超时即放弃本次采样（调用方按「采样不可用」处理，
+/// 保留已有峰值 / 不判超限，绝不误杀）。
+fn sample_command_stdout(args: &[&str], budget: Duration) -> Option<Vec<u8>> {
+    let mut child = std::process::Command::new("ps")
+        .args(args)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    if !out.status.success() {
+    let deadline = Instant::now() + budget;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let mut out = Vec::new();
+    use std::io::Read as _;
+    child.stdout.take()?.read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+/// **S2（#bg-governance）**：零依赖采样本进程组的当前 RSS 合计（KiB）。
+///
+/// 口径 = `ps -axo pgid=,rss=`（macOS/Linux 通用）按 pgid 聚合；
+/// 任何失败（ps 不可用/输出异常/组已消失/超时）⇒ `None`（调用方保留已有峰值，不造数）。
+fn sample_group_rss_kb(pgid: u32) -> Option<u64> {
+    let out = sample_command_stdout(&["-axo", "pgid=,rss="], SAMPLE_BUDGET)?;
+    let text = String::from_utf8_lossy(&out);
     let mut sum: u64 = 0;
     let mut hit = false;
     for line in text.lines() {
@@ -170,16 +218,8 @@ fn sample_group_rss_kb(pgid: u32) -> Option<u64> {
 /// 口径 = `ps -axo pgid=,cputime=`（`[[dd-]hh:]mm:ss` 或 `mm:ss.cc`）按 pgid 求和；
 /// 任何解析失败的行跳过，全组无一行可解析 ⇒ `None`（调用方不判超限，不误杀）。
 fn sample_group_cpu_seconds(pgid: u32) -> Option<u64> {
-    let out = std::process::Command::new("ps")
-        .args(["-axo", "pgid=,cputime="])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let out = sample_command_stdout(&["-axo", "pgid=,cputime="], SAMPLE_BUDGET)?;
+    let text = String::from_utf8_lossy(&out);
     let mut sum: u64 = 0;
     let mut hit = false;
     for line in text.lines() {
@@ -433,7 +473,13 @@ impl BgTaskRegistry {
                         match p.read(&mut buf) {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
-                                o.extend_from_slice(&buf[..n]);
+                                // #221 复审 F-2（blocker）：收集缓冲封顶（管道继续 drain，
+                                // 子进程不会因写端阻塞；只是事件摘要不再无限涨）。
+                                if o.len() < COLLECT_LIMIT_BYTES {
+                                    let room = COLLECT_LIMIT_BYTES - o.len();
+                                    let take = room.min(n);
+                                    o.extend_from_slice(&buf[..take]);
+                                }
                                 if let Some(file) = f.lock().expect("live file lock").as_mut() {
                                     let _ = file.write_all(&buf[..n]);
                                 }
@@ -456,7 +502,11 @@ impl BgTaskRegistry {
                         match p.read(&mut buf) {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
-                                e.extend_from_slice(&buf[..n]);
+                                if e.len() < COLLECT_LIMIT_BYTES {
+                                    let room = COLLECT_LIMIT_BYTES - e.len();
+                                    let take = room.min(n);
+                                    e.extend_from_slice(&buf[..take]);
+                                }
                                 if let Some(file) = f.lock().expect("live file lock").as_mut() {
                                     if !header_written {
                                         let _ = file.write_all(b"\n[stderr]\n");
@@ -479,14 +529,23 @@ impl BgTaskRegistry {
             // 采样失败不改判——保留已有峰值，不造数）。
             let mut peak_rss_kb: u64 = 0;
             let mut last_sample_at = Instant::now();
+            // #221 复审 F-1：采样间隔（采样失败后自动退避到 2s，见循环内）。
+            let mut sample_interval = Duration::from_millis(250);
             // S3（#bg-governance）：超资源上限（整组已 SIGKILL 收口）。
             let mut limit_hit: Option<DeathCause> = None;
             let status = loop {
-                if last_sample_at.elapsed() >= Duration::from_millis(250) {
-                    if let Some(kb) = sample_group_rss_kb(pid) {
-                        peak_rss_kb = peak_rss_kb.max(kb);
+                if last_sample_at.elapsed() >= sample_interval {
+                    // #221 复审 F-1（blocker）：采样带硬超时（见 `sample_command_stdout`），
+                    // 且**采样失败即退避**——`ps` 卡住/不可用时不反复每 250ms 再试，
+                    // 避免监控线程被旁路信息拖住（`task.finished` 必须发得出去）。
+                    match sample_group_rss_kb(pid) {
+                        Some(kb) => {
+                            peak_rss_kb = peak_rss_kb.max(kb);
+                            sample_interval = Duration::from_millis(250);
+                        }
+                        None => sample_interval = Duration::from_secs(2),
                     }
-                    // S3：资源守卫——只在有上限时采样/判定（全 None ⇒ 零额外进程开销）。
+                    // S3：资源守卫——只在有上限时判定（全 None ⇒ 零判定开销）。
                     if limits.is_active()
                         && let Some(cause) = check_resource_limits(pid, limits, peak_rss_kb)
                     {
@@ -1654,5 +1713,39 @@ mod tests {
         let line2 = format_task_notice_line(&rss_unknown, Lang::Zh);
         assert!(line2.contains("bg-2"), "{line2}");
         assert!(line2.contains("250ms"), "<1s 应用毫秒：{line2}");
+    }
+}
+
+#[cfg(test)]
+mod t_f2_collect_bound {
+    use super::*;
+    use crate::agent::events::TOOL_EVENT_TEXT_LIMIT_BYTES;
+
+    /// #221 复审 F-2（blocker）：后台任务产生远超事件上限的输出时，
+    /// `summary` 必须被封顶（不能把整份输出塞进完成事件）。
+    #[test]
+    fn t_f2_summary_is_bounded_for_huge_output() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let reg = BgTaskRegistry::with_config(
+            dir.path().to_path_buf(),
+            dir.path().to_path_buf(),
+            2,
+            Duration::from_secs(30),
+        );
+        reg.register("yes 0123456789 | head -c 3000000")
+            .expect("register");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let fin = loop {
+            if let Some(f) = reg.try_recv_finished() {
+                break f;
+            }
+            assert!(Instant::now() < deadline, "task 未在 60s 内完成");
+            thread::sleep(Duration::from_millis(50));
+        };
+        assert!(
+            fin.summary.len() <= TOOL_EVENT_TEXT_LIMIT_BYTES + 512,
+            "summary 必须封顶（实际 {} 字节）",
+            fin.summary.len()
+        );
     }
 }

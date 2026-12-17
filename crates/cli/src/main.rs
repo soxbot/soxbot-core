@@ -1971,7 +1971,7 @@ fn cmd_tui(
         intent_model: None,
     };
     // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
-    let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+    let (ask_tx, ask_rx) = std::sync::mpsc::channel::<soxbot_cli::tui_session::ApprovalAsk>();
     let (ans_tx, ans_rx) = std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
     // ⚠ 应答通道**必须常驻**：旧实现把 `Some(ans_rx)` 用 `take()` 一次性取走 ⇒ 第 2 次提问
     // 永远拿不到应答、静默按 Deny 处理（模型于是报「用户拒绝」，而用户根本没被问）。
@@ -1987,7 +1987,7 @@ fn cmd_tui(
     let hook: soxbot_core::tools::approval::PromptHook =
         std::sync::Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
             bridge_h.decide_lane_c_aware(cmd, || {
-                let _ = ask_tx.send(cmd.text.clone());
+                let _ = ask_tx.send(soxbot_cli::tui_session::ApprovalAsk::from_request(cmd));
                 ans_rx_bridge
                     .lock()
                     .map(|rx| {

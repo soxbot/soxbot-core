@@ -3773,7 +3773,8 @@ pub fn run_once_in_session(
         .clone()
         .unwrap_or_else(|| paths.root().join("sessions"));
     let mut sel = sel;
-    let mut approval_router: Option<crate::router::ModelRouter> = None;
+    // #221 复审：两个分支都会在读取前赋值 ⇒ 不再预置 `None`（否则是 dead assignment）。
+    let approval_router: Option<crate::router::ModelRouter>;
     let route_trace;
     {
         if let Some(t) = try_cached_intent_route(

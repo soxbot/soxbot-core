@@ -1229,6 +1229,40 @@ pub fn split_attachments(line: &str) -> Pending {
 /// `rm -rf`。现改为：[`ApprovalRequest::is_lane_c`] 为真 ⇒ **无视置位、照常问 UI**，
 /// 且答 `AlwaysAllow` 时**不置位**（Lane C 的记忆由 core 按命令文本维护，粒度更细）。
 /// 非 Lane C 请求（普通 bash / fs 写 / 网络外发）维持原短路语义。
+/// **#221 复审 F2（blocker）**：审批提问通道的载荷。
+///
+/// 旧通道是裸 `String`（只有命令文本）⇒ `ApprovalRequest::note`（命令替换体
+/// 必须附的「框里的命令文本不等于执行结果」提示，ADR-060 §4）**无法到达 UI**，
+/// 生产链路零消费点。改为结构体携带 `note`，题面渲染见
+/// [`soxbot_shell_tui::approval::approval_prompt_line_with_note`]。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalAsk {
+    /// 命令 / 路径 / URL 文本（与改造前逐字节一致）。
+    pub text: String,
+    /// 附加提示行（`None` = 无）。
+    pub note: Option<String>,
+}
+
+impl ApprovalAsk {
+    /// 仅文本（无提示行）。
+    #[must_use]
+    pub fn text_only(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            note: None,
+        }
+    }
+
+    /// 从 core 的类型化请求构造（`note` 原样透传）。
+    #[must_use]
+    pub fn from_request(req: &soxbot_core::tools::approval::ApprovalRequest) -> Self {
+        Self {
+            text: req.text.clone(),
+            note: req.note.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ApprovalBridge {
     always: std::sync::atomic::AtomicBool,
@@ -5494,7 +5528,7 @@ pub fn run_tui(
     info: TuiInfo,
     runner: Arc<RunFn>,
     on_ask: Option<soxbot_core::tools::approval::PromptHook>,
-    ask_rx: &std::sync::mpsc::Receiver<String>,
+    ask_rx: &std::sync::mpsc::Receiver<ApprovalAsk>,
     ans_tx: &std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
     // MCP 池（#111-D1：/view-prompt 与 runner 同源工具面；None=未桥接）。
     mcp: Option<&std::sync::Arc<soxbot_core::mcp::McpPool>>,
@@ -6844,7 +6878,7 @@ pub fn run_tui(
         while let Ok(q) = ask_rx.try_recv() {
             // 文案单一真源 = `shell_tui::approval::approval_prompt_line`（两行式；
             // 选项独占一行 ⇒ 长命令不挤掉 y/a/n）。
-            sb.push(&soxbot_shell_tui::approval::approval_prompt_line(&q));
+            sb.push(&soxbot_shell_tui::approval::approval_prompt_line_with_note(&q.text, q.note.as_deref()));
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalRequired);
             approval_wait = Some(ans_tx.clone());
             // **#215**：提问入流即通知后端——Mock 据此把答案门的武装线推进到
@@ -13475,7 +13509,7 @@ mod tests {
         let keys = text_keys("abc");
         let mut backend = MockBackend::new(keys, true).regular();
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
@@ -13530,7 +13564,7 @@ mod tests {
         )
         .regular();
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
@@ -13587,7 +13621,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -13687,7 +13721,7 @@ mod tests {
             .chain([Key::Enter])
             .collect();
         let mut backend = MockBackend::new(keys, true).regular();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let exit = run_tui(
@@ -14794,7 +14828,7 @@ mod tests {
         keys.extend(text_keys("/quit"));
         keys.push(Key::Enter);
         let mut backend = MockBackend::new(keys, true).regular();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let exit = run_tui(
@@ -14883,7 +14917,7 @@ mod tests {
         keys2.extend(text_keys("/quit"));
         keys2.push(Key::Enter);
         let mut backend2 = MockBackend::new(keys2, true);
-        let (_ask_tx2, ask_rx2) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx2, ask_rx2) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx2, _ans_rx2) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let exit2 = run_tui(
@@ -14993,7 +15027,7 @@ mod tests {
         keys.extend(text_keys("/quit"));
         keys.push(Key::Enter);
         let mut backend = MockBackend::new(keys, true);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let exit = run_tui(
@@ -15271,7 +15305,7 @@ mod tests {
         keys.extend(text_keys("/quit"));
         keys.push(Key::Enter);
         let mut backend = MockBackend::new(keys, true).regular();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let exit = run_tui(
@@ -15323,7 +15357,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -15392,7 +15426,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -15492,7 +15526,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -15559,7 +15593,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -15625,7 +15659,7 @@ mod tests {
         keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, true);
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
@@ -15709,7 +15743,7 @@ mod tests {
         keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, true);
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
@@ -15777,7 +15811,7 @@ mod tests {
         keys.push(Key::Enter);
         keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, true);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
@@ -15836,7 +15870,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
@@ -15984,7 +16018,7 @@ mod tests {
         );
         let (config, paths, workspace, mut info, _deps_tmp) = deps();
         info.approval_policy = soxbot_runtime::ApprovalPolicy::Auto;
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let seen: Arc<std::sync::Mutex<Option<(soxbot_runtime::ApprovalPolicy, bool)>>> =
@@ -16054,13 +16088,13 @@ mod tests {
             "bash 审批",
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
         let hook: soxbot_core::tools::approval::PromptHook =
             Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
-                let _ = ask_tx.send(cmd.text.clone());
+                let _ = ask_tx.send(ApprovalAsk::from_request(cmd));
                 let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
                 match rx {
                     Some(rx) => rx
@@ -16142,13 +16176,13 @@ mod tests {
             "bash 审批",
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
         let hook: soxbot_core::tools::approval::PromptHook =
             Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
-                let _ = ask_tx.send(cmd.text.clone());
+                let _ = ask_tx.send(ApprovalAsk::from_request(cmd));
                 let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
                 match rx {
                     Some(rx) => rx
@@ -16227,13 +16261,13 @@ mod tests {
             "bash 审批",
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
         let hook: soxbot_core::tools::approval::PromptHook =
             Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
-                let _ = ask_tx.send(cmd.text.clone());
+                let _ = ask_tx.send(ApprovalAsk::from_request(cmd));
                 let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
                 match rx {
                     Some(rx) => rx
@@ -16311,13 +16345,13 @@ mod tests {
             );
             let (config, paths, workspace, mut info, _deps_tmp) = deps();
             info.approval_policy = policy;
-            let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+            let (ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
             let (ans_tx, ans_rx) =
                 std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
             let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
             let hook: soxbot_core::tools::approval::PromptHook =
                 Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
-                    let _ = ask_tx.send(cmd.text.clone());
+                    let _ = ask_tx.send(ApprovalAsk::from_request(cmd));
                     let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
                     match rx {
                         Some(rx) => rx
@@ -16436,7 +16470,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -16544,7 +16578,7 @@ mod tests {
         }
         let mut backend = MockBackend::new(keys, true);
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = None;
@@ -16611,7 +16645,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
@@ -16893,7 +16927,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
@@ -17041,7 +17075,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
@@ -17113,7 +17147,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, _cancel, on_event, _ask| {
@@ -17201,7 +17235,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         // runner：首轮正常完成；插话轮返回 Err（铺排水块 TuiRunPreFail 渲染臂覆盖）。
@@ -17373,7 +17407,7 @@ mod tests {
                 true,
             );
             let (config, paths, workspace, info, _deps_tmp) = deps();
-            let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+            let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
             let (ans_tx, _ans_rx) =
                 std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
             let runner: Arc<RunFn> =
@@ -17434,7 +17468,7 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+            let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
             let (ans_tx, _ans_rx) =
                 std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
             let runner: Arc<RunFn> =
@@ -17520,7 +17554,7 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+            let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
             let (ans_tx, _ans_rx) =
                 std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
             let runner: Arc<RunFn> =
@@ -17573,7 +17607,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
@@ -17655,7 +17689,7 @@ mod tests {
         let meta = store.create_session("排队压缩").expect("建会话");
         let sid = meta.id.clone();
         drop(store);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -17740,7 +17774,7 @@ mod tests {
         )
         .with_startup_gate(Arc::clone(&started));
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -17844,7 +17878,7 @@ mod tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -17941,7 +17975,7 @@ mod tests {
             .expect("写历史");
         let session_cell = Arc::new(std::sync::Mutex::new(Some(meta.id.clone())));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
@@ -18026,7 +18060,7 @@ mod tests {
         .expect("写角色");
         let session_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
@@ -18120,7 +18154,7 @@ mod tests {
             .expect("写 s2 消息");
         let session_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let cell_t = session_cell.clone();
@@ -18206,7 +18240,7 @@ mod tests {
             .expect("写");
         let sid = meta.id.clone();
         drop(store);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
@@ -18274,7 +18308,7 @@ mod tests {
         let meta = store.create_session("Err 臂").expect("建会话");
         let sid = meta.id.clone();
         drop(store);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
@@ -18352,7 +18386,7 @@ mod tests {
             .expect("写");
         let sid = meta.id.clone();
         drop(store); // flock 让位 run_tui 内生库
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
@@ -18459,7 +18493,7 @@ mod tests {
                 contract: String::new(),
             })
         });
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let exit = run_tui(
@@ -18524,7 +18558,7 @@ mod tests {
                 contract: String::new(),
             })
         });
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         // **无技能**（缺省根）⇒ 验 AC-7 的「当前无可用技能」分支。
@@ -18593,7 +18627,7 @@ mod tests {
             .expect("写消息");
         let session_cell = Arc::new(std::sync::Mutex::new(Some(sid)));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
@@ -18662,7 +18696,7 @@ mod tests {
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let session_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
@@ -18747,7 +18781,7 @@ mod tests {
             false,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         // runner 慢 300ms ⇒ 保证 `/quit` 提交时 running 仍为 Some（复现缺陷的必要条件）。
@@ -18828,7 +18862,7 @@ mod tests {
             false,
         );
         let (config, paths, workspace, info, deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         // extra 根指向**文件**：read_dir 失败 ⇒ 错误清单进 reload 报告（同 d_reload_error_arm）。
@@ -18901,13 +18935,13 @@ mod tests {
             "bash 审批",
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
         let hook: soxbot_core::tools::approval::PromptHook =
             Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
-                let _ = ask_tx.send(cmd.text.clone());
+                let _ = ask_tx.send(ApprovalAsk::from_request(cmd));
                 let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
                 match rx {
                     Some(rx) => rx.recv().unwrap_or(PromptAnswer::Deny),
@@ -18995,7 +19029,7 @@ mod tests {
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let session_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
@@ -19051,7 +19085,7 @@ mod tests {
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let session_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
@@ -19114,7 +19148,7 @@ mod tests {
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let session_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, _e, _k| {
@@ -19181,7 +19215,7 @@ mod tests {
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let session_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         // mock runner 注入 AdvisingFinished（非零 token）——/runs 单列行数据源。
@@ -19258,7 +19292,7 @@ mod tests {
             .expect("写");
         let session_cell = Arc::new(std::sync::Mutex::new(Some(meta.id.clone())));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, _on_event, _ask| {
@@ -19378,7 +19412,7 @@ mod tests {
             let keys = text_keys(c.input).into_iter().chain([Key::Enter]).collect();
             let mut backend = MockBackend::new(keys, true).regular();
             let (config, paths, workspace, info, _deps_tmp) = deps();
-            let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+            let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
             let (ans_tx, _ans_rx) =
                 std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
             let mode_cell = Arc::new(std::sync::Mutex::new(SessionMode::Normal));
@@ -19442,7 +19476,7 @@ mod tests {
             false,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -19662,7 +19696,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, _on_event, _ask| {
@@ -19735,7 +19769,7 @@ mod tests {
             workspace: None,
             extra: vec![bad_root],
         };
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
@@ -19823,7 +19857,7 @@ mod tests {
         // sessions 造成**文件**（非目录）⇒ SessionStore::open 失败。
         std::fs::create_dir_all(deps_tmp.path()).expect("root");
         std::fs::write(deps_tmp.path().join("sessions"), "not-a-dir").expect("write");
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
@@ -20758,7 +20792,7 @@ mod tests {
     fn run_tui5(keys: Vec<Key>, outcome: soxbot_core::agent::RunOutcome) -> MockBackend {
         let mut backend = MockBackend::new(keys, true);
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
@@ -20850,7 +20884,7 @@ mod tests {
             None => MockBackend::new(keys, true),
         };
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
@@ -21231,7 +21265,7 @@ mod tests {
         let mut cfg = (*config).clone();
         tweak(&mut cfg);
         let config = std::sync::Arc::new(cfg);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
@@ -22461,7 +22495,7 @@ mod tests {
         keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, true); // regular 档（编辑动作两种模式都生效）
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, _e, _k| {
@@ -22526,7 +22560,7 @@ mod tests {
         ]);
         let mut backend = MockBackend::new(keys, true);
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, _e, _k| {
@@ -22690,7 +22724,7 @@ mod tests {
     fn run_tui4_keys(keys: Vec<Key>) -> MockBackend {
         let mut backend = MockBackend::new(keys, true); // regular
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, _e, _k| {
@@ -22761,7 +22795,7 @@ mod tests {
         let events = vec![RunEvent::TextDelta(body)];
         let mut backend = MockBackend::with_answer_gate(keys, true, "hit three");
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_g, _a, _p, _c, on_event, _k| {
@@ -22946,7 +22980,7 @@ mod tests {
             .chain([Key::Enter])
             .collect();
         let mut backend = MockBackend::new(keys, true).regular();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_goal, _at, _p, _c, _on_event, _ask| {
@@ -23016,7 +23050,7 @@ mod tests {
             .chain([Key::Enter])
             .collect();
         let mut backend = MockBackend::new(keys, true).regular();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_goal, _at, _p, _c, _on_event, _ask| {
@@ -23092,7 +23126,7 @@ mod tests {
             .chain([Key::Enter])
             .collect();
         let mut backend = MockBackend::new(keys, true).regular();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_goal, _at, _p, _c, _on_event, _ask| {
@@ -23159,7 +23193,7 @@ mod tests {
             .chain([Key::Enter])
             .collect();
         let mut backend = MockBackend::new(keys, true).regular();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_goal, _at, _p, _c, _on_event, _ask| {
@@ -23262,7 +23296,7 @@ data: [DONE]\n\n";
             .chain([Key::Enter])
             .collect();
         let mut backend = MockBackend::new(keys, true).regular();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let sid = meta.id.clone();
@@ -23498,7 +23532,7 @@ data: [DONE]\n\n";
         store.anchor(&t.id, &meta.id).expect("锚定");
         let keys: Vec<Key> = text_keys("/quit").into_iter().chain([Key::Enter]).collect();
         let mut backend = MockBackend::new(keys, true).regular();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let sid = meta.id.clone();
@@ -23555,7 +23589,7 @@ data: [DONE]\n\n";
         drop(sessions);
         let keys: Vec<Key> = text_keys("/quit").into_iter().chain([Key::Enter]).collect();
         let mut backend = MockBackend::new(keys, true).regular();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let sid = meta.id.clone();
@@ -24464,7 +24498,7 @@ mod session_cli_tests {
         keys.push(Key::CtrlC); // M1/F2 两步语义：清空（不再向已补全的行追加字符）
         keys.push(Key::CtrlC); // 空编辑器 ⇒ 退出
         let mut backend = MockBackend::new(keys, false);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
@@ -24533,7 +24567,7 @@ mod session_cli_tests {
             })
         });
         let (config, paths, workspace, info, _t) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         // /adv ⇒ 菜单唯一候选 /advisor；Enter ⇒ 接受（不提交）；再 Enter ⇒
@@ -24598,7 +24632,7 @@ mod session_cli_tests {
         let _g = crate::tui_style::test_lock_globals();
         crate::tui_style::set_enabled(true);
         let (config, paths, workspace, info, _t) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         // `/advisor` 已是完整命令 ⇒ 菜单高亮项 insert == 当前行 ⇒ Enter 正常提交
@@ -24643,7 +24677,7 @@ mod session_cli_tests {
         let _g = crate::tui_style::test_lock_globals();
         crate::tui_style::set_enabled(true);
         let (config, paths, workspace, info, _t) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         // 先 Esc 关掉补全菜单（否则 Enter 会先接受候选），提交裸 `/`。
@@ -24701,7 +24735,7 @@ mod session_cli_tests {
         let mut keys = text_keys("看 @RE");
         keys.extend([Key::Enter, Key::Enter, Key::CtrlC]);
         let mut backend = MockBackend::new(keys, false);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |goal, at, _p, _c, _e, _a| {
@@ -24766,7 +24800,7 @@ mod session_cli_tests {
         //（既有 `queued_input_auto_dequeues_in_order` 同款口径）。
         let mut backend = MockBackend::new(keys, true);
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = None;
@@ -24849,7 +24883,7 @@ mod session_cli_tests {
         keys.push(Key::Enter);
         keys.push(Key::CtrlC);
         let mut backend = MockBackend::new(keys, false);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |goal, at, _p, _c, _e, _a| {
@@ -24909,7 +24943,7 @@ mod session_cli_tests {
         keys.push(Key::CtrlC); // M1/F2 两步语义：清空
         keys.push(Key::CtrlC); // 空编辑器 ⇒ 退出
         let mut backend = MockBackend::new(keys, false);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
@@ -25690,7 +25724,7 @@ mod session_cli_tests {
             })
         });
         let (config, paths, workspace, info, _t) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         // ① 打 `/mo` ⇒ 菜单里只有 `/model`；`Tab` 接受 ⇒ 输入行变 `/model`；
@@ -25817,7 +25851,7 @@ mod session_cli_tests {
         keys.extend(text_keys("/quit"));
         keys.push(Key::Enter);
         let mut backend = MockBackend::new(keys, false);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
@@ -25891,7 +25925,7 @@ mod session_cli_tests {
         keys.extend(text_keys("/quit"));
         keys.push(Key::Enter);
         let mut backend = MockBackend::new(keys, false);
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
@@ -25962,7 +25996,7 @@ mod session_cli_tests {
         keys.extend(text_keys("/quit"));
         keys.push(Key::Enter);
         let mut backend = MockBackend::new(keys, false).fullscreen();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
@@ -26454,7 +26488,7 @@ mod tc_tsf_tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
@@ -26530,7 +26564,7 @@ mod tc_tsf_tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _cancel, on_event, _ask| {
@@ -26643,7 +26677,7 @@ mod tc_tsf_tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -27006,13 +27040,13 @@ mod tc_tsf_defect_tests {
             "bash 审批",
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let ans_rx_bridge = Arc::new(std::sync::Mutex::new(Some(ans_rx)));
         let hook: soxbot_core::tools::approval::PromptHook =
             Arc::new(move |cmd: &soxbot_core::tools::approval::ApprovalRequest| {
-                let _ = ask_tx.send(cmd.text.clone());
+                let _ = ask_tx.send(ApprovalAsk::from_request(cmd));
                 let rx = ans_rx_bridge.lock().ok().and_then(|mut g| g.take());
                 match rx {
                     Some(rx) => rx.recv().unwrap_or(PromptAnswer::Deny),
@@ -27175,7 +27209,7 @@ mod tc_tsf_defect_tests {
             [Key::CtrlP, Key::CtrlShiftP, Key::CtrlC, Key::CtrlC].to_vec(),
             false, // fullscreen
         );
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let runner: Arc<RunFn> = Arc::new(|_g, _a, _p, _c, _e, _k| {
@@ -27449,7 +27483,7 @@ mod ice_s2_tests {
             true,
         );
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(
@@ -27520,7 +27554,7 @@ mod ice_s2_tests {
         )
         .with_startup_gate(Arc::clone(&started));
         let (config, paths, workspace, info, _deps_tmp) = deps();
-        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<String>();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let on_ask: Option<soxbot_core::tools::approval::PromptHook> = Some(Arc::new(

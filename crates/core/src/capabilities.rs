@@ -346,7 +346,7 @@ pub fn find(id: &str) -> Option<&'static CapabilitySpec> {
 pub fn audit() -> Vec<String> {
     let mut out = Vec::new();
     for (i, c) in CAPABILITIES.iter().enumerate() {
-        audit_one(c, &CAPABILITIES[..i], i, &mut out);
+        let _ = audit_one(c, &CAPABILITIES[..i], i, &mut out);
     }
     out
 }

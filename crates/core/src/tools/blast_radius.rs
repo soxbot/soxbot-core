@@ -349,8 +349,7 @@ pub(crate) fn lane_c_hit(command: &str) -> Option<LaneCHit> {
 /// `lane_c_hit` 的递归体：`depth` 为命令替换嵌套层数（上限 [`MAX_SUBSTITUTION_DEPTH`]）。
 ///
 /// 递归只发生在「抽取命令替换体 → 体内再判定」这一条路径上；嵌套极深的恶意输入
-/// 在达到上限后**不再继续抽取**（按未命中处理，由上层 fail-closed 口径兜底——
-/// 深层嵌套本身不是可执行的 Lane C 命令，且 `assess_bash` 的「子壳 ⇒ 越界」仍生效）。
+/// 在达到上限后按**命中**处理（fail-closed，见函数体内的说明）。
 fn lane_c_hit_depth(command: &str, depth: usize) -> Option<LaneCHit> {
     // `plan-lane-c-option` S1（4C）：配置键 `approval.laneCConfirm` 已删除 ⇒ 原「写该键
     // 判 Lane C」的补充条目整体移除（连带 `lane_c_confirm_write` 与其文案键）。
@@ -432,6 +431,27 @@ fn lane_c_hit_depth(command: &str, depth: usize) -> Option<LaneCHit> {
     //   ——按「体内文本」判定，不做引号嵌套深度分析（fail-closed：宁可多判）。
     for body in command_substitution_bodies(command) {
         if depth >= MAX_SUBSTITUTION_DEPTH {
+            // #221 复审 F1（blocker，fail-**closed**）：达到递归上限时不能直接
+            // `break` 返回 None——上层并不兜底（`classify` 对只读命令位如 `echo`
+            // 直接返回 Lane A），于是 `echo $(echo $(… $(rm -rf /) …))` 嵌套 9 层
+            // 即可绕过 Lane C。
+            // 但不能一律判命中（原本的测试要求「深层无害替换不得误判」）。
+            // 做法：把剩余的替换语法（`$(` `(` `)` 反引号）替换为段分隔符 `;`，
+            // 再逐段复查——`rm -rf /` 仍是一个独立段（命中），`date` 不命中。
+            let flat: String = command
+                .chars()
+                .map(|c| match c {
+                    '$' | '(' | ')' | '`' => ';',
+                    other => other,
+                })
+                .collect();
+            if lane_c_hit_depth(&flat, MAX_SUBSTITUTION_DEPTH).is_some() {
+                return Some(LaneCHit {
+                    id: None,
+                    label: "LC command substitution body",
+                    why: Key::BlastLaneWhyCommandSubstitutionBody,
+                });
+            }
             break;
         }
         if lane_c_hit_depth(&body, depth + 1).is_some() {
@@ -446,7 +466,7 @@ fn lane_c_hit_depth(command: &str, depth: usize) -> Option<LaneCHit> {
 }
 
 /// 命令替换的递归判定上限（防深层嵌套输入引发栈耗尽）。
-/// 达到上限后不再进入体内判定（见 [`lane_c_hit_depth`]）。
+/// 达到上限后按命中处理（fail-closed，见 [`lane_c_hit_depth`]）。
 const MAX_SUBSTITUTION_DEPTH: usize = 8;
 
 /// 抽取命令串中**命令替换体**（`$(…)`、反引号、进程替换 `<(...)` / `>(...)`）的体内文本。
@@ -1151,5 +1171,33 @@ mod tests {
                 "{pattern:?} 的标签应以自己的编号起头：id={id:?} label={label}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod t_f1_depth_fail_closed {
+    use super::*;
+
+    /// #221 复审 F1（blocker）：达到深度上限后必须 fail-closed。
+    /// 9 层嵌套的只读命令位 `echo` 包裹 Lane C 命令 ⇒ 必须命中（修前是 Lane A 直放）。
+    #[test]
+    fn t_f1_deep_nested_lane_c_is_hit() {
+        let deep = format!(
+            "echo {}git push --force origin main{}",
+            "$(".repeat(12),
+            ")".repeat(12)
+        );
+        assert!(
+            lane_c_hit(&deep).is_some(),
+            "12 层嵌套的 Lane C 必须命中（fail-closed）"
+        );
+        assert_eq!(classify(&deep), Lane::C);
+    }
+
+    /// 反向：深层无害替换仍不得误判为 Lane C（防过度修正）。
+    #[test]
+    fn t_f1_deep_harmless_still_not_lane_c() {
+        let deep_ok = format!("echo {}date{}", "$(".repeat(12), ")".repeat(12));
+        assert_ne!(classify(&deep_ok), Lane::C);
     }
 }
