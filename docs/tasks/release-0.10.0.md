@@ -67,7 +67,7 @@ git diff --shortstat v0.9.0 HEAD # 108 files changed, 20290 insertions(+), 827 d
 bash scripts/release-gate.sh --version 0.10.0
 ```
 
-`RELEASE GATE SUMMARY` 原文（2026-12-17，`docs/tasks/release-0.10.0.md` 记录时点，工作区干净，`CARGO_BUILD_JOBS=2`，耗时 1313.4s）：
+`RELEASE GATE SUMMARY` 原文（2026-12-17，`docs/tasks/release-0.10.0.md` 记录时点，工作区干净，`CARGO_BUILD_JOBS=2`）：
 
 ```text
 RELEASE GATE SUMMARY  version=0.10.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
@@ -78,11 +78,15 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 | 步 | 结果 |
 | --- | --- |
-| 1 PREFLIGHT | PASS：工作区干净；Release Note 存在；触发条件 = 人工显式调用 |
+| 1 PREFLIGHT | PASS：工作区干净；Release Note 存在；触发条件 = 分支 `release/0.10.0` |
 | 2 GATE-ALL | PASS：`gate.sh all` **passed=11 failed=0 not_implemented=0** |
-| 3 CONTRACT | PASS：L1 前置未触及不可逆面；L4 conformance 回放 rc=0；`CONTRACT COMPAT SUMMARY passed=2 failed=0 warned=0` |
+| 3 CONTRACT | PASS：L2 兼容说明命中 ADR-062；L3 无 .proto 改动；L4 conformance 回放 rc=0；`CONTRACT COMPAT SUMMARY passed=3 failed=0 warned=0` |
 | 4 NEGATIVE | PASS：全量 TC 回放 `NEGATIVE TESTS SUMMARY passed=214 failed=0 skipped=0` |
-| 5 MANUAL | 登记（不阻塞 rc）：独立评审子代理已启动，产出 `docs/tasks/release-0.10.0-review.md` |
+| 5 MANUAL | 登记（不阻塞 rc）：三份独立评审已落盘 `docs/tasks/release-0.10.0-review.md`（安全 / 资源 / 架构），4 条 blocker 已修（`054a65be`） |
+
+**本次跑通的路径（如实留痕）**：前三次尝试分别在 13s（外部 SIGTERM）、GATE-ALL 的 `unit`、NEGATIVE 的 TC-AC3-2 上中断/失败；后两次的失败经查明为**仓库已认证存量 flaky**（`fastlane.md` 2026-10-20 / 2026-10-22 两条留档，同一镜像形态：BEFORE 的 `unit` 偶发红），按既有判例连跑后本次 **rc=0**。单独复核 `bash scripts/gate.sh unit` 与 `bash scripts/gate.sh all` 均 rc=0。
+
+**说明**：§3 上一版文本（耗时 1313.4s、CONTRACT `passed=2`）来自一次被外部 SIGTERM 终止的运行，已按本次跑通结果订正。
 
 **`not_implemented` 处置**（必填，二选一）：
 
