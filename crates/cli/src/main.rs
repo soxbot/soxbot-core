@@ -2114,7 +2114,12 @@ fn cmd_tui(
                   on_ask| {
                 let steer = intercom_steer.clone();
                 let bg_kill = bg_kill.clone();
-                soxbot_cli::tui_session::run_round_with_backfill(
+                // **运行级自动续跑（业主 2026-11，Q6A）**：整轮以错误结束时最多再跑 3 次
+                // （退避 2/4/8s），耗尽则停下等业主。账本每轮新建（一次用户消息 = 一局）。
+                // **未接 fallback 链**：当前没有 profile 切换的生产通道 ⇒ 链为空 ⇒
+                // 三次续跑后直接 Pause（honest：不假装切了模型）。
+                let mut guardian = soxbot_core::agent::GuardianLedger::new(Vec::new());
+                soxbot_cli::tui_session::run_round_with_guardian(
                     |on_event| {
                         run_tui_round(
                             goal,
@@ -2122,7 +2127,7 @@ fn cmd_tui(
                             policy,
                             cancel,
                             on_event,
-                            on_ask,
+                            on_ask.clone(),
                             &cell_r,
                             &role_r,
                             &mode_r,
@@ -2136,10 +2141,11 @@ fn cmd_tui(
                             &tool_sel_r,
                             offline_r,
                             bypass_r,
-                            steer,
-                            bg_kill,
+                            steer.clone(),
+                            bg_kill.clone(),
                         )
                     },
+                    &mut guardian,
                     on_event_raw,
                 )
             },

@@ -249,6 +249,28 @@ pub enum RunEvent {
         ok: bool,
         duration_ms: u64,
     },
+    /// **模型循环检测**（业主 2026-11，Q7A）：同一工具调用已连续重复 N 次。
+    ///
+    /// 两次载荷（同事件，用 `aborting` 区分）——
+    /// - `aborting=false`：已注入提醒（要求模型换策略），任务继续；
+    /// - `aborting=true`：模型未理会，本轮已被中止。
+    ///
+    /// `signature` = 重复的调用签名（工具名 + 参数）；`repeat_count` = 连续重复次数。
+    LoopGuard {
+        signature: String,
+        repeat_count: u32,
+        aborting: bool,
+    },
+    /// **运行级自动续跑**（业主 2026-11，Q6A）：整轮 `StopReason::Error` 后由
+    /// [`crate::agent::GuardianLedger`] 决定续跑，这里把这决策告知呈现面
+    /// （禁止静默重试：ADR-018）。
+    ///
+    /// * `attempt`：第几次续跑（1-based，上限 [`crate::agent::MAX_RESTARTS`]）；
+    /// * `backoff_secs`：本次续跑前的退避秒数（2/4/8）。
+    GuardianRestart {
+        attempt: u32,
+        backoff_secs: u64,
+    },
     /// **意图路由判定完成**（#197 T4）：本轮 run 入口判定后派发（每 run 至多一次，
     /// AC-5 不重判）。**进程内呈现事件**（与 `SubagentStarted` 同组——不上 wire，
     /// RPC 消费方看 journal `intent-route` 行）。

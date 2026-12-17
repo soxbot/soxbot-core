@@ -29,11 +29,15 @@ pub mod delegate;
 pub mod events;
 pub mod guardian;
 pub mod learning_edge;
+/// 模型循环检测（业主 2026-11 Q7A：先提醒、再中止）。
+pub mod loop_guard;
 /// `/loop` 引擎（S6）。文件名 `loop.rs` 是关键字，用 path 属性注册。
 #[path = "loop.rs"]
 pub mod loop_engine;
 pub mod report;
 pub mod run;
+/// 统一任务巡检（业主 2026-11：卡住探测 + 超时判定，纯逻辑可单测）。
+pub mod supervisor;
 pub mod verdict;
 
 pub use admission::{GateDecision, PreStepHook, PreStepRegistry};
@@ -44,6 +48,7 @@ pub use guardian::{
 };
 pub use report::{RunReport, StopReason};
 pub use run::{AgentLoop, MAX_TOOL_ROUNDS, RETRY_BACKOFF, run_council};
+pub use supervisor::{IDLE_FAIL_SECS, IDLE_WARN_SECS, SupervisorVerdict, TaskSupervisor, TrackedKind};
 
 #[cfg(test)]
 mod tests {

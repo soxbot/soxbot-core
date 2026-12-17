@@ -274,6 +274,42 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             ok: *ok,
             duration_ms: *duration_ms,
         }),
+        // 模型循环检测（业主 2026-11 Q7A）：Push 提示行（先提醒、再中止）。
+        RunEvent::LoopGuard {
+            signature,
+            repeat_count,
+            aborting,
+        } => {
+            let lang = crate::tui_style::lang();
+            let key = if *aborting {
+                Key::AgLoopAbort
+            } else {
+                Key::AgLoopRemind
+            };
+            UiAction::Push(key.render(
+                lang,
+                &[&repeat_count.to_string(), signature.as_str()],
+            ))
+        }
+        // 运行级自动续跑（业主 2026-11 Q6A）：Push 提示行（禁止静默重试，ADR-018）。
+        RunEvent::GuardianRestart {
+            attempt,
+            backoff_secs,
+        } => {
+            let lang = crate::tui_style::lang();
+            if *attempt == 0 {
+                UiAction::Push(Key::AgGuardianPaused.render(lang, &["3"]))
+            } else {
+                UiAction::Push(Key::AgGuardianRestart.render(
+                    lang,
+                    &[
+                        &attempt.to_string(),
+                        &soxbot_core::agent::MAX_RESTARTS.to_string(),
+                        &backoff_secs.to_string(),
+                    ],
+                ))
+            }
+        }
     }
 }
 
@@ -402,6 +438,108 @@ mod tests {
                 duration_ms: 1234,
             })
         );
+    }
+
+    /// **模型循环检测（业主 2026-11 Q7A）**：`LoopGuard` 两态各自 Push 提示行——
+    /// 提醒型与中止型文本不同、均含重复次数与签名；三语各不相同（防半翻译）。
+    #[test]
+    fn loop_guard_events_push_distinct_lines() {
+        let _g = crate::tui_style::test_lock_globals(); // 本测试 set_lang ⇒ 必须持锁
+        let st = TuiState::Tool;
+        let remind = translate_run_event(
+            &RunEvent::LoopGuard {
+                signature: "bash {}".into(),
+                repeat_count: 3,
+                aborting: false,
+            },
+            &st,
+        );
+        let abort = translate_run_event(
+            &RunEvent::LoopGuard {
+                signature: "bash {}".into(),
+                repeat_count: 5,
+                aborting: true,
+            },
+            &st,
+        );
+        let (UiAction::Push(a), UiAction::Push(b)) = (&remind, &abort) else {
+            panic!("期望 Push：{remind:?} / {abort:?}");
+        };
+        assert_ne!(a, b, "提醒与中止必须是不同文案");
+        assert!(a.contains('3') && b.contains('5'), "须含重复次数：{a} / {b}");
+        assert!(a.contains("bash {}"), "须含签名：{a}");
+        // 三语渲染都不为空且互不相同。
+        let mut seen = Vec::new();
+        for lang in [
+            soxbot_core::i18n::Lang::Zh,
+            soxbot_core::i18n::Lang::En,
+            soxbot_core::i18n::Lang::Ja,
+        ] {
+            crate::tui_style::set_lang(lang);
+            let UiAction::Push(line) = translate_run_event(
+                &RunEvent::LoopGuard {
+                    signature: "s".into(),
+                    repeat_count: 3,
+                    aborting: false,
+                },
+                &st,
+            ) else {
+                panic!("期望 Push");
+            };
+            assert!(!line.is_empty(), "{lang} 文案为空");
+            seen.push(line);
+        }
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        assert_eq!(seen.len(), 3);
+        assert_ne!(seen[0], seen[1]);
+        assert_ne!(seen[1], seen[2]);
+    }
+
+    /// **运行级自动续跑（业主 2026-11 Q6A）**：`GuardianRestart` 两臂——
+    /// `attempt>0` = 续跑提示（含次数/上限/退避），`attempt==0` = 暂停提示（含次数）。
+    #[test]
+    fn guardian_restart_events_push_restart_and_pause_lines() {
+        let _g = crate::tui_style::test_lock_globals(); // 本测试 set_lang ⇒ 必须持锁
+        let st = TuiState::Tool;
+        let restart = translate_run_event(
+            &RunEvent::GuardianRestart {
+                attempt: 2,
+                backoff_secs: 4,
+            },
+            &st,
+        );
+        let pause = translate_run_event(
+            &RunEvent::GuardianRestart {
+                attempt: 0,
+                backoff_secs: 0,
+            },
+            &st,
+        );
+        let (UiAction::Push(a), UiAction::Push(b)) = (&restart, &pause) else {
+            panic!("期望 Push：{restart:?} / {pause:?}");
+        };
+        assert_ne!(a, b, "续跑与暂停必须是不同文案");
+        assert!(a.contains('2') && a.contains('3') && a.contains('4'), "{a}");
+        assert!(!b.is_empty(), "{b}");
+        // 三语渲染非空。
+        for lang in [
+            soxbot_core::i18n::Lang::Zh,
+            soxbot_core::i18n::Lang::En,
+            soxbot_core::i18n::Lang::Ja,
+        ] {
+            crate::tui_style::set_lang(lang);
+            let UiAction::Push(line) = translate_run_event(
+                &RunEvent::GuardianRestart {
+                    attempt: 1,
+                    backoff_secs: 2,
+                },
+                &st,
+            ) else {
+                panic!("期望 Push");
+            };
+            assert!(!line.is_empty(), "{lang}");
+        }
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
     }
 
     /// 子代理事件**不得**推动 7 态状态机（它们是旁路观测面，不是 Run 生命周期）。

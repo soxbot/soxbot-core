@@ -703,9 +703,9 @@ pub struct FrameCtx<'a> {
     pub activity_hint: Option<&'a str>,
     /// current events 行（最多 3 行彩色瞬时事件文本，如 `ⓘ Copied N chars`）。
     ///
-    /// TUI-layout M2：渲染位置从「下边框与 footer 之间」**移到输入框上方**
-    /// （上边框之上、紧邻补全菜单区）——业主裁定：瞬时信息与 subagent/任务树
-    /// 同属「输入框下面的区域」（统计行之下），不与正文抢地方。
+    /// 渲染位置：**输入框下方**（下边框 → events → token 统计行 → footer）。
+    /// 业主 2026-11 澄清后，状态区树已单独移到输入框上方；下方区只剩本段、
+    /// 统计行与 footer 三段（三段顺序由 `m2_below_input_order_stats_footer` 钉板）。
     /// 与 `activity_hint` 同纪律：**只渲活动区，不入 `sb`**（不进 transcript）。
     /// 每项 = (SGR 参数串, 文本)；SGR 为空 ⇒ 裸文本。空切片 ⇒ 不占行。
     pub events: &'a [(String, String)],
@@ -875,9 +875,10 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // 单行摘要（TUI-layout M2 删 `bg_task_line`，信息全在树里）。
     // 行数由树自己封顶（`status_area::MAX_LINES`），故 reserved 必须按它实际画出的
     // 行数算，否则正文可见区会与状态区重叠（钉屏底的块互相挤）。
-    // **TUI-layout M2**：绘制位置移到**输入框下方**（业主 Q2 裁定：状态不占正文的
-    // 地方，与统计行同属「输入框下面的区域」）；故树上方不再需要分隔空行——
-    // 它与输入框下边框紧邻，下边框本身就是视觉分隔。
+    // **业主 2026-11 澄清**：绘制位置在**输入框上方**（推翻 TUI-layout M2 的
+    // 「下方区」裁定）——「固定在输入框上面这个位置；不管是执行命令、还是后台
+    // 进程，纳管后都显示在上面。subagent 也是」。绘制点见下方「状态区树（进程
+    // 管理）」段，紧接 spacer 行之后。
     // **TUI-layout M4**：小屏规则——高度 < 10 行时只留「统计行 + 输入框」（+
     // footer，共 base 4 行）；状态树/events/hint 全部让位（正文与输入是底线功能）。
     let small_screen = height < crate::layout::LayoutSpec::SMALL_SCREEN_MIN;
@@ -895,7 +896,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         ctx.activity_hint
     };
     let hint_reserved = if hint_line.is_some() { 1 } else { 0 };
-    // current events 行（最多 3 行；TUI-layout M2 移到输入框下方，紧随状态区）。
+    // current events 行（最多 3 行；在输入框下方，紧随下边框之后）。
     let mut events_lines: &[(String, String)] = if small_screen { &[] } else { ctx.events };
     let mut events_reserved = events_lines.len();
     // **TUI-layout M4**：正文保底折叠——若 reserved 挤掉正文到 < BODY_MIN_LINES，
@@ -1050,6 +1051,17 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     }
     // #112-P5b spacer 行（无条件）：始终在内容区与输入框之间留一空行。
     lines.push(pad_to_width("", width.saturating_sub(1)));
+    // ── 状态区树（进程管理）：**固定在输入框上方**（业主 2026-11 澄清）──
+    // 业主口径：「我看进程管理还是在输入框的下面，我希望移到输入框的上面，
+    // 固定在输入框上面这个位置。不管是执行命令、还是后台进程，纳管后都显示在上面。
+    // subagent 也是。」——推翻 TUI-layout M2 的「下方区」裁定（下方只留 events /
+    // 统计行 / footer 三段）。树行数已由 reserved 精确计入，位置移动不改预算口径。
+    // 顺序：正文 → 阶段提示 → spacer → **状态区树** → 补全菜单 → 上边框 → 输入 →
+    // 下边框 → events → token 统计行 → footer。树紧邻输入框（补全菜单打开时
+    // 位于树与上边框之间；未打开时树的下沿就是上边框）。
+    for row in &tree_lines {
+        lines.push(pad_to_width(row, width.saturating_sub(1)));
+    }
     // #112-P4d/#112-P6d/#136 TUI-3：状态段（转轮 + 7 态标签 + 当前工具 + nodes + skill）
     // 从独立行搬进**输入框上边框**（pi `embedWorkingStatus`）。pi 只在「运行中」挂
     // working 指示（空闲回落纯横线）⇒ 本仓同步：非运行态不嵌状态段。
@@ -1125,12 +1137,9 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     }
     // #136 TUI-3：下边框 = pi 编辑器下边框（纯横线；`↑ N more` 属上边框语义）。
     lines.push(c.paint(&c.border, &sep));
-    // ── TUI-layout M2：输入框**下方**区（业主 Q2 裁定）──
-    // 顺序：状态区树 → current events → token 统计行 → footer（1 行）。
-    // 状态区树（subagent / shell 命令任务）：树行数已被 reserved 精确计入。
-    for row in &tree_lines {
-        lines.push(pad_to_width(row, width.saturating_sub(1)));
-    }
+    // ── 输入框**下方**区（业主 2026-11 澄清后只剩三段）──
+    // 顺序：current events → token 统计行 → footer（1 行）。
+    // **状态区树已移到输入框上方**（见上文「状态区树（进程管理）」段），此处不再绘制。
     // current events：最多 3 行彩色瞬时事件（色由调用方按事件类型给）。
     // 只渲活动区（每帧重画、不进 transcript）；行宽同 footer 口径（右留 1 列）。
     for (sgr, text) in events_lines {
@@ -2890,10 +2899,11 @@ mod footer_tests {
         assert!(!f.contains("📁"), "旧目录行退役：{f:?}");
     }
 
-    /// **TUI-layout M2**（业主 Q2 裁定）：输入框**下方**区三段顺序钉板——
-    /// 下边框 → 状态区树 → events → token 统计行 → footer（最后一行）。
+    /// **业主 2026-11 澄清**：状态区树（进程管理）**固定在输入框上方**——
+    /// 顺序：正文 → spacer → 状态区树 → 上边框 → 输入行 → 下边框 →
+    /// events → token 统计行 → footer（最后一行）。
     #[test]
-    fn m2_below_input_order_tree_events_stats_footer() {
+    fn status_tree_above_input_below_events_stats_footer() {
         use crate::status_area::{StatusArea, TaskKind, TaskNode, TaskState};
         let area = StatusArea {
             root_label: None,
@@ -2910,7 +2920,7 @@ mod footer_tests {
         c.events = &events;
         let f = build_frame(&c);
         let lines: Vec<&str> = f.split("\r\n").collect();
-        // 定位下边框（第二个纯横线行）
+        // 定位上/下边框（两个纯横线行）。
         let borders: Vec<usize> = lines
             .iter()
             .enumerate()
@@ -2918,32 +2928,33 @@ mod footer_tests {
             .map(|(i, _)| i)
             .collect();
         assert_eq!(borders.len(), 2, "上下边框：{lines:?}");
-        let below = borders[1];
-        // 下边框之后：状态区树（**组表头 + 节点行**）→ events → 统计行 → footer
+        let (top, bottom) = (borders[0], borders[1]);
+        // 树在**上边框之上**：组表头紧邻上边框前两行（组表头 + 节点行各自成行）。
         assert!(
-            lines[below + 1].contains(crate::strs::STATUS_GROUP_PROCESS.current()),
-            "下边框下第一行 = 状态区组表头：{lines:?}"
+            lines[top - 2].contains(crate::strs::STATUS_GROUP_PROCESS.current()),
+            "上边框上方第 2 行 = 状态区组表头：{lines:?}"
         );
         assert!(
-            lines[below + 2].contains("cargo test"),
-            "组表头之后 = 状态区节点行：{lines:?}"
+            lines[top - 1].contains("cargo test"),
+            "紧邻上边框的一行 = 状态区节点行：{lines:?}"
+        );
+        // 下边框之后只剩三段：events → 统计行 → footer。
+        assert!(
+            lines[bottom + 1].contains("Copied 12 chars"),
+            "下边框下一行 = events：{lines:?}"
         );
         assert!(
-            lines[below + 3].contains("Copied 12 chars"),
-            "状态区之后 = events：{lines:?}"
-        );
-        assert!(
-            lines[below + 4].contains("29.1%/1.0k"),
+            lines[bottom + 2].contains("29.1%/1.0k"),
             "events 之后 = token 统计行：{lines:?}"
         );
         assert!(
-            lines[below + 5].contains("~/soxbot (main)"),
+            lines[bottom + 3].contains("~/soxbot (main)"),
             "最后一行 = footer cwd：{lines:?}"
         );
         assert_eq!(
             lines.len(),
-            below + 6,
-            "下方区恰 6 行（树 2 行）：{lines:?}"
+            bottom + 4,
+            "下边框下方恰 3 行（events + 统计 + footer）：{lines:?}"
         );
     }
 

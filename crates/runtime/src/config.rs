@@ -328,8 +328,19 @@ pub struct DelegateConfig {
     pub max_concurrent: u32,
     /// 单个子 Run 墙钟上限（秒）。超时 ⇒ 子 Run 被取消，结果 `ok=false`（诚实交付）。
     /// `0` = 关闭（子 Run 跟随父 Run 的 T_total 看门狗与 cancel 通道）。
+    ///
+    /// **业主 2026-11**：原缺省 600s 对长任务是假护栏（长任务被硬截断，而卡死的
+    /// 却不被发现）。现在缺省提到 3600s，真正的「卡住」看门交给
+    /// [`Self::idle_timeout_secs`]（无进展 300s 判死）。
     #[serde(default = "delegate_default_timeout_secs")]
     pub timeout_secs: u64,
+    /// **业主 2026-11**：子代理**无进展**判定阈值（秒）。
+    ///
+    /// 口径：子 Run 每发生一个事件（轮次开始 / 工具调用 / 正文增量…）即重置 idle 计时；
+    /// 连续 `idleTimeoutSecs` 秒没有任何事件 ⇒ 判定子代理卡住，取消它并如实交回失败
+    /// （`ok=false` + 原因文本）。缺省 300；`0` = 关闭（只靠墙钟）。
+    #[serde(default = "delegate_default_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
     /// 单个子 Run token 上限（input+output 累计，经 `Usage` 事件聚合）。
     /// 超限 ⇒ 子 Run 提前终止（`ok=false`，结果文本注明预算超限）。`0` = 关闭。
     #[serde(default)]
@@ -400,6 +411,7 @@ impl Default for DelegateConfig {
             max_subagents: delegate_default_max_subagents(),
             max_concurrent: delegate_default_max_concurrent(),
             timeout_secs: delegate_default_timeout_secs(),
+            idle_timeout_secs: delegate_default_idle_timeout_secs(),
             max_tokens: 0,
             intercom: IntercomConfig::default(),
             council_members: delegate_default_council_members(),
@@ -420,7 +432,12 @@ fn delegate_default_max_concurrent() -> u32 {
     4
 }
 fn delegate_default_timeout_secs() -> u64 {
-    600
+    3600
+}
+
+/// 子代理无进展阈值缺省（业主 2026-11：idle 300s 判卡住）。
+const fn delegate_default_idle_timeout_secs() -> u64 {
+    soxbot_core::agent::IDLE_FAIL_SECS
 }
 fn delegate_default_council_members() -> u32 {
     3
@@ -1426,7 +1443,14 @@ mod tests {
             c.delegate.max_concurrent, 4,
             "缺省 maxConcurrent = 4（T2：并行真生效，旧缺省 1 使 fanout 实际串行）"
         );
-        assert_eq!(c.delegate.timeout_secs, 600, "缺省 timeoutSecs = 600");
+        assert_eq!(
+            c.delegate.timeout_secs, 3600,
+            "缺省 timeoutSecs = 3600（业主 2026-11：600s 对长任务是假护栏，卡住由 idleTimeoutSecs 判）"
+        );
+        assert_eq!(
+            c.delegate.idle_timeout_secs, 300,
+            "缺省 idleTimeoutSecs = 300（业主 2026-11：idle 300s 判卡住）"
+        );
         assert_eq!(c.delegate.max_tokens, 0, "缺省 maxTokens = 0（关闭）");
         assert!(
             c.delegate.intercom.auto_run,

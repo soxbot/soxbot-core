@@ -593,6 +593,10 @@ mod tests {
 
     /// #174 P0-4（schema 一致性）：`timeout` 参数在 schema 里真实存在——
     /// 旧超时文案说「加超时参数」但 schema 没有该参数（宣称与实现漂移）。
+    ///
+    /// 业主 2026-11：`timeout` 在 schema 里升为 **required**（提示模型必须给出超时秒数），
+    /// 解析层仍保持 `Option`——行为是「提示优先、缺省兑底」（不能因模型漏传参数
+    /// 让整轮报错中断）。
     #[test]
     fn p0_4_schema_declares_timeout_param() {
         let def = crate::tools::registry::tool_defs()
@@ -604,7 +608,14 @@ mod tests {
             "schema 必须声明 timeout 参数：{}",
             def.parameters_schema
         );
-        assert_eq!(def.parameters_schema["required"][0], "command");
+        let req = def.parameters_schema["required"]
+            .as_array()
+            .expect("required 必须是数组");
+        assert!(
+            req.iter().any(|v| v == "command") && req.iter().any(|v| v == "timeout"),
+            "required 必须同时包含 command 与 timeout：{}",
+            def.parameters_schema
+        );
     }
 
     /// 空命令 ⇒ InvalidParams（审批前即拒）。

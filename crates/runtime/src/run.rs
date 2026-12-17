@@ -1921,6 +1921,9 @@ pub fn run_delegate_resume(
         tokens_cap,
         token_counter,
         timeout_secs: dcfg.timeout_secs,
+        // resume 面：活性心跳未接线（不缓存 last_activity ⇒ idle 判定关闭）。
+        idle_timeout_secs: 0,
+        last_activity: None,
     };
     let (text, ok) = settle_parts(
         outcome.ok,
@@ -2159,6 +2162,10 @@ struct ChildRunInfo {
     tokens_cap: u64,
     token_counter: std::sync::Arc<std::sync::atomic::AtomicU64>,
     timeout_secs: u64,
+    /// **业主 2026-11**：无进展阈值（秒）。`0` = 关闭；与 `last_activity` 配对判定卡住。
+    idle_timeout_secs: u64,
+    /// **业主 2026-11**：最近一次事件时刻（子 Run 活性心跳）。
+    last_activity: Option<std::sync::Arc<std::sync::Mutex<std::time::Instant>>>,
 }
 
 impl ChildRunInfo {
@@ -2169,6 +2176,9 @@ impl ChildRunInfo {
         {
             return true;
         }
+        if self.idle_exceeded() {
+            return true;
+        }
         self.tokens_cap > 0
             && self
                 .token_counter
@@ -2176,8 +2186,25 @@ impl ChildRunInfo {
                 > self.tokens_cap
     }
 
+    /// **业主 2026-11**：无进展判定——距最近一次事件超过 `idle_timeout_secs`。
+    fn idle_exceeded(&self) -> bool {
+        self.idle_timeout_secs > 0
+            && self.last_activity.as_ref().is_some_and(|t| {
+                t.lock().is_ok_and(|i| {
+                    i.elapsed() >= std::time::Duration::from_secs(self.idle_timeout_secs)
+                })
+            })
+    }
+
     /// 超限原因文本（token 优先于墙钟——更具体的原因先讲）。
     fn reason_text(&self) -> String {
+        // 无进展（卡住）优先于墙钟/token —— 这是更具体、更可行动的原因。
+        if self.idle_exceeded() {
+            return rtzh(
+                soxbot_core::i18n::Key::RtRunDelegateIdleTimeout,
+                &[&self.idle_timeout_secs.to_string()],
+            );
+        }
         budget_reason_text(
             self.tokens_cap,
             self.token_counter
@@ -2243,6 +2270,12 @@ fn run_delegate_child(
     let deadline = (dcfg.timeout_secs > 0)
         .then(|| std::time::Instant::now() + std::time::Duration::from_secs(dcfg.timeout_secs));
     let tokens_cap = dcfg.max_tokens;
+    // **业主 2026-11：子代理活性心跳**——子 Run 每发生一个事件即刷新，看护线程据此
+    // 判「无进展」：连续 `idleTimeoutSecs` 秒没有任何事件 ⇒ 判定卡住并取消。
+    // 这是「用真实状态反映 subagent」的机械面：轮次 / 工具调用 / 正文增量都算进展。
+    let last_activity = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let activity_touch = std::sync::Arc::clone(&last_activity);
+    let idle_timeout_secs = dcfg.idle_timeout_secs;
     let token_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     // 子 Run 事件透传（D1 观测面）+ token 聚合（D5）。
     let counter = std::sync::Arc::clone(&token_counter);
@@ -2253,6 +2286,10 @@ fn run_delegate_child(
     ));
     let stop_capture = std::sync::Arc::clone(&stop_reason);
     let mut child_on_event = move |ev: &soxbot_core::agent::RunEvent| {
+        // 活性心跳：任何事件都是「有进展」（RoundStarted / ToolStarted / 正文增量…）。
+        if let Ok(mut t) = activity_touch.lock() {
+            *t = std::time::Instant::now();
+        }
         if let soxbot_core::agent::RunEvent::Usage { input, output, .. } = ev {
             counter.fetch_add(input + output, std::sync::atomic::Ordering::Relaxed);
         }
@@ -2298,20 +2335,26 @@ fn run_delegate_child(
     // 深度 = 1：child 的 `role_name` 恒 `None` ⇒ run_once 不构造 delegate seam（防环）。
     // 看护线程（std::thread::scope）：预算超限 ⇒ 置 child_cancel（无 unsafe；scope 保证
     // 线程在 run_once 返回前 join——cancel 引用存活期由作用域结构保证）。
-    let child = if deadline.is_some() || tokens_cap > 0 {
+    let child = if deadline.is_some() || tokens_cap > 0 || idle_timeout_secs > 0 {
         let child_cancel = AtomicBool::new(false);
         let counter = std::sync::Arc::clone(&token_counter);
         let mut child_result: Option<Result<RunOnceOutcome, String>> = None;
         std::thread::scope(|s| {
-            // 看护线程：墙钟到点 or token 超限 ⇒ 置 child_cancel。
+            // 看护线程：墙钟到点 / token 超限 / **无进展超时** ⇒ 置 child_cancel。
             let child_cancel_ref = &child_cancel;
             let counter_ref = std::sync::Arc::clone(&counter);
+            let activity_ref = std::sync::Arc::clone(&last_activity);
             s.spawn(move || {
                 loop {
                     if child_cancel_ref.load(std::sync::atomic::Ordering::Relaxed) {
                         return; // 已取消或子 Run 已结束（scope 退出时线程被 join）。
                     }
+                    let idle_exceeded = idle_timeout_secs > 0
+                        && activity_ref.lock().is_ok_and(|t| {
+                            t.elapsed() >= std::time::Duration::from_secs(idle_timeout_secs)
+                        });
                     if deadline.is_some_and(|d| std::time::Instant::now() >= d)
+                        || idle_exceeded
                         || (tokens_cap > 0
                             && counter_ref.load(std::sync::atomic::Ordering::Relaxed) > tokens_cap)
                     {
@@ -2401,6 +2444,8 @@ fn run_delegate_child(
             tokens_cap,
             token_counter,
             timeout_secs: dcfg.timeout_secs,
+            idle_timeout_secs,
+            last_activity: Some(std::sync::Arc::clone(&last_activity)),
         }),
     })
 }
@@ -5103,7 +5148,13 @@ impl RpcProjector {
             | RunEvent::PreStepRejected { .. }
             // `intent-cache-echo` S2：生效模型回显是**进程内呈现事件**（同 IntentRouted
             // 组——TUI 瞬时行消费；RPC 消费方经 `/status` 与 journal 观测面感知）。
-            | RunEvent::EffectiveModel { .. } => return None,
+            | RunEvent::EffectiveModel { .. }
+            // 模型循环检测（业主 2026-11 Q7A）：进程内呈现事件——TUI 瞬时行 +
+            // journal 留痕；终局 `RunOutcome::Failed` 已随 `RunStateChanged.detail`
+            // 上 wire（同 PreStepRejected 判例）。
+            // 运行级自动续跑（Q6A）：同组（进程内呈现 + journal 留痕）。
+            | RunEvent::LoopGuard { .. }
+            | RunEvent::GuardianRestart { .. } => return None,
         })
     }
 }
@@ -6190,6 +6241,8 @@ mod tests {
             tokens_cap: 0,
             token_counter: std::sync::Arc::clone(&counter),
             timeout_secs: 0,
+            idle_timeout_secs: 0,
+            last_activity: None,
         };
         assert!(!info_none.exceeded());
         // token 超限（严格大于才触发）。
@@ -6199,6 +6252,8 @@ mod tests {
             tokens_cap: 99,
             token_counter: std::sync::Arc::clone(&counter),
             timeout_secs: 0,
+            idle_timeout_secs: 0,
+            last_activity: None,
         };
         assert!(info_tok.exceeded());
         let info_eq = ChildRunInfo {
@@ -6206,6 +6261,8 @@ mod tests {
             tokens_cap: 100,
             token_counter: std::sync::Arc::clone(&counter),
             timeout_secs: 0,
+            idle_timeout_secs: 0,
+            last_activity: None,
         };
         assert!(!info_eq.exceeded(), "等于上限不算超（严格大于才触发）");
         // 墙钟到点。
@@ -6215,8 +6272,46 @@ mod tests {
             tokens_cap: 0,
             token_counter: std::sync::Arc::clone(&counter),
             timeout_secs: 600,
+            idle_timeout_secs: 0,
+            last_activity: None,
         };
         assert!(info_wall.exceeded());
+    }
+
+    /// **业主 2026-11**：子代理无进展（idle）判定——进程不活着（无事件）时
+    /// `idle_exceeded` 为真；有事件即重置（不误杀长任务）。
+    #[test]
+    fn idle_timeout_judges_stuck_subagent_and_resets_on_activity() {
+        use std::sync::Arc;
+        // 活性时刻设为很久以前 ⇒ 视为卡住。
+        let stale = Arc::new(std::sync::Mutex::new(
+            std::time::Instant::now() - std::time::Duration::from_secs(400),
+        ));
+        let info = ChildRunInfo {
+            deadline: None,
+            tokens_cap: 0,
+            token_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            timeout_secs: 0,
+            idle_timeout_secs: 300,
+            last_activity: Some(Arc::clone(&stale)),
+        };
+        assert!(info.idle_exceeded(), "400s 无事件 ⇒ 卡住");
+        assert!(info.exceeded());
+        assert!(
+            info.reason_text().contains("300"),
+            "原因文本含阈值：{}",
+            info.reason_text()
+        );
+        // 一次进展（重置到此刻）⇒ 不再卡住（长任务不误杀）。
+        *stale.lock().unwrap() = std::time::Instant::now();
+        assert!(!info.idle_exceeded());
+        assert!(!info.exceeded());
+        // 关闭该判定（0）⇒ 永不判 idle。
+        let off = ChildRunInfo {
+            idle_timeout_secs: 0,
+            ..info
+        };
+        assert!(!off.idle_exceeded());
     }
 
     /// ADR-033 D5：护栏拒绝 / 超限原因的模型面文本（错误臂文案钉板——
@@ -13039,6 +13134,8 @@ data: [DONE]\n\n";
             tokens_cap: 0,
             token_counter: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             timeout_secs: 0,
+            idle_timeout_secs: 0,
+            last_activity: None,
         };
         // ① 成功：model_text 胜出，stop 透传 Completed。
         let ok_child = ChildRunResult {
@@ -13088,6 +13185,8 @@ data: [DONE]\n\n";
                 tokens_cap: 0,
                 token_counter: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 timeout_secs: 1,
+                idle_timeout_secs: 0,
+                last_activity: None,
             }),
             effective_model: String::new(),
         };

@@ -5127,6 +5127,197 @@ pub fn run_round_with_backfill(
     r
 }
 
+/// **运行级自动续跑（业主 2026-11，Q6A）**：整轮 `StopReason::Error` 后由
+/// [`soxbot_core::agent::GuardianLedger`] 决定是否再跑一次——最多 3 次，退避 2/4/8s，
+/// 耗尽后暂停并把「已暂停」如实告知业主。
+///
+/// # 为什么要它
+///
+/// 业主原话：「如果中途停止了，没有完成预期的目标时，需要继续，就像每次莫名其妙
+/// 停下来，我会输入继续让任务继续进行下去」「这些需要有个调度、管理器……当任务卡住了，
+/// 及时发现并按失败处理」。
+///
+/// 此前 `GuardianLedger` 只有单元测试、生产代码零调用点 —— 中途出错就停在那里等
+/// 业主手动敲「继续」。本函数把它接上。
+///
+/// # 哪些终态才续跑
+///
+/// 只有「整轮以错误结束」才续跑（[`GuardianLedger::decide`] 的判定）：
+/// - `Completed` = 成功，不续；
+/// - `Aborted` = 业主取消 / 预算拦停，**重试违背意图**，不续；
+/// - `MaxTokens` = 粘性结局（重试不改截断），不续。
+///
+/// # 与 `run_round_with_backfill` 的关系
+///
+/// 本函数是它的一层**外包装**：每轮仍走 `run_round_with_backfill`（保留 panic 兜底 +
+/// 终态补帧 + 生效模型回显），只是把「整天重试一次」的命令交给守护账本。
+///
+/// `round` 是 `FnMut`（可重入——续跑要再跑一次）；`stopped_stop_reason` 由调用方从
+/// 本轮事件流中捕获（`RunEvent::StopReason`），因为 `RunOnceOutcome` 不携带它。
+pub fn run_round_with_guardian<F>(
+    round: F,
+    ledger: &mut soxbot_core::agent::GuardianLedger,
+    on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+) -> Result<RunOnceOutcome, String>
+where
+    F: FnMut(&mut dyn FnMut(&soxbot_core::agent::RunEvent)) -> Result<RunOnceOutcome, String>,
+{
+    run_round_with_guardian_sleep(
+        round,
+        ledger,
+        on_event_raw,
+        &|secs| std::thread::sleep(std::time::Duration::from_secs(secs)),
+    )
+}
+
+/// [`run_round_with_guardian`] 的退避休眠注入版（可测性：单测传 no-op 避免真睡
+/// 2/4/8s —— 真睡会扰动同进程并发测试的调度，实测把存量 flaky 的失败率从 ~1/10
+/// 抬到 4/10）。
+pub(crate) fn run_round_with_guardian_sleep<F>(
+    mut round: F,
+    ledger: &mut soxbot_core::agent::GuardianLedger,
+    on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+    sleep: &dyn Fn(u64),
+) -> Result<RunOnceOutcome, String>
+where
+    F: FnMut(&mut dyn FnMut(&soxbot_core::agent::RunEvent)) -> Result<RunOnceOutcome, String>,
+{
+    use soxbot_core::agent::{GuardianDecision, RunEvent as Ev, StopReason};
+    loop {
+        // 捕获本轮的 StopReason（`Ok` 且事件流里没有 ⇒ 按 ok 推 Completed / Error）。
+        let mut captured: Option<StopReason> = None;
+        let r = run_round_with_backfill(
+            |on_event| {
+                let mut spy = |ev: &Ev| {
+                    if let Ev::StopReason { reason } = ev {
+                        captured = Some(*reason);
+                    }
+                    on_event(ev);
+                };
+                round(&mut spy)
+            },
+            on_event_raw,
+        );
+        let stop = captured.unwrap_or(match &r {
+            Ok(o) if o.ok => StopReason::Completed,
+            _ => StopReason::Error,
+        });
+        let decision = ledger.decide(stop);
+        match decision {
+            GuardianDecision::None => return r,
+            GuardianDecision::Restart { attempt } => {
+                let backoff = soxbot_core::agent::restart_backoff_secs(attempt);
+                // 落账 + 如实告知（禁止静默重试，ADR-018）。
+                ledger.apply(&decision);
+                on_event_raw(&Ev::GuardianRestart {
+                    attempt,
+                    backoff_secs: backoff,
+                });
+                sleep(backoff);
+            }
+            GuardianDecision::SwitchFallback { .. } => {
+                // fallback 链切换由调用方在安全点执行（本层只持账本、不碰模型配置）——
+                // 无链可切 ⇒ 记一次「当作已切」推进游标，让下一次决策落到 Pause。
+                ledger.apply(&decision);
+                on_event_raw(&Ev::GuardianRestart {
+                    attempt: 0,
+                    backoff_secs: 0,
+                });
+            }
+            GuardianDecision::Pause => {
+                ledger.apply(&decision);
+                return r;
+            }
+        }
+    }
+}
+
+
+/// **统一任务巡检（业主 2026-11）**的一拍：把状态区树里的节点同步进
+/// [`soxbot_core::agent::TaskSupervisor`]（新节点纳管、终态摘除），然后 `poll` 一次
+/// 并返回要呈现的告警行 `(SGR, 文本)`。
+///
+/// 抽成纯函数（`pub(crate)`）是为了可单测——主循环里只负责调用它 + 把行推给 events。
+///
+/// 纳管口径 = 「状态区树里有该节点」——**可视化与巡检同源**，不会出现「界面上看得见
+/// 但没人管它」的盲区。`note_progress` 由调用方在收到子代理 Progress 事件时调用
+/// （见 `SubagentEvent::Progress` 臂），这里不重复做。
+pub(crate) fn supervise_status_area(
+    supervisor: &mut soxbot_core::agent::TaskSupervisor,
+    area: &soxbot_shell_tui::status_area::StatusArea,
+    now_secs: u64,
+) -> Vec<(String, String)> {
+    use soxbot_core::agent::{SupervisorVerdict as V, TrackedKind};
+    use soxbot_shell_tui::status_area::TaskKind;
+    for n in &area.nodes {
+        if n.state.is_terminal() {
+            supervisor.untrack(&n.id);
+            continue;
+        }
+        let kind = match n.kind {
+            TaskKind::Subagent => TrackedKind::Subagent,
+            TaskKind::Background => TrackedKind::Background,
+            TaskKind::Shell => TrackedKind::Shell,
+        };
+        // 幂等：已纳管的节点不重置计时（`track` 会重置起点）。
+        if !supervisor.is_tracked(&n.id) {
+            supervisor.track(&n.id, kind, now_secs, n.budget_secs);
+        }
+    }
+    let lang = crate::tui_style::lang();
+    supervisor
+        .poll(now_secs)
+        .into_iter()
+        .filter_map(|v| match v {
+            V::IdleWarn {
+                id,
+                kind,
+                idle_secs,
+            } => Some((
+                EV_WARN.to_string(),
+                soxbot_core::i18n::Key::AgTaskIdleWarn.render(
+                    lang,
+                    &[
+                        id.as_str(),
+                        kind.as_str(),
+                        &idle_secs.to_string(),
+                        &soxbot_core::agent::IDLE_FAIL_SECS.to_string(),
+                    ],
+                ),
+            )),
+            V::IdleFail {
+                id,
+                kind,
+                idle_secs,
+            } => Some((
+                EV_ERR.to_string(),
+                soxbot_core::i18n::Key::AgTaskIdleFail.render(
+                    lang,
+                    &[id.as_str(), kind.as_str(), &idle_secs.to_string()],
+                ),
+            )),
+            V::TimedOut {
+                id,
+                kind,
+                elapsed_secs,
+                budget_secs,
+            } => Some((
+                EV_ERR.to_string(),
+                soxbot_core::i18n::Key::AgTaskTimedOut.render(
+                    lang,
+                    &[
+                        id.as_str(),
+                        kind.as_str(),
+                        &budget_secs.to_string(),
+                        &elapsed_secs.to_string(),
+                    ],
+                ),
+            )),
+            V::NearTimeout { .. } | V::Healthy => None,
+        })
+        .collect()
+}
+
 /// `intent-cache-echo` S2（D3=A/D4=A）：run 线程出口的生效模型回显——`Ok` 且
 /// `effective_model` 非空 ⇒ 经事件通道派发 [`RunEvent::EffectiveModel`]（恰一次；
 /// 三终态共用——取消臂 runner 仍返回 `Ok(outcome)`）；`Err` / 空串 ⇒ 不派发
@@ -5622,6 +5813,13 @@ pub fn run_tui(
     // 根标签 = 主 agent 身份（树要能回答「谁派的」）——缺省用「主代理」标签。
     let root_label = soxbot_shell_tui::strs::STATUS_ROOT.current().to_string();
     let mut status_area = soxbot_shell_tui::status_area::StatusArea::default();
+    // **统一任务巡检**（业主 2026-11，5C）：纳管状态区树里的每个运行中节点，按拍轮询
+    // 无进展（idle 300s）/硬超时（budget）⇒ 告警或判失败。这是「卡住及时发现」的
+    // **唯一判定点**（不靠猜）。
+    let mut task_supervisor = soxbot_core::agent::TaskSupervisor::new();
+    let mut supervisor_last = std::time::Instant::now();
+    // 巡检时的单调时钟起点（秒）。用 `Instant` 而非墙钟——壁钟跳变不得影响判定。
+    let supervisor_epoch = std::time::Instant::now();
     // **TUI-layout M3**：前台 shell 命令（bash 工具调用）入树追踪器。
     let mut shell_tracker = ShellToolTracker::new();
     // **状态区时钟（业主 3A）**：三种 kind 的节点都计已用时长（subagent/后台任务
@@ -6281,6 +6479,24 @@ pub fn run_tui(
             frame_dirty = true;
         }
 
+        // **统一任务巡检**（业主 2026-11）：每 1s 一拍，把状态区树里所有 Running 节点
+        // 喂给巡检器（新节点自动纳管；终态自动摘除），把结论上成 events 告警行。
+        // 这里同时做两件事：
+        //   ① 纳管口径 = 「状态区树里有该节点」——可视化与巡检同源，不会出现
+        //      「界面上看得见但没人管它」的盲区；
+        //   ② 产出的告警/失败写 events（瞬时行）——不静默（ADR-018）。
+        //   注：真正「杀死卡住的任务」的硬手在 runtime 侧（subagent 的 idle 看护
+        //   线程 + bash 的 timeout）；本巡检负责及时发现 + 如实告知业主。
+        if supervisor_last.elapsed() >= std::time::Duration::from_secs(1) {
+            supervisor_last = std::time::Instant::now();
+            let now_secs = supervisor_epoch.elapsed().as_secs();
+            let msgs = supervise_status_area(&mut task_supervisor, &status_area, now_secs);
+            for (sgr, msg) in msgs {
+                push_event_line(&mut events, &sgr, msg);
+                frame_dirty = true;
+            }
+        }
+
         // **S2（#bg-governance）**：后台任务完成通知——每 tick 独立 drain 通知 tap
         // （与 agent loop 的 `finished_rx` 消费互不干扰）：同 tick 多个完成事件合并为
         // 一条（O3 去抖）；异常死亡 ⇒ 红行带资源摘要；连续 ≥2 次异常 ⇒ 升级提醒。
@@ -6702,6 +6918,13 @@ pub fn run_tui(
                         crate::tui_bridge::SubagentEvent::Started { id, .. } => Some(id.clone()),
                         _ => None,
                     };
+                    // **巡检活性心跳（业主 2026-11）**：子代理每发生一个事件（工具调用/
+                    // 本轮进度）即算「有进展」⇒ 重置 idle 计时。这就是「每一个 turn 都
+                    // 可以重置一下 idle 时间」在呈现面的落点（runtime 侧的 idle 看护
+                    // 线程则按子 Run 的**任意 RunEvent** 重置，两者同源同口径）。
+                    if let crate::tui_bridge::SubagentEvent::Progress { id, .. } = &sub_ev {
+                        task_supervisor.note_progress(id, supervisor_epoch.elapsed().as_secs());
+                    }
                     handle_subagent_event(sub_ev, &mut status_area);
                     if let Some(id) = started_id {
                         node_clock.start(&id);
@@ -11883,6 +12106,97 @@ mod tests {
     use super::*;
     use soxbot_shell_tui::render;
 
+    /// **统一任务巡检（业主 2026-11）**：`supervise_status_area` 的一拍——
+    /// ① 新节点自动纳管、终态自动摘除；② 300s 无进展 ⇒ 出一条 IdleFail 告警行；
+    /// ③ 到点命令（budget）⇒ 出 TimedOut；④ 无异常 ⇒ 无行（不刷屏）。
+    #[test]
+    fn supervise_status_area_tracks_nodes_and_reports_idle_fail() {
+        use soxbot_core::agent::{SupervisorVerdict, TaskSupervisor, TrackedKind};
+        use soxbot_shell_tui::status_area::{StatusArea, TaskKind, TaskNode, TaskState};
+        let mut sup = TaskSupervisor::new();
+        let mut area = StatusArea::default();
+        // 一个终态节点（须被摘除，不参与轮询）+ 一个 Running 子代理节点。
+        area.nodes.push(TaskNode {
+            state: TaskState::Succeeded,
+            ..TaskNode::new("done-1", TaskKind::Shell, "echo")
+        });
+        area.nodes.push(TaskNode {
+            state: TaskState::Running,
+            ..TaskNode::new("sub-1", TaskKind::Subagent, "长时间任务")
+        });
+        // 第 0 拍：纳管（无告警）。
+        let v0 = supervise_status_area(&mut sup, &area, 0);
+        assert!(v0.is_empty(), "刚纳管不该有告警：{v0:?}");
+        assert!(sup.is_tracked("sub-1"));
+        assert!(!sup.is_tracked("done-1"), "终态节点不纳管");
+        // 179s：还没到任何阈值。
+        assert!(supervise_status_area(&mut sup, &area, 179).is_empty());
+        // 180s：先进告警档（黄），不判死。
+        let warn = supervise_status_area(&mut sup, &area, 180);
+        assert_eq!(warn.len(), 1, "{warn:?}");
+        assert_eq!(warn[0].0, EV_WARN);
+        // 300s：IdleFail 一条（红），文本含 id 与 kind。
+        let v = supervise_status_area(&mut sup, &area, 300);
+        assert_eq!(v.len(), 1, "300s 无进展必出告警：{v:?}");
+        assert_eq!(v[0].0, EV_ERR);
+        assert!(v[0].1.contains("sub-1"), "{}", v[0].1);
+        assert!(v[0].1.contains("subagent"), "{}", v[0].1);
+        // 进展重置：300s 时 note_progress ⇒ 再走 299s 不报。
+        sup.note_progress("sub-1", 300);
+        assert!(
+            supervise_status_area(&mut sup, &area, 300 + 179).is_empty(),
+            "进展后 idle 重新计时（未到告警档）"
+        );
+        // 硬超时（bash 的 timeout 预算）：到点出 TimedOut。
+        area.nodes.push(TaskNode {
+            state: TaskState::Running,
+            budget_secs: Some(10),
+            ..TaskNode::new("sh-1", TaskKind::Shell, "sleep 100")
+        });
+        // 第 1 拍纳管 sh-1（起点 700），第 2 拍（710）到点 ⇒ TimedOut。
+        let _ = supervise_status_area(&mut sup, &area, 700);
+        let v = supervise_status_area(&mut sup, &area, 710);
+        assert!(
+            v.iter().any(|(_, m)| m.contains("sh-1")),
+            "到点命令须报超时：{v:?}"
+        );
+        // 终态（节点变 Failed）⇒ 自动摘除。
+        area.nodes[2].state = TaskState::Failed;
+        let _ = supervise_status_area(&mut sup, &area, 711);
+        assert!(!sup.is_tracked("sh-1"), "终态节点必须摘除");
+        // 空树（无任务）：已纳管项仍在（摘除归终态臂）——但**不再新增**任何纳管。
+        let empty = StatusArea::default();
+        let before = sup.len();
+        let _ = supervise_status_area(&mut sup, &empty, 9999);
+        assert!(sup.len() <= before, "空树不得新增纳管项");
+        // 清空后空树 ⇒ 无行。
+        assert!(sup.untrack("sub-1"));
+        assert!(supervise_status_area(&mut sup, &empty, 9999).is_empty());
+        // 直接锚定枚举存在性（防止下层名字漂移时本测试静默失效）：
+        let _ = SupervisorVerdict::Healthy;
+        let _ = TrackedKind::Model;
+    }
+
+    /// **统一任务巡检**：IdleWarn 档（180s）先告警、不判死（业主 5C）。
+    #[test]
+    fn supervise_status_area_warns_before_failing() {
+        use soxbot_core::agent::TaskSupervisor;
+        use soxbot_shell_tui::status_area::{StatusArea, TaskKind, TaskNode, TaskState};
+        let mut sup = TaskSupervisor::new();
+        let mut area = StatusArea::default();
+        area.nodes.push(TaskNode {
+            state: TaskState::Running,
+            ..TaskNode::new("sub-2", TaskKind::Subagent, "观察")
+        });
+        assert!(supervise_status_area(&mut sup, &area, 0).is_empty());
+        let warn = supervise_status_area(&mut sup, &area, 180);
+        assert_eq!(warn.len(), 1, "{warn:?}");
+        assert_eq!(warn[0].0, EV_WARN, "告警不是失败色");
+        assert!(warn[0].1.contains("sub-2"), "{}", warn[0].1);
+        // 同一档告警只报一次（不刷屏）。
+        assert!(supervise_status_area(&mut sup, &area, 181).is_empty());
+    }
+
     /// **ADR-033 M3 slice 2（OQ-20）**：`handover_payload` 纯函数单测——尾部 50 条
     /// 上限 + 仅 user/assistant 行（system/tool 不进 payload）+ 摘要段取最近
     /// assistant 文本。
@@ -16780,6 +17094,103 @@ mod tests {
             backend.frames_contain("END"),
             "流式长行尾部的最新 delta 必须入帧（业主实测：无流式输出可见）"
         );
+    }
+
+    /// **运行级自动续跑（业主 2026-11，Q6A）**：`StopReason::Error` ⇒ 最多续跑 3 次
+    /// （每次必派 `GuardianRestart`，禁止静默）；`Completed` / `Aborted` / `MaxTokens`
+    /// 一律不续——重试违背意图或改不了结局。
+    ///
+    /// 用注入的 no-op 休眠版（[`run_round_with_guardian_sleep`]）——真睡 2/4/8s 会扰动
+    /// 同进程并发测试的调度（实测把存量 flaky 的失败率从 ~1/10 抬到 4/10）。
+    #[test]
+    fn run_round_with_guardian_restarts_on_error_and_stops_on_success() {
+        use std::cell::RefCell;
+        let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let calls = std::cell::Cell::new(0u32);
+        let mut ledger = soxbot_core::agent::GuardianLedger::new(Vec::new());
+        let mut round = |on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent)| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                // 第一轮：以错误结束。
+                on_event(&soxbot_core::agent::RunEvent::StopReason {
+                    reason: soxbot_core::agent::StopReason::Error,
+                });
+                on_event(&soxbot_core::agent::RunEvent::Finished(
+                    soxbot_core::agent::RunOutcome::Failed("provider 中断".into()),
+                ));
+                Ok(RunOnceOutcome {
+                    session_id: String::new(),
+                    compact_cost_tokens: 0,
+                    effective_model: String::new(),
+                    model_text: String::new(),
+                    ok: false,
+                    contract: "失败契约".into(),
+                })
+            } else {
+                // 第二轮：成功。
+                on_event(&soxbot_core::agent::RunEvent::StopReason {
+                    reason: soxbot_core::agent::StopReason::Completed,
+                });
+                on_event(&soxbot_core::agent::RunEvent::Finished(
+                    soxbot_core::agent::RunOutcome::Succeeded,
+                ));
+                Ok(RunOnceOutcome {
+                    session_id: String::new(),
+                    compact_cost_tokens: 0,
+                    effective_model: String::new(),
+                    model_text: "成功正文".into(),
+                    ok: true,
+                    contract: "成功契约".into(),
+                })
+            }
+        };
+        let r = run_round_with_guardian_sleep(
+            &mut round,
+            &mut ledger,
+            &mut |ev| {
+                seen.borrow_mut().push(format!("{ev:?}"));
+            },
+            &|_| {},
+        );
+        assert!(r.is_ok());
+        assert_eq!(calls.get(), 2, "Error 后必须续跑一次（成功即停）");
+        assert!(
+            seen.borrow().iter().any(|s| s.contains("GuardianRestart")),
+            "续跑必须派发事件（禁止静默）：{:?}",
+            seen.borrow()
+        );
+        assert!(ledger.used_restarts == 1, "账本记 1 次续跑");
+    }
+
+    /// Q6A：`Aborted`（业主取消/预算拦停）**不得**自动续跑——重试违背意图。
+    #[test]
+    fn run_round_with_guardian_never_restarts_on_aborted_or_max_tokens() {
+        for stop in [
+            soxbot_core::agent::StopReason::Aborted,
+            soxbot_core::agent::StopReason::MaxTokens,
+        ] {
+            let calls = std::cell::Cell::new(0u32);
+            let mut ledger = soxbot_core::agent::GuardianLedger::new(Vec::new());
+            let mut round = |on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent)| {
+                calls.set(calls.get() + 1);
+                on_event(&soxbot_core::agent::RunEvent::StopReason { reason: stop });
+                on_event(&soxbot_core::agent::RunEvent::Finished(
+                    soxbot_core::agent::RunOutcome::Cancelled,
+                ));
+                Ok(RunOnceOutcome {
+                    session_id: String::new(),
+                    compact_cost_tokens: 0,
+                    effective_model: String::new(),
+                    model_text: String::new(),
+                    ok: false,
+                    contract: "c".into(),
+                })
+            };
+            let _ =
+                run_round_with_guardian_sleep(&mut round, &mut ledger, &mut |_| {}, &|_| {});
+            assert_eq!(calls.get(), 1, "{stop:?} 不得续跑");
+            assert_eq!(ledger.used_restarts, 0);
+        }
     }
 
     /// #112-P4e：包装层——round 不发 Finished ⇒ 兜底恰一次；已发 ⇒ 不补；delta 透传。

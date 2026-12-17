@@ -773,6 +773,8 @@ impl<'a> AgentLoop<'a> {
         }
 
         let outcome;
+        // **模型循环检测**（业主 2026-11，Q7A）：同一组工具调用连续重复 ⇒ 先提醒、再中止。
+        let mut repeat_guard = super::loop_guard::RepeatDetector::new();
         // #152 §6.5：重试重发不递增轮次、不重发 RoundStarted/Usage（不算新工具轮）。
         let mut retry_in_progress = false;
         // #152 T5 修正（T3 遗留 bug）：重试计数器提升到 run 级——原先在轮循环内
@@ -1362,6 +1364,53 @@ impl<'a> AgentLoop<'a> {
                 );
                 break;
             }
+            // **模型循环检测**（业主 2026-11，Q7A）：同一组工具调用连续重复。
+            // 先提醒（3 次）→ 再中止（5 次）。中止不得静默（ADR-018）：结论文本
+            // 与事件载荷同串。
+            let loop_sigs: Vec<String> = calls
+                .iter()
+                .map(|c| super::loop_guard::signature_of(&c.name, &c.arguments))
+                .collect();
+            let mut loop_reminder: Option<String> = None;
+            match repeat_guard.observe(&loop_sigs) {
+                super::loop_guard::LoopGuardAction::None => {}
+                super::loop_guard::LoopGuardAction::Remind {
+                    signature,
+                    repeat_count,
+                } => {
+                    let text = Key::AgLoopRemind.render(
+                        crate::i18n::Lang::Zh,
+                        &[&repeat_count.to_string(), &signature],
+                    );
+                    on_event(&RunEvent::LoopGuard {
+                        signature,
+                        repeat_count,
+                        aborting: false,
+                    });
+                    loop_reminder = Some(text);
+                }
+                super::loop_guard::LoopGuardAction::Abort {
+                    signature,
+                    repeat_count,
+                } => {
+                    let text = Key::AgLoopAbort.render(
+                        crate::i18n::Lang::Zh,
+                        &[&repeat_count.to_string(), &signature],
+                    );
+                    on_event(&RunEvent::LoopGuard {
+                        signature,
+                        repeat_count,
+                        aborting: true,
+                    });
+                    // 未执行的调用补合成结果（tool_use/tool_result 配对不变量，
+                    // 同 #201 S5 取消臂口径）。
+                    let synth = Key::AgToolCallSynthResult.get(self.lang);
+                    messages.extend(Self::synthesize_cancelled_tool_results(&calls, 0, synth));
+                    outcome = RunOutcome::Failed(text);
+                    stop = crate::agent::report::StopReason::Error;
+                    break;
+                }
+            }
             messages.push(ChatMessage::assistant_with_calls(
                 std::mem::take(&mut round_text),
                 calls.clone(),
@@ -1668,6 +1717,10 @@ impl<'a> AgentLoop<'a> {
                 outcome = RunOutcome::Cancelled;
                 stop = crate::agent::report::StopReason::Aborted;
                 break;
+            }
+            // 循环提醒注入（工具结果之后、下一轮请求之前）：模型看到即换策略。
+            if let Some(reminder) = loop_reminder {
+                messages.push(ChatMessage::new(Role::User, reminder));
             }
         }
         self.finish(

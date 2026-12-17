@@ -197,9 +197,9 @@ fn schema_bash() -> serde_json::Value {
         "type": "object",
         "properties": {
             "command": {"type": "string", "description": "Full shell command (sh syntax)"},
-            "timeout": {"type": "integer", "description": "Optional per-call timeout in seconds (default = configured bash timeout, 120s). Use it for genuinely long commands; prefer bash_bg for anything expected to exceed ~100s"}
+            "timeout": {"type": "integer", "description": "REQUIRED. Maximum seconds this command may run before the whole process group is killed. Choose the value deliberately: short for quick reads/searches (30-60), more for builds/tests (300-900), at most 3600. A command you expect to exceed ~100s should be run with bash_bg instead. If omitted the configured default applies, but always give one explicitly."}
         },
-        "required": ["command"]
+        "required": ["command", "timeout"]
     })
 }
 
@@ -208,9 +208,9 @@ fn schema_bash_bg() -> serde_json::Value {
         "type": "object",
         "properties": {
             "command": {"type": "string", "description": "Full shell command (sh syntax). Runs in the background and returns a task_id immediately; on completion the next round receives exit_code plus an output summary"},
-            "timeout": {"type": "integer", "description": "Optional timeout in seconds for this background task (default = configured bash timeout, 120s). On timeout the whole process group is terminated and the task reports exit_code 124"}
+            "timeout": {"type": "integer", "description": "REQUIRED. Maximum seconds this background task may run; on timeout the whole process group is terminated and the task reports exit_code 124. Choose the value deliberately for the command (servers/watch loops: the intended lifetime; long builds: expected build time plus margin), at most 3600. If omitted the configured default applies, but always give one explicitly."}
         },
-        "required": ["command"]
+        "required": ["command", "timeout"]
     })
 }
 

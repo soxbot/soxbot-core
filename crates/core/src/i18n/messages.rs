@@ -3826,6 +3826,12 @@ catalog! { Key:
         en: "subagent terminated after exceeding wall-clock budget of {}s (delegate.timeoutSecs)",
         ja: "サブエージェントが壁時計予算 {}s（delegate.timeoutSecs）を超過したため終了"
     },
+    /// **业主 2026-11**：子代理无进展（idle）超过阈值被判定卡住（诚实交付：ok=false + 原因）。
+    RtRunDelegateIdleTimeout = {
+        zh: "子代理 {}s 无任何进展（轮次/工具调用/正文均无）——判定卡住并终止（delegate.idleTimeoutSecs）",
+        en: "subagent made no progress for {}s (no turn, tool call or text) — judged stuck and terminated (delegate.idleTimeoutSecs)",
+        ja: "サブエージェントが {}s 間まったく進展せず（ターン・ツール呼び出し・本文なし）— 詰まりと判定し終了（delegate.idleTimeoutSecs）"
+    },
     /// ADR-033 D5：子 Run 超出 token 预算被终止（诚实交付：ok=false + 原因）。
     RtRunDelegateBudgetTokens = {
         zh: "子代理超出 token 预算 {}（delegate.maxTokens）被终止",
@@ -5380,6 +5386,16 @@ catalog! { Key:
     AgMaxTokensTrunc = { zh: "输出达到 max_tokens 上限被截断——请缩小目标或调大模型 maxTokens", en: "output truncated at max_tokens — narrow the goal or raise model maxTokens", ja: "出力が max_tokens 上限で切断 — 目的を絞るか maxTokens を増加を" },
     /// agent。
     AgToolCallUnparseable = { zh: "模型声明工具调用但未产出可解析的调用（协议错误）", en: "model declared a tool call but produced no parseable call (protocol error)", ja: "モデルがツール呼び出しを宣言したが解析可能な呼び出しがない（プロトコルエラー）" },
+    // 模型循环检测（业主 2026-11，Q7A）：先提醒、再中止。
+    AgLoopRemind = { zh: "检测到循环：同一工具调用已连续重复 {} 次（{}）——换一个策略或换一个参数，不要重复同样的调用", en: "loop detected: the same tool call repeated {} times in a row ({}) — change your approach or its arguments, do not repeat the same call", ja: "ループ検出：同じツール呼び出しが {} 回連続で繰り返されています（{}）— 戦略または引数を変え、同じ呼び出しを繰り返さないこと" },
+    AgLoopAbort = { zh: "模型陷入循环：同一工具调用连续重复 {} 次（{}）——已中止本轮", en: "model is looping: the same tool call repeated {} times in a row ({}) — run aborted", ja: "モデルがループに陥った：同じツール呼び出しが {} 回連続（{}）— 実行を中止" },
+    // 运行级自动续跑（业主 2026-11，Q6A）：整轮 Error 后的续跑（禁止静默，ADR-018）。
+    AgGuardianRestart = { zh: "本轮以错误结束——第 {}/{} 次自动续跑（{}s 后重试；连停三次才暂停等您）", en: "run ended with an error — automatic restart {}/{} (retrying after {}s; pauses for you after three)", ja: "実行がエラーで終了 — 自動再開 {}/{} 回目（{}s 後に再試行、3 回で停止し您の指示を待つ）" },
+    AgGuardianPaused = { zh: "自动续跑已用尽（{} 次失败）——已暂停，请检查后输入「继续」恢复", en: "automatic restarts exhausted ({} failures) — paused; inspect and type \"continue\" to resume", ja: "自動再開を使い切った（{} 回失敗）— 一時停止しました。確認後「続行」と入力して再開してください" },
+    // 统一任务巡检（业主 2026-11，5C）：无进展告警/失败 + 硬超时。
+    AgTaskIdleWarn = { zh: "任务 {}（{}）{}s 无进展——疑似卡住，{}s 后将判失败", en: "task {} ({}) no progress for {}s — possibly stuck, will be judged failed after {}s", ja: "タスク {}（{}）が {}s 進展なし — 詰まっている可能性、{}s 後に失敗判定" },
+    AgTaskIdleFail = { zh: "任务 {}（{}）{}s 无进展——判定卡住并终止", en: "task {} ({}) no progress for {}s — judged stuck and terminated", ja: "タスク {}（{}）が {}s 進展なし — 詰まりと判定し終了" },
+    AgTaskTimedOut = { zh: "任务 {}（{}）超过超时预算 {}s（已运行 {}s）——已终止", en: "task {} ({}) exceeded its timeout budget of {}s (ran {}s) — terminated", ja: "タスク {}（{}）がタイムアウト予算 {}s を超過（実行 {}s）— 終了" },
     // #201 S5（4.7）：中断补记——取消时未执行的工具调用以合成错误结果入史
     //（tool_use/tool_result 配对不变量：DSH ToolCallRecovery 同款；fail-closed 口径）。
     AgToolCallSynthResult = { zh: "（取消）此工具调用因运行被取消而未执行", en: "(cancelled) this tool call was not executed because the run was cancelled", ja: "（キャンセル）実行がキャンセルされたため、このツール呼び出しは実行されませんでした" },
