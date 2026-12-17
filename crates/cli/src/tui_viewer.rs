@@ -329,6 +329,85 @@ impl Viewer {
         }
         Ok(false)
     }
+
+    /// **S5**：提交搜索查询串——`Ok(true)` 命中并给出提示，`Ok(false)` 未命中提示，
+    /// `Err` 把错误原文作提示。提示文案按 `lang` 渲染。
+    ///
+    /// 抽成方法（而非留在主循环）是为了**可单测**：主循环里的 `match key` 分支
+    /// 天然难以覆盖，把这部分语义搬到这里就能钉住。
+    pub fn submit_query(
+        &mut self,
+        q: &str,
+        lang: soxbot_core::i18n::Lang,
+    ) -> std::io::Result<bool> {
+        let hit = self.search(q)?;
+        self.notice = Some(if hit {
+            soxbot_core::i18n::Key::BgViewerSearchHit.render(lang, &[q, &self.off.to_string()])
+        } else {
+            soxbot_core::i18n::Key::BgViewerSearchNoMatch.render(lang, &[q])
+        });
+        Ok(hit)
+    }
+
+    /// **S5**：`submit_query` 的 `Err` 面——把错误转成提示（同样可单测）。
+    pub fn submit_query_or_report(&mut self, q: &str, lang: soxbot_core::i18n::Lang) {
+        if let Err(e) = self.submit_query(q, lang) {
+            self.notice = Some(format!("{e}"));
+        }
+    }
+
+    /// **S5**：把当前页渲染成整屏行（文档窗口内容）。
+    ///
+    /// 布局：第 1 行 = 标题（任务 id / 当前页字节范围），中间 = 当前页整行，
+    /// 末尾 1 行 = 搜索输入态查询串 / 提示 notice / 缺省提示；整体补足 `doc_rows` 行
+    /// （补空行在**尾部**——`paint_document` 贴活动区之上，补足整屏高才能让 viewer
+    /// 顶对齐）。每行按 `inner_w` 列截断。
+    ///
+    /// 抽成方法的原因与 `submit_query` 同：主循环里的渲染分支难以单测。
+    #[must_use]
+    pub fn render_lines(
+        &self,
+        doc_rows: usize,
+        inner_w: usize,
+        lang: soxbot_core::i18n::Lang,
+    ) -> Vec<String> {
+        let inner_w = inner_w.max(20);
+        let title = soxbot_core::i18n::Key::BgViewerTitle.render(
+            lang,
+            &[
+                &self.task_id,
+                &self.off.to_string(),
+                &self.page.end.to_string(),
+            ],
+        );
+        let mut vw: Vec<String> = vec![soxbot_shell_tui::render::truncate_cols(&title, inner_w)];
+        // 头部 1 行 + 尾部 1 行（提示/搜索框）留白 ⇒ 正文行数 = doc_rows - 3（至少 1）。
+        let body_cap = doc_rows.saturating_sub(3).max(1);
+        for line in self.page.lines.iter().take(body_cap) {
+            vw.push(soxbot_shell_tui::render::truncate_cols(line, inner_w));
+        }
+        if self.page.lines.is_empty() {
+            vw.push(soxbot_core::i18n::Key::BgViewerEmpty.render(lang, &[&self.task_id]));
+        }
+        if let Some(q) = self.query.as_ref() {
+            vw.push(soxbot_shell_tui::render::truncate_cols(
+                &soxbot_core::i18n::Key::BgViewerSearchHead.render(lang, &[q.text()]),
+                inner_w,
+            ));
+        } else if let Some(n) = self.notice.as_ref() {
+            vw.push(soxbot_shell_tui::render::truncate_cols(n, inner_w));
+        } else {
+            vw.push(soxbot_shell_tui::render::truncate_cols(
+                soxbot_core::i18n::Key::BgViewerHint.get(lang),
+                inner_w,
+            ));
+        }
+        vw.truncate(doc_rows.max(1));
+        while vw.len() < doc_rows.max(1) {
+            vw.push(String::new());
+        }
+        vw
+    }
 }
 
 #[cfg(test)]
@@ -538,6 +617,97 @@ mod tests {
         assert!(page.has_next);
         let next = read_page(&p, page.end, 1024).expect("next");
         assert_eq!(next.lines, vec!["tail"], "下一页从下一行开始");
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// `submit_query`：命中 ⇒ 提示含查询串、返回 true 且视口跳到命中页。
+    #[test]
+    fn submit_query_hit_sets_notice_and_moves() {
+        use soxbot_core::i18n::Lang;
+        let body = b"alpha\nbeta\ngamma\n";
+        let p = tmp("sq-hit", body);
+        let mut v = Viewer::open("t", p.clone(), 8).expect("open");
+        let hit = v.submit_query("gamma", Lang::Zh).expect("query");
+        assert!(hit, "应命中 gamma");
+        assert!(v.notice.as_deref().unwrap_or("").contains("gamma"));
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// `submit_query`：未命中 ⇒ 提示、返回 false、视口不动。
+    #[test]
+    fn submit_query_miss_sets_notice_keeps_offset() {
+        use soxbot_core::i18n::Lang;
+        let p = tmp("sq-miss", b"alpha\nbeta\n");
+        let mut v = Viewer::open("t", p.clone(), 8).expect("open");
+        let before = v.off;
+        let hit = v.submit_query("zzz-not-there", Lang::Zh).expect("query");
+        assert!(!hit, "不应命中");
+        assert_eq!(v.off, before, "未命中视口不动");
+        assert!(v.notice.is_some(), "未命中应有提示");
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// `submit_query_or_report`：空查询 ⇒ 仍置提示（走 no-match 分支不 panic）。
+    #[test]
+    fn submit_query_empty_is_handled() {
+        use soxbot_core::i18n::Lang;
+        let p = tmp("sq-empty", b"only\n");
+        let mut v = Viewer::open("t", p.clone(), 8).expect("open");
+        v.submit_query_or_report("   ", Lang::Zh);
+        // 空串 ⇒ search 返回 false ⇒ no-match 提示（有值即可，不 panic）。
+        assert!(v.notice.is_some());
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// `render_lines`：标题行 + 正文 + 缺省提示，且总行数恰为 `doc_rows`。
+    #[test]
+    fn render_lines_pads_to_doc_rows() {
+        use soxbot_core::i18n::Lang;
+        let p = tmp("rl-pad", b"one\ntwo\n");
+        let v = Viewer::open("bg-9", p.clone(), 64).expect("open");
+        let rows = v.render_lines(10, 80, Lang::Zh);
+        assert_eq!(rows.len(), 10, "必须补足 doc_rows 行");
+        assert!(rows[0].contains("bg-9"), "标题含任务 id：{}", rows[0]);
+        assert!(rows[1].contains("one"), "正文首行：{}", rows[1]);
+        // 末尾应有缺省提示（无 notice、无 query）。
+        let nonempty: Vec<_> = rows.iter().filter(|r| !r.is_empty()).collect();
+        assert!(nonempty.len() >= 3);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// `render_lines`：空文件 ⇒ 空态文案出现在正文位置。
+    #[test]
+    fn render_lines_empty_file_shows_empty_notice() {
+        use soxbot_core::i18n::Lang;
+        let p = tmp("rl-empty", b"");
+        let v = Viewer::open("bg-empty", p.clone(), 64).expect("open");
+        let rows = v.render_lines(6, 80, Lang::Zh);
+        assert_eq!(rows.len(), 6);
+        assert!(
+            rows.iter().any(|r| r.contains("bg-empty")),
+            "空态文案应含任务 id"
+        );
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// `render_lines`：notice 与 query 两种尾部形态各覆盖一次。
+    #[test]
+    fn render_lines_tail_states() {
+        use soxbot_core::i18n::Lang;
+        let p = tmp("rl-tail", b"alpha\n");
+        let mut v = Viewer::open("t", p.clone(), 64).expect("open");
+        v.notice = Some("HITMARKER".into());
+        let rows = v.render_lines(8, 80, Lang::Zh);
+        assert!(
+            rows.iter().any(|r| r.contains("HITMARKER")),
+            "notice 应出现在尾部"
+        );
+
+        v.query = Some(soxbot_shell_tui::input::LineEditor::new());
+        v.query.as_mut().unwrap().insert('k');
+        let rows2 = v.render_lines(8, 80, Lang::Zh);
+        // 查询输入态：应出现搜索标题（含查询串字符）。
+        assert!(rows2.iter().any(|r| r.contains('k')), "查询串应出现在尾部");
         let _ = std::fs::remove_file(p);
     }
 }

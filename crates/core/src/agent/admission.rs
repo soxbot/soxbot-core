@@ -272,4 +272,20 @@ mod tests {
         assert!(note.contains("plan-gate"));
         assert!(note.contains("只读模式下禁写"));
     }
+
+    /// `hook_names` 按执行序（序数升序）列出全部钩子名；空注册表 ⇒ 空。
+    /// 同时覆盖 `PassthroughHook::order`（默认 `u32::MAX`，排最后）。
+    #[test]
+    fn hook_names_reflect_order_including_passthrough() {
+        let reg = PreStepRegistry::new(vec![
+            Box::new(allow("b", 20)),
+            Box::new(allow("a", 10)),
+            Box::new(PassthroughHook),
+        ]);
+        assert_eq!(reg.hook_names(), vec!["a", "b", "passthrough"]);
+
+        let empty = PreStepRegistry::empty();
+        assert!(empty.is_empty());
+        assert!(empty.hook_names().is_empty());
+    }
 }

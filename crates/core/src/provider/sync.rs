@@ -188,4 +188,84 @@ mod tests {
             "https://api.example.com/v1/models"
         );
     }
+
+    /// 四类错误 × 三语必须都有非空文案，且互不相同（防止漏译回落成同一串）。
+    #[test]
+    fn s5_sync_errors_render_in_all_three_langs() {
+        use crate::i18n::Lang;
+        let errs = [
+            SyncError::BadJson("x".into()),
+            SyncError::BadShape("y".into()),
+            SyncError::EmptyCatalog,
+            SyncError::Network("z".into()),
+        ];
+        for lang in [Lang::Zh, Lang::En, Lang::Ja] {
+            let mut seen = Vec::new();
+            for e in &errs {
+                let msg = e.message(lang);
+                assert!(!msg.trim().is_empty(), "{e:?} 缺 {lang:?} 面文案");
+                seen.push(msg);
+            }
+            // 四条文案在同一语言内不得完全相同（否则等于没翻译）。
+            let unique: std::collections::BTreeSet<_> = seen.iter().collect();
+            assert_eq!(unique.len(), seen.len(), "{lang:?} 面四条文案有重复");
+        }
+    }
+
+    /// `Display` 恒为 zh 面，且与 `message(Lang::Zh)` 一字不差。
+    #[test]
+    fn s5_sync_display_is_zh_message() {
+        use crate::i18n::Lang;
+        let e = SyncError::Network("boom".into());
+        assert_eq!(e.to_string(), e.message(Lang::Zh));
+    }
+
+    /// 网络边界的错误语义（不依赖真实网络）：非法 URL ⇒ 返回 Err 而非 panic。
+    /// 用**立即失败**的形态（非法 scheme），避免走 30s 全局超时。
+    #[test]
+    fn s5_sync_http_fetch_unreachable_url_is_err() {
+        let r = http_fetch_catalog("not-a-valid-url");
+        assert!(r.is_err(), "非法 URL 必须返回 Err");
+    }
+
+    /// `http_fetch_catalog` 的成功面与非 2xx 面——用本地 TcpListener 起一次性
+    /// HTTP 服务，覆盖 2xx 读 body 与 4xx 判失败的完整路径（不打真实网络）。
+    #[test]
+    fn s5_sync_http_fetch_ok_and_non_2xx() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // 起一个只服务一次请求的最小 HTTP 服务；返回 (url, join handle)。
+        fn serve_once(
+            status_line: &'static str,
+            body: &'static str,
+        ) -> (String, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let h = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let resp = format!(
+                        "{status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            });
+            (format!("http://{addr}/v1/models"), h)
+        }
+
+        // 200 ⇒ 返回 body。
+        let (url, h) = serve_once("HTTP/1.1 200 OK", r#"{"data":[{"id":"m1"}]}"#);
+        let out = http_fetch_catalog(&url).expect("200 应成功");
+        assert!(out.contains("m1"), "应读到 body：{out}");
+        let _ = h.join();
+
+        // 404 ⇒ Err，且带状态码。
+        let (url2, h2) = serve_once("HTTP/1.1 404 Not Found", "");
+        let err = http_fetch_catalog(&url2).expect_err("404 应失败");
+        assert!(err.contains("404"), "错误应带状态码：{err}");
+        let _ = h2.join();
+    }
 }

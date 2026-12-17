@@ -344,41 +344,54 @@ pub fn find(id: &str) -> Option<&'static CapabilitySpec> {
 /// - `selftest` 非空（无自检的能力不能被 `/verify` 验证 ⇒ 不允许登记）。
 #[must_use]
 pub fn audit() -> Vec<String> {
-    use crate::i18n::{Key, Lang};
     let mut out = Vec::new();
     for (i, c) in CAPABILITIES.iter().enumerate() {
-        if c.id.is_empty() {
-            out.push(Key::CapAuditIdEmpty.render(Lang::Zh, &[&i.to_string()]));
-            continue;
-        }
-        if CAPABILITIES[..i].iter().any(|p| p.id == c.id) {
-            out.push(Key::CapAuditIdDup.render(Lang::Zh, &[c.id]));
-        }
-        if c.selftest.is_empty() {
-            out.push(Key::CapAuditSelftestEmpty.render(Lang::Zh, &[c.id]));
-        }
-        if c.human_only {
-            if let Some(t) = c.tool {
-                out.push(Key::CapAuditHumanOnlyTool.render(Lang::Zh, &[c.id, &format!("{t:?}")]));
-            }
-        } else {
-            if c.slash.is_none() {
-                out.push(Key::CapAuditNoSlash.render(Lang::Zh, &[c.id]));
-            }
-            // #208 M4：自动触发型（学习边）无模型工具面是设计使然——I1 对该形态
-            // 的「双面」= slash 验证面 + journal 证据面（EvidenceShape::JournalTail）。
-            if c.tool.is_none() && !c.auto_triggered {
-                out.push(Key::CapAuditNoTool.render(Lang::Zh, &[c.id]));
-            }
-            if c.tool.is_none() && c.auto_triggered && c.evidence != EvidenceShape::JournalTail {
-                out.push(format!(
-                    "learning_edge-like capability '{}' must carry JournalTail evidence",
-                    c.id
-                ));
-            }
-        }
+        audit_one(c, &CAPABILITIES[..i], i, &mut out);
     }
     out
+}
+
+/// 单条能力审计（`audit` 的内核；抽出来是为了让违规分支可被单测打到，
+/// 测试不必再复刻一份逻辑——复刻一份就永远测不到真实代码）。
+#[must_use]
+pub fn audit_one(
+    c: &CapabilitySpec,
+    prior: &[CapabilitySpec],
+    index: usize,
+    out: &mut Vec<String>,
+) -> bool {
+    use crate::i18n::{Key, Lang};
+    if c.id.is_empty() {
+        out.push(Key::CapAuditIdEmpty.render(Lang::Zh, &[&index.to_string()]));
+        return false;
+    }
+    if prior.iter().any(|p| p.id == c.id) {
+        out.push(Key::CapAuditIdDup.render(Lang::Zh, &[c.id]));
+    }
+    if c.selftest.is_empty() {
+        out.push(Key::CapAuditSelftestEmpty.render(Lang::Zh, &[c.id]));
+    }
+    if c.human_only {
+        if let Some(t) = c.tool {
+            out.push(Key::CapAuditHumanOnlyTool.render(Lang::Zh, &[c.id, &format!("{t:?}")]));
+        }
+    } else {
+        if c.slash.is_none() {
+            out.push(Key::CapAuditNoSlash.render(Lang::Zh, &[c.id]));
+        }
+        // #208 M4：自动触发型（学习边）无模型工具面是设计使然——I1 对该形态
+        // 的「双面」= slash 验证面 + journal 证据面（EvidenceShape::JournalTail）。
+        if c.tool.is_none() && !c.auto_triggered {
+            out.push(Key::CapAuditNoTool.render(Lang::Zh, &[c.id]));
+        }
+        if c.tool.is_none() && c.auto_triggered && c.evidence != EvidenceShape::JournalTail {
+            out.push(format!(
+                "learning_edge-like capability '{}' must carry JournalTail evidence",
+                c.id
+            ));
+        }
+    }
+    true
 }
 
 /// XML 属性/文本转义（卡片是模型可见文本，避免能力描述里的 `<` `&` 破坏结构）。
@@ -549,5 +562,138 @@ mod tests {
         let d = find("delegate").expect("delegate 已登记");
         assert!(!d.human_only && d.tool == Some("delegate") && d.slash == Some("/spawn"));
         assert!(find("nope").is_none());
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::*;
+
+    #[test]
+    fn escape_covers_all_four_entities() {
+        assert_eq!(escape("<a>"), "&lt;a&gt;");
+        assert_eq!(escape("a&b"), "a&amp;b");
+        assert_eq!(escape(r#"say "hi""#), "say &quot;hi&quot;");
+        // 普通字符原样透传。
+        assert_eq!(escape("plain text 123"), "plain text 123");
+        // 混合。
+        assert_eq!(escape("<&>\""), "&lt;&amp;&gt;&quot;");
+    }
+
+    #[test]
+    fn evidence_shape_str_all_variants() {
+        assert_eq!(EvidenceShape::ConfigReadback.as_str(), "config-readback");
+        assert_eq!(EvidenceShape::ToolPair.as_str(), "tool-pair");
+        assert_eq!(EvidenceShape::SettleTuple.as_str(), "settle-tuple");
+        assert_eq!(EvidenceShape::JournalTail.as_str(), "journal-tail");
+    }
+}
+
+#[cfg(test)]
+mod audit_one_tests {
+    use super::*;
+
+    fn base() -> CapabilitySpec {
+        CapabilitySpec {
+            id: "probe",
+            summary: "x",
+            when_to_use: &[],
+            when_not_to_use: &[],
+            cost: CostTier::Free,
+            blast_radius: BlastRadius::Reversible,
+            slash: Some("/x"),
+            tool: Some("x"),
+            evidence: EvidenceShape::ToolPair,
+            selftest: "TC_X",
+            human_only: false,
+            auto_triggered: false,
+        }
+    }
+
+    fn run(c: &CapabilitySpec, prior: &[CapabilitySpec]) -> Vec<String> {
+        let mut out = Vec::new();
+        audit_one(c, prior, 0, &mut out);
+        out
+    }
+
+    #[test]
+    fn empty_id_reports_and_returns_false() {
+        let mut out = Vec::new();
+        let c = CapabilitySpec { id: "", ..base() };
+        let cont = audit_one(&c, &[], 3, &mut out);
+        assert!(!cont, "空 id 应中止该条的后续判定");
+        assert_eq!(out.len(), 1);
+        assert!(out[0].contains('3'), "应带索引：{:?}", out[0]);
+    }
+
+    #[test]
+    fn duplicate_id_reports() {
+        let base_c = base();
+        let out = run(&base_c, &[base()]);
+        assert!(out.iter().any(|s| s.contains("probe")), "{out:?}");
+    }
+
+    #[test]
+    fn empty_selftest_reports() {
+        let c = CapabilitySpec {
+            selftest: "",
+            ..base()
+        };
+        let out = run(&c, &[]);
+        assert!(!out.is_empty(), "缺 selftest 应报");
+    }
+
+    #[test]
+    fn human_only_with_tool_reports() {
+        let c = CapabilitySpec {
+            human_only: true,
+            ..base()
+        };
+        let out = run(&c, &[]);
+        assert!(!out.is_empty(), "human_only 带工具应报");
+    }
+
+    #[test]
+    fn missing_slash_reports() {
+        let c = CapabilitySpec {
+            slash: None,
+            ..base()
+        };
+        let out = run(&c, &[]);
+        assert!(!out.is_empty(), "缺 slash 应报");
+    }
+
+    #[test]
+    fn missing_tool_non_auto_reports() {
+        let c = CapabilitySpec {
+            tool: None,
+            ..base()
+        };
+        let out = run(&c, &[]);
+        assert!(!out.is_empty(), "非自动触发缺工具应报");
+    }
+
+    #[test]
+    fn auto_triggered_with_wrong_evidence_reports() {
+        let c = CapabilitySpec {
+            tool: None,
+            auto_triggered: true,
+            evidence: EvidenceShape::ToolPair,
+            ..base()
+        };
+        let out = run(&c, &[]);
+        assert!(out.iter().any(|s| s.contains("JournalTail")), "{out:?}");
+    }
+
+    #[test]
+    fn auto_triggered_with_journal_tail_is_clean() {
+        let c = CapabilitySpec {
+            tool: None,
+            auto_triggered: true,
+            evidence: EvidenceShape::JournalTail,
+            ..base()
+        };
+        let out = run(&c, &[]);
+        assert!(out.is_empty(), "自动触发 + JournalTail 应合规：{out:?}");
     }
 }

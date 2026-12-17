@@ -263,3 +263,203 @@ impl TaskStore {
         Ok(task)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::model::TaskType;
+
+    fn tmp_root(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("soxbot-store-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
+    fn store(name: &str) -> (TaskStore, PathBuf) {
+        let root = tmp_root(name);
+        (TaskStore::new(root.clone()), root)
+    }
+
+    #[test]
+    fn create_assigns_sequential_ids_via_counter() {
+        let (s, root) = store("seq");
+        let a = s
+            .create("first", TaskType::Feature, vec!["ac".into()], None, vec![])
+            .expect("create a");
+        let b = s
+            .create("second", TaskType::Bug, vec!["ac".into()], None, vec![])
+            .expect("create b");
+        assert_eq!(a.id, "T-0001");
+        assert_eq!(b.id, "T-0002");
+        // 计数器文件落盘。
+        let idx = std::fs::read_to_string(root.join(INDEX_FILE)).expect("index");
+        assert_eq!(idx.trim(), "2");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn load_all_missing_dir_is_empty_and_sorted() {
+        let (s, root) = store("loadall");
+        // 目录不存在 ⇒ 空看板（不是错误）。
+        assert!(s.load_all().expect("load_all").is_empty());
+        s.create("b", TaskType::Chore, vec!["x".into()], None, vec![])
+            .expect("create b");
+        s.create("a", TaskType::Chore, vec!["x".into()], None, vec![])
+            .expect("create a");
+        let all = s.load_all().expect("load_all");
+        assert_eq!(all.len(), 2);
+        // 按 id 排序。
+        assert!(all[0].id <= all[1].id);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn load_rejects_invalid_id_and_id_mismatch() {
+        let (s, root) = store("loadbad");
+        // 非法 id（不存在的形状）⇒ not_found。
+        assert!(s.load("not-an-id").is_err());
+        // 写一个 frontmatter id 与文件名不符的任务。
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("T-0009.md"), "---\nid: T-0001\ntitle: x\n---\n").expect("write");
+        let err = s.load("T-0009").err().expect("mismatch");
+        // 错误是字段级（不是 io）。
+        assert!(
+            format!("{err:?}").contains("id") || err.reason_in(crate::i18n::Lang::Zh).len() > 0
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn set_status_blocks_todo_without_acceptance() {
+        let (s, root) = store("status");
+        // 无 acceptance 的 task 不得进 todo（plan Q8=A）。
+        let t = s
+            .create("no-acc", TaskType::Feature, vec![], None, vec![])
+            .expect("create");
+        let err = s
+            .set_status(&t.id, TaskStatus::Todo)
+            .err()
+            .expect("blocked");
+        assert!(err.reason_in(crate::i18n::Lang::Zh).len() > 0);
+        // 有 acceptance 可进 todo；返回的 status 是「from」（调用面语义）。
+        let t2 = s
+            .create(
+                "with-acc",
+                TaskType::Feature,
+                vec!["ac".into()],
+                None,
+                vec![],
+            )
+            .expect("create2");
+        let reported = s.set_status(&t2.id, TaskStatus::Todo).expect("ok");
+        assert_eq!(
+            reported.status,
+            TaskStatus::Backlog,
+            "报告 transition 的 from"
+        );
+        // 落盘后实际是 todo。
+        assert_eq!(s.load(&t2.id).expect("reload").status, TaskStatus::Todo);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn anchor_rules_and_idempotence() {
+        let (s, root) = store("anchor");
+        let t1 = s
+            .create("a", TaskType::Feature, vec!["ac".into()], None, vec![])
+            .expect("c1");
+        let t2 = s
+            .create("b", TaskType::Feature, vec!["ac".into()], None, vec![])
+            .expect("c2");
+        // 合法 session id 形状（用 s- 前缀）。
+        let sess = "s-abc123";
+        let sess2 = "s-def456";
+        s.anchor(&t1.id, sess).expect("anchor");
+        // 幂等：同一 (task, session) 再来一次成功。
+        s.anchor(&t1.id, sess).expect("idempotent");
+        // 同一 session 锚定另一个 task ⇒ 拒绝（规则 1）。
+        assert!(s.anchor(&t2.id, sess).is_err(), "session 只能锚一个");
+        // 另一个 session 锚已占用的 task ⇒ 拒绝（规则 2）。
+        assert!(
+            s.anchor(&t1.id, sess2).is_err(),
+            "task 只能被一个 session 锚"
+        );
+        // anchored_of 命中。
+        assert_eq!(
+            s.anchored_of(sess).expect("ao").map(|t| t.id),
+            Some(t1.id.clone())
+        );
+        // unanchor 之后可被另一个 session 锚。
+        s.unanchor(&t1.id, sess).expect("unanchor");
+        s.anchor(&t1.id, sess2).expect("re-anchor by other");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn anchor_refuses_done_task_and_bad_session() {
+        let (s, root) = store("anchorbad");
+        let t = s
+            .create("d", TaskType::Feature, vec!["ac".into()], None, vec![])
+            .expect("c");
+        // 非法 session id 形状 ⇒ 拒绝。
+        assert!(s.anchor(&t.id, "").is_err(), "空 session 非法");
+        // done 的 task 不能被锚。
+        s.set_status(&t.id, TaskStatus::Todo).expect("todo");
+        s.set_status(&t.id, TaskStatus::Doing).expect("doing");
+        s.set_status(&t.id, TaskStatus::Review).expect("review");
+        s.set_status(&t.id, TaskStatus::Done).expect("done");
+        assert!(s.anchor(&t.id, "s-xyz789").is_err(), "done task 不可锚");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unanchor_by_non_owner_is_refused() {
+        let (s, root) = store("unanchor");
+        let t = s
+            .create("u", TaskType::Feature, vec!["ac".into()], None, vec![])
+            .expect("c");
+        s.anchor(&t.id, "s-owner1").expect("anchor");
+        // 非 owner 解锚 ⇒ 拒绝。
+        assert!(s.unanchor(&t.id, "s-other2").is_err());
+        // owner 解锚 ⇒ 成功。
+        s.unanchor(&t.id, "s-owner1").expect("owner unanchor");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn set_body_trims_and_persists() {
+        let (s, root) = store("body");
+        let t = s
+            .create("b", TaskType::Feature, vec!["ac".into()], None, vec![])
+            .expect("c");
+        let updated = s.set_body(&t.id, "  handoff summary  ").expect("body");
+        assert_eq!(updated.body, "handoff summary");
+        assert_eq!(s.load(&t.id).expect("reload").body, "handoff summary");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_counter_corrupt_fails_closed() {
+        let (s, root) = store("corrupt");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join(INDEX_FILE), "not-a-number").expect("write");
+        // 计数器损坏 ⇒ create fail-closed（不静默从 0）。
+        assert!(
+            s.create("x", TaskType::Chore, vec!["a".into()], None, vec![])
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn default_root_and_helpers() {
+        let ws = Path::new("/tmp/ws");
+        assert_eq!(default_root(ws), PathBuf::from("/tmp/ws/.soxbot/tasks"));
+        let s = TaskStore::at_workspace(ws);
+        assert_eq!(s.root(), Path::new("/tmp/ws/.soxbot/tasks"));
+        assert_eq!(
+            s.path_of("T-0001"),
+            PathBuf::from("/tmp/ws/.soxbot/tasks/T-0001.md")
+        );
+    }
+}

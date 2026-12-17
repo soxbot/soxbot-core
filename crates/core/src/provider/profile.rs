@@ -408,4 +408,70 @@ mod tests {
             Err(ProfileError::UnknownTarget { .. })
         ));
     }
+
+    /// 五类错误 × 三语必须都有非空且互不相同的文案（防漏译回落成同一串）。
+    #[test]
+    fn s5_profile_errors_render_in_all_three_langs() {
+        use crate::i18n::Lang;
+        let errs = [
+            ProfileError::UnknownRef {
+                profile: "p".into(),
+                missing: "q".into(),
+            },
+            ProfileError::SelfLoop {
+                profile: "p".into(),
+            },
+            ProfileError::Cycle {
+                profile: "p".into(),
+                chain: "p -> q -> p".into(),
+            },
+            ProfileError::UnknownTarget {
+                profile: "p".into(),
+                provider: "a".into(),
+                model: "m".into(),
+            },
+            ProfileError::UnknownTaskProfile {
+                task: "T-1".into(),
+                missing: "q".into(),
+            },
+        ];
+        for lang in [Lang::Zh, Lang::En, Lang::Ja] {
+            let mut seen = Vec::new();
+            for e in &errs {
+                let msg = e.message(lang);
+                assert!(!msg.trim().is_empty(), "{e:?} 缺 {lang:?} 面文案");
+                seen.push(msg);
+            }
+            let unique: std::collections::BTreeSet<_> = seen.iter().collect();
+            assert_eq!(unique.len(), seen.len(), "{lang:?} 面五条文案有重复");
+        }
+    }
+
+    /// `Display` 恒为 zh 面，与 `message(Lang::Zh)` 一字不差。
+    #[test]
+    fn s5_profile_display_is_zh_message() {
+        use crate::i18n::Lang;
+        let e = ProfileError::SelfLoop {
+            profile: "p".into(),
+        };
+        assert_eq!(e.to_string(), e.message(Lang::Zh));
+    }
+
+    /// `names()` 按名排序遍列全部条目；空表 ⇒ 零条目。
+    #[test]
+    fn s5_profile_names_lists_all_sorted() {
+        let t = table(&[("b", p("x", "m1", &[])), ("a", p("x", "m1", &[]))]);
+        let names: Vec<_> = t.names().collect();
+        assert_eq!(names, vec!["a", "b"]);
+        let empty = ProfileTable::default();
+        assert_eq!(empty.names().count(), 0);
+    }
+
+    /// `get` 命中 / 未命中的两侧都覆盖。
+    #[test]
+    fn s5_profile_get_hit_and_miss() {
+        let t = table(&[("p", p("a", "m1", &[]))]);
+        assert!(t.get("p").is_some());
+        assert!(t.get("nope").is_none());
+    }
 }

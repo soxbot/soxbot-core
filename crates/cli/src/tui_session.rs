@@ -7026,21 +7026,9 @@ pub fn run_tui(
             if let Some(q) = search_submit {
                 let lang = crate::tui_style::lang();
                 if let Some(v) = bg_viewer.as_mut() {
-                    match v.search(&q) {
-                        Ok(true) => {
-                            v.notice = Some(
-                                soxbot_core::i18n::Key::BgViewerSearchHit
-                                    .render(lang, &[&q, &(v.off).to_string()]),
-                            );
-                        }
-                        Ok(false) => {
-                            v.notice = Some(
-                                soxbot_core::i18n::Key::BgViewerSearchNoMatch
-                                    .render(lang, &[&q]),
-                            );
-                        }
-                        Err(e) => v.notice = Some(format!("{e}")),
-                    }
+                    // 提示文案与搜索都在 `Viewer::submit_query_or_report` 内（可单测）；
+                    // 主循环只负责把查询串递进来。
+                    v.submit_query_or_report(&q, lang);
                 }
                 dirty = true;
             }
@@ -11591,58 +11579,9 @@ pub fn run_tui(
             // 第 1 行 = 标题（任务 id / 当前页字节范围），末 2 行 = 提示（或搜索输入框），
             // 中间 = 当前页整行（分页读 ⇒ 只在本窗口内，内存有界）。
             if let Some(v) = bg_viewer.as_ref() {
+                // 渲染语义在 `Viewer::render_lines` 内（可单测）；主循环只取结果。
                 let lang = crate::tui_style::lang();
-                let inner_w = w.max(20);
-                let title = soxbot_core::i18n::Key::BgViewerTitle.render(
-                    lang,
-                    &[
-                        &v.task_id,
-                        &(v.off).to_string(),
-                        &(v.page.end).to_string(),
-                    ],
-                );
-                let mut vw: Vec<String> = vec![soxbot_shell_tui::render::truncate_cols(
-                    &title,
-                    inner_w,
-                )];
-                // 头部 1 行 + 尾部 2 行（提示/搜索框）留白 ⇒ 正文行数 = doc_rows - 3（至少 1）。
-                let body_cap = doc_rows.saturating_sub(3).max(1);
-                for line in v.page.lines.iter().take(body_cap) {
-                    vw.push(soxbot_shell_tui::render::truncate_cols(line, inner_w));
-                }
-                if v.page.lines.is_empty() {
-                    let lang2 = crate::tui_style::lang();
-                    vw.push(
-                        soxbot_core::i18n::Key::BgViewerEmpty
-                            .render(lang2, &[&v.task_id]),
-                    );
-                }
-                // 尾部：搜索输入态画查询串；否则画提示/notice。
-                if let Some(q) = v.query.as_ref() {
-                    vw.push(soxbot_shell_tui::render::truncate_cols(
-                        &soxbot_core::i18n::Key::BgViewerSearchHead
-                            .render(lang, &[q.text()]),
-                        inner_w,
-                    ));
-                } else if let Some(n) = v.notice.as_ref() {
-                    vw.push(soxbot_shell_tui::render::truncate_cols(
-                        &format!("{n}"),
-                        inner_w,
-                    ));
-                } else {
-                    vw.push(soxbot_shell_tui::render::truncate_cols(
-                        soxbot_core::i18n::Key::BgViewerHint.get(lang),
-                        inner_w,
-                    ));
-                }
-                // 底部统计行仍显示（paint_document 会把帧接在其下）；viewer 行补到 doc_rows
-                //（**补空行在尾部**——paint_document 是「贴活动区之上、不足一屏补在上方」，
-                // 补足整屏高才能让 viewer 内容顶对齐而不是沉到底部）。
-                vw.truncate(doc_rows.max(1));
-                while vw.len() < doc_rows.max(1) {
-                    vw.push(String::new());
-                }
-                window = vw;
+                window = v.render_lines(doc_rows, w, lang);
             }
             // #142 DOC-4：选区**反显**（pi `applySelection`；区间内每个 SGR 后重申 `7m`）。
             // viewer 打开时跳过（那几行是任务输出，不是可拖选的文档）。

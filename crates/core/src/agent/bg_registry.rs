@@ -1550,4 +1550,109 @@ mod tests {
         let en = DeathCause::ResourceLimit.label(crate::i18n::Lang::En);
         assert!(en.contains("resource"), "英文标签应含 resource：{en}");
     }
+
+    /// 四种死因的 `is_abnormal` / `label` 全分支（含正常退出 0）。
+    #[test]
+    fn s2_death_cause_abnormal_and_labels() {
+        use crate::i18n::Lang;
+        // exit 0 是唯一「正常」。
+        assert!(!DeathCause::Exit(0).is_abnormal());
+        for c in [
+            DeathCause::Exit(1),
+            DeathCause::Signal(9),
+            DeathCause::Timeout,
+            DeathCause::ResourceLimit,
+        ] {
+            assert!(c.is_abnormal(), "{c:?} 应判异常");
+        }
+        // 四种死因 × 三语标签均非空。
+        for lang in [Lang::Zh, Lang::En, Lang::Ja] {
+            for c in [
+                DeathCause::Exit(3),
+                DeathCause::Signal(15),
+                DeathCause::Timeout,
+                DeathCause::ResourceLimit,
+            ] {
+                assert!(!c.label(lang).trim().is_empty(), "{c:?} 缺 {lang:?} 标签");
+            }
+        }
+    }
+
+    /// `ResourceLimits::is_active`：全 None 旁路；任一维配置即生效。
+    #[test]
+    fn s3_resource_limits_is_active() {
+        assert!(!ResourceLimits::default().is_active());
+        assert!(
+            ResourceLimits {
+                max_rss_mb: Some(1),
+                max_cpu_seconds: None,
+            }
+            .is_active()
+        );
+        assert!(
+            ResourceLimits {
+                max_rss_mb: None,
+                max_cpu_seconds: Some(1),
+            }
+            .is_active()
+        );
+    }
+
+    /// `check_resource_limits`：未配置 / 采样不可用 ⇒ 不判超限（绝不误杀）；
+    /// RSS 超限 ⇒ ResourceLimit。
+    #[test]
+    fn s3_check_limits_never_kills_without_data() {
+        // 全 None ⇒ 旁路。
+        assert_eq!(
+            check_resource_limits(0, ResourceLimits::default(), 10_000_000),
+            None
+        );
+        // 配了 RSS 上限但峰值未知（0）⇒ 不判。
+        let rss_only = ResourceLimits {
+            max_rss_mb: Some(1),
+            max_cpu_seconds: None,
+        };
+        assert_eq!(
+            check_resource_limits(0, rss_only, 0),
+            None,
+            "峰值未知不误杀"
+        );
+        // 峰值明确超限 ⇒ ResourceLimit（1 MiB 上限 vs 2 MiB 峰值）。
+        assert_eq!(
+            check_resource_limits(0, rss_only, 2 * 1024),
+            Some(DeathCause::ResourceLimit)
+        );
+        // 峰值未超限 ⇒ None。
+        assert_eq!(check_resource_limits(0, rss_only, 512), None);
+    }
+
+    /// 通知行格式：RSS 已知/未知、耗时 <1s 用毫秒 / ≥1s 用秒。
+    #[test]
+    fn s2_format_notice_line_shapes() {
+        use crate::i18n::Lang;
+        let known = TaskFinished {
+            task_id: "bg-1".into(),
+            exit_code: 0,
+            summary: String::new(),
+            death_cause: DeathCause::Exit(0),
+            peak_rss_kb: 12 * 1024,
+            elapsed_ms: 2500,
+        };
+        let line = format_task_notice_line(&known, Lang::Zh);
+        assert!(line.contains("bg-1"), "{line}");
+        assert!(line.contains("12.0 MiB"), "RSS 应格式化为 MiB：{line}");
+        assert!(line.contains("2.5s"), "≥1s 应用秒：{line}");
+
+        let rss_unknown = TaskFinished {
+            task_id: "bg-2".into(),
+            exit_code: 1,
+            summary: String::new(),
+            death_cause: DeathCause::Exit(1),
+            peak_rss_kb: 0,
+            elapsed_ms: 250,
+        };
+        let line2 = format_task_notice_line(&rss_unknown, Lang::Zh);
+        assert!(line2.contains("bg-2"), "{line2}");
+        assert!(line2.contains("250ms"), "<1s 应用毫秒：{line2}");
+    }
 }
