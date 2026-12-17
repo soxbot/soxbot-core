@@ -14,6 +14,13 @@ use soxbot_runtime::paths::RuntimePaths;
 use soxbot_runtime::run::RunOnceOutcome;
 use soxbot_shell_tui::backend::{Key, Terminal};
 use soxbot_shell_tui::picker::{Item as PickItem, Outcome as PickOutcome, Picker};
+
+/// **S5（#bg-governance）**：后台任务输出 viewer 的分页读取（实现见同目录 `tui_viewer.rs`）。
+///
+/// 以 `#[path]` 子模块声明（**不**进 `lib.rs` 的 pub 面）：它只供本模块使用，
+/// 不是 crate 公共 API。
+#[path = "tui_viewer.rs"]
+mod tui_viewer;
 use soxbot_shell_tui::render::StreamBuffer;
 use soxbot_shell_tui::state::StateMachine;
 
@@ -5188,6 +5195,66 @@ fn settings_summary(config: &Config, config_path: &std::path::Path) -> String {
 }
 
 /// `/logs`：log_dir 文件清单（名+字节；缺失/空诚实）。
+/// **S5（#bg-governance）**：`/bg [task_id]` 路由。
+///
+/// - 无参 ⇒ 推送任务清单回显（用 `/bg <task_id>` 看输出）；
+/// - 带 `task_id` ⇒ 打开 viewer（分页读 `{root}/bg-tasks/{task_id}.out`）。
+///
+/// 返回 `Some(viewer)` 表示要打开；`None` = 只回显（清单/找不到/无输出）。
+/// 找不到输出文件是**如实报错**，不静默（ADR-018）。
+fn slash_bg_open(
+    args: &str,
+    bg_tasks: &[BgTaskRow],
+    root: &std::path::Path,
+    sb: &mut soxbot_shell_tui::render::StreamBuffer,
+) -> Option<tui_viewer::Viewer> {
+    let lang = crate::tui_style::lang();
+    let id = args.split_whitespace().next().unwrap_or("");
+    if id.is_empty() {
+        if bg_tasks.is_empty() {
+            sb.push(soxbot_core::i18n::Key::BgViewerListEmpty.get(lang));
+            return None;
+        }
+        sb.push(soxbot_core::i18n::Key::BgViewerListHead.get(lang));
+        for t in bg_tasks {
+            let state = match &t.status {
+                BgTaskStatus::Queued => soxbot_shell_tui::status_area::TaskState::Queued,
+                BgTaskStatus::Running => soxbot_shell_tui::status_area::TaskState::Running,
+                BgTaskStatus::Finished { exit_code, .. } => {
+                    if *exit_code == 0 {
+                        soxbot_shell_tui::status_area::TaskState::Succeeded
+                    } else {
+                        soxbot_shell_tui::status_area::TaskState::Failed
+                    }
+                }
+                BgTaskStatus::Orphaned => soxbot_shell_tui::status_area::TaskState::Orphaned,
+            };
+            // 纯机器格式（id + 状态图标，无自然语言）⇒ 不占文案表键
+            //（三语必然同形，占一个 i18n 键反而要被漏译守卫豁免）。
+            sb.push(&format!("  {}  {}\n", state.icon(0), t.task_id));
+        }
+        return None;
+    }
+    let path = root.join("bg-tasks").join(format!("{id}.out"));
+    if !path.exists() {
+        sb.push(
+            &soxbot_core::i18n::Key::BgViewerNoFile
+                .render(lang, &[id, &path.display().to_string()]),
+        );
+        return None;
+    }
+    match tui_viewer::Viewer::open(id, path, tui_viewer::WINDOW_BYTES) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            sb.push(
+                &soxbot_core::i18n::Key::BgViewerNoFile
+                    .render(lang, &[id, &e.to_string()]),
+            );
+            None
+        }
+    }
+}
+
 fn logs_summary(paths: &RuntimePaths) -> String {
     let dir = paths.log_dir();
     // #208 M4（AC-5）：学习边约束命中史——`/logs` 尾部追加约束库段落
@@ -5460,6 +5527,9 @@ pub fn run_tui(
     let mut thinking_started_at: Option<std::time::Instant> = None;
     // 后台任务列表（bg tasks）：running + queued 的快照，驱动输入框上方任务条渲染。
     let mut bg_tasks: Vec<BgTaskRow> = Vec::new();
+    // **S5（#bg-governance）**：后台任务输出 viewer（`/bg <task_id>` 打开；None = 未打开）。
+    // 分页读（`tui_viewer`）：内存上界 = 一个窗口，整文件不读进内存。
+    let mut bg_viewer: Option<tui_viewer::Viewer> = None;
     // ADR-033 D1：状态区树（subagent + 后台任务同树呈现；钉在输入框上方）。
     // 根标签 = 主 agent 身份（树要能回答「谁派的」）——缺省用「主代理」标签。
     let root_label = soxbot_shell_tui::strs::STATUS_ROOT.current().to_string();
@@ -6865,6 +6935,125 @@ pub fn run_tui(
                 _ => {}
             }
         }
+        // **S5（#bg-governance）**：后台任务输出 viewer 的按键面。
+        // **优先于**搜索/编辑器（viewer 打开时它持焦点）：Esc 关；↑↓/PgUp/PgDn 翻页；
+        // Ctrl+Home/End 跳首尾；`/` 进搜索输入态（Enter 提交搜索，Esc 退回浏览态）。
+        if bg_viewer.is_some() {
+            let mut close = false;
+            let mut dirty = false;
+            let mut search_submit: Option<String> = None;
+            {
+                let v = bg_viewer.as_mut().expect("bg_viewer checked");
+                if let Some(q) = v.query.as_mut() {
+                    // 搜索输入态：查询串编辑（与主编辑器同源 LineEditor）。
+                    match key {
+                        Key::Esc => {
+                            v.query = None;
+                            dirty = true;
+                        }
+                        Key::Enter => {
+                            search_submit = Some(q.text().to_string());
+                            v.query = None;
+                            dirty = true;
+                        }
+                        Key::Char(c) if !c.is_control() => {
+                            q.insert(c);
+                            dirty = true;
+                        }
+                        Key::Backspace => {
+                            q.backspace();
+                            dirty = true;
+                        }
+                        Key::Left => {
+                            q.left();
+                        }
+                        Key::Right => {
+                            q.right();
+                        }
+                        Key::Home => {
+                            q.home();
+                        }
+                        Key::End => {
+                            q.end();
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match key {
+                        Key::Esc => close = true,
+                        Key::Char('/') => {
+                            v.query = Some(soxbot_shell_tui::input::LineEditor::new());
+                            dirty = true;
+                        }
+                        Key::PageUp | Key::CtrlHome => {
+                            let _ = v.prev_page();
+                            v.notice = None;
+                            dirty = true;
+                        }
+                        Key::PageDown | Key::CtrlEnd => {
+                            let _ = v.next_page();
+                            v.notice = None;
+                            dirty = true;
+                        }
+                        Key::Up | Key::Wheel(-1, _) => {
+                            let _ = v.prev_page();
+                            v.notice = None;
+                            dirty = true;
+                        }
+                        Key::Down | Key::Wheel(_, _) => {
+                            let _ = v.next_page();
+                            v.notice = None;
+                            dirty = true;
+                        }
+                        Key::Home => {
+                            let _ = v.to_top();
+                            dirty = true;
+                        }
+                        Key::End => {
+                            let _ = v.to_bottom();
+                            dirty = true;
+                        }
+                        // 任务还在写 ⇒ `r` 刷新当前页（增量落盘的内容立即可见）。
+                        Key::Char('r') => {
+                            let _ = v.refresh();
+                            dirty = true;
+                        }
+                        _ => {}
+                    }
+                    // **Ctrl+Home/End 的精确语义**：上面 Home/End 已跳首尾，页键翻页。
+                }
+            }
+            if let Some(q) = search_submit {
+                let lang = crate::tui_style::lang();
+                if let Some(v) = bg_viewer.as_mut() {
+                    match v.search(&q) {
+                        Ok(true) => {
+                            v.notice = Some(
+                                soxbot_core::i18n::Key::BgViewerSearchHit
+                                    .render(lang, &[&q, &(v.off).to_string()]),
+                            );
+                        }
+                        Ok(false) => {
+                            v.notice = Some(
+                                soxbot_core::i18n::Key::BgViewerSearchNoMatch
+                                    .render(lang, &[&q]),
+                            );
+                        }
+                        Err(e) => v.notice = Some(format!("{e}")),
+                    }
+                }
+                dirty = true;
+            }
+            if close {
+                bg_viewer = None;
+                dirty = true;
+            }
+            if dirty {
+                frame_dirty = true;
+            }
+            // viewer 持焦点：所有键都不再下发给编辑器/其它分支。
+            dispatch_key = Key::Other;
+        }
         if fullscreen && matches!(key, Key::CtrlShiftF) {
             search = match search {
                 Some(_) => None,
@@ -7971,6 +8160,14 @@ pub fn run_tui(
                                 }
                             }
                             SA::Logs => sb.push(&logs_summary(&paths)),
+                            SA::Bg => {
+                                if let Some(v) =
+                                    slash_bg_open(args, &bg_tasks, paths.root(), &mut sb)
+                                {
+                                    bg_viewer = Some(v);
+                                    frame_dirty = true;
+                                }
+                            }
                             // **#150 T2**：技能调用在运行中**可排队**（与普通对话同权）——
                             // 原样入队，出队后的注入走 `Text` 臂同一条路。
                             SA::Skill { .. } => handled = false,
@@ -9907,6 +10104,14 @@ pub fn run_tui(
                                 }
                             }
                             SA::Logs => sb.push(&logs_summary(&paths)),
+                            SA::Bg => {
+                                if let Some(v) =
+                                    slash_bg_open(args.as_str(), &bg_tasks, paths.root(), &mut sb)
+                                {
+                                    bg_viewer = Some(v);
+                                    frame_dirty = true;
+                                }
+                            }
                             SA::ViewPrompt => {
                                 // 与 runner 同源：角色即时装载（fail-loud 回显）+ 同一 MCP 池。
                                 let result = (|| -> Result<String, String> {
@@ -11382,8 +11587,68 @@ pub fn run_tui(
             // 内部按 `avail - shown.len()` 补）——鼠标屏 y → 窗口偏移要扣 pad。
             doc_pad_last = doc_rows.saturating_sub(e0 - s0);
             let mut window: Vec<String> = lines[s0..e0].to_vec();
+            // **S5（#bg-governance）**：viewer 打开时**接管文档窗口**（整屏换成任务输出）：
+            // 第 1 行 = 标题（任务 id / 当前页字节范围），末 2 行 = 提示（或搜索输入框），
+            // 中间 = 当前页整行（分页读 ⇒ 只在本窗口内，内存有界）。
+            if let Some(v) = bg_viewer.as_ref() {
+                let lang = crate::tui_style::lang();
+                let inner_w = w.max(20);
+                let title = soxbot_core::i18n::Key::BgViewerTitle.render(
+                    lang,
+                    &[
+                        &v.task_id,
+                        &(v.off).to_string(),
+                        &(v.page.end).to_string(),
+                    ],
+                );
+                let mut vw: Vec<String> = vec![soxbot_shell_tui::render::truncate_cols(
+                    &title,
+                    inner_w,
+                )];
+                // 头部 1 行 + 尾部 2 行（提示/搜索框）留白 ⇒ 正文行数 = doc_rows - 3（至少 1）。
+                let body_cap = doc_rows.saturating_sub(3).max(1);
+                for line in v.page.lines.iter().take(body_cap) {
+                    vw.push(soxbot_shell_tui::render::truncate_cols(line, inner_w));
+                }
+                if v.page.lines.is_empty() {
+                    let lang2 = crate::tui_style::lang();
+                    vw.push(
+                        soxbot_core::i18n::Key::BgViewerEmpty
+                            .render(lang2, &[&v.task_id]),
+                    );
+                }
+                // 尾部：搜索输入态画查询串；否则画提示/notice。
+                if let Some(q) = v.query.as_ref() {
+                    vw.push(soxbot_shell_tui::render::truncate_cols(
+                        &soxbot_core::i18n::Key::BgViewerSearchHead
+                            .render(lang, &[q.text()]),
+                        inner_w,
+                    ));
+                } else if let Some(n) = v.notice.as_ref() {
+                    vw.push(soxbot_shell_tui::render::truncate_cols(
+                        &format!("{n}"),
+                        inner_w,
+                    ));
+                } else {
+                    vw.push(soxbot_shell_tui::render::truncate_cols(
+                        soxbot_core::i18n::Key::BgViewerHint.get(lang),
+                        inner_w,
+                    ));
+                }
+                // 底部统计行仍显示（paint_document 会把帧接在其下）；viewer 行补到 doc_rows
+                //（**补空行在尾部**——paint_document 是「贴活动区之上、不足一屏补在上方」，
+                // 补足整屏高才能让 viewer 内容顶对齐而不是沉到底部）。
+                vw.truncate(doc_rows.max(1));
+                while vw.len() < doc_rows.max(1) {
+                    vw.push(String::new());
+                }
+                window = vw;
+            }
             // #142 DOC-4：选区**反显**（pi `applySelection`；区间内每个 SGR 后重申 `7m`）。
-            if let Some((start, end)) = selection.highlight_ranges() {
+            // viewer 打开时跳过（那几行是任务输出，不是可拖选的文档）。
+            if bg_viewer.is_none()
+                && let Some((start, end)) = selection.highlight_ranges()
+            {
                 for (i, row) in window.iter_mut().enumerate() {
                     let li = s0 + i;
                     if li < start.line || li > end.line {
@@ -11402,7 +11667,9 @@ pub fn run_tui(
             // **backlog#2：搜索高亮 + 搜索框**（pi `applySearchHighlights` + search overlay）。
             // 顺序照 pi：**先**套匹配高亮（全部 = 下划线+`searchMatchBg/Text`；当前 = 粗体+反显同色），
             // **再**用搜索框覆盖窗口末 3 行（被覆盖的行不再套高亮）。
-            if let Some(st) = search.as_ref() {
+            if bg_viewer.is_none()
+                && let Some(st) = search.as_ref()
+            {
                 if let Some(sel) = st.selected {
                     let sgr_match = format!("\x1b[{}m", crate::tui_theme::search_sgr(false));
                     let sgr_current = format!("\x1b[{}m", crate::tui_theme::search_sgr(true));
@@ -14963,6 +15230,62 @@ mod tests {
             "未知 handle 回落原单飞语义（不打破既有 /cancel <run-id> 契约）"
         );
         assert!(sb3.text().is_empty(), "回落时不自行回显");
+    }
+
+    /// **S5（#bg-governance）**：`/bg` 路由——无参列任务、带 id 打开 viewer、
+    /// 找不到输出文件时如实报错（不静默）。
+    #[test]
+    fn s5_slash_bg_routes_and_reports_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("bg-tasks")).unwrap();
+        std::fs::write(root.join("bg-tasks").join("bg-7.out"), "alpha\nbeta\n").unwrap();
+
+        // 无参 + 空任务清单 ⇒ 空态文案，不开 viewer。
+        let mut sb0 = soxbot_shell_tui::render::StreamBuffer::new();
+        assert!(
+            slash_bg_open("", &[], &root, &mut sb0).is_none(),
+            "无参不开 viewer"
+        );
+        assert!(
+            sb0.text().contains("没有后台任务") || sb0.text().contains("no background tasks"),
+            "空态回显：{}",
+            sb0.text()
+        );
+
+        // 无参 + 有任务 ⇒ 列出 id。
+        let rows = vec![BgTaskRow {
+            task_id: "bg-7".into(),
+            command: "echo".into(),
+            status: BgTaskStatus::Running,
+        }];
+        let mut sb1 = soxbot_shell_tui::render::StreamBuffer::new();
+        assert!(slash_bg_open("", &rows, &root, &mut sb1).is_none());
+        assert!(sb1.text().contains("bg-7"), "清单含 task id：{}", sb1.text());
+
+        // 带 id ⇒ 打开 viewer，第一页读到文件内容。
+        let mut sb2 = soxbot_shell_tui::render::StreamBuffer::new();
+        let v = slash_bg_open("bg-7", &rows, &root, &mut sb2).expect("viewer 打开");
+        assert_eq!(v.task_id, "bg-7");
+        assert_eq!(v.page.lines, vec!["alpha", "beta"]);
+        assert!(!v.page.has_next);
+
+        // 未知 id ⇒ 如实报错、不开 viewer。
+        let mut sb3 = soxbot_shell_tui::render::StreamBuffer::new();
+        assert!(
+            slash_bg_open("bg-404", &rows, &root, &mut sb3).is_none(),
+            "找不到文件不开 viewer"
+        );
+        assert!(
+            sb3.text().contains("bg-404"),
+            "报错要带上任务 id 与路径：{}",
+            sb3.text()
+        );
+        assert!(
+            sb3.text().contains("bg-tasks") || sb3.text().contains("output file"),
+            "报错含输出文件路径：{}",
+            sb3.text()
+        );
     }
 
     /// ADR-033 D2（B 批次）：`/send`/`/wait`/`/subagents` 确定性臂——用法缺参、
