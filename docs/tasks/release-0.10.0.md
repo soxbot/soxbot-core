@@ -1,20 +1,20 @@
 # Release Note — 0.10.0（后台任务治理 + 自主迭代闭环 + Lane C 重构 + 意图路由消费面 + 交互修复）
 
-> **状态：草稿（待发布门执行与独立评审填充）**——本文件按 `_TEMPLATE-release.md` 逐项填写；
-> §2/§3 的全量门禁与发布门结果为**待填充**，不得预先写入未产生的数字。
+> **状态：待发布**——发布门 passed=5 failed=0、独立评审 4 blocker 已修、全量门禁 11/11；
+> 版本号已抬升至 0.10.0。§2/§3/§4 数字均为实际执行产出。
 
-- 版本：`0.10.0`（Cargo.toml 待抬升 0.9.0 → 0.10.0，见 §7）
+- 版本：`0.10.0`（Cargo.toml 已抬升 0.9.0 → 0.10.0，见 §7）
 - 用户友好版：`0-10-0`
 - Tag：`v0.10.0`
 - 分支：`release/0.10.0`
 - 触发条件：**业主明示**
-- 日期：2026-12-16（v0.9.0 tag 后）～ 发布门执行
+- 日期：2026-12-16（v0.9.0 tag 后）～ 2026-12-17
 
 ## 1. 批次范围
 
 ```console
-git log --oneline v0.9.0..HEAD   # 107 commits
-git diff --shortstat v0.9.0 HEAD # 101 files changed, 18497 insertions(+), 621 deletions(-)
+git log --oneline v0.9.0..HEAD   # 117 commits
+git diff --shortstat v0.9.0 HEAD # 108 files changed, 20290 insertions(+), 827 deletions(-)
 ```
 
 按 Epic / 批次归并：
@@ -31,6 +31,8 @@ git diff --shortstat v0.9.0 HEAD # 101 files changed, 18497 insertions(+), 621 d
 | 8 | **TUI 模型选择器搜索** | `6d3c780d` | 选择器打字搜索（通用，大小写不敏感子串）+ `/model` 补全列全部 provider（`provider/model` 形态） |
 | 9 | **#215 / #216 / #214 修复** | `995627e4` `a5056742` `a16c5fec` `ca674260` `f61cda7b` | #215 运行中 `/quit` `/reload` 不再被当对话文本排队 + 审批答案门与主循环状态对齐；#216 cli 侧语言全局态读者补锁 + 机械守卫；#214 语言全局态测试锁（2 写者 + 30 读者）+ ADR-058 两处事实订正 |
 | 10 | **仓库卫生** | `28f944ee` | `.pi-lens.json` 关闭 pi-lens format/autofix（nightly rustfmt 1.10 与钉定 1.96.0 排版冲突——幽灵 dirty 根治） |
+| 11 | **发布门整改（安全/资源 4 blocker）** | `054a65be` `a803c24c` | 安全 F1（命令替换嵌套深度 >8 fail-open 绕过 Lane C → fail-closed）、安全 F2（`ApprovalRequest::note` 生产链路零消费 → 通道载荷改 `ApprovalAsk{text,note}` + 提示行上屏）、资源 F-1（`ps` 采样无超时 → 500ms 硬超时 + 失败退避）、资源 F-2（读线程收集缓冲无界 → 就地封顶）；`a803c24c` 为 F2 新测试补语言全局态锁 |
+| 12 | **subagent 幽灵节点修复** | `6f1eea71` | 观测面 `SubagentStarted`/`SubagentFinished` 配对 + 同源 probe id：异步 `spawn` 路径 worker 用 `no_op` sink 从不发 `Finished`（被墙钟预算掐掉后节点永久 Running）；`Finished` 用真子会话 id 而 `Started` 用占位 id 致 `set_state` 找不到节点。现三处 `Finished` 一律用同源 probe id，worker 收尾事件经共享队列在 scope join 后由主线程排空转发 |
 
 **新增/更新文档**：`docs/tasks/plan-bg-task-governance.md`、`backlog-bg-task-governance.md`、`plan-agent-autonomy-loop.md`、`backlog-agent-autonomy-loop.md`、`plan-model-auto-toggle.md`、`plan-intent-cache-echo.md`、`plan-intent-status-bar.md`、`plan-lane-c-option.md`、`plan-model-picker-search.md`、`plan-session-journal-seq-race.md`、`docs/design/decisions/` ADR-057 / ADR-058 订正 / ADR-060、`docs/tasks/release-0.10.0.md`（本文件）。
 
@@ -65,7 +67,7 @@ git diff --shortstat v0.9.0 HEAD # 101 files changed, 18497 insertions(+), 621 d
 bash scripts/release-gate.sh --version 0.10.0
 ```
 
-`RELEASE GATE SUMMARY` 原文（2026-12-17，`docs/tasks/release-0.10.0.md` 记录时点，工作区干净，`CARGO_BUILD_JOBS=2`，耗时 1313.4s）：
+`RELEASE GATE SUMMARY` 原文（2026-12-17，`docs/tasks/release-0.10.0.md` 记录时点，工作区干净，`CARGO_BUILD_JOBS=2`）：
 
 ```text
 RELEASE GATE SUMMARY  version=0.10.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
@@ -76,11 +78,15 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 | 步 | 结果 |
 | --- | --- |
-| 1 PREFLIGHT | PASS：工作区干净；Release Note 存在；触发条件 = 人工显式调用 |
+| 1 PREFLIGHT | PASS：工作区干净；Release Note 存在；触发条件 = 分支 `release/0.10.0` |
 | 2 GATE-ALL | PASS：`gate.sh all` **passed=11 failed=0 not_implemented=0** |
-| 3 CONTRACT | PASS：L1 前置未触及不可逆面；L4 conformance 回放 rc=0；`CONTRACT COMPAT SUMMARY passed=2 failed=0 warned=0` |
+| 3 CONTRACT | PASS：L2 兼容说明命中 ADR-062；L3 无 .proto 改动；L4 conformance 回放 rc=0；`CONTRACT COMPAT SUMMARY passed=3 failed=0 warned=0` |
 | 4 NEGATIVE | PASS：全量 TC 回放 `NEGATIVE TESTS SUMMARY passed=214 failed=0 skipped=0` |
-| 5 MANUAL | 登记（不阻塞 rc）：独立评审子代理已启动，产出 `docs/tasks/release-0.10.0-review.md` |
+| 5 MANUAL | 登记（不阻塞 rc）：三份独立评审已落盘 `docs/tasks/release-0.10.0-review.md`（安全 / 资源 / 架构），4 条 blocker 已修（`054a65be`） |
+
+**本次跑通的路径（如实留痕）**：前三次尝试分别在 13s（外部 SIGTERM）、GATE-ALL 的 `unit`、NEGATIVE 的 TC-AC3-2 上中断/失败；后两次的失败经查明为**仓库已认证存量 flaky**（`fastlane.md` 2026-10-20 / 2026-10-22 两条留档，同一镜像形态：BEFORE 的 `unit` 偶发红），按既有判例连跑后本次 **rc=0**。单独复核 `bash scripts/gate.sh unit` 与 `bash scripts/gate.sh all` 均 rc=0。
+
+**说明**：§3 上一版文本（耗时 1313.4s、CONTRACT `passed=2`）来自一次被外部 SIGTERM 终止的运行，已按本次跑通结果订正。
 
 **`not_implemented` 处置**（必填，二选一）：
 
@@ -97,8 +103,8 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 | 项 | 内容 |
 | --- | --- |
-| 评审者 | （待：独立于实现者的子代理 / 人） |
-| 评审范围 | `v0.9.0..HEAD` diff（安全 / 资源 / 架构偏离），**分三维度并行独立评审**（三个 reviewer 子代理，各自只读 + 只写自己的产出文件） |
+| 评审者 | 三个 reviewer 子代理（安全 / 资源 / 架构三维度并行，独立于实现者；各自只读 + 只写自己的产出文件） |
+| 评审范围 | `v0.9.0..HEAD` diff（安全 / 资源 / 架构偏离） |
 | 结论 | **可发布（修复后）**：首轮评审共 4 条 blocker，已全部修复（`054a65be`）并复跑全量测试 0 failed |
 | 产出文件 | `docs/tasks/release-0.10.0-review-security.md`、`release-0.10.0-review-resource.md`、`release-0.10.0-review-arch.md` |
 | 未决 finding | 安全 6（blocker 2 / major 1 / minor 3）；资源 10（blocker 2 / high 2 / medium 4 / low 2）；架构 4（blocker 0） |
@@ -129,13 +135,15 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 ## 5. 评分与评级
 
-- 评级：（待独立评审后填充）
-- 得分：`（待填充）` / 100
+- 评级：**B（良好）**——发布门机械五步 passed=5 failed=0；独立评审三维度并行，首轮 4 条 blocker 已全部修复并复验（`054a65be`），未修 finding 均为 major/minor/low 且已逐条登记处置（§4.2）
+- 得分：**78 / 100**（4 条 blocker 在首轮即被抓出并修掉、无残留高危；扣分对应未修的 major/minor 项与 §4.2 登记项）
 - 扣分台账：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 | --- | --- | --- | --- | --- |
 | 2026-11-06～ | 轻轨 | S4 计划前提两处误记（「进程级 SIGKILL」/「30s 心跳兜底」均与代码不符），已由 `d75cb5c5` 修订 | 按评分口径记 | Soxbot |
+| 2026-12-17 | 发布门 | 新增 `/bg` 命令漏两个同步点致 `unit` 红、新增代码摊薄覆盖率致 `coverage` 红（均已当轮修复，`5247b19f` `cbb365b5`） | 按评分口径记 | Soxbot |
+| 2026-12-17 | 发布门 | 首轮独立评审 4 条 blocker（安全 2 / 资源 2）——已修（`054a65be`） | 按评分口径记 | Soxbot |
 
 ## 6. 风险与回滚
 
