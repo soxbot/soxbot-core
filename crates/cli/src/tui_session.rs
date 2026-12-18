@@ -9403,6 +9403,38 @@ pub fn run_tui(
                                 // ADR-033（OQ-3「两者」的手动面）：/spawn [role:]goal——
                                 // 手动派生子代理（`run_delegate_spawn` 扔后台线程；事件经
                                 // 独立通道归并，不顶掉主 run 状态机）。运行中拒绝（不排队）。
+                                // **ADR-063 B 批次**：尾缀 `--model <spec>` 剥离（在 role:
+                                // 消歧**之前**——`/spawn role:goal --model m` 两者兼得；
+                                // goal 正文中间的 `--model` 不吞，见 strip 纯函数口径）。
+                                let (args, spawn_model) =
+                                    match soxbot_runtime::run::strip_spawn_model_flag(&args) {
+                                        Ok(pair) => pair,
+                                        Err(_) => {
+                                            sb.push(
+                                                soxbot_core::i18n::Key::TuiSpawnModelMissing
+                                                    .get(crate::tui_style::lang()),
+                                            );
+                                            line.clear();
+                                            continue;
+                                        }
+                                    };
+                                // **受理即验**（fail-loud）：模型不可选 ⇒ 当场拒绝、不派生
+                                //（provider/模型未知或凭据缺失——与 role 未命中同提示路径）。
+                                let spawn_model = match spawn_model.as_deref() {
+                                    Some(spec) => {
+                                        match soxbot_runtime::run::validate_spawn_model(
+                                            &config, &paths, spec,
+                                        ) {
+                                            Ok(full) => Some(full),
+                                            Err(e) => {
+                                                sb.push(&e);
+                                                line.clear();
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                    None => None,
+                                };
                                 let parsed = parse_spawn_args(&args);
                                 let Some((role, goal)) = parsed else {
                                     sb.push(
@@ -9511,10 +9543,20 @@ pub fn run_tui(
                                 // handle 当场回显——`/send <handle>` 的寻址键。
                                 let (sub_handle, sub_inbox) =
                                     subagents.register(role.clone(), goal_head.clone());
+                                // **ADR-063 B 批次**：受理回显带模型段（有 `--model` 时；
+                                // 如实反映已验证的生效 spec，不编造）。
+                                let model_seg =
+                                    spawn_model.as_ref().map_or_else(String::new, |m| {
+                                        soxbot_core::i18n::Key::TuiSpawnModel
+                                            .render(crate::tui_style::lang(), &[m])
+                                    });
                                 sb.push(&soxbot_core::i18n::Key::TuiSpawnStart.render(
                                     crate::tui_style::lang(),
                                     &[&goal_head, &role_seg, &sub_handle],
                                 ));
+                                if !model_seg.is_empty() {
+                                    sb.push(&model_seg);
+                                }
                                 // S4：用注册表持有的 cancel 旗标（不再另建一个）——
                                 // `/cancel <handle>` 因此能寻址到这个在跑的子代理。
                                 let cancel =
@@ -9542,8 +9584,12 @@ pub fn run_tui(
                                     skill_roots.clone(),
                                     mcp.cloned(),
                                     on_ask.clone(),
+                                    // **ADR-063 B 批次**：`--model` 指定 ⇒ 注入
+                                    // `session_model`（子 run 选模链最高优先级，压过
+                                    // role preferred）；未指定 = None（旧行为不变）。
                                     soxbot_runtime::run::RunOverrides {
                                         sessions_dir: Some(sessions_dir.to_path_buf()),
+                                        session_model: spawn_model.clone(),
                                         ..Default::default()
                                     },
                                     Arc::clone(&cancel),

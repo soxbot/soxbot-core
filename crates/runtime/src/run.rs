@@ -1411,12 +1411,22 @@ pub fn run_delegate_spawn(
         SPAWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     // 观测面：派生即刻通知（子 Run 开跑前——状态区在子任务运行期间就能显示它）。
+    // **ADR-063 B 批次**：调用方显式指定（`overrides.session_model`，`/spawn --model`）
+    // ⇒ 状态区显示指定模型；未指定 ⇒ 角色 preferred / 默认（旧口径不变）。
+    let spawn_model = overrides
+        .session_model
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || resolve_subagent_model(config, paths.root(), child_role),
+            |s| Some(s.split_once('/').map_or(s, |(_, m)| m).to_string()),
+        );
     on_event(&soxbot_core::agent::RunEvent::SubagentStarted {
         id: probe_id.clone(),
         role: child_role.map(str::to_string),
         goal: goal.lines().next().unwrap_or(goal).to_string(),
         parent_id: parent_session_id.to_string(),
-        model: resolve_subagent_model(config, paths.root(), child_role),
+        model: spawn_model,
     });
     // 子 Run 事件转发：Progress 逐条透传（状态区据此显示子代理当前工具），
     // TextDelta 等正文不倒灌（ADR-033 D1 上下文隔离，同 core 拦截臂口径）。
@@ -2045,6 +2055,15 @@ pub fn run_delegate_chain(
         }
         // 观测面：resume 棒补发 Started/Finished（首棒 spawn 自带——单源不双发）。
         // id 用子会话 id（已回填）；不新增 RunEvent 变体（§7.3）。
+        // **ADR-063 B 批次**：首棒 `--model` 指定 ⇒ 每棒显示同一指定模型（链内一致）。
+        let chain_model = chain_overrides
+            .session_model
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map_or_else(
+                || resolve_subagent_model(config, paths.root(), child_role),
+                |s| Some(s.split_once('/').map_or(s, |(_, m)| m).to_string()),
+            );
         let step_id = last_session_id.clone();
         let started_at = std::time::Instant::now();
         if i > 0 {
@@ -2053,7 +2072,7 @@ pub fn run_delegate_chain(
                 role: child_role.map(str::to_string),
                 goal: step.lines().next().unwrap_or(step).to_string(),
                 parent_id: parent_session_id.to_string(),
-                model: resolve_subagent_model(config, paths.root(), child_role),
+                model: chain_model,
             });
         }
         let out = if i == 0 {
@@ -2703,6 +2722,82 @@ fn resolve_model_spec<'a>(config: &'a Config, overrides: &'a RunOverrides) -> (S
             config.default_model.clone(),
         ),
     }
+}
+
+/// **ADR-063 B 批次（spawn 级指定模型）**：`/spawn ... --model <spec>` 的**受理即验**
+/// （fail-loud 前置，同 `run_once` 选模臂同构：ENV > keychain 回退链同源）。
+///
+/// 口径：短名（无 `/`）按 `config.default_provider` 补全；`models.json` 加载失败
+/// ⇒ `Err`（无法验证即拒绝——不摆假闸）；`select` 失败（provider/模型未知或
+/// 凭据缺失）⇒ `Err`（文案经 `rtzh` 本地化，调用方直接呈现）。
+///
+/// 返回子 run 用 spec（**全名** `provider/model`——`RunOverrides::session_model`
+/// 在子 run 选模链中优先级最高，压过 role `[model] preferred`）。
+pub fn validate_spawn_model(
+    config: &Config,
+    paths: &RuntimePaths,
+    spec: &str,
+) -> Result<String, String> {
+    let models = ModelsConfig::load(&models_path(paths.root()))
+        .map_err(|e| e.message(soxbot_core::i18n::Lang::Zh).to_string())?;
+    let (prov, mdl) = match spec.split_once('/') {
+        Some((p, m)) => (p.to_string(), m.to_string()),
+        None => (config.default_provider.clone(), spec.to_string()),
+    };
+    let env = |name: &str| std::env::var(name).ok();
+    let r = if config.use_keychain {
+        let kc = soxbot_core::provider::keychain::MacKeychain;
+        models.select_with_store(&prov, &mdl, &env, Some(&kc))
+    } else {
+        models.select(&prov, &mdl, &env)
+    };
+    r.map_err(|e| {
+        rtzh(
+            soxbot_core::i18n::Key::RtRunModelSelectFailed,
+            &[&e.to_string()],
+        )
+    })?;
+    Ok(format!("{prov}/{mdl}"))
+}
+
+/// **ADR-063 B 批次（spawn 级指定模型）**：`/spawn` 尾缀 `--model <spec>` 剥离
+/// （纯函数，可测）。`--model` 必须是**尾缀旗**——goal 正文中间的 `--model`
+/// 原样保留（不吞用户文本）。空值 ⇒ `Err`（fail-loud，不静默吞）。
+///
+/// **歧义判据（自明性口径，诚实边界）**：真旗 = 尾两 token 恰为
+/// `--model <spec>` 且 spec 不含空白（旗值不可能带空格）。**无法区分**的歧义：
+/// 「修bug --model glm」（真旗）与「解释 --model 的用法」（正文引用旗名）同形
+/// ——旗语义优先（剥）；goal 里真需引用 `--model` 字样的用户请改写措辞
+/// （如「--model 参数的用法」→「model 参数的用法」）。此边界不藏：判据即文档。
+///
+/// 返回 `(goal 剥离后余串, Option<spec>)`。
+#[must_use]
+pub fn strip_spawn_model_flag(args: &str) -> Result<(String, Option<String>), String> {
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    let n = tokens.len();
+    if n >= 2 && tokens[n - 2] == "--model" {
+        let spec = tokens[n - 1];
+        // spec 含空白 ⇒ 必是正文（`--model` 只是正文里的词，后面跟了普通文本）——
+        // 不剥、不 Err（「解释一下 --model 的用法」即此形态：原样保留）。
+        if spec.contains(char::is_whitespace) {
+            return Ok((args.trim().to_string(), None));
+        }
+        // 真旗：剥尾两 token（按原文本尾部回退两次空白边界——保留原始分隔形态）。
+        let mut end = args.trim_end().len();
+        for _ in 0..2 {
+            end = args[..end]
+                .trim_end()
+                .rfind(char::is_whitespace)
+                .unwrap_or(0);
+        }
+        let rest = args[..end].trim_end();
+        return Ok((rest.to_string(), Some(spec.to_string())));
+    }
+    if tokens.len() == 1 && tokens[0] == "--model" {
+        // 独旗缺值 ⇒ fail-loud（不静默吞）。
+        return Err("--model".to_string());
+    }
+    Ok((args.trim().to_string(), None))
 }
 
 fn resolve_advisor(
@@ -10510,6 +10605,210 @@ data: [DONE]\n\n";
             parent_raw.contains("\"origin\":\"tui:/spawn\"") && parent_raw.contains("tui:/spawn"),
             "父 origin 留痕：{parent_raw}"
         );
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **ADR-063 B 批次（spawn 级指定模型）**：`--model` 剥离纯函数五臂——
+    /// 尾缀命中 / role+model 兼得 / 正文中间的 `--model` 不吞 / 缺值 fail-loud /
+    /// 无旗零变化。
+    #[test]
+    fn strip_spawn_model_flag_arms() {
+        // ① 尾缀命中：goal 剥离、spec 带出。
+        let (g, m) = strip_spawn_model_flag("修一个bug --model glm-5.3-flash").expect("①");
+        assert_eq!(g, "修一个bug");
+        assert_eq!(m.as_deref(), Some("glm-5.3-flash"));
+        // ② role 形态 + model（role 消歧在 cli 层，剥离只管尾缀）。
+        let (g, m) = strip_spawn_model_flag("review: 总结 --model mock/m2").expect("②");
+        assert_eq!(g, "review: 总结");
+        assert_eq!(m.as_deref(), Some("mock/m2"));
+        // ③ 正文引用旗名（「--model 的用法」）：spec 不含空白 ⇒ 与真旗同形，
+        //    旗语义优先（剥）——诚实边界（判据即文档，见函数 doc）。
+        let (g, m) = strip_spawn_model_flag("解释一下 --model 的用法").expect("③");
+        assert_eq!(g, "解释一下");
+        assert_eq!(m.as_deref(), Some("的用法"));
+        // ③b spec 含空白 ⇒ 必是正文（不剥、不 Err）。
+        let (g, m) = strip_spawn_model_flag("讲讲 --model a b 的区别").expect("③b");
+        assert_eq!(g, "讲讲 --model a b 的区别");
+        assert_eq!(m, None);
+        // ④ 缺值：fail-loud Err（不静默吞）。
+        assert!(strip_spawn_model_flag("--model").is_err(), "④ 独旗应 Err");
+        // ⑤ 无旗零变化。
+        let (g, m) = strip_spawn_model_flag("普通任务").expect("⑤");
+        assert_eq!(g, "普通任务");
+        assert_eq!(m, None);
+    }
+
+    /// **ADR-063 B 批次（spawn 级指定模型）**：受理即验三臂——全名过 / 短名按
+    /// 默认 provider 补全过 / 未知模型与坏 models.json 均 fail-loud。
+    #[test]
+    fn validate_spawn_model_arms() {
+        let root = std::env::temp_dir().join(format!("soxbot-spawn-model-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"https://a","models":{"m2":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}"#,
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = config();
+        // ① 全名 ⇒ 过（原样归一）。
+        assert_eq!(
+            validate_spawn_model(&cfg, &paths, "mock/m2")
+                .expect("① 全名应过")
+                .as_str(),
+            "mock/m2"
+        );
+        // ② 短名 ⇒ 按 config.default_provider（mock）补全。
+        assert_eq!(
+            validate_spawn_model(&cfg, &paths, "m2")
+                .expect("② 短名应过")
+                .as_str(),
+            "mock/m2"
+        );
+        // ③ 未知模型 ⇒ Err（fail-loud，不摆假闸）。
+        assert!(
+            validate_spawn_model(&cfg, &paths, "mock/nope").is_err(),
+            "③ 未知模型应 Err"
+        );
+        // ④ models.json 坏 ⇒ Err（无法验证即拒绝）。
+        std::fs::write(root.join("models.json"), "{ broken").expect("写坏文件");
+        assert!(
+            validate_spawn_model(&cfg, &paths, "mock/m2").is_err(),
+            "④ 坏表应 Err"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **ADR-063 B 批次（spawn 级指定模型）**：`/spawn --model m2` 端到端——role
+    /// sidecar preferred=m1 存在，但调用面显式指定 m2 ⇒ 子 run 真跑在 **m2**
+    /// （请求体 model 字段捕获断言），`SubagentStarted.model` 显示指定模型
+    /// （压过 role preferred——选模链 `session_model` 最高优先级的机械证明）。
+    #[test]
+    fn spawn_direct_entry_model_flag_overrides_role_preferred() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"指定模型完成\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+        let captured: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
+        let cap = std::sync::Arc::clone(&captured);
+        let server = std::thread::spawn(move || {
+            let Ok((mut sock, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            let mut header_end = 0usize;
+            let mut body_len = 0usize;
+            // 与既有 mock 判例同口径：头部（含 content-length）收全 + 体收全再退出
+            // （请求体远大于 8192 单段——只读头部会截断 body，model 字段读不到）。
+            let mut n = 1usize;
+            while n > 0 && !(header_end > 0 && buf.len() >= header_end + body_len) {
+                n = sock.read(&mut tmp).unwrap_or(0);
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end == 0
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = pos + 4;
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    body_len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(usize::MAX);
+                    // 无 content-length（chunked 等）⇒ 体边界未知：头部收全即视为可解析
+                    //（canned 回包不依赖体完整性——捕获尽量全即可）。
+                }
+            }
+            // 请求体（含 model 字段）捕获后回 canned SSE。
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let body = String::from_utf8_lossy(&buf[pos + 4..]).to_string();
+                cap.lock().expect("捕获锁").push(body);
+            }
+            let _ = sock.write_all(sse.as_bytes());
+            let _ = sock.flush();
+        });
+        let root = std::env::temp_dir().join(format!("soxbot-spawn-mflag-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("roles")).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}},"m2":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        std::fs::write(
+            root.join("roles").join("senior.toml"),
+            "can_delegate = true\n\n[model]\npreferred = \"mock/m1\"\n",
+        )
+        .expect("写 role sidecar");
+        std::fs::write(root.join("roles").join("senior.md"), "你是资深研究员。")
+            .expect("写 role 正文");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = config();
+        let ws = std::env::temp_dir().join("soxbot-spawn-mflag-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let events: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = std::sync::Arc::default();
+        let ev_sink = std::sync::Arc::clone(&events);
+        let mut on_event = move |ev: &RunEvent| {
+            ev_sink.lock().expect("事件锁").push(ev.clone());
+        };
+        let overrides = RunOverrides {
+            sessions_dir: Some(root.join("sessions")),
+            // `/spawn --model m2` 的接线形态：验证后全名注入 session_model。
+            session_model: Some("mock/m2".to_string()),
+            ..RunOverrides::default()
+        };
+        let out = run_delegate_spawn(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "用指定模型修 bug",
+            Some("senior"),
+            "",
+            ApprovalPolicy::Deny,
+            &cancel,
+            None,
+            &SkillRoots::default(),
+            None,
+            &overrides,
+            None,
+            &mut on_event,
+        )
+        .expect("spawn 直调应成功");
+        assert!(out.ok, "子 run 成功：{}", out.contract);
+        // 机械判据①：子 run 请求体 model = m2（压过 role preferred=m1）。
+        //（请求体是格式化 JSON——断言按「model 字段值」口径，不锁分隔形态。）
+        let bodies = captured.lock().expect("捕获锁");
+        let has_model = |b: &str, name: &str| {
+            b.lines().any(|l| {
+                l.trim_start()
+                    .starts_with(&format!("\"model\": \"{name}\""))
+            })
+        };
+        assert!(
+            bodies.iter().any(|b| has_model(b, "m2")),
+            "子 run 必须以 m2 真跑：model 字段不在请求体"
+        );
+        assert!(
+            !bodies.iter().any(|b| has_model(b, "m1")),
+            "role preferred(m1) 不得生效"
+        );
+        drop(bodies);
+        // 机械判据②：SubagentStarted.model 显示指定模型（呈现与实跑一致）。
+        let evs = events.lock().expect("事件锁");
+        let shown = evs.iter().find_map(|ev| match ev {
+            RunEvent::SubagentStarted { model, .. } => model.clone(),
+            _ => None,
+        });
+        assert_eq!(shown.as_deref(), Some("m2"), "状态区须显示指定模型");
         server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
     }

@@ -5906,7 +5906,11 @@ catalog! { Key:
     /// TuiLockModeCell（ADR-043 #186；恒 zh，同上判例）。
     TuiLockModeCell = { zh: "模式 cell", en: "mode cell", ja: "モード cell" },
     /// ADR-033（/spawn 手动面）：无参用法回显。
-    TuiSpawnUsage = { zh: "用法：/spawn [role:]goal（role 可省 = 无角色；goal 不能为空）\n", en: "Usage: /spawn [role:]goal (role optional = none; goal must not be empty)\n", ja: "使い方: /spawn [role:]goal（role 省略可 = なし; goal は空不可）\n" },
+    TuiSpawnUsage = { zh: "用法：/spawn [role:][--model 模型] goal（role 可省 = 无角色；goal 不能为空；--model 尾缀 = 本派生子代理专用模型）\n", en: "Usage: /spawn [role:][--model MODEL] goal (role optional = none; goal must not be empty; trailing --model = model dedicated to this subagent)\n", ja: "使い方: /spawn [role:][--model モデル] goal（role 省略可 = なし; goal は空不可; --model 末尾 = 本サブエージェント専用モデル）\n" },
+    /// ADR-063 B 批次（/spawn --model）：模型旗缺值 fail-loud。
+    TuiSpawnModelMissing = { zh: "--model 后缺少模型名——用法：/spawn goal --model provider/model 或短名\n", en: "--model is missing a model name — usage: /spawn goal --model provider/model or a short name\n", ja: "--model の後にモデル名がありません——使い方: /spawn goal --model provider/model または短名\n" },
+    /// ADR-063 B 批次（/spawn --model）：派生受理回显的模型段（有 --model 时拼接用）。
+    TuiSpawnModel = { zh: "（模型：{}）", en: " (model: {})", ja: "（モデル: {}）" },
     /// ADR-033（/spawn）：派生受理回显（goal 首行摘要 + 角色段）。
     TuiSpawnStart = { zh: "⏵ 派生子代理 [{}]：{}{}\n", en: "⏵ Subagent spawned [{}]: {}{}\n", ja: "⏵ サブエージェント起動 [{}]: {}{}\n" },
     /// ADR-033（/spawn）：角色段（有 role 时拼接用）。
