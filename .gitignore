@@ -68,9 +68,11 @@ docs/tasks/capability-matrix.md
 docs/tasks/owner-walkthrough-*.md
 docs/tasks/evidence-*/
 docs/tasks/release-0.*-review*.md
-!docs/tasks/release-0.11.0-review.md
+docs/tasks/release-0.5.0-review-appendix/
 docs/tasks/_TEMPLATE*.md
 docs/tasks/README.md
+# 历史 Release Note 是开源仓库正当内容（版本演进记录），放行跟踪
+!docs/tasks/release-*.md
 # 一次性验证 spike（不入 workspace，证据按需本地保留）
 spikes/
 # 真云探针（指向私有网关，需供应商凭证，非开源内容）
