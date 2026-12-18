@@ -112,8 +112,8 @@ pub struct FirstArgs {
 /// 解析结果（T9 面；执行循环属 T12/T10）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// `--init [--force] [--from-pi]`：生成/覆写/迁移配置（幂等基线不变）。
-    Init { force: bool, from_pi: bool },
+    /// `--init [--force]`：生成/覆写配置（幂等基线不变）。
+    Init { force: bool },
     /// `doctor [--export]`：环境自检 + 诊断包（#107-T4）。
     Doctor { export: bool },
     /// `--print-config-schema`：导出 config.json 全量 schema（#101-T4 AC-3）。
@@ -1483,15 +1483,13 @@ where
         }
         "--init" => {
             let mut force = false;
-            let mut from_pi = false;
             for extra in it.by_ref() {
                 match extra.as_str() {
                     "--force" => force = true,
-                    "--from-pi" => from_pi = true,
                     other => return Err(ArgsError::UnknownFlag(other.to_string())),
                 }
             }
-            Ok(Command::Init { force, from_pi })
+            Ok(Command::Init { force })
         }
         "doctor" => {
             let mut export = false;
@@ -2085,10 +2083,7 @@ mod tests {
         assert_eq!(parse_args(["-V"]), Ok(Command::Version));
         assert_eq!(
             parse_args(["--init"]),
-            Ok(Command::Init {
-                force: false,
-                from_pi: false,
-            })
+            Ok(Command::Init { force: false })
         );
         assert_eq!(
             parse_args(["--init", "多余"]),
@@ -2147,24 +2142,11 @@ mod tests {
         );
         assert_eq!(
             parse_args(["--init", "--force"]),
-            Ok(Command::Init {
-                force: true,
-                from_pi: false,
-            })
+            Ok(Command::Init { force: true })
         );
         assert_eq!(
             parse_args(["--init", "--from-pi"]),
-            Ok(Command::Init {
-                force: false,
-                from_pi: true,
-            })
-        );
-        assert_eq!(
-            parse_args(["--init", "--force", "--from-pi"]),
-            Ok(Command::Init {
-                force: true,
-                from_pi: true,
-            })
+            Err(ArgsError::UnknownFlag("--from-pi".into()))
         );
         assert_eq!(
             parse_args(["doctor"]),
@@ -2977,10 +2959,7 @@ mod tests {
     fn primary_paths_parse() {
         assert_eq!(
             parse_args(["--init"]),
-            Ok(Command::Init {
-                force: false,
-                from_pi: false,
-            })
+            Ok(Command::Init { force: false })
         );
         assert_eq!(
             parse_args(["-p", "修复登录 bug"]),

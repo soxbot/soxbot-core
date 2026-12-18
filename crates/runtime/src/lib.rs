@@ -23,7 +23,6 @@ pub mod lifecycle;
 pub mod lock;
 pub mod logging;
 pub mod paths;
-pub mod pi_migrate;
 pub mod queue;
 /// `intent-cache-echo` S1：意图路由判定缓存（配置未变 = 跳过判定；journal 载体）。
 pub mod route_cache;

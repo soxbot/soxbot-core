@@ -146,7 +146,7 @@ pub const SUBCOMMANDS: &[SubcommandHelp] = &[
     },
     SubcommandHelp {
         name: "init",
-        usage: "--init [--force] [--from-pi]",
+        usage: "--init [--force]",
         desc: Text::key(Key::HelpSubInitDesc),
     },
 ];
@@ -416,11 +416,6 @@ pub const GROUPS: &[HelpGroup] = &[
                 forms: &["--force"],
                 value: Text::lit(""),
                 desc: Text::key(Key::HelpFlagForceDesc),
-            },
-            FlagHelp {
-                forms: &["--from-pi"],
-                value: Text::lit(""),
-                desc: Text::key(Key::HelpFlagFromPiDesc),
             },
             FlagHelp {
                 forms: &["--export"],

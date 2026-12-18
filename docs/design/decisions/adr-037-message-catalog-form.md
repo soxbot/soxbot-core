@@ -5,7 +5,7 @@
 - 关联：[ADR-035](adr-035-multilingual-locale-and-prompt-english.md)（本文是其 §2.4「第二刀」的形态决策记录）、
   [ADR-023](adr-023-tui-presentation-fidelity.md)（TUI 呈现层——TUI 文案由此经 `tui_style::lang()` 全局态取词）、
   Issue #169（T1–T8 任务源，本文记 T1/T2/T3/T4/T5 的形态结论）
-- 记录人：liangbo-odn（liangbo@onedotnet.com）
+- 记录人：soxbot maintainers
 
 ## 1. 背景
 

@@ -85,18 +85,18 @@ fn tc_ac7_1_binary_init_creates_then_idempotent() {
 #[test]
 fn tc_ac7_3_binary_run_print_failure_contract() {
     let tmp = tempfile::tempdir().expect("tmpdir");
-    // 先 --init（config + models 就位；apiKey=$SOXBOT_API_KEY 引用）
+    // 先 --init（config + models 就位；apiKey=$OPENAI_API_KEY 引用）
     let init = bin()
         .arg("--init")
         .env("SOXBOT_HOME", tmp.path())
         .output()
         .expect("运行 --init 失败");
     assert!(init.status.success(), "init 应成功：{init:?}");
-    // -p：env 无 SOXBOT_API_KEY ⇒ select 前置失败 ⇒ 失败契约（不触网）
+    // -p：env 无 OPENAI_API_KEY ⇒ select 前置失败 ⇒ 失败契约（不触网）
     let output = bin()
         .args(["-p", "修复登录 bug"])
         .env("SOXBOT_HOME", tmp.path())
-        .env_remove("SOXBOT_API_KEY")
+        .env_remove("OPENAI_API_KEY")
         .output()
         .expect("运行 soxbot -p 失败");
     assert_eq!(
@@ -107,7 +107,7 @@ fn tc_ac7_3_binary_run_print_failure_contract() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Run 失败："), "{stdout}");
     assert!(
-        stdout.contains("SOXBOT_API_KEY"),
+        stdout.contains("OPENAI_API_KEY"),
         "应指引缺失的 env：{stdout}"
     );
     assert!(
@@ -119,7 +119,7 @@ fn tc_ac7_3_binary_run_print_failure_contract() {
     let with_a = bin()
         .args(["-p", "跑测试", "-a"])
         .env("SOXBOT_HOME", tmp.path())
-        .env_remove("SOXBOT_API_KEY")
+        .env_remove("OPENAI_API_KEY")
         .output()
         .expect("运行 soxbot -p -a 失败");
     assert_eq!(with_a.status.code(), Some(1));
@@ -195,7 +195,7 @@ fn tc_t6_role_fail_closed_print_exit_2() {
         .arg("--role")
         .arg("nope")
         .env("SOXBOT_HOME", tmp.path())
-        .env_remove("SOXBOT_API_KEY")
+        .env_remove("OPENAI_API_KEY")
         .output()
         .expect("运行 soxbot -p --role nope");
     assert_eq!(out.status.code(), Some(2), "未知角色须 exit 2：{out:?}");
@@ -1091,7 +1091,7 @@ fn attach_watch_approval_answer_roundtrip() {
     let mut doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&cfg).expect("read config")).expect("parse");
     doc["approval"] = serde_json::json!({ "mode": "ask", "answerTimeoutMs": 30000 });
-    // provider 指向 mock（init 模板的 defaultProvider=jingyuan 在测试环境无对应
+    // provider 指向 mock（init 模板的 defaultProvider=openai 在测试环境无对应
     // models.json 条目 ⇒ provider 解析失败 ⇒ run 立刻 failed ⇒ 审批问询永不产生）。
     doc["defaultProvider"] = serde_json::json!("mock");
     doc["defaultModel"] = serde_json::json!("m");
@@ -1230,7 +1230,7 @@ fn mat_5_1_model_auto_flag_enables_routing_and_keeps_default_model() {
     let output = bin()
         .args(["-p", "目标", "--model", "auto"])
         .env("SOXBOT_HOME", tmp.path())
-        .env_remove("SOXBOT_API_KEY")
+        .env_remove("OPENAI_API_KEY")
         .output()
         .expect("运行 soxbot -p --model auto 失败");
     // 不关心 run 的成败（无凭据 ⇒ 前置失败 exit 1 属正常），只关心 config 落盘。

@@ -240,28 +240,6 @@ pub enum ConfigKind {
         /// 环境变量名（原样，不译）。
         env: String,
     },
-    /// pi 配置缺失。
-    PiConfigMissing {
-        /// settings 路径。
-        settings: String,
-        /// models 路径。
-        models: String,
-    },
-    /// `settings.json` 解析失败。
-    PiSettingsJsonParse {
-        /// 底层 serde reason。
-        source: String,
-    },
-    /// models 序列化失败。
-    PiModelsSerialize {
-        /// 底层 serde reason。
-        source: String,
-    },
-    /// config 序列化失败。
-    PiConfigSerialize {
-        /// 底层 serde reason。
-        source: String,
-    },
     /// 写文件失败。
     WritePathFailed {
         /// 路径。
@@ -542,10 +520,6 @@ impl ConfigKind {
             Self::NetSearchSearxngNeedsBaseUrl => Key::RtCfgNetSearchSearxngNeedsBaseUrl,
             Self::NetSearchApiKeyRefInvalid { .. } => Key::RtCfgNetSearchApiKeyRefInvalid,
             Self::HomeMissing { .. } => Key::RtCfgHomeMissing,
-            Self::PiConfigMissing { .. } => Key::RtCfgPiConfigMissing,
-            Self::PiSettingsJsonParse { .. } => Key::RtCfgPiSettingsJsonParse,
-            Self::PiModelsSerialize { .. } => Key::RtCfgPiModelsSerialize,
-            Self::PiConfigSerialize { .. } => Key::RtCfgPiConfigSerialize,
             Self::WritePathFailed { .. } => Key::RtCfgWritePathFailed,
             Self::ReadFileMissingHint { .. } => Key::RtCfgReadFileMissingHint,
             Self::KeyNameEmpty => Key::RtCfgKeyNameEmpty,
@@ -612,9 +586,6 @@ impl ConfigKind {
             Self::UnknownTopKey { key, known } => vec![key.clone(), known.clone()],
             Self::JsonParse { source }
             | Self::ModelsJsonParse { source }
-            | Self::PiSettingsJsonParse { source }
-            | Self::PiModelsSerialize { source }
-            | Self::PiConfigSerialize { source }
             | Self::ValueSerialize { source }
             | Self::Serialize { source }
             | Self::RegistrySerialize { source }
@@ -660,9 +631,6 @@ impl ConfigKind {
                 available,
             } => vec![provider.clone(), available.clone()],
             Self::HomeMissing { env } => vec![env.clone()],
-            Self::PiConfigMissing { settings, models } => {
-                vec![settings.clone(), models.clone()]
-            }
             Self::KeyPathEmptySegment { key } | Self::KeyPathParentNotObject { key } => {
                 vec![key.clone()]
             }
@@ -921,7 +889,7 @@ impl std::error::Error for RuntimeError {
 ///
 /// # 为什么必须结构化（Epic #169 T4-B）
 ///
-/// 旧形态是 `Vec<String>`：句子在**产出点**（`pi_migrate` / `Config::from_json_with_warnings`）
+/// 旧形态是 `Vec<String>`：句子在**产出点**（`Config::from_json_with_warnings`）
 /// 就被铸成中文 ⇒ 消费点（`main.rs` 的两处 `警告：{w}`）只能原样透传，`lang=en` 时
 /// 必然产出「英文前缀 + 中文正文」的半翻译（§23.2 明禁）。
 ///
@@ -930,23 +898,6 @@ impl std::error::Error for RuntimeError {
 /// `ArgsError::Invalid(Key, Vec<String>)` 同款判例（台账 §23.1）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeWarning {
-    /// pi 迁移：`providers` 为空（doctor 将报 ✘）。
-    PiProvidersEmpty,
-    /// pi 迁移：apiKey 非 `$ENV` 引用 ⇒ 跳过（不搬密钥；载荷 = provider 名，原样）。
-    PiApiKeySkipped {
-        /// provider 名（原样，不译）。
-        provider: String,
-    },
-    /// pi 迁移：baseUrl 剥 `/v1` 尾（载荷 = provider 名，原样）。
-    PiBaseUrlStripped {
-        /// provider 名（原样，不译）。
-        provider: String,
-    },
-    /// pi 迁移：pi 专有段（compat/input）已丢弃（载荷 = provider 名，原样）。
-    PiCompatDropped {
-        /// provider 名（原样，不译）。
-        provider: String,
-    },
     /// config.json 含未知顶层键——容忍不拒启（前向兼容，载荷 = 键名，原样）。
     ConfigUnknownKey {
         /// 未知键名（原样，不译）。
@@ -966,10 +917,6 @@ impl RuntimeWarning {
     pub fn key(&self) -> soxbot_core::i18n::Key {
         use soxbot_core::i18n::Key;
         match self {
-            Self::PiProvidersEmpty => Key::PiWarnProvidersEmpty,
-            Self::PiApiKeySkipped { .. } => Key::PiWarnApiKeySkipped,
-            Self::PiBaseUrlStripped { .. } => Key::PiWarnBaseUrlStripped,
-            Self::PiCompatDropped { .. } => Key::PiWarnCompatDropped,
             Self::ConfigUnknownKey { .. } => Key::CfgWarnUnknownKey,
             Self::ConfigRemovedKey { .. } => Key::CfgWarnRemovedKey,
         }
@@ -979,10 +926,6 @@ impl RuntimeWarning {
     #[must_use]
     pub fn args(&self) -> Vec<&str> {
         match self {
-            Self::PiProvidersEmpty => Vec::new(),
-            Self::PiApiKeySkipped { provider }
-            | Self::PiBaseUrlStripped { provider }
-            | Self::PiCompatDropped { provider } => vec![provider.as_str()],
             Self::ConfigUnknownKey { key } => vec![key.as_str()],
             Self::ConfigRemovedKey { key } => vec![key.as_str()],
         }
@@ -1100,16 +1043,6 @@ mod tests {
     #[test]
     fn t4b_every_runtime_warning_renders_cjk_free_english() {
         let all = [
-            RuntimeWarning::PiProvidersEmpty,
-            RuntimeWarning::PiApiKeySkipped {
-                provider: "p".into(),
-            },
-            RuntimeWarning::PiBaseUrlStripped {
-                provider: "p".into(),
-            },
-            RuntimeWarning::PiCompatDropped {
-                provider: "p".into(),
-            },
             RuntimeWarning::ConfigUnknownKey {
                 key: "futureSection".into(),
             },
@@ -1135,16 +1068,13 @@ mod tests {
     #[test]
     fn t4b_render_warnings_batch_follows_lang() {
         let ws = [
-            RuntimeWarning::PiProvidersEmpty,
             RuntimeWarning::ConfigUnknownKey { key: "x".into() },
         ];
         let en = render_warnings(&ws, soxbot_core::i18n::Lang::En);
-        assert_eq!(en.len(), 2);
-        assert!(en[0].contains("empty"), "{en:?}");
-        assert!(en[1].contains("unknown"), "{en:?}");
+        assert_eq!(en.len(), 1);
+        assert!(en[0].contains("unknown"), "{en:?}");
         let zh = render_warnings(&ws, soxbot_core::i18n::Lang::Zh);
-        assert!(zh[0].contains("为空"), "{zh:?}");
-        assert!(zh[1].contains("未知"), "{zh:?}");
+        assert!(zh[0].contains("未知"), "{zh:?}");
     }
 }
 
@@ -1254,13 +1184,6 @@ mod t4d_tests {
             ConfigKind::NetSearchSearxngNeedsBaseUrl,
             ConfigKind::NetSearchApiKeyRefInvalid { raw: P.into() },
             ConfigKind::HomeMissing { env: P.into() },
-            ConfigKind::PiConfigMissing {
-                settings: P.into(),
-                models: P.into(),
-            },
-            ConfigKind::PiSettingsJsonParse { source: P.into() },
-            ConfigKind::PiModelsSerialize { source: P.into() },
-            ConfigKind::PiConfigSerialize { source: P.into() },
             ConfigKind::WritePathFailed {
                 path: P.into(),
                 source: P.into(),
@@ -1365,10 +1288,10 @@ mod t4d_tests {
                 source: P.into(),
             },
         ];
-        // 变体数守卫：`ConfigKind` 有 70 个变体（与文案表 `RtCfg*` 键数一致）。
+        // 变体数守卫：`ConfigKind` 有 66 个变体（与文案表 `RtCfg*` 键数一致；开源前剥离 4 个 pi 变体）。
         assert_eq!(
             kinds.len(),
-            70,
+            66,
             "ConfigKind 变体数与守卫清单不符（新增变体须补测）"
         );
         for k in &kinds {
@@ -1469,10 +1392,6 @@ mod t4d_tests {
                         | Key::RtCfgNetSearchSearxngNeedsBaseUrl
                         | Key::RtCfgNetSearchApiKeyRefInvalid
                         | Key::RtCfgHomeMissing
-                        | Key::RtCfgPiConfigMissing
-                        | Key::RtCfgPiSettingsJsonParse
-                        | Key::RtCfgPiModelsSerialize
-                        | Key::RtCfgPiConfigSerialize
                         | Key::RtCfgWritePathFailed
                         | Key::RtCfgReadFileMissingHint
                         | Key::RtCfgKeyNameEmpty
@@ -1520,8 +1439,8 @@ mod t4d_tests {
             })
             .count();
         assert_eq!(
-            cfg_keys, 70,
-            "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 70"
+            cfg_keys, 66,
+            "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 66"
         );
     }
 

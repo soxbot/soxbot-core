@@ -14,7 +14,7 @@ soxbot 0.5.0 —— 常驻 Runtime + 多 Shell 的 AI agent
   install <source>                             安装技能/包（源形：path: / git: / npm:）
   models sync [--url <u>] [--out <file>]       从聚合平台拉模型目录，生成 models.json 候选片段（人工审阅合并；无网络 fail-closed）
   update <--all|--skills|--models|--self>      更新已安装技能 / 回显模型清单 / 打印升级指引（零下载、零执行）
-  --init [--force] [--from-pi]                 幂等生成 ~/.soxbot 骨架（已存在则跳过，不覆盖）
+  --init [--force]                             幂等生成 ~/.soxbot 骨架（已存在则跳过，不覆盖）
 
 选项：
 
@@ -79,7 +79,6 @@ soxbot 0.5.0 —— 常驻 Runtime + 多 Shell 的 AI agent
 
   子命令选项
     --force                                --init：已存在的文件也覆盖
-    --from-pi                              --init：从 ~/.pi/agent 只读导入现有配置
     --export                               doctor：另落诊断包并打印其路径
     --url  <u>                             models sync：聚合平台目录地址（缺省 = models.json 单 provider 的 baseUrl）
     --out  <file>                          models sync：片段输出文件（缺省 = stdout；不写 models.json）

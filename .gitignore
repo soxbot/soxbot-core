@@ -14,6 +14,18 @@ Thumbs.db
 .env.*
 !.env.example
 
+# 本地/全局 agent 规范与个人 agent 配置：永不进仓库（项目级规范用 AGENTS.example.md 作模板，
+# 复制为本地 AGENTS.md；AGENTS.md 属上下文文件家族，运行时按发现机制读取）
+AGENTS.md
+.agents/
+.codex/
+.pi/
+.pi-lens.json
+
+# spike 构建产物与素材（一次性验证，不入 workspace）
+spikes/**/target/
+spikes/**/node_modules/
+
 # 依赖与构建产物
 node_modules/
 dist/

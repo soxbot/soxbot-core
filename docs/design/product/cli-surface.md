@@ -93,7 +93,7 @@
 | 4 | 凭据引导：写 `$ENV_VAR` 引用或存入 **OS Keychain**（不落明文） |
 | 5 | 环境自检（等价 `doctor` 前置）：平台工具（bash/git/ffmpeg）、终端能力、磁盘、编码 |
 | 6 | 打印"下一步"：`soxbot` 直接开始；修改 `models.json` 接入本地算力 |
-| 参数 | `--force`（覆盖）、`--from-pi`（**从现有 pi 配置只读导入**，业主已批准）、`--no-keychain`、`--profile <name>` |
+| 参数 | `--force`（覆盖）、`--no-keychain`、`--profile <name>` |
 
 ## 5. CLI 子命令（收敛后：pi 级 + daemon 强制）
 
@@ -101,7 +101,7 @@
 | -------- | ------ | ------ |
 | `soxbot` / `soxbot "<prompt>"` | 启动 TUI（自动拉起 Runtime）；带 prompt 作为首条输入 | M1a |
 | `soxbot -p "<goal>"` | 一次性执行并打印结果后退出（对齐 pi 的 `-p`） | M1a |
-| `soxbot --init` | 初始化向导（见 §4） | M1a（同格注明：`--force` / `--from-pi` → M1c） |
+| `soxbot --init` | 初始化向导（见 §4） | M1a（同格注明：`--force` → M1c） |
 | `soxbot config <get\|set\|edit\|path\|list>` | 配置读写（对齐 pi 的 `pi config`） | M1c |
 | `soxbot install <source>` | 安装技能/扩展包（对齐 pi 的 `pi install`；支持 npm/git/path） | M1c |
 | `soxbot update [--all\|--skills\|--models\|--self]` | 更新（对齐 pi 的 `pi update`） | M1c |
@@ -498,7 +498,7 @@ TUI **界面文案**的 i18n 不在本条范围（第二刀，另立 Issue）。
 | --- | ------ | ------ |
 | 1 | 短别名 `sx` | ❌ 不提供 |
 | 2 | 配置格式 | ✅ `config.json`（与 pi 一致）；`models.json` 沿用 pi schema |
-| 3 | `--init --from-pi` | ✅ 支持（只读导入） |
+| 3 | `--init --from-pi` | ❌ 已移除（开源前剥离 pi 耦合；历史决议仅内部存档） |
 | 4 | Run 暴露方式 | ✅ 自然语言即 Run |
 | 5 | 并发模型 | ✅ 固化为 ADR-014（A 支持 / B 排队 / C 设计在实现后置） |
 | 6 | `/share` 类外发 | ✅ **M2+ 前不实现**（保留设计） |

@@ -668,12 +668,6 @@ catalog! { Key:
     },
     /// `--force`：说明。
     HelpFlagForceDesc = { zh: "--init：已存在的文件也覆盖", en: "--init: overwrite even existing files", ja: "--init：既存ファイルも上書きする" },
-    /// `--from-pi`：说明。
-    HelpFlagFromPiDesc = {
-        zh: "--init：从 ~/.pi/agent 只读导入现有配置",
-        en: "--init: read-only import of the existing configuration from ~/.pi/agent",
-        ja: "--init：~/.pi/agent から既存設定を読み取り専用で取り込む"
-    },
     /// `--export`：说明。
     HelpFlagExportDesc = { zh: "doctor：另落诊断包并打印其路径", en: "doctor: also write a diagnostic bundle and print its path", ja: "doctor：診断パッケージも出力し、そのパスを表示" },
     /// `--all`（update）：说明。
@@ -1358,11 +1352,11 @@ catalog! { Key:
         en: "forced (--force overwrite, the original is saved as .bak)",
         ja: "forced（--force で上書き、元ファイルは .bak として保存）"
     },
-    /// `--init --from-pi`：`HOME` 未设置。
+    /// `HOME` 未设置。
     InitHomeUnset = {
-        zh: "HOME 未设置——无法定位 pi 配置（~/.pi/agent）",
-        en: "HOME is not set: cannot locate the pi config (~/.pi/agent)",
-        ja: "HOME が未設定：pi 設定（~/.pi/agent）を特定できません"
+        zh: "HOME 未设置——无法确定运行时目录",
+        en: "HOME is not set: cannot determine the runtime directory",
+        ja: "HOME が未設定：ランタイムディレクトリを特定できません"
     },
     // ── `--init` 写盘错误（T3 第五片）──
     // ★ 载荷口径：`{}` ① = 路径（原样）、② = 底层原因（原样，`std::io::Error` 的
@@ -2414,32 +2408,6 @@ catalog! { Key:
         zh: "password 不得以 '-' 开头（security CLI 限制）",
         en: "password must not start with '-' (security CLI limitation)",
         ja: "password を '-' で始めることはできません（security CLI の制限）"
-    },
-
-    // ── #169 T4-B：pi 迁移警告（`{}` = provider 名，原样；`#91 裁定` 是 Issue 号不译） ──
-    /// pi 迁移：`providers` 为空。
-    PiWarnProvidersEmpty = {
-        zh: "pi models.json providers 为空——生成空 providers（doctor 将报 ✘）",
-        en: "pi models.json providers is empty — generating empty providers (doctor will report ✘)",
-        ja: "pi models.json の providers が空です——空の providers を生成します（doctor は ✘ を報告します）"
-    },
-    /// pi 迁移：apiKey 非 `$ENV` 引用 ⇒ 跳过（不搬密钥）。
-    PiWarnApiKeySkipped = {
-        zh: "provider {}：apiKey 非 $ENV 引用——跳过（不搬密钥）",
-        en: "provider {}: apiKey is not an $ENV reference — skipped (keys are not migrated)",
-        ja: "provider {}：apiKey が $ENV 参照ではありません——スキップします（鍵は移行しません）"
-    },
-    /// pi 迁移：baseUrl 剥 `/v1` 尾。
-    PiWarnBaseUrlStripped = {
-        zh: "provider {}：baseUrl 剥 /v1 尾（#91 裁定）",
-        en: "provider {}: baseUrl has its /v1 suffix stripped (#91 decision)",
-        ja: "provider {}：baseUrl の /v1 末尾を削除しました（#91 の裁定）"
-    },
-    /// pi 迁移：pi 专有段（compat/input）已丢弃。
-    PiWarnCompatDropped = {
-        zh: "provider {}：pi 专有段（compat/input）已丢弃",
-        en: "provider {}: pi-specific sections (compat/input) dropped",
-        ja: "provider {}：pi 固有セクション（compat/input）を破棄しました"
     },
 
     // ── #169 T4-B：config 未知顶层键告警（`{}` = 键名，原样） ──
@@ -3597,26 +3565,6 @@ catalog! { Key:
         zh: "{} 与 HOME 均为空：无法确定运行时目录（不回落当前目录）",
         en: "both {} and HOME are empty: cannot determine the runtime directory (no fallback to the current directory)",
         ja: "{} と HOME がどちらも空です：ランタイムディレクトリを決定できません（カレントディレクトリへフォールバックしません）"
-    },
-    RtCfgPiConfigMissing = {
-        zh: "pi 配置缺失：{} 与 {} 需同时存在",
-        en: "pi config missing: {} and {} must both exist",
-        ja: "pi 設定がありません：{} と {} の両方が必要です"
-    },
-    RtCfgPiSettingsJsonParse = {
-        zh: "settings.json 解析失败：{}",
-        en: "settings.json parse failed: {}",
-        ja: "settings.json の解析に失敗：{}"
-    },
-    RtCfgPiModelsSerialize = {
-        zh: "models 序列化失败：{}",
-        en: "models serialization failed: {}",
-        ja: "models のシリアライズに失敗：{}"
-    },
-    RtCfgPiConfigSerialize = {
-        zh: "config 序列化失败：{}",
-        en: "config serialization failed: {}",
-        ja: "config のシリアライズに失敗：{}"
     },
     RtCfgWritePathFailed = {
         zh: "写 {} 失败：{}",

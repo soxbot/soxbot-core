@@ -15,7 +15,7 @@
 >   `~/.pi/agent/install/releases/1.5.2/node_modules/@earendil-works/`
 >   （`pi-coding-agent/docs/*.md`；TUI 引擎真源 **`pi-tui/dist/*.js`（未压缩）** +
 >   `pi-coding-agent/dist/modes/interactive/tui-renderer.js`）。
-> - **codex-cli 0.146.0**：本机 `/Users/liangbo/.bun/bin/codex`（`codex --help`；`~/.codex/config.toml`）。
+> - **codex-cli 0.146.0**：本机 `~/.bun/bin/codex`（`codex --help`；`~/.codex/config.toml`）。
 >   **TUI 内部实现无本地源码/文档 ⇒ 本文件里 codex 一栏只写可核实项，其余标「未验证」。**
 
 ---

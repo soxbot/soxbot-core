@@ -1419,7 +1419,7 @@ WT2="$STD_TMP/wt2"
 if git -C "$ROOT_DIR" worktree add --detach "$WT2" HEAD >/dev/null 2>&1; then
   ln -s templates/roles.md "$WT2/docs/agents/rollink.md"
   git -C "$WT2" add docs/agents/rollink.md
-  git -C "$WT2" -c user.name=liangbo-odn -c user.email=liangbo@onedotnet.com commit -q -m "tmp symlink for negative test"
+  git -C "$WT2" -c user.name=soxbot-negative-test -c user.email=negative-test@example.invalid commit -q -m "tmp symlink for negative test"
   printf 'docs/agents/rollink.md\tdocs/agents/rollink.md\n' >"$STD_TMP/map-link.txt"
   if STANDARD_MAP="$STD_TMP/map-link.txt" PI_AGENT_DIR="$STD3" "$WT2/scripts/sync-standard.sh" >"$STD_TMP/s17.log" 2>&1; then
     ko "TC-8-17 已提交符号链接真源必须被拒绝"

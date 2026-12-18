@@ -10,8 +10,7 @@ use soxbot_cli::tui_session::{
 };
 use soxbot_cli::{
     AuthSub, BootstrapAction, Command, ConfigAction, EXIT_RUNTIME_NOT_WIRED, InitReport, ModelsSub,
-    RuntimeSub, UpdateTarget, migrate_from_pi, parse_args, run_init_with, tui_bootstrap,
-    version_line,
+    RuntimeSub, UpdateTarget, parse_args, run_init_with, tui_bootstrap, version_line,
 };
 use soxbot_core::i18n::{Key, Lang};
 use soxbot_runtime::config_ops;
@@ -35,7 +34,7 @@ fn main() {
         Command::Version => println!("{}", version_line()),
         Command::RenderGallery { color } => cmd_render_gallery(color),
         Command::Help { topic } => cmd_help(topic),
-        Command::Init { force, from_pi } => cmd_init(force, from_pi),
+        Command::Init { force } => cmd_init(force),
         Command::Doctor { export } => cmd_doctor(export),
         Command::PrintConfigSchema => cmd_print_config_schema(),
         Command::RunPrint {
@@ -309,7 +308,7 @@ fn cmd_print_config_schema() {
 }
 
 /// `--init`：幂等生成，逐文件打印结果。
-fn cmd_init(force: bool, from_pi: bool) {
+fn cmd_init(force: bool) {
     // #169 T3：`--init` 必须在**没有** `config.json` 时可用（首次安装用户靠它自助）
     // ⇒ 语言只走 locale 判定链（不读 config；与 `cmd_help` 同口径）。
     let lang = soxbot_core::i18n::resolve_lang(None).lang;
@@ -335,30 +334,6 @@ fn cmd_init(force: bool, from_pi: bool) {
             println!("{}", Key::InitRoleExampleHint.get(lang));
         }
     };
-    if from_pi {
-        let pi_home = match std::env::var("HOME") {
-            Ok(h) => std::path::PathBuf::from(h).join(".pi/agent"),
-            Err(_) => {
-                eprintln!("soxbot init: {}", Key::InitHomeUnset.get(lang));
-                std::process::exit(1);
-            }
-        };
-        match migrate_from_pi(&paths, &pi_home, force) {
-            Ok((report, warnings)) => {
-                print_report(&report);
-                for w in &warnings {
-                    // #169 T4-B：警告已结构化（键 + 原样载荷）⇒ 按生效语言渲染，
-                    // 不再拼中文前缀（旧形态是「中文前缀 + 他 crate 中文正文」半翻译）。
-                    eprintln!("{}", w.render_line(lang));
-                }
-            }
-            Err(e) => {
-                eprintln!("soxbot --init --from-pi: {}", e.message(lang));
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
     match run_init_with(&paths, force) {
         Ok(report) => print_report(&report),
         Err(e) => {

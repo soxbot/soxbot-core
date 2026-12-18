@@ -222,7 +222,7 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 ## 4. 依据（pi 源码实测，2026-10-08）
 
 来源：`$PI/dist/bundle/chunks/chunk-64GOPQSC.js` / `chunk-H33F2TZD.js`
-（`$PI=/Users/liangbo/.pi/agent/install/releases/1.0.4/node_modules/@earendil-works/pi-coding-agent`）
+（`$PI=~/.pi/agent/install/releases/1.0.4/node_modules/@earendil-works/pi-coding-agent`）
 
 | 事实 | pi 实现 |
 | --- | --- |

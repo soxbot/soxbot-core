@@ -20,7 +20,7 @@ use soxbot_runtime::paths::RuntimePaths;
 ///
 /// 1. **写盘类**（`Backup` / `Overwrite` / `Write`）：载荷 ② = `std::io::Error`，
 ///    是**平台 OS 报文**（`Permission denied (os error 13)`）⇒ 翻前缀**不产生半翻译**。
-/// 2. **`Runtime` 类**（`ensure_root` / 模板自校验 / `plan_from_pi`）：载荷是
+/// 2. **`Runtime` 类**（`ensure_root` / 模板自校验）：载荷是
 ///    [`RuntimeError`] 的 `Display`，**本身就是一条完整句子**（`创建运行时目录 失败（…）`、
 ///    `config.json 无效：…`）⇒ 外层再套同义前缀会**重复**。
 ///
@@ -180,7 +180,7 @@ const ROLE_EXAMPLE_TOML: &str = r#"# soxbot role sidecar example (this file is i
 # tools_deny = ["net"]
 
 # [model]
-# preferred = "jingyuan/glm-5.3"   # "provider/model", or a short model name
+# preferred = "openai/gpt-4o"        # "provider/model", or a short model name
 # thinking = "medium"              # off minimal low medium high xhigh max
 "#;
 
@@ -198,8 +198,8 @@ fn config_json(paths: &RuntimePaths) -> String {
     format!(
         r#"{{
   "schema_version": 1,
-  "defaultProvider": "jingyuan",
-  "defaultModel": "glm-5.3",
+  "defaultProvider": "openai",
+  "defaultModel": "gpt-4o",
   "defaultThinkingLevel": "off",
   "sessionDir": "{session_dir}",
   "approval": {{ "mode": "ask" }},
@@ -211,21 +211,21 @@ fn config_json(paths: &RuntimePaths) -> String {
 }
 
 /// 生成 models.json 内容（T5 schema；R13：`apiKey` 必须是 `$ENV_VAR` 引用；
-/// 默认 provider=jingyuan / model=glm-5.3，端点为 jingyuan 网关（OpenAI completions 兼容；
-/// 容量与 pi 实用配置对齐，#91 业主裁定「不用 bigmodel.cn，直接用 jingyuan 的」）。
+/// 默认 provider=openai / model=gpt-4o，端点为 OpenAI 官方 API（OpenAI completions 兼容）。
+/// 开源占位：用户拿到后改成自己的网关/本地算力即可；不指向任何私有网关。
 fn models_json() -> String {
     r#"{
   "providers": {
-    "jingyuan": {
+    "openai": {
       "api": "openai-completions",
-      "baseUrl": "https://gateway.jingyuan.ai",
-      "apiKey": "$SOXBOT_API_KEY",
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKey": "$OPENAI_API_KEY",
       "models": {
-        "glm-5.3": {
-          "name": "GLM-5.3",
-          "reasoning": true,
-          "contextWindow": 1000000,
-          "maxTokens": 38400
+        "gpt-4o": {
+          "name": "GPT-4o",
+          "reasoning": false,
+          "contextWindow": 128000,
+          "maxTokens": 16384
         }
       }
     }
@@ -314,58 +314,6 @@ pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, In
     })
 }
 
-/// `--init --from-pi`：规划层居 `runtime::pi_migrate`（serde_json 只在 runtime——
-/// cli 零新依赖纪律）；本函数持写盘语义（skip/force/`.bak`，与 init 同）。
-/// sessionDir/logDir 由本侧按 paths 注入规划占位。
-///
-/// # Errors
-/// pi 规划失败（缺失/解析/自校验）；写盘失败。
-pub fn migrate_from_pi(
-    paths: &RuntimePaths,
-    pi_home: &Path,
-    force: bool,
-) -> Result<(InitReport, Vec<soxbot_runtime::error::RuntimeWarning>), InitError> {
-    let plan = soxbot_runtime::pi_migrate::plan_from_pi(pi_home).map_err(InitError::Runtime)?;
-    let session_dir = paths.root().join("sessions").display().to_string();
-    let log_dir = paths.root().join("logs").display().to_string();
-    paths.ensure_root().map_err(InitError::Runtime)?;
-    let mut outcomes = Vec::new();
-    for (name, content) in plan.files {
-        let content = content
-            .replace("__SESSION_DIR__", &session_dir)
-            .replace("__LOG_DIR__", &log_dir);
-        if name == "config.json" {
-            Config::from_json_validated(&content).map_err(InitError::Runtime)?;
-        }
-        let path = paths.root().join(&name);
-        if path.exists() {
-            if force {
-                let bak = path.with_extension("json.bak");
-                std::fs::copy(&path, &bak)
-                    .map_err(|e| InitError::Backup(path.clone(), e.to_string()))?;
-                std::fs::write(&path, content)
-                    .map_err(|e| InitError::Overwrite(path.clone(), e.to_string()))?;
-                outcomes.push(InitFileOutcome::Forced(path));
-            } else {
-                outcomes.push(InitFileOutcome::Skipped(path));
-            }
-        } else {
-            std::fs::write(&path, content)
-                .map_err(|e| InitError::Write(path.clone(), e.to_string()))?;
-            outcomes.push(InitFileOutcome::Created(path));
-        }
-    }
-    Ok((
-        InitReport {
-            outcomes,
-            // `--from-pi` 不生成 roles 示例：该路径语义是「只读导入既有 pi 配置」，
-            // 顺手写示例属于超范围副作用（cli-surface.md §4 把 `--from-pi` 定为只读导入）。
-            role_example: None,
-        },
-        plan.warnings,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,12 +343,12 @@ mod tests {
         // models.json：结构键齐全 + R13
         let models_text = std::fs::read_to_string(paths.root().join("models.json")).expect("读回");
         let v: Value = serde_json::from_str(&models_text).expect("合法 JSON");
-        let provider = &v["providers"]["jingyuan"];
+        let provider = &v["providers"]["openai"];
         assert_eq!(provider["api"], "openai-completions");
-        assert_eq!(provider["baseUrl"], "https://gateway.jingyuan.ai");
+        assert_eq!(provider["baseUrl"], "https://api.openai.com/v1");
         let key = provider["apiKey"].as_str().expect("apiKey");
         assert!(key.starts_with('$'), "R13：必须是 $ENV_VAR 引用：{key}");
-        let model = &provider["models"]["glm-5.3"];
+        let model = &provider["models"]["gpt-4o"];
         assert!(model["contextWindow"].as_u64().expect("contextWindow") > 0);
         assert!(model["maxTokens"].as_u64().expect("maxTokens") > 0);
     }
@@ -590,7 +538,6 @@ mod tests {
             soxbot_core::prompt::roles_dir(paths.root()).join(ROLE_EXAMPLE_NAME),
         ));
         assert!(probe.all_skipped(), "三者全 skipped ⇒ 才报全跳过");
-        // `--from-pi` 路径不产示例（None）⇒ 不减损原有语义。
         probe.role_example = None;
         assert!(probe.all_skipped(), "无示例时只看两文件");
     }
@@ -620,73 +567,6 @@ mod tests {
         assert!(
             Config::from_json_validated(&std::fs::read_to_string(&cfg_path).expect("读")).is_ok()
         );
-        drop(dir);
-    }
-
-    /// TC-D2-6：--from-pi——pi 形（数组 models/compat/input/\v1 尾）映射 + 不搬密钥 + 警告。
-    #[test]
-    fn t4_migrate_from_pi_fixture() {
-        let (dir, paths) = tmp_paths();
-        let pi = dir.path().join("pi-home");
-        std::fs::create_dir_all(&pi).expect("建 pi home");
-        std::fs::write(
-            pi.join("settings.json"),
-            r#"{"defaultProvider":"pi-p","defaultModel":"m1","defaultThinkingLevel":"low"}"#,
-        )
-        .expect("写 settings");
-        std::fs::write(
-            pi.join("models.json"),
-            r#"{"providers":{"pi-p":{"baseUrl":"https://gw.example/v1","api":"openai-completions","compat":{"x":true},"apiKey":"$PI_VAR","models":[{"id":"m1","name":"M One","contextWindow":10,"maxTokens":2,"reasoning":true,"input":["text"]}]}}}"#,
-        )
-        .expect("写 pi models");
-        let (report, warnings) = migrate_from_pi(&paths, &pi, false).expect("migrate");
-        assert_eq!(report.outcomes.len(), 2);
-        let cfg_s = std::fs::read_to_string(paths.root().join("config.json")).expect("读");
-        assert!(
-            cfg_s.contains("\"pi-p\"") && cfg_s.contains("\"m1\"") && cfg_s.contains("\"low\"")
-        );
-        let models_s = std::fs::read_to_string(paths.root().join("models.json")).expect("读");
-        assert!(models_s.contains("\"https://gw.example\""), "剥 /v1 尾");
-        assert!(!models_s.contains("/v1"));
-        assert!(models_s.contains("\"$PI_VAR\""), "密钥引用透传");
-        assert!(models_s.contains("\"M One\""), "数组→对象按 id");
-        use soxbot_runtime::error::RuntimeWarning;
-        assert!(
-            warnings
-                .iter()
-                .any(|w| matches!(w, RuntimeWarning::PiBaseUrlStripped { .. }))
-        );
-        assert!(
-            warnings
-                .iter()
-                .any(|w| matches!(w, RuntimeWarning::PiCompatDropped { .. }))
-        );
-        drop(dir);
-    }
-
-    /// TC-D2-6：明文 apiKey 跳过（不搬密钥）+ pi 缺失诚实拒。
-    #[test]
-    fn t4_migrate_rejects() {
-        let (dir, paths) = tmp_paths();
-        let pi = dir.path().join("pi-home");
-        std::fs::create_dir_all(&pi).expect("建");
-        std::fs::write(pi.join("settings.json"), "{}").expect("写 settings");
-        std::fs::write(
-            pi.join("models.json"),
-            r#"{"providers":{"bad":{"baseUrl":"https://x","api":"a","apiKey":"sk-literal","models":[]}}}"#,
-        )
-        .expect("写 models");
-        let (_report, warnings) = migrate_from_pi(&paths, &pi, false).expect("migrate 走通");
-        use soxbot_runtime::error::RuntimeWarning;
-        assert!(
-            warnings
-                .iter()
-                .any(|w| matches!(w, RuntimeWarning::PiApiKeySkipped { .. }))
-        );
-        let models_s = std::fs::read_to_string(paths.root().join("models.json")).expect("读");
-        assert!(!models_s.contains("sk-literal"));
-        // pi 缺失。
-        assert!(migrate_from_pi(&paths, &dir.path().join("nope"), false).is_err());
         drop(dir);
     }
 
