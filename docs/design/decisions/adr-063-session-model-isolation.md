@@ -81,3 +81,23 @@ overrides.session_model（本会话自选） > overrides.model_spec（派生链 
 - 多会话并发各用各的模型成为可能（隔离是选模链层面的，与并发模型无关）。
 - 「会话里指定模型跑子代理」的后续通道：调用级 `RunOverrides::session_model`
   已就位（本次只接了会话行自读；spawn 级显式指定属后续切片）。
+## §6 会话自选 ⇒ 本会话不路由（2026-12-26 业主实测缺陷修复）
+
+**缺陷**：业主在会话里选了 `deepseek-flash`，下一轮却被意图路由改判成 `glm-5.4`。
+根因：`apply_intent_routing` / `route_cache_eligible` 的「不路由」条件只认派生链
+（`overrides.model_spec`），不认会话自选（`overrides.session_model`）——全局
+`decision.enabled=true` 时路由照常改判。旧实现之所以没暴露，是因为选具体模型
+会顺手**关掉全局路由**（§5 已退役的耦合）；解耦后 runtime 缺少对应语义。
+
+**决定**：
+1. runtime：`session_model` 非空 ⇒ `apply_intent_routing` 原样返回、不进缓存面
+   （与派生链同口径）。用户点了名，路由不得替用户改主意。
+2. 呈现：`intent_footer_parts` 加 `session_pinned` ⇒ 会话自选时 intent 段隐藏
+   （D4：路由没在工作，状态栏不得声称它在工作）。
+3. 回落语义不变：清除自选（`set_model_override(.., None, None)`）⇒ 路由恢复；
+   `/model auto` 仍是全局开关（不是会话模型）。
+
+**判据**：`t197_session_pinned_model_skips_routing_even_when_enabled`
+（cheap 端口零请求 / 生效模型 = 自选 / journal 不新增 `intent-route` 行）、
+`t197_session_unpinned_restores_routing`、`mat_4_3_session_pinned_hides_intent_segment`。
+反向校验：去掉 runtime 判据 ⇒ 正向测试红。

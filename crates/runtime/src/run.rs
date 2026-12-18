@@ -2935,7 +2935,11 @@ fn apply_intent_routing(
     ),
     String,
 > {
-    if overrides.model_spec.is_some() {
+    // **会话模型隔离（ADR-063 §6）**：会话显式自选模型（`session_model`）与派生链
+    // 同口径——**本轮不路由**。用户点了名，路由不得替用户改主意（否则「选了 A 跑了 B」）。
+    if overrides.model_spec.is_some()
+        || overrides.session_model.as_deref().is_some_and(|s| !s.is_empty())
+    {
         return Ok((sel, None, None));
     }
     let Some(dec) = &config.decision else {
@@ -3030,7 +3034,13 @@ struct IntentRouteTrace {
 /// 路由已启用（`decision` 段存在且 `enabled=true`）且非派生链
 /// （`overrides.model_spec` 缺省；派生链本就跳过路由，不进缓存面）。
 fn route_cache_eligible(config: &Config, overrides: &RunOverrides) -> bool {
-    overrides.model_spec.is_none() && config.decision.as_ref().is_some_and(|d| d.enabled)
+    let session_pinned = overrides
+        .session_model
+        .as_deref()
+        .is_some_and(|s| !s.is_empty());
+    overrides.model_spec.is_none()
+        && !session_pinned
+        && config.decision.as_ref().is_some_and(|d| d.enabled)
 }
 
 /// `intent-cache-echo` S1：本会话当前配置签名（`route_cache::signature` 的
@@ -15051,6 +15061,100 @@ data: [DONE]\n\n";
                 .recv_timeout(std::time::Duration::from_millis(200))
                 .is_err(),
             "cheap 端口不得收到请求"
+        );
+    }
+
+    /// **ADR-063 §6 回归钉板**：会话显式自选模型（`sessions.model_*` 行）⇒ 续跑轮
+    /// **不路由**——用户点了名，路由不得替用户改主意（「选了 deepseek-flash 跑了 glm」）。
+    /// 判据三件：① 主力（自选）端口收到 goal、裁断端口**零请求**；② 生效模型 =
+    /// 自选；③ journal 无 `intent-route` 行。
+    #[test]
+    fn t197_session_pinned_model_skips_routing_even_when_enabled() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("session-pinned");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
+        )
+        .expect("models");
+        let cfg = decision_cfg("cheap/haiku-class");
+        // 先用 fresh 轮建会话（走全局默认 mock/m1 + 路由——与真实用户路径一致）。
+        let first = run_with(&cfg, &root, "这个函数什么意思").expect("fresh");
+        assert!(first.ok);
+        let before = intent_route_lines(&root, &first.session_id).len();
+        assert_eq!(before, 1, "前置：fresh 轮（全局默认）路由命中 ⇒ 恰 1 行");
+        // 用户在 TUI 选模 ⇒ 落会话行（`apply_session_model` 的写点）。
+        let store = soxbot_core::session::SessionStore::open(root.join("sessions"), None)
+            .expect("开库");
+        store
+            .set_model_override(&first.session_id, Some("mock"), Some("m1"))
+            .expect("写会话自选");
+        // 清掉 fresh 轮留下的队列（裁断请求会先被消费）。
+        while s.llm_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_ok() {}
+        while s.cheap_reqs
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_ok()
+        {}
+        let out = run_session_with(&cfg, &root, &first.session_id, "这个函数什么意思")
+            .expect("续跑");
+        assert!(out.ok);
+        let req = String::from_utf8_lossy(
+            &s.llm_reqs
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("自选模型收到请求"),
+        )
+        .to_string();
+        assert!(req.contains("这个函数什么意思"), "goal 走自选模型");
+        // 路由命中（trivial 0.93）必然把请求打到 cheap 端口——会话自选 ⇒ 该端口零请求。
+        assert!(
+            s.cheap_reqs
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "会话自选 ⇒ cheap 端口零请求（不路由）"
+        );
+        assert_eq!(
+            out.effective_model, "mock/m1",
+            "生效模型 = 会话自选（路由不得改判）"
+        );
+        // 续跑轮**不新增** intent-route 行（fresh 轮全局默认路由命中的行是既有基线）。
+        let after = intent_route_lines(&root, &first.session_id).len();
+        assert_eq!(after, before, "会话自选 ⇒ 续跑轮不新增 intent-route 行");
+    }
+
+    /// **ADR-063 §6 回归钉板（反向）**：清除会话自选（`set_model_override(.., None, None)`
+    /// = `/model` 回落全局语义）⇒ 路由恢复工作（全局 `decision.enabled` 仍是开关真源）。
+    #[test]
+    fn t197_session_unpinned_restores_routing() {
+        let s = stubs(jev_body("trivial", 0.93, 0.95));
+        let root = temp_root("session-unpinned");
+        std::fs::write(
+            root.join("models.json"),
+            models_cfg(s.primary_port, s.cheap_port, s.jev_port, true),
+        )
+        .expect("models");
+        let cfg = decision_cfg("cheap/haiku-class");
+        let first = run_with(&cfg, &root, "这个函数什么意思").expect("fresh");
+        assert!(first.ok);
+        let store = soxbot_core::session::SessionStore::open(root.join("sessions"), None)
+            .expect("开库");
+        // 写入再清除（模拟用户选了模型又改回全局默认）。
+        store
+            .set_model_override(&first.session_id, Some("mock"), Some("m1"))
+            .expect("写");
+        store
+            .set_model_override(&first.session_id, None, None)
+            .expect("清");
+        while s.llm_reqs.recv_timeout(std::time::Duration::from_millis(200)).is_ok() {}
+        while s.cheap_reqs
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_ok()
+        {}
+        let out = run_session_with(&cfg, &root, &first.session_id, "这个函数什么意思")
+            .expect("续跑");
+        assert!(out.ok);
+        assert_eq!(
+            out.effective_model, "cheap/haiku-class",
+            "清除自选 ⇒ 路由恢复 ⇒ 生效模型 = 判定结论"
         );
     }
 

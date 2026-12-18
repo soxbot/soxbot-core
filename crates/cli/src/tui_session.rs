@@ -2672,6 +2672,8 @@ fn intent_str<'a>(active: bool, model: Option<&'a str>) -> Option<&'a str> {
 /// 返回 `(裁断模型, 实际执行目标)`：
 /// - 路由关（`decision.enabled=false` / 缺段）/ 裁断模型空白 / 本会话装配失败过 ⇒ `None`
 ///   （intent 段不显示；路由没在工作，状态栏不得声称它在工作，D4）；
+/// - **会话显式自选模型**（`session_pinned`，ADR-063 §6）⇒ `None`——runtime 对会话
+///   自选**不路由**（`apply_intent_routing` 同口径），状态栏与实跑一致；
 /// - 路由开且未失败 ⇒ 裁断模型 = `decision.model`，执行目标 = `decision.high`
 ///   （配了 high 时工作档与回落档都落到它，D6）否则 `provider/defaultModel`。
 ///
@@ -2680,8 +2682,11 @@ fn intent_str<'a>(active: bool, model: Option<&'a str>) -> Option<&'a str> {
 fn intent_footer_parts(
     config: &soxbot_runtime::config::Config,
     failed: bool,
+    session_pinned: bool,
 ) -> Option<(String, String)> {
-    if failed {
+    // **ADR-063 §6**：会话显式自选模型 ⇒ runtime 不路由（`apply_intent_routing`
+    // 同口径）⇒ intent 段不显示（D4：路由没在工作，状态栏不得声称它在工作）。
+    if failed || session_pinned {
         return None;
     }
     let dec = config.decision.as_ref()?;
@@ -5539,6 +5544,20 @@ fn validate_model_choice(paths: &RuntimePaths, model: &str, provider: &str) -> R
         .map_err(|e| e.to_string())
 }
 
+/// **ADR-063 §6**：当前会话是否**显式自选**了模型（DB 行 `model_name` 非空）。
+/// 与 runtime 路由豁免（`apply_intent_routing`）同口径：自选 ⇒ 本会话不路由。
+fn session_model_pinned(
+    store: &Option<soxbot_core::session::SessionStore>,
+    session_cell: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
+) -> bool {
+    let sid = session_cell.lock().ok().and_then(|g| g.clone());
+    let (Some(sid), Some(st)) = (sid, store) else {
+        return false;
+    };
+    st.get(&sid)
+        .map(|v| v.meta.model_name.as_deref().is_some_and(|m| !m.is_empty()))
+        .unwrap_or(false)
+}
 /// **会话模型隔离**：footer/呈现层的**会话实际生效模型**（显示与实跑一致）。
 ///
 /// 会话有自选（DB 行 `model_name`）⇒ 显示 `provider/model` 自选值；
@@ -6380,7 +6399,11 @@ pub fn run_tui(
     // 路由开关本身不再在这里记——每帧从 `config.decision` 派生（`intent_footer_parts`），
     // `/model auto` / `/model <具体模型>` 热切换后下一帧即生效。
     let mut intent_failed = false;
-    let intent_parts = intent_footer_parts(&config, intent_failed);
+    let intent_parts = intent_footer_parts(
+        &config,
+        intent_failed,
+        session_model_pinned(&store, &session_cell),
+    );
     // **backlog-model-auto-toggle S4（D9）**：模型选择动作的统一收尾——配置**真的变了**
     //（`decision.enabled` / `defaultProvider` / `defaultModel` 任一变化）才重置装配失败标记，
     // 让下一轮重新装配（装配每轮重做，修好 models.json / 凭据后当场可恢复，不必重启会话）。
@@ -12170,8 +12193,13 @@ pub fn run_tui(
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         // **会话模型隔离**：footer 显示会话实际生效模型（自选优先——显示与实跑一致）。
         let model_display = session_model_display(&store, &session_cell, &model_str);
-        // **backlog-model-auto-toggle S4**：intent 段每帧派生（路由开关真源 = config）。
-        let intent_parts = intent_footer_parts(&config, intent_failed);
+        // **backlog-model-auto-toggle S4**：intent 段每帧派生（路由开关真源 = config，
+        // 会话自选 ⇒ 段隐藏——与 runtime 不路由同口径，ADR-063 §6）。
+        let intent_parts = intent_footer_parts(
+            &config,
+            intent_failed,
+            session_model_pinned(&store, &session_cell),
+        );
         // CPU 优化：5s 内不重读 `.git/HEAD`（磁盘 IO 缓存）。
         if last_git_check.elapsed() >= GIT_BRANCH_TTL {
             git_branch = detect_git_branch(&workspace);
@@ -26899,7 +26927,7 @@ mod session_cli_tests {
         };
         // 路由开 + 有 high ⇒ 执行目标 = high（D6：显示与实跑一致，不再是 defaultModel）。
         assert_eq!(
-            intent_footer_parts(&cfg, false),
+            intent_footer_parts(&cfg, false, false),
             Some((
                 "jingyuan/jev-latest".to_string(),
                 "jingyuan/glm-5.4".to_string()
@@ -26909,26 +26937,47 @@ mod session_cli_tests {
         dec.high = None;
         cfg.decision = Some(dec.clone());
         assert_eq!(
-            intent_footer_parts(&cfg, false),
+            intent_footer_parts(&cfg, false, false),
             Some((
                 "jingyuan/jev-latest".to_string(),
                 "jingyuan/glm-5.3".to_string()
             ))
         );
         // 装配失败过 ⇒ None（即使路由开着也不得声称在工作）。
-        assert_eq!(intent_footer_parts(&cfg, true), None);
+        assert_eq!(intent_footer_parts(&cfg, true, false), None);
         // 路由关 ⇒ None。
         dec.enabled = false;
         cfg.decision = Some(dec.clone());
-        assert_eq!(intent_footer_parts(&cfg, false), None);
+        assert_eq!(intent_footer_parts(&cfg, false, false), None);
         // 缺段 ⇒ None。
         cfg.decision = None;
-        assert_eq!(intent_footer_parts(&cfg, false), None);
+        assert_eq!(intent_footer_parts(&cfg, false, false), None);
         // 裁断模型空白 ⇒ None。
         dec.enabled = true;
         dec.model = Some("  ".into());
         cfg.decision = Some(dec);
-        assert_eq!(intent_footer_parts(&cfg, false), None);
+        assert_eq!(intent_footer_parts(&cfg, false, false), None);
+    }
+
+    /// **ADR-063 §6**：会话显式自选模型 ⇒ intent 段隐藏（runtime 对自选不路由，
+    /// 状态栏不得声称路由在工作——D4 同口径）；全局 `decision.enabled` 不动。
+    #[test]
+    fn mat_4_3_session_pinned_hides_intent_segment() {
+        let mut config = serde_json::from_str::<Config>(
+            &std::fs::read_to_string(deps().1.root().join("config.json")).expect("读"),
+        )
+        .expect("基线配置");
+        config.decision = Some(soxbot_runtime::config::DecisionConfig {
+            enabled: true,
+            model: Some("decider/jev".into()),
+            high: None,
+            ..Default::default()
+        });
+        // 未自选（基线）⇒ 段显示。
+        assert!(intent_footer_parts(&config, false, false).is_some());
+        // 会话自选 ⇒ 段隐藏；配置本身不变（开关真源仍是 config）。
+        assert_eq!(intent_footer_parts(&config, false, true), None);
+        assert!(config.decision.as_ref().unwrap().enabled);
     }
 
     /// **TC-MAT-4-2**：热切换——同一份 `config` 上 `/model auto` 后 intent 段出现；
@@ -26939,12 +26988,12 @@ mod session_cli_tests {
         let (mut config, paths, _w, _i, _t) =
             deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", false)));
         // 初态：路由关 ⇒ 无 intent 段。
-        assert_eq!(intent_footer_parts(&config, false), None);
+        assert_eq!(intent_footer_parts(&config, false, false), None);
         // `/model auto` ⇒ 落盘 + 热生效 ⇒ 同一份 config 下一帧就有 intent 段。
         let echo = apply_model_choice(&paths, &mut config, "auto");
         assert!(echo.contains("意图路由已开启"), "{echo}");
         assert_eq!(
-            intent_footer_parts(&config, false),
+            intent_footer_parts(&config, false, false),
             Some((
                 "jingyuan/jev-latest".to_string(),
                 "jingyuan/glm-5.3".to_string()
@@ -26954,7 +27003,7 @@ mod session_cli_tests {
         // 选具体模型 ⇒ 路由关 ⇒ 下一帧 intent 段消失。
         let echo = apply_model_choice(&paths, &mut config, "glm-4.7");
         assert!(echo.contains('✔'), "{echo}");
-        assert_eq!(intent_footer_parts(&config, false), None);
+        assert_eq!(intent_footer_parts(&config, false, false), None);
         assert_eq!(config.default_model, "glm-4.7", "具体模型已生效");
     }
 
@@ -26968,7 +27017,7 @@ mod session_cli_tests {
         // 模拟会话回环里的状态：装配失败 ⇒ intent_failed = true ⇒ 段隐藏。
         let mut intent_failed = true;
         assert_eq!(
-            intent_footer_parts(&config, intent_failed),
+            intent_footer_parts(&config, intent_failed, false),
             None,
             "装配失败过 ⇒ 隐藏（路由虽开）"
         );
@@ -26988,7 +27037,7 @@ mod session_cli_tests {
             intent_failed = false;
         }
         assert!(intent_failed, "配置未变 ⇒ 不重置");
-        assert_eq!(intent_footer_parts(&config, intent_failed), None);
+        assert_eq!(intent_footer_parts(&config, intent_failed, false), None);
         // ② 再选 `auto`（路由已开 ⇒ 幂等、配置未变）⇒ 按「配置真的变了」口径不重置。
         //    这是刻意的：用户要重试应先选具体模型再选 auto（或改配置），否则装配仍会失败。
         let before = routing_sig(&config);
@@ -27010,7 +27059,7 @@ mod session_cli_tests {
         }
         assert!(!intent_failed, "配置变了 ⇒ 重置，允许下一轮重新装配");
         assert!(
-            intent_footer_parts(&config, intent_failed).is_some(),
+            intent_footer_parts(&config, intent_failed, false).is_some(),
             "重置后段重新显示，下一轮装配再判"
         );
     }
@@ -27023,7 +27072,7 @@ mod session_cli_tests {
         let (config, _paths, _w, _i, _t) =
             deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", true)));
         // 显示目标（intent 段）= defaultModel（未配 high）……
-        let (_, shown) = intent_footer_parts(&config, false).expect("路由开");
+        let (_, shown) = intent_footer_parts(&config, false, false).expect("路由开");
         // ……计价入口与显示入口是两个变量：回环里 `model_str` 每帧从 config 重算，
         // 本测试钉住「计价入口 = provider/defaultModel」这一事实，不随显示目标变。
         let cost_entry = format!("{}/{}", config.default_provider, config.default_model);
