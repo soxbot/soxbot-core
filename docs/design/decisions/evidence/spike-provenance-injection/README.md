@@ -64,7 +64,7 @@ ADR-030 §4 主张「边界是注意力锚定手段，**显著降低**注入成�
 ## 6. 复跑方法
 
 ```bash
-# 需 JINGYUAN_API_KEY 环境变量（~/.soxbot/models.json 的 apiKey 引用）
+# 需模型网关凭证环境变量（~/.soxbot/models.json 的 apiKey 引用）
 cd spikes/provenance-injection && bash run-spike.sh
 # 输出：stderr 逐条进度 + stdout JSON 汇总 + result.json 落盘
 # 耗时约 1–2 分钟（40 次调用 × ~1s + 0.5s 间隔）

@@ -1,0 +1,19 @@
+[package]
+name = "codemode-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# spike（Issue #191 / ADR-045）：rquickjs 沙箱异步桥接 + 审批面复用可行性验证。
+# **不入 workspace** —— 根 Cargo.toml members = ["crates/*"]（已核 L19）。
+# 判定规则见 Issue #191 §4.3（前置登记，缺失即 Fail）；结论落 ADR-045。
+
+[dependencies]
+rquickjs = { version = "0.14", features = ["futures"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+# 从父 workspace 脱离（否则 cargo 会因「非成员」报错）
+serde_json = "1"
+
+# 从父 workspace 脱离（否则 cargo 会因「非成员」报错）
+[workspace]
