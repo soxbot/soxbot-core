@@ -335,6 +335,25 @@ impl ConstraintStore {
         self.constraints.remove(id).is_some()
     }
 
+    /// 改写文本（dream 复核通道的 `rewrite` 态；**保留原 id** —— D11/决策 3A）。
+    ///
+    /// 为什么不动 id：`constraint_id` 由 `(tool, text, unit)` 哈希得出，重算 id
+    /// 会让同源再蒸馏产出一条**新 id 的重复约束**（占配额）。id 只当稳定标识。
+    #[must_use]
+    pub fn rewrite_text(&mut self, id: &str, text: &str) -> bool {
+        let Some(c) = self.constraints.get_mut(id) else {
+            return false;
+        };
+        c.text = text.to_string();
+        true
+    }
+
+    /// 按 id 读一条（复核通道定位约束用；`None` = 已不存在）。
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<&LearnedConstraint> {
+        self.constraints.get(id)
+    }
+
     /// 落盘（整存整取；内存库 no-op）。
     ///
     /// # Errors

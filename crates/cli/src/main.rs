@@ -1552,6 +1552,38 @@ fn cmd_runtime(sub: RuntimeSub) {
             );
             std::process::exit(EXIT_RUNTIME_NOT_WIRED);
         }
+        // P1 / plan-memory-dream：约束库离线复核（默认 dry-run；--apply 才写库）。
+        RuntimeSub::Dream { apply, max_items } => cmd_runtime_dream(apply, max_items),
+    }
+}
+
+/// `runtime dream [--apply] [--max-items N]`（P1 / plan-memory-dream S3）。
+///
+/// fail-closed（D9/3C）：模型不可用/输出不合规/库损坏 ⇒ `eprintln` + **exit 1**
+/// （库不变）；成功 ⇒ 报告到 stdout + exit 0。取消（Ctrl+C）不特判——dream 是
+/// 一次性同步调用，进程退出即取消。
+fn cmd_runtime_dream(apply: bool, max_items: Option<usize>) {
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot runtime: {e}");
+            std::process::exit(1);
+        }
+    };
+    let config = match soxbot_runtime::config::Config::load(&paths.root().join("config.json")) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("soxbot runtime: {e}");
+            std::process::exit(1);
+        }
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    match soxbot_runtime::run::dream_now(&config, &paths, apply, max_items, &cancel) {
+        Ok(report) => print!("{report}"),
+        Err(e) => {
+            eprintln!("soxbot runtime dream: {e}");
+            std::process::exit(1);
+        }
     }
 }
 

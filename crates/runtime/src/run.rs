@@ -4403,7 +4403,10 @@ pub fn run_once_in_session(
 /// Select the default model per `config` and build its transport — the shared
 /// head of the one-shot model calls (`compact_now`, `handoff_now`).
 /// Keychain and models.json failures are fail-loud (localised via `rtzh`).
-fn select_and_transport(
+///
+/// ★ P1 / plan-memory-dream：升 `pub`——`runtime dream`（[`dream_now`]）与
+/// `compact_now`/`handoff_now` 同款消费（一次无工具模型调用的共享头）。
+pub fn select_and_transport(
     config: &Config,
     paths: &RuntimePaths,
 ) -> Result<(SelectedModel, Box<dyn ChatTransport>), String> {
@@ -4463,6 +4466,149 @@ fn select_and_transport(
         }
     };
     Ok((sel, transport))
+}
+
+/// **P1 / plan-memory-dream S3**：约束库离线复核（dream）报告渲染（纯函数，可单测）。
+///
+/// 段序固定：warnings → no-source → skipped → 逐条 verdict → mode →（apply 时）
+/// changed/backup。报告是**机器可读优先**的纯文本（id/action 为稳定串），
+/// 人读顺序把「没复核的」放前面——它们才是需要人跟进的部分。
+///
+/// ★ 只收 `verdicts`（`Reviewed` 面）：`Unavailable`/`Malformed` 由 [`dream_now`]
+/// 提前 `Err`（fail-closed，库不变），**到不了渲染**——不设不可达的防御臂
+/// （死分支会压区域覆盖，且「防御臂不静默」在 fail-closed 路径下是假命题：
+/// 那条路径的正确形态是报错退出，不是渲染空报告）。
+#[must_use]
+pub fn dream_report(
+    inputs: &soxbot_core::agent::memory_dream::ReviewInputs,
+    verdicts: &[soxbot_core::agent::memory_dream::DreamVerdict],
+    skipped: usize,
+    max_items: usize,
+    apply: bool,
+    backup: Option<&std::path::Path>,
+    changed: usize,
+) -> String {
+    let mut s = String::new();
+    // 反查告警（扫描期读失败等——不吞，进报告）。
+    for w in &inputs.warnings {
+        s.push_str(&format!("warning: {w}\n"));
+    }
+    // no-source（保留、不送模型；报告标 no-source）。
+    if !inputs.no_source.is_empty() {
+        s.push_str(&format!(
+            "no-source: {} constraint(s) kept without review\n",
+            inputs.no_source.len()
+        ));
+        for ns in &inputs.no_source {
+            s.push_str(&format!(
+                "  [no-source] {} ({}) — {}\n",
+                ns.id, ns.text, ns.reason
+            ));
+        }
+    }
+    // 截断标注（超 --max-items 的部分不送模型——明示，不静默）。
+    if skipped > 0 {
+        s.push_str(&format!(
+            "skipped: {skipped} constraint(s) beyond --max-items {max_items} (not reviewed)\n"
+        ));
+    }
+    for v in verdicts {
+        s.push_str(&format!(
+            "{} [{}] {}{}\n",
+            v.id,
+            v.action.as_str(),
+            v.text.as_deref().unwrap_or(""),
+            if v.reason.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", v.reason)
+            }
+        ));
+    }
+    s.push_str(&format!(
+        "mode: {}\n",
+        if apply { "apply" } else { "dry-run" }
+    ));
+    if apply {
+        s.push_str(&format!("changed: {changed}\n"));
+        if let Some(p) = backup {
+            s.push_str(&format!("backup: {}\n", p.display()));
+        }
+    }
+    s
+}
+
+/// **P1 / plan-memory-dream S3**：dream 执行核（CLI `runtime dream` 的单一真源）。
+///
+/// 失败语义（D9/3C：fail-closed）：模型不可用/输出不可解析 ⇒ `Err`（库不变）；
+/// 约束库缺失 ⇒ `Err`（维护命令读不到库就该报错）；库为空 ⇒ `Ok(报告)`（零条目）。
+pub fn dream_now(
+    config: &Config,
+    paths: &RuntimePaths,
+    apply: bool,
+    max_items: Option<usize>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String, String> {
+    use soxbot_core::agent::memory_dream as md;
+    use soxbot_core::agent::learning_edge::now_ms;
+    let constraints_path = paths.root().join("constraints.json");
+    let mut store =
+        soxbot_core::agent::learning_edge::ConstraintStore::open(constraints_path.clone())
+            .map_err(|e| e.to_string())?;
+    let constraints = store.active();
+    if constraints.is_empty() {
+        return Ok("no learned constraints to review\n".to_string());
+    }
+    // `active()` 返回 `Vec<&LearnedConstraint>`；`build_inputs`/`plan_apply` 要
+    // `&[LearnedConstraint]` ⇒ 先 owned 化（复核是低频维护命令，拷贝成本可忽略）。
+    let owned: Vec<soxbot_core::agent::learning_edge::LearnedConstraint> =
+        constraints.into_iter().cloned().collect();
+    let limit = max_items.unwrap_or(md::DREAM_MAX_ITEMS);
+    let mut inputs = md::build_inputs(&owned, &paths.sessions_dir());
+    // `--max-items` 截断（超限**明示**，不静默——报告里标 skipped）。
+    let skipped = inputs.items.len().saturating_sub(limit);
+    inputs.items.truncate(limit);
+    let outcome = {
+        let (sel, transport) = select_and_transport(config, paths)?;
+        md::review(transport.as_ref(), &sel, &inputs.items, cancel)
+    };
+    let verdicts = match outcome {
+        md::DreamOutcome::Reviewed(v) => v,
+        md::DreamOutcome::Unavailable(e) => {
+            return Err(rtzh(soxbot_core::i18n::Key::RtDreamUnavailable, &[&e]));
+        }
+        md::DreamOutcome::Malformed(e) => {
+            return Err(rtzh(soxbot_core::i18n::Key::RtDreamMalformed, &[&e]));
+        }
+    };
+    let plan = md::plan_apply(&owned, &verdicts, &inputs.sources);
+    let (backup, persist_warnings) = if apply {
+        let (b, w) = md::persist(&mut store, &plan, &paths.sessions_dir(), now_ms())
+            .map_err(|e| e.to_string())?;
+        (b, w)
+    } else {
+        (None, Vec::new())
+    };
+    let changed = if apply {
+        plan.iter()
+            .filter(|p| p.action != md::DreamAction::Keep)
+            .count()
+    } else {
+        0
+    };
+    let mut report = dream_report(
+        &inputs,
+        &verdicts,
+        skipped,
+        limit,
+        apply,
+        backup.as_deref(),
+        changed,
+    );
+    for w in persist_warnings {
+        report.push_str(&format!("warning: {w}\n"));
+    }
+    Ok(report)
 }
 
 /// **agent-autonomy-loop S2**：为锚定 task 生成模型交接摘要并写入 task 正文。
@@ -15004,5 +15150,461 @@ data: [DONE]\n\n";
             second.effective_model, "mock/m1",
             "续跑面路由未启用 ⇒ 同样回落判定前主力"
         );
+    }
+}
+
+// ═══ P1 / plan-memory-dream S3：`runtime dream` 执行核测试 ═══
+#[cfg(test)]
+mod dream_tests {
+    use super::*;
+    use soxbot_core::agent::memory_dream as md;
+    use soxbot_core::agent::learning_edge::{LearnedConstraint, TaskPattern};
+    use std::io::{Read as _, Write as _};
+
+    /// 一条测试约束（可指定 id 文本与 source_verdict）。
+    fn lc(id: &str, text: &str, source: &str) -> LearnedConstraint {
+        LearnedConstraint {
+            id: id.to_string(),
+            pattern: TaskPattern {
+                tool: "delegate".into(),
+            },
+            text: text.to_string(),
+            source_verdict: source.to_string(),
+            consecutive_misses: 0,
+            hits: 0,
+            born_ms: 1_700_000_000_000,
+        }
+    }
+
+    /// 建一个来源会话：带 `delegate.verdict{unit}` + `subagent.started` + 消息。
+    fn session_with_verdict(sessions_dir: &std::path::Path, session_id: &str, unit: &str) {
+        let store = soxbot_core::session::SessionStore::open(sessions_dir, None).expect("开库");
+        store
+            .create_session_with_id(session_id, "t")
+            .expect("建会话");
+        store
+            .append_message(session_id, soxbot_core::session::model::Role::User, "先做这个单元")
+            .expect("msg");
+        store
+            .append_event(
+                session_id,
+                "subagent.started",
+                serde_json::json!({"id": unit, "role": "worker", "goal": "完成国际化"}),
+            )
+            .expect("ev");
+        store
+            .append_event(
+                session_id,
+                "delegate.verdict",
+                serde_json::json!({"unit": unit, "verdict": "blocked", "attempt": 1}),
+            )
+            .expect("ev");
+        store
+            .append_message(
+                session_id,
+                soxbot_core::session::model::Role::Assistant,
+                "结果：blocked",
+            )
+            .expect("msg");
+    }
+
+    /// 黄金形状 config（mock provider/m1，无鉴权——models.json 不写 apiKey）。
+    fn dream_config() -> Config {
+        Config::from_json_validated(
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "auto" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+            }"#,
+        )
+        .expect("黄金形状配置")
+    }
+
+    /// 临时根：config.json + models.json（mock，baseUrl 指向调用方给的端口）+ sessions/。
+    fn dream_root(port: u16) -> tempfile::TempDir {
+        let root = tempfile::tempdir().expect("tmpdir");
+        std::fs::write(
+            root.path().join("config.json"),
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "auto" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" }
+            }"#,
+        )
+        .expect("写 config.json");
+        std::fs::write(
+            root.path().join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        std::fs::create_dir_all(root.path().join("sessions")).expect("建 sessions");
+        root
+    }
+
+    /// 起一个一次性 SSE stub：回固定 JSON 数组文本一次即收线。
+    /// 返回 `(port, join_handle)`——listener 移入线程（accept 后线程持有）。
+    fn stub_server(response_json: &str) -> (u16, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let body = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":{}}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+data: [DONE]\n\n",
+            serde_json::to_string(response_json).expect("转义")
+        );
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = 0usize;
+                let mut body_len = 0usize;
+                let mut n = 1usize;
+                while n > 0 && !(header_end > 0 && buf.len() >= header_end + body_len) {
+                    n = sock.read(&mut tmp).unwrap_or(0);
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end == 0
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = pos + 4;
+                        let head = String::from_utf8_lossy(&buf[..pos]);
+                        body_len = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                    }
+                }
+                let _ = sock.write_all(body.as_bytes());
+                let _ = sock.flush();
+            }
+        });
+        (port, handle)
+    }
+
+    /// 报告渲染（纯函数）：段序固定——warnings → no-source → skipped → verdict → mode。
+    #[test]
+    fn dream_report_sections_and_order() {
+        let inputs = md::ReviewInputs {
+            items: vec![md::DreamInput {
+                id: "lc-1".into(),
+                tool: "delegate".into(),
+                text: "旧文本".into(),
+                source_verdict: "unit=u verdict=blocked attempt=1".into(),
+                transcript: "t".into(),
+            }],
+            no_source: vec![md::NoSourceItem {
+                id: "lc-9".into(),
+                text: "无来源文本".into(),
+                source_verdict: "unit=gone".into(),
+                reason: "no-verdict-event-found".into(),
+            }],
+            warnings: vec!["scan failed: x".into()],
+            sources: std::collections::BTreeMap::new(),
+        };
+        let verdicts = vec![md::DreamVerdict {
+            id: "lc-1".into(),
+            action: md::DreamAction::Drop,
+            text: None,
+            reason: "error text".into(),
+        }];
+        let r = dream_report(&inputs, &verdicts, 2, 16, false, None, 0);
+        let lines: Vec<&str> = r.lines().collect();
+        // 段序：warning 最前，no-source 次之，skipped 再次，verdict 其后，mode 收尾。
+        assert_eq!(lines[0], "warning: scan failed: x");
+        assert!(lines[1].starts_with("no-source: 1 constraint(s)"), "{lines:?}");
+        assert!(lines[2].starts_with("  [no-source] lc-9"), "{lines:?}");
+        assert!(lines[3].starts_with("skipped: 2 constraint(s)"), "{lines:?}");
+        assert_eq!(lines[4], "lc-1 [drop]  — error text");
+        assert_eq!(lines[5], "mode: dry-run");
+        // dry-run 不得出现 changed/backup 段。
+        assert!(!r.contains("changed:"), "{r}");
+        assert!(!r.contains("backup:"), "{r}");
+    }
+
+    /// 报告渲染（apply 面）：changed 计数 + backup 路径；rewrite 文本进报告。
+    #[test]
+    fn dream_report_apply_shows_changed_and_backup() {
+        let inputs = md::ReviewInputs {
+            items: Vec::new(),
+            no_source: Vec::new(),
+            warnings: Vec::new(),
+            sources: std::collections::BTreeMap::new(),
+        };
+        let verdicts = vec![md::DreamVerdict {
+            id: "lc-1".into(),
+            action: md::DreamAction::Rewrite,
+            text: Some("新文本".into()),
+            reason: String::new(),
+        }];
+        let bak = std::path::Path::new("/tmp/constraints.json.bak-20261219-000000");
+        let r = dream_report(&inputs, &verdicts, 0, 16, true, Some(bak), 1);
+        assert!(r.contains("lc-1 [rewrite] 新文本"), "{r}");
+        assert!(r.contains("mode: apply"), "{r}");
+        assert!(r.contains("changed: 1"), "{r}");
+        assert!(r.contains("backup: /tmp/"), "{r}");
+    }
+
+    /// 空库 ⇒ `Ok("no learned constraints…")`，不触模型（AC：库为空零条目）。
+    #[test]
+    fn dream_now_empty_store_is_ok_without_model() {
+        let root = dream_root(1); // 端口无关（不触模型）
+        let paths = RuntimePaths::from_root(root.path());
+        let cfg = Config::load(&root.path().join("config.json")).expect("load config");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let r = dream_now(&cfg, &paths, false, None, &cancel).expect("空库应 Ok");
+        assert_eq!(r, "no learned constraints to review\n");
+        // 库文件未被创建（零条目不落盘）。
+        assert!(!root.path().join("constraints.json").exists());
+    }
+
+    /// fail-closed：模型输出不可解析 ⇒ `Err`（含「约束库未改动」），库字节级不变。
+    #[test]
+    fn dream_now_malformed_output_fails_closed() {
+        let (port, h) = stub_server("not json at all");
+        let root = dream_root(port);
+        let paths = RuntimePaths::from_root(root.path());
+        let cfg = Config::load(&root.path().join("config.json")).expect("load config");
+        // 预置一条约束（可反查来源，确保走到模型调用）。
+        let sessions = root.path().join("sessions");
+        session_with_verdict(&sessions, "s-1", "sub-10-1");
+        let mut store =
+            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
+                .expect("open store");
+        store
+            .learn(lc(
+                "lc-1",
+                "Run 已取消（已产出部分保留）",
+                "unit=sub-10-1 verdict=blocked attempt=1",
+            ))
+            .expect("learn");
+        store.save().expect("save");
+        let before = std::fs::read(root.path().join("constraints.json")).expect("read");
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let r = dream_now(&cfg, &paths, false, None, &cancel);
+        let err = r.expect_err("不可解析输出 ⇒ Err");
+        assert!(err.contains("约束库未改动"), "{err}");
+        // 库字节级不变。
+        let after = std::fs::read(root.path().join("constraints.json")).expect("read");
+        assert_eq!(before, after, "fail-closed 不得改库");
+        h.join().expect("stub");
+    }
+
+    /// fail-closed：模型不可用（stub 直接断连）⇒ `Err`，库不变。
+    #[test]
+    fn dream_now_unavailable_provider_fails_closed() {
+        // 绑定后立即 drop listener ⇒ 连接被拒（provider 不可用）。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let root = dream_root(port);
+        let paths = RuntimePaths::from_root(root.path());
+        let cfg = Config::load(&root.path().join("config.json")).expect("load config");
+        let sessions = root.path().join("sessions");
+        session_with_verdict(&sessions, "s-1", "sub-10-1");
+        let mut store =
+            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
+                .expect("open store");
+        store
+            .learn(lc(
+                "lc-1",
+                "Run 已取消（已产出部分保留）",
+                "unit=sub-10-1 verdict=blocked attempt=1",
+            ))
+            .expect("learn");
+        store.save().expect("save");
+        let before = std::fs::read(root.path().join("constraints.json")).expect("read");
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let r = dream_now(&cfg, &paths, false, None, &cancel);
+        let err = r.expect_err("provider 不可用 ⇒ Err");
+        assert!(err.contains("约束库未改动"), "{err}");
+        let after = std::fs::read(root.path().join("constraints.json")).expect("read");
+        assert_eq!(before, after, "fail-closed 不得改库");
+    }
+
+    /// dry-run（无 `--apply`）：只出报告，`constraints.json` **字节级不变**。
+    #[test]
+    fn dream_now_dry_run_leaves_store_untouched() {
+        let (port, h) = stub_server(
+            r#"[{"id":"lc-1","action":"drop","reason":"error text, not advice"}]"#,
+        );
+        let root = dream_root(port);
+        let paths = RuntimePaths::from_root(root.path());
+        let cfg = Config::load(&root.path().join("config.json")).expect("load config");
+        let sessions = root.path().join("sessions");
+        session_with_verdict(&sessions, "s-1", "sub-10-1");
+        let mut store =
+            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
+                .expect("open store");
+        store
+            .learn(lc(
+                "lc-1",
+                "Run 已取消（已产出部分保留）",
+                "unit=sub-10-1 verdict=blocked attempt=1",
+            ))
+            .expect("learn");
+        store.save().expect("save");
+        let before = std::fs::read(root.path().join("constraints.json")).expect("read");
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let report = dream_now(&cfg, &paths, false, None, &cancel).expect("dry-run 应 Ok");
+        assert!(report.contains("lc-1 [drop]"), "{report}");
+        assert!(report.contains("mode: dry-run"), "{report}");
+        let after = std::fs::read(root.path().join("constraints.json")).expect("read");
+        assert_eq!(before, after, "dry-run 不得改库");
+        // 不 apply ⇒ 无备份文件。
+        let baks: Vec<_> = std::fs::read_dir(root.path())
+            .expect("readir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".bak-"))
+            .collect();
+        assert!(baks.is_empty(), "dry-run 不得产生备份：{baks:?}");
+        h.join().expect("stub");
+    }
+
+    /// `--apply`：三态生效 + 写前备份 + `reviewed` 事件落来源会话。
+    #[test]
+    fn dream_now_apply_writes_backup_and_events() {
+        let (port, h) = stub_server(
+            r#"[{"id":"lc-1","action":"drop","reason":"error text, not advice"}]"#,
+        );
+        let root = dream_root(port);
+        let paths = RuntimePaths::from_root(root.path());
+        let cfg = Config::load(&root.path().join("config.json")).expect("load config");
+        let sessions = root.path().join("sessions");
+        session_with_verdict(&sessions, "s-1", "sub-10-1");
+        let mut store =
+            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
+                .expect("open store");
+        store
+            .learn(lc(
+                "lc-1",
+                "Run 已取消（已产出部分保留）",
+                "unit=sub-10-1 verdict=blocked attempt=1",
+            ))
+            .expect("learn");
+        store.save().expect("save");
+        let before = std::fs::read(root.path().join("constraints.json")).expect("read");
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let report = dream_now(&cfg, &paths, true, None, &cancel).expect("apply 应 Ok");
+        assert!(report.contains("mode: apply"), "{report}");
+        assert!(report.contains("changed: 1"), "{report}");
+        assert!(report.contains("backup: "), "{report}");
+        // 库已变：约束被移除。
+        let after = std::fs::read_to_string(root.path().join("constraints.json")).expect("read");
+        assert!(!after.contains("Run 已取消"), "{after}");
+        assert_ne!(before, after.as_bytes());
+        // 备份存在且 = 写前内容。
+        let baks: Vec<_> = std::fs::read_dir(root.path())
+            .expect("readir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".bak-"))
+            .collect();
+        assert_eq!(baks.len(), 1, "应恰有一个备份：{baks:?}");
+        assert_eq!(
+            std::fs::read(baks[0].path()).expect("read bak"),
+            before,
+            "备份 = 写前内容"
+        );
+        // reviewed 事件落到来源会话 journal。
+        let j = soxbot_core::session::SessionJournal::open(sessions.join("s-1.jsonl"))
+            .expect("开 journal");
+        let reviewed: Vec<_> = j
+            .events()
+            .into_iter()
+            .filter(|e| e.kind == "constraint.lifecycle" && e.payload["action"] == "reviewed")
+            .collect();
+        assert_eq!(reviewed.len(), 1, "来源会话应有 reviewed 事件：{reviewed:?}");
+        assert_eq!(reviewed[0].payload["id"], "lc-1");
+        h.join().expect("stub");
+    }
+
+    /// `--max-items` 截断：超限部分不送模型，报告明示 skipped。
+    #[test]
+    fn dream_now_max_items_truncates_and_reports() {
+        // 两条约束、`--max-items 1` ⇒ 只送 1 条，报告标 skipped: 1。
+        let (port, h) = stub_server(r#"[{"id":"lc-1","action":"keep","reason":"ok"}]"#);
+        let root = dream_root(port);
+        let paths = RuntimePaths::from_root(root.path());
+        let cfg = Config::load(&root.path().join("config.json")).expect("load config");
+        let sessions = root.path().join("sessions");
+        session_with_verdict(&sessions, "s-1", "sub-10-1");
+        session_with_verdict(&sessions, "s-2", "sub-10-2");
+        let mut store =
+            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
+                .expect("open store");
+        store
+            .learn(lc(
+                "lc-1",
+                "约束一",
+                "unit=sub-10-1 verdict=blocked attempt=1",
+            ))
+            .expect("learn");
+        store
+            .learn(lc(
+                "lc-2",
+                "约束二",
+                "unit=sub-10-2 verdict=blocked attempt=1",
+            ))
+            .expect("learn");
+        store.save().expect("save");
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let report = dream_now(&cfg, &paths, false, Some(1), &cancel).expect("应 Ok");
+        assert!(report.contains("skipped: 1 constraint(s)"), "{report}");
+        assert!(report.contains("lc-1 [keep]"), "{report}");
+        // 未被送模型的 lc-2 不得出现在 verdict 段。
+        assert!(!report.contains("lc-2 ["), "{report}");
+        h.join().expect("stub");
+    }
+
+    /// no-source：反查不到来源 ⇒ 保留、不送模型、报告标 no-source。
+    #[test]
+    fn dream_now_no_source_kept_and_reported() {
+        // 约束的 source_verdict 指向不存在的 unit ⇒ no-source。
+        // ★ 该路径**不触模型**（items 为空 ⇒ review 直接 Ok），故**不起 stub**——
+        //   stub 的 accept 线程等一个永远不会来的连接 ⇒ join 永久挂起（实测踩坑）。
+        let root = dream_root(1); // 端口无关（不触模型）
+        let paths = RuntimePaths::from_root(root.path());
+        let cfg = Config::load(&root.path().join("config.json")).expect("load config");
+        std::fs::create_dir_all(root.path().join("sessions")).expect("sessions");
+        let mut store =
+            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
+                .expect("open store");
+        store
+            .learn(lc(
+                "lc-1",
+                "无来源约束",
+                "unit=missing-unit verdict=blocked attempt=1",
+            ))
+            .expect("learn");
+        store.save().expect("save");
+        let before = std::fs::read(root.path().join("constraints.json")).expect("read");
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let report = dream_now(&cfg, &paths, false, None, &cancel).expect("应 Ok");
+        assert!(report.contains("no-source: 1 constraint(s)"), "{report}");
+        assert!(report.contains("[no-source] lc-1"), "{report}");
+        assert!(report.contains("no-verdict-event-found"), "{report}");
+        let after = std::fs::read(root.path().join("constraints.json")).expect("read");
+        assert_eq!(before, after, "no-source 不得改库");
     }
 }
