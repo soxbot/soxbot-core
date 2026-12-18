@@ -1,5 +1,0 @@
-{
-  "$comment": "2026-12-10 v0.9.0 发布收尾裁定（业主批准）：pi-lens 自动 formatter 走到了 nightly rustfmt 1.10，与本仓 rust-toolchain.toml 固定的 1.96.0（rustfmt 1.9.0）排版风格冲突 ⇒ 每次 edit 后制造幽灵 dirty（0.9.0 发布门被其干扰两次，评审 N2 也受其污染）。关闭 format 与 autofix 两条 mutation 管线；保留 formatter 检测/lint 派发/LSP 同步/诊断。格式化统一由 `cargo fmt --all`（钉定工具链）显式执行。",
-  "format": { "enabled": false },
-  "autofix": { "enabled": false }
-}
