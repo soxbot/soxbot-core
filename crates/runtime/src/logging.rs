@@ -427,7 +427,7 @@ mod tests {
     /// F11-5：注入假密钥 ⇒ 输出中不得出现明文。
     #[test]
     fn tc_f11_5_injected_key_never_appears_in_output() {
-        let injected = "sk-JINGYUANFAKEKEY123456";
+        let injected = "sk-FAKEKEY1234567890abcdef";
         let line = format!("provider.request {{\"api_key\":\"{injected}\"}} body");
         let out = redact(&line);
         assert!(!out.contains(injected), "明文泄漏：{out}");
