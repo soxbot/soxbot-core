@@ -4408,6 +4408,11 @@ fn open_model_picker(
 /// **backlog-model-auto-toggle S1**：`name == "auto"`（[`AUTO_MODEL`]）是**保留字**，
 /// 走 [`apply_auto_choice`]——把 `decision.enabled` 翻成 `true`（`defaultModel` 不动）。
 /// 保留字优先于同名真实模型（D2）。
+///
+/// **ADR-063 §5 收口退役**：会话隔离落地后生产调用方全部改走
+/// [`apply_session_model`]（会话 DB 行），本函数仅测试可达（校验口径仍被测试
+/// 覆盖；删除属不可逆面，另案处理）。
+#[allow(dead_code)] // ADR-063 §5 退役：仅测试可达
 fn apply_model_choice(paths: &RuntimePaths, config: &mut Arc<Config>, name: &str) -> String {
     if name.trim() == soxbot_runtime::config::AUTO_MODEL {
         return apply_auto_choice(paths, config);
@@ -4437,6 +4442,10 @@ fn apply_model_choice(paths: &RuntimePaths, config: &mut Arc<Config>, name: &str
 ///    回落基准）。
 ///
 /// 写盘走 [`config_set_key`]（schema 复验 + 原子写 + 热生效同一口径）。
+///
+/// **ADR-063 §3**：`auto` 是全局路由开关——生产入口 = [`apply_session_model`] 的
+/// `auto` 臂（先于会话臂接住，无会话也可切换）；`decision.enabled` 写全局 config
+/// （路由是全局决策面，ADR-063 §3 明示）。
 fn apply_auto_choice(paths: &RuntimePaths, config: &mut Arc<Config>) -> String {
     use soxbot_core::i18n::Key;
     let lang = crate::tui_style::lang();
@@ -4476,6 +4485,9 @@ fn apply_auto_choice(paths: &RuntimePaths, config: &mut Arc<Config>) -> String {
 /// 会永远得到「审批辅助本来就没开」的假象。
 ///
 /// 纯函数（两个入参）便于单测两种取值与语言面。
+///
+/// **ADR-063 §5 收口退役**：随 `turn_routing_off` 退役，仅测试可达。
+#[allow(dead_code)] // ADR-063 §5 退役：仅测试可达
 fn routing_off_note(approval_assist_enabled: bool, routing_was_on: bool) -> Option<String> {
     if routing_was_on && approval_assist_enabled {
         Some(soxbot_core::i18n::Key::TuiRoutingOffNote.render(crate::tui_style::lang(), &[]))
@@ -4492,6 +4504,10 @@ fn routing_off_note(approval_assist_enabled: bool, routing_was_on: bool) -> Opti
 ///
 /// 路由本来就关 ⇒ 不写盘（`decision` 段逐字节不变，TC-MAT-2-2）。
 /// 返回：需要追加的回显（`None` = 什么都没变）。
+///
+/// **ADR-063 §5 收口退役**：会话隔离后选具体模型不再顺手关全局路由
+/// （路由是全局决策面，会话切换不触碰），仅测试可达。
+#[allow(dead_code)] // ADR-063 §5 退役：仅测试可达
 fn turn_routing_off(paths: &RuntimePaths, config: &mut Arc<Config>) -> Option<String> {
     let was_on = config.decision.as_ref().is_some_and(|d| d.enabled);
     if !was_on {
@@ -4519,6 +4535,10 @@ fn turn_routing_off(paths: &RuntimePaths, config: &mut Arc<Config>) -> Option<St
 ///
 /// 与 `/model <名>`（[`apply_model_choice`]）的差别：选择器可能选到**别的 provider** 的模型
 /// ⇒ 先**全量校验**（该 provider 下确有该模型）再写，避免「provider 换了、模型没换成」的半切换。
+///
+/// **ADR-063 §5 收口退役**：选择器落盘已改走 [`apply_session_model`]（会话 DB 行），
+/// 本函数仅测试可达；删除属不可逆面，另案处理。
+#[allow(dead_code)] // ADR-063 §5 退役：仅测试可达
 fn apply_model_pick(paths: &RuntimePaths, config: &mut Arc<Config>, full: &str) -> String {
     // **backlog-model-auto-toggle S1**：保留字 `auto`（无 provider 前缀）⇒ 路由开关路径。
     if full.trim() == soxbot_runtime::config::AUTO_MODEL {
@@ -4545,9 +4565,13 @@ fn apply_model_pick(paths: &RuntimePaths, config: &mut Arc<Config>, full: &str) 
 /// 稳定排序——与 [`open_model_picker`] 的排序一致，循环顺序 = 选择器顺序）；当前档
 /// 不在序列里（如 models.json 已删该模型）⇒ 从头算「下一个」。
 ///
-/// **backlog-model-auto-toggle S3**：`auto_ready`（= [`Config::decision_ready`]）⇒ 首位是
-/// `auto` 保留字（与选择器同序同源，D5）。
-fn model_cycle_candidates(paths: &RuntimePaths, auto_ready: bool) -> Result<Vec<String>, String> {
+/// **ADR-063 §5 收口**：路由开启时序列里**没有** `auto` 保留位——意图路由开关
+/// （`decision.enabled`）与循环序列是两回事：开关状态经 `/model auto` / `/settings`
+/// 独立切换，`auto` 不是候选模型；「当前位」由会话生效模型（或全局回落）决定。
+///
+/// **backlog-model-auto-toggle S3（历史）**：曾把 `auto` 置于首位作「当前位」基准；
+/// ADR-063 会话隔离落地后该口径作废（路由开 + 会话自选 ⇒ 当前位应为会话模型本身）。
+fn model_cycle_candidates(paths: &RuntimePaths) -> Result<Vec<String>, String> {
     let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| e.to_string())?;
     let mut rows: Vec<String> = Vec::new();
@@ -4557,17 +4581,40 @@ fn model_cycle_candidates(paths: &RuntimePaths, auto_ready: bool) -> Result<Vec<
         }
     }
     rows.sort();
-    if auto_ready {
-        rows.insert(0, soxbot_runtime::config::AUTO_MODEL.to_string());
-    }
     Ok(rows)
+}
+
+/// **ADR-063 §5 收口**：循环「当前位」= 会话实际生效模型（与 footer 显示同源）——
+/// 会话行有自选 ⇒ `provider/model`；有模型名无 provider 快照 ⇒ 按当前生效 provider
+/// 补全；无会话/无自选/读库失败 ⇒ 回落全局 `defaultProvider/defaultModel`。
+fn session_cycle_current(
+    store: &Option<soxbot_core::session::SessionStore>,
+    session_id: Option<&str>,
+    config: &Config,
+) -> String {
+    let fallback = format!("{}/{}", config.default_provider, config.default_model);
+    let Some(sid) = session_id.filter(|s| !s.is_empty()) else {
+        return fallback;
+    };
+    let Some(st) = store else {
+        return fallback;
+    };
+    match st.get(sid) {
+        Ok(view) => match (&view.meta.model_provider, view.meta.model_name.as_deref()) {
+            (Some(p), Some(m)) => format!("{p}/{m}"),
+            (None, Some(m)) => format!("{}/{}", config.default_provider, m),
+            _ => fallback,
+        },
+        Err(_) => fallback,
+    }
 }
 
 /// **backlog#5**：模型循环切换落盘（方向 `forward`：下/上一个；**纯函数**段——
 /// 序列非空时取邻位并走 [`apply_model_pick`] 全量校验落盘）。
 ///
-/// **backlog-model-auto-toggle S3**：路由开时「当前位」= `auto`（而非 `defaultModel`），
-/// forward 落到序列第 2 项、backward 绕回末项；路由关时口径不变。
+/// **ADR-063 §5 收口**：「当前位」= 会话实际生效模型（[`session_cycle_current`]，
+/// 与 footer 显示同源）——会话已自选时循环基准随会话移动，不再取全局 `defaultModel`；
+/// 路由开关（`decision.enabled`）与循环序列解耦（`auto` 不是候选模型）。
 ///
 /// 返回回显（成功/失败各态；空序列 ⇒ 诚实回显不可用，不动配置）。
 fn model_cycle(
@@ -4577,13 +4624,8 @@ fn model_cycle(
     session_id: Option<&str>,
     forward: bool,
 ) -> String {
-    let routing_on = config.decision.as_ref().is_some_and(|d| d.enabled);
-    let cur = if routing_on {
-        soxbot_runtime::config::AUTO_MODEL.to_string()
-    } else {
-        format!("{}/{}", config.default_provider, config.default_model)
-    };
-    let rows = match model_cycle_candidates(paths, config.decision_ready()) {
+    let cur = session_cycle_current(store, session_id, config);
+    let rows = match model_cycle_candidates(paths) {
         Ok(rows) => rows,
         Err(e) => {
             return soxbot_core::i18n::Key::TuiModelsLoadFail
@@ -4618,6 +4660,8 @@ fn model_cycle(
         // 单模型序列绕一圈还是自己：诚实回显，不写盘（等价 pi cycle 到自身的 no-op）。
         return soxbot_core::i18n::Key::TuiModelCycled.render(crate::tui_style::lang(), &[&target]);
     }
+    // 循环切到 `auto` 已不可达（`auto` 不在候选序列——ADR-063 §5 收口），
+    // 但回显判据保留既有拒绝态透传分支不删（防御性：拒绝态不得谎报「模型切换」）。
     // **会话模型隔离**：循环切换同样落当前会话 DB 行（全局默认不动）。
     let echo = apply_session_model(paths, config, store, session_id, &target);
     // **backlog-model-auto-toggle S3**：循环到 `auto` 时落盘路径已给出「意图路由已开启」
@@ -5495,6 +5539,22 @@ fn apply_session_model(
     full: &str,
 ) -> String {
     let lang = crate::tui_style::lang();
+    // **ADR-063 §3**：`auto` 是意图路由**全局开关**（不是会话模型）——先于会话臂
+    // 接住（无会话也可开/关路由）；保留字优先于同名真实模型（D2）。
+    if full.trim() == soxbot_runtime::config::AUTO_MODEL {
+        // `auto` 臂写全局 config（热生效）⇒ 局部克隆可变副本给它；会话臂不触碰
+        // config，克隆无副作用（调用方保持 &Config，免动 6 处调用点）。
+        let cfg_json = std::fs::read_to_string(paths.root().join("config.json"));
+        let cloned = cfg_json.and_then(|j| {
+            Config::from_json_validated(&j)
+                .map(std::sync::Arc::new)
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        });
+        return match cloned {
+            Ok(mut cfg_clone) => apply_auto_choice(paths, &mut cfg_clone),
+            Err(e) => soxbot_core::i18n::Key::TuiSwitchReject.render(lang, &[&e.to_string()]),
+        };
+    }
     let Some(sid) = session_id.filter(|s| !s.is_empty()) else {
         return soxbot_core::i18n::Key::TuiModelNeedsSession
             .get(lang)
@@ -17963,6 +18023,56 @@ mod tests {
         );
     }
 
+    /// **ADR-063 §3 auto 臂**：`/model auto` 经 `apply_session_model` 仍可达——
+    /// `auto` 是全局路由开关（写 `decision.enabled`），不是会话模型：会话行不动、
+    /// `defaultModel` 不动；无会话也可切换（路由是全局决策面）。
+    #[test]
+    fn apply_session_model_auto_arm_routes_globally() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (mut config, paths, _ws, _info, _tmp) = super::session_cli_tests::deps_with_decision(
+            Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", false)),
+        );
+        assert!(
+            !config.decision.as_ref().expect("decision").enabled,
+            "前置：路由关"
+        );
+        let sessions_dir = paths.root().join("sessions");
+        let meta = {
+            let store =
+                soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库");
+            store.create_session("auto 臂").expect("建会话")
+        };
+        // 有会话 + auto ⇒ 开全局路由；会话行不动（auto 不是会话模型）。
+        let echo = {
+            let store =
+                soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库2");
+            apply_session_model(
+                &paths,
+                &config,
+                &Some(store),
+                Some(meta.id.as_str()),
+                "auto",
+            )
+        };
+        assert!(echo.contains("意图路由已开启"), "auto 臂回显：{echo}");
+        {
+            let st = soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("读库");
+            assert_eq!(
+                st.get(&meta.id).expect("读").meta.model_name,
+                None,
+                "auto 不得写会话行"
+            );
+        }
+        // 无会话 + auto ⇒ 同样可达（全局开关不要求活跃会话）。
+        let echo = apply_session_model(&paths, &config, &None, None, "auto");
+        assert!(echo.contains("意图路由已开启"), "无会话 auto 臂：{echo}");
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).unwrap();
+        assert!(
+            on_disk.contains("\"defaultModel\": \"glm-5.3\""),
+            "auto 臂不得动 defaultModel：{on_disk}"
+        );
+    }
+
     #[test]
     fn validate_model_choice_requires_models_json() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -26317,7 +26427,7 @@ mod session_cli_tests {
     /// `None` ⇒ 与 `deps()` 等价（不写 decision 段）。
     ///
     /// `approval_assist` = 是否一并写入 `approvalAssist: {enabled: true}`（S2 回显用）。
-    fn deps_with_decision_assist(
+    pub(super) fn deps_with_decision_assist(
         decision: Option<(&str, &str, bool)>,
         approval_assist: bool,
     ) -> (
@@ -26351,7 +26461,7 @@ mod session_cli_tests {
     }
 
     /// `deps()` 的 decision 段变体（无 approvalAssist）。
-    fn deps_with_decision(
+    pub(super) fn deps_with_decision(
         decision: Option<(&str, &str, bool)>,
     ) -> (
         Arc<Config>,
@@ -26651,20 +26761,21 @@ mod session_cli_tests {
         let _ = config;
     }
 
-    /// **TC-MAT-3-4**：`model_cycle_candidates` 首位 == `auto`（齐备）；路由开时
-    /// 「当前位」= `auto` ⇒ forward 落到序列第 2 项（而不是 `defaultModel` 的下一个）。
+    /// **TC-MAT-3-4 + ADR-063 §5 收口**：`model_cycle_candidates` **不含** `auto`
+    /// 保留位（`auto` 不是候选模型）；路由开时「当前位」由**会话生效模型**决定
+    /// （无自选 ⇒ 回落全局 `defaultModel`），forward/backward 随会话行移动。
     #[test]
     fn mat_3_4_cycle_puts_auto_first_and_treats_it_as_current_when_routing_on() {
         let _g = crate::tui_style::test_lock_globals();
         let (mut config, paths, _w, _i, _t) =
             deps_with_decision(Some(("jingyuan/jev-latest", "jingyuan/glm-4.7", true)));
         assert_eq!(
-            model_cycle_candidates(&paths, true).expect("models.json 可读"),
-            vec!["auto", "jingyuan/glm-4.7", "jingyuan/glm-5.3"],
-            "齐备 ⇒ auto 首位，其余仍按 (provider, model) 字典序"
+            model_cycle_candidates(&paths).expect("models.json 可读"),
+            vec!["jingyuan/glm-4.7", "jingyuan/glm-5.3"],
+            "ADR-063 §5 收口 ⇒ auto 不再是候选位（与 auto_ready 无关）"
         );
         assert_eq!(
-            model_cycle_candidates(&paths, false).expect("models.json 可读"),
+            model_cycle_candidates(&paths).expect("models.json 可读"),
             vec!["jingyuan/glm-4.7", "jingyuan/glm-5.3"],
             "未齐备 ⇒ 与改动前一致"
         );
@@ -26676,7 +26787,8 @@ mod session_cli_tests {
             config.default_model, "glm-5.3",
             "无会话拒绝 ⇒ 全局配置不动（拒绝发生在写盘之前）"
         );
-        // 有会话 ⇒ forward 落到第 2 项 glm-4.7，写进会话行；auto 臂仍走全局（路由开关）。
+        // 有会话、无自选 ⇒ 当前位 = 全局回落 glm-5.3 ⇒ forward 绕回首项 glm-4.7，
+        // 写进会话行；**ADR-063 §5 收口**：路由开关不再被循环顺手改写。
         let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
             .expect("开库");
         let meta = store.create_session("循环切模").expect("建会话");
@@ -26698,10 +26810,10 @@ mod session_cli_tests {
         );
         assert_eq!(
             config.default_model, "glm-5.3",
-            "会话隔离后 defaultModel 不再被会话切换改写（路由开关仍由 S2 顺手关）"
+            "会话隔离后 defaultModel 不再被会话切换改写"
         );
-        // 再 backward：会话隔离后「当前位」= 全局 defaultModel（glm-5.3，会话切换
-        // 不再改写它）⇒ backward 落到序列末项 glm-5.3 自身（no-op 诚实回显）。
+        // 再 backward：**当前位随会话移动**（会话行 glm-4.7 = 首项）⇒ 绕回末项
+        // glm-5.3（写会话行）——ADR-063 §5 的「串位」语义就此消除。
         let echo = model_cycle(
             &paths,
             &mut config,
@@ -26711,11 +26823,11 @@ mod session_cli_tests {
         );
         assert!(
             echo.contains("glm-5.3"),
-            "backward 应落在 glm-5.3（当前位=全局默认）：{echo}"
+            "backward 当前位=会话生效模型（glm-4.7）⇒ 绕回末项：{echo}"
         );
         assert!(
             config.decision.as_ref().expect("decision").enabled,
-            "未选中 auto ⇒ 路由开关保持原状（开）"
+            "ADR-063 §5 收口 ⇒ 循环不再触碰路由开关（auto 不是候选位）"
         );
     }
 
@@ -28382,14 +28494,14 @@ mod tc_tsf_defect_tests {
     #[test]
     fn backlog5_model_cycle_candidates_sorted_and_stable() {
         let (_config, paths, _ws, _info, _tmp) = deps();
-        let rows = model_cycle_candidates(&paths, false).expect("models.json 可读");
+        let rows = model_cycle_candidates(&paths).expect("models.json 可读");
         assert_eq!(
             rows,
             vec!["jingyuan/glm-4.7", "jingyuan/glm-5.3"],
             "序列必须按 (provider, model) 字典序稳定"
         );
         // 两次调用同序（HashMap 迭代序不得泄漏——open_model_picker 同款纪律）。
-        assert_eq!(model_cycle_candidates(&paths, false).unwrap(), rows);
+        assert_eq!(model_cycle_candidates(&paths).unwrap(), rows);
     }
 
     /// **backlog#5 AC**：`ctrl+p`/`ctrl+shift+p` 循环切换**真落盘**且回显正确。
@@ -28425,8 +28537,8 @@ mod tc_tsf_defect_tests {
             Some("glm-4.7"),
             "必须落会话行：{echo}"
         );
-        // backward：序列 [glm-4.7, glm-5.3]，当前位 = 全局 defaultModel（glm-5.3，
-        // 会话切换不改写它）= 末项 ⇒ backward 绕回首项 glm-4.7（写会话行）。
+        // 再 backward：序列 [glm-4.7, glm-5.3]，**ADR-063 §5 收口**后「当前位」=
+        // 会话生效模型（glm-4.7，会话行）= 首项 ⇒ backward 绕回末项 glm-5.3（写会话行）。
         let echo = model_cycle(
             &paths,
             &mut config,
@@ -28435,14 +28547,15 @@ mod tc_tsf_defect_tests {
             false,
         );
         assert!(
-            echo.contains("glm-4.7"),
-            "backward 当前位=全局默认（末项）⇒ 绕回首项：{echo}"
+            echo.contains("glm-5.3"),
+            "backward 当前位=会话生效模型（首项）⇒ 绕回末项：{echo}"
         );
         let st2 = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
             .expect("再重开库");
         assert_eq!(
             st2.get(&meta_id).expect("读2").meta.model_name.as_deref(),
-            Some("glm-4.7")
+            Some("glm-5.3"),
+            "backward 必须写回会话行（当前位随会话移动）"
         );
     }
 

@@ -52,10 +52,19 @@ overrides.session_model（本会话自选） > overrides.model_spec（派生链 
 
 ### 5. 已知语义变化（诚实登记）
 
-- `model_cycle` 的「当前位」在路由开启 + 会话已自选时仍取全局 `defaultModel`
-  （循环序列基准未随会话自选移动）——后续切片可把「当前位」对齐会话生效模型。
+- ~~`model_cycle` 的「当前位」在路由开启 + 会话已自选时仍取全局 `defaultModel`
+  （循环序列基准未随会话自选移动）——后续切片可把「当前位」对齐会话生效模型。~~
+  **已收口（ADR-063 §5 后续切片，fastlane 记账）**：`CtrlP/CtrlShiftP` 循环的
+  「当前位」改为**会话实际生效模型**（`session_cycle_current`，与 footer 显示同源；
+  无自选/无会话 ⇒ 回落全局 `defaultProvider/defaultModel`，旧会话语义不变）；
+  `auto` 不再是循环候选位（路由开关是全局决策面，经 `/model auto` / `/settings`
+  独立切换，与循环解耦）；循环不再顺手改写 `decision.enabled`。
 - `switch.rs::switch_model`（全局写库的旧 RPC 路径）失去唯一生产调用方，保留为
   库函数（未删——删除属不可逆面，另案处理）。
+- 随本收口退役（仅测试可达，`#[allow(dead_code)]` 标记，未删——同「另案处理」口径）：
+  `apply_model_choice` / `apply_model_pick` / `apply_auto_choice` / `turn_routing_off` /
+  `routing_off_note`（全局落盘 + 顺手关路由旧路径；`/model auto` 生产路径改由
+  `apply_session_model` 的会话臂承担——注：`auto` 本身仍是全局路由开关，见 §3）。
 
 ## 后果
 
