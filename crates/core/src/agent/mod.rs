@@ -29,6 +29,8 @@ pub mod delegate;
 pub mod events;
 pub mod guardian;
 pub mod learning_edge;
+/// 约束库离线复核（dream）—— P1 / plan-memory-dream。
+pub mod memory_dream;
 /// 模型循环检测（业主 2026-11 Q7A：先提醒、再中止）。
 pub mod loop_guard;
 /// `/loop` 引擎（S6）。文件名 `loop.rs` 是关键字，用 path 属性注册。
