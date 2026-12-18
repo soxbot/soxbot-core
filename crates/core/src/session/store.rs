@@ -1226,6 +1226,15 @@ impl SessionStore {
         Ok(dest_meta)
     }
 
+    /// 会话元数据**点查**（SQLite 主键索引，µs 级）——不回放 journal、不取 Run 列表。
+    ///
+    /// 供只关心 meta 字段的调用方（如 TUI 每帧的模型显示）使用：[`Self::get`] 会
+    /// 打开并**全量反序列化**整个 JSONL（大会话 = 每帧数百 MB 解析，CPU 灾难），
+    /// 点查场景必须走本 API（与 git 分支探测同款的轻读纪律）。
+    pub fn meta(&self, session_id: &str) -> Result<SessionMeta, SessionError> {
+        self.meta_of(session_id)
+    }
+
     fn meta_of(&self, session_id: &str) -> Result<SessionMeta, SessionError> {
         let conn = self.lock()?;
         let row = conn
@@ -1858,6 +1867,32 @@ mod tests {
             store2.get(&a.id).expect("读").meta.model_name.as_deref(),
             Some("gpt-x")
         );
+    }
+
+    /// **meta() 点查纪律**（CPU 修复）：只回 meta 字段，不回放 journal、不取 Run 列表。
+    /// 与 [`SessionStore::get`] 同值（同一条 DB 行），但开销是主键点查而非全量反序列化。
+    #[test]
+    fn meta_point_query_matches_get_without_journal_replay() {
+        let d = tmp();
+        let store = SessionStore::open(d.path(), None).expect("开库");
+        let s = store.create_session("点查会话").expect("建会话");
+        store
+            .set_model_override(&s.id, Some("openai"), Some("gpt-x"))
+            .expect("写自选");
+        // 点查 = get 的 meta（同值判据）。
+        let m = store.meta(&s.id).expect("点查");
+        let g = store.get(&s.id).expect("全量");
+        assert_eq!(m.model_name, g.meta.model_name);
+        assert_eq!(m.model_provider, g.meta.model_provider);
+        assert_eq!(m.id, s.id);
+        // 未自选 ⇒ None（回落全局语义）。
+        store
+            .set_model_override(&s.id, None, None)
+            .expect("清除");
+        assert_eq!(store.meta(&s.id).expect("点查2").model_name, None);
+        // 未知 id ⇒ NotFound（fail-closed，与 get 同口径）。
+        let e = store.meta("no-such-id").expect_err("未知 id");
+        assert!(matches!(e, SessionError::NotFound { .. }), "{e:?}");
     }
 
     /// 假 `v1→v2`（**只加标记表**，不动真实列——真实库建库时已是 v2 DDL）。

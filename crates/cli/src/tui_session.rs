@@ -5554,8 +5554,8 @@ fn session_model_pinned(
     let (Some(sid), Some(st)) = (sid, store) else {
         return false;
     };
-    st.get(&sid)
-        .map(|v| v.meta.model_name.as_deref().is_some_and(|m| !m.is_empty()))
+    st.meta(&sid)
+        .map(|m| m.model_name.as_deref().is_some_and(|x| !x.is_empty()))
         .unwrap_or(false)
 }
 /// **会话模型隔离**：footer/呈现层的**会话实际生效模型**（显示与实跑一致）。
@@ -5572,8 +5572,8 @@ fn session_model_display(
     let (Some(sid), Some(st)) = (sid, store) else {
         return fallback.to_string();
     };
-    match st.get(&sid) {
-        Ok(view) => match (&view.meta.model_provider, view.meta.model_name.as_deref()) {
+    match st.meta(&sid) {
+        Ok(m) => match (&m.model_provider, m.model_name.as_deref()) {
             (Some(p), Some(m)) => format!("{p}/{m}"),
             (None, Some(m)) => format!("{}/{}", fallback.split('/').next().unwrap_or_default(), m),
             _ => fallback.to_string(),
