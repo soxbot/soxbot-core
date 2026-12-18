@@ -304,6 +304,24 @@ catalog! { Key:
         en: "\nActions:\n",
         ja: "\nアクション：\n"
     },
+    /// `runtime dream` 专有段头 `\n复核旗：\n`（P1 / plan-memory-dream）。
+    HelpDreamFlagsHeader = {
+        zh: "\n复核旗：\n",
+        en: "\nReview flags:\n",
+        ja: "\nレビューフラグ：\n"
+    },
+    /// `runtime dream --apply`：说明。
+    HelpFlagDreamApplyDesc = {
+        zh: "复核结果写回 constraints.json（先备份 .bak-<ts>；缺省只出报告不写库）",
+        en: "write review results back to constraints.json (backup .bak-<ts> first; default reports only)",
+        ja: "レビュー結果を constraints.json に書き戻します（先に .bak-<ts> をバックアップ；デフォルトは報告のみ）"
+    },
+    /// `runtime dream --max-items`：说明。
+    HelpFlagDreamMaxItemsDesc = {
+        zh: "本次送模型复核的条目上限（缺省 16；超限截断并在报告标注）",
+        en: "max items sent to the model for review (default 16; overflow is truncated and reported)",
+        ja: "モデルに送るレビュー件数の上限（デフォルト 16；超過は切り捨てて報告）"
+    },
 
     // 首轮输入面（#133 T6.6）。
     /// 首轮输入：附件形式 `@<路径>`。
@@ -740,15 +758,15 @@ catalog! { Key:
     },
     /// `runtime` 缺子命令。
     ErrMissingRuntimeSub = {
-        zh: "runtime 需要子命令：start | status | stop | restart | logs",
-        en: "runtime requires a subcommand: start | status | stop | restart | logs",
-        ja: "runtime にはサブコマンドが必要です：start | status | stop | restart | logs"
+        zh: "runtime 需要子命令：start | status | stop | restart | logs | dream",
+        en: "runtime requires a subcommand: start | status | stop | restart | logs | dream",
+        ja: "runtime にはサブコマンドが必要です：start | status | stop | restart | logs | dream"
     },
     /// 未知 `runtime` 子命令。
     ErrUnknownRuntimeSub = {
-        zh: "未知 runtime 子命令：{}——可用：start | status | stop | restart | logs",
-        en: "unknown runtime subcommand: {} — available: start | status | stop | restart | logs",
-        ja: "不明な runtime サブコマンド：{} — 使用可能：start | status | stop | restart | logs"
+        zh: "未知 runtime 子命令：{}——可用：start | status | stop | restart | logs | dream",
+        en: "unknown runtime subcommand: {} — available: start | status | stop | restart | logs | dream",
+        ja: "不明な runtime サブコマンド：{} — 使用可能：start | status | stop | restart | logs | dream"
     },
     /// `auth` 缺子命令（#176 T2）。
     ErrMissingAuthSub = {
@@ -779,6 +797,12 @@ catalog! { Key:
         zh: "--approval-policy 值非法：{}——可用：auto|ask|deny|deny-readonly",
         en: "--approval-policy has an invalid value: {} — available: auto|ask|deny|deny-readonly",
         ja: "--approval-policy の値が不正：{} — 使用可能：auto|ask|deny|deny-readonly"
+    },
+    /// `--max-items` 值非法（`runtime dream`；须为正整数）。
+    ErrBadMaxItems = {
+        zh: "--max-items 值非法：{}——须为正整数",
+        en: "--max-items has an invalid value: {} — must be a positive integer",
+        ja: "--max-items の値が不正：{} — 正の整数が必要です"
     },
     /// `--thinking` 值非法（第二参 = 档位清单）。
     ErrBadThinkingLevel = {
@@ -4585,6 +4609,18 @@ catalog! { Key:
         zh: "models.json 加载失败：{}",
         en: "failed to load models.json: {}",
         ja: "models.json の読み込みに失敗：{}"
+    },
+    /// `runtime dream`：模型不可用（重试耗尽/取消）——fail-closed，库不变。
+    RtDreamUnavailable = {
+        zh: "dream 复核未完成（provider 不可用）：{}——约束库未改动。",
+        en: "dream review incomplete (provider unavailable): {} — constraint store unchanged.",
+        ja: "dream レビューが未完了（プロバイダ利用不可）：{} — 制約ストアは変更されていません。"
+    },
+    /// `runtime dream`：模型输出不可解析/不合规——fail-closed，库不变。
+    RtDreamMalformed = {
+        zh: "dream 复核输出不合规：{}——约束库未改动。",
+        en: "dream review output invalid: {} — constraint store unchanged.",
+        ja: "dream レビュー出力が不正：{} — 制約ストアは変更されていません。"
     },
     RtRunModelSelectFailed = {
         zh: "模型选择失败：{}",

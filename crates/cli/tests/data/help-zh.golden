@@ -7,7 +7,7 @@ soxbot 0.5.0 —— 常驻 Runtime + 多 Shell 的 AI agent
   soxbot --help
 
 子命令：
-  runtime <start|status|stop|restart|logs>     常驻运行时管理（daemon 架构强制），见 `soxbot runtime --help`
+  runtime <start|status|stop|restart|logs|dream> 常驻运行时管理（daemon 架构强制），见 `soxbot runtime --help`
   doctor [--export]                            环境自检；任一检查失败 ⇒ 退出码 1
   auth <list|check>                            凭据面查看与健康检查（list / check；任一缺失 ⇒ 退出码 1）
   config <get|set|list|path|edit>              读写 config.json（schema 外键 fail-closed）

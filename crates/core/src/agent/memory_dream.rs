@@ -399,6 +399,7 @@ fn strip_fence(s: &str) -> &str {
 /// 单条消息摘录上限（字符）——避免一条长 assistant 文本吃掉整段摘录配额。
 pub const MESSAGE_EXCERPT_MAX: usize = 400;
 
+
 /// `delegate.verdict` 前后各取多少条消息（Q1=1A「verdict 前后若干条消息文本」）。
 pub const VERDICT_NEIGHBOR_MESSAGES: usize = 3;
 
@@ -469,6 +470,9 @@ pub struct ReviewInputs {
     pub no_source: Vec<NoSourceItem>,
     /// 扫描期告警（读失败等；不吞——进报告）。
     pub warnings: Vec<String>,
+    /// 约束 id → 命中会话 id 列表（`reviewed` 事件的落点——D13）。
+    /// 与 `items` 同一遍扫描产出，**不重复扫**。
+    pub sources: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// `no-source` 条目（保留不动，仅报告）。
@@ -489,6 +493,10 @@ pub struct NoSourceItem {
 /// `sessions_dir` 通常是 `<soxbot_home>/sessions`。扫描逐文件读 JSONL、
 /// **跳过不可解析行**（断裂的 journal 不该拖垮整个扫描——这是只读查找，
 /// 不是校验路径）；读失败进 `warnings`。
+///
+/// 附带产出 `sources`（约束 id → 命中会话 id 列表）：落盘阶段给
+/// [`AppliedItem::session_id`] 用（`reviewed` 事件写来源会话——D13）。
+/// **不重复扫描**：与 `items` 同一遍 `resolve_sources` 的结果。
 #[must_use]
 pub fn build_inputs(
     constraints: &[LearnedConstraint],
@@ -525,6 +533,10 @@ pub fn build_inputs(
                     .map(|s| s.transcript.as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
+                out.sources.insert(
+                    c.id.clone(),
+                    sources.iter().map(|s| s.session_id.clone()).collect(),
+                );
                 out.items.push(DreamInput {
                     id: c.id.clone(),
                     tool: c.pattern.tool.clone(),

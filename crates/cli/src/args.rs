@@ -13,6 +13,16 @@ pub enum RuntimeSub {
     Stop,
     Restart,
     Logs,
+    /// `runtime dream [--apply] [--max-items N]`：约束库离线复核（P1 / plan-memory-dream）。
+    ///
+    /// 缺省**只出报告不写库**（默认 dry-run）；`--apply` 才落盘（写前备份）。
+    Dream {
+        /// `--apply`：复核结果写回 `constraints.json`（先备份 `.bak-<ts>`）。
+        apply: bool,
+        /// `--max-items N`：本次送模型复核的条目上限（缺省 = core 的
+        /// [`soxbot_core::agent::memory_dream::DREAM_MAX_ITEMS`]；超上限截断并在报告标注）。
+        max_items: Option<usize>,
+    },
 }
 
 /// #176 T2：`auth <sub>`（凭据健康检查命令族；纯读面，不改任何状态）。
@@ -249,6 +259,8 @@ pub enum ArgsError {
     MissingPolicyValue,
     /// `--approval-policy` 值非法（载荷 = 原样值；值域：auto|ask|deny|deny-readonly）。
     UnknownPolicyValue(String),
+    /// `--max-items` 值非法（载荷 = 原样值；须为正整数；#P1 runtime dream）。
+    BadMaxItems(String),
     /// `--thinking` / `--model <..:level>` 档位非法（载荷 = 原样值）。
     BadThinkingLevel(String),
     /// 旗标**已识别但取值/组合非法**（与「未知参数」区分：文案不得误报为未知旗）。
@@ -276,6 +288,7 @@ impl ArgsError {
             ArgsError::UnknownAuthSub(sub) => Key::ErrUnknownAuthSub.render(lang, &[sub]),
             ArgsError::MissingPolicyValue => Key::ErrMissingPolicyValue.get(lang).to_string(),
             ArgsError::UnknownPolicyValue(v) => Key::ErrUnknownPolicyValue.render(lang, &[v]),
+            ArgsError::BadMaxItems(v) => Key::ErrBadMaxItems.render(lang, &[v]),
             ArgsError::BadThinkingLevel(v) => {
                 let levels = THINKING_LEVELS.join("|");
                 Key::ErrBadThinkingLevel.render(lang, &[v, &levels])
@@ -1894,6 +1907,45 @@ where
                 "stop" => RuntimeSub::Stop,
                 "restart" => RuntimeSub::Restart,
                 "logs" => RuntimeSub::Logs,
+                // P1 / plan-memory-dream：`runtime dream [--apply] [--max-items N]`。
+                // ★ 旗面只收 `--apply` / `--max-items <N>` / `--max-items=N` 三形；
+                //   其余 token 一律「未知参数」（不静默吞——与 models sync 同纪律）。
+                "dream" => {
+                    let mut apply = false;
+                    let mut max_items: Option<usize> = None;
+                    while let Some(flag) = it.next() {
+                        if flag == "--apply" {
+                            apply = true;
+                            continue;
+                        }
+                        let (name, inline) = match split_eq(flag) {
+                            Some((n, v)) => (n.to_string(), Some(v.to_string())),
+                            None => (flag.clone(), None),
+                        };
+                        if name == "--max-items" {
+                            let raw = match inline {
+                                Some(v) => v,
+                                None => it.next().cloned().unwrap_or_else(String::new),
+                            };
+                            if raw.trim().is_empty() {
+                                return Err(ArgsError::Invalid(
+                                    Key::ErrFlagNeedsValue,
+                                    vec!["--max-items".to_string()],
+                                ));
+                            }
+                            let Ok(n) = raw.parse::<usize>() else {
+                                return Err(ArgsError::BadMaxItems(raw.clone()));
+                            };
+                            if max_items.is_some() {
+                                return Err(ArgsError::BadMaxItems(raw.clone()));
+                            }
+                            max_items = Some(n);
+                            continue;
+                        }
+                        return Err(ArgsError::UnknownFlag(flag.clone()));
+                    }
+                    RuntimeSub::Dream { apply, max_items }
+                }
                 other => return Err(ArgsError::UnknownRuntimeSub(other.to_string())),
             };
             if let Some(extra) = it.next() {
@@ -3201,6 +3253,56 @@ mod tests {
         }
     }
 
+    /// P1 / plan-memory-dream：`runtime dream` 旗面解析（缺省 dry-run；`--apply`；
+    /// `--max-items <N>` 与 `--max-items=<N>`；非法值/缺值 fail-loud）。
+    #[test]
+    fn runtime_dream_flags_parse() {
+        // 缺省 = 只出报告（apply=false、max_items=None ⇒ 消费侧取 core 缺省）。
+        assert_eq!(
+            parse_args(["runtime", "dream"]),
+            Ok(Command::Runtime(RuntimeSub::Dream {
+                apply: false,
+                max_items: None
+            }))
+        );
+        assert_eq!(
+            parse_args(["runtime", "dream", "--apply"]),
+            Ok(Command::Runtime(RuntimeSub::Dream {
+                apply: true,
+                max_items: None
+            }))
+        );
+        assert_eq!(
+            parse_args(["runtime", "dream", "--max-items", "5"]),
+            Ok(Command::Runtime(RuntimeSub::Dream {
+                apply: false,
+                max_items: Some(5)
+            }))
+        );
+        assert_eq!(
+            parse_args(["runtime", "dream", "--max-items=5", "--apply"]),
+            Ok(Command::Runtime(RuntimeSub::Dream {
+                apply: true,
+                max_items: Some(5)
+            }))
+        );
+        // 非法值 fail-loud（不静默当缺省）。
+        assert!(matches!(
+            parse_args(["runtime", "dream", "--max-items", "abc"]),
+            Err(ArgsError::BadMaxItems(ref s)) if s == "abc"
+        ));
+        // 缺值 fail-loud。
+        assert!(matches!(
+            parse_args(["runtime", "dream", "--max-items"]),
+            Err(ArgsError::Invalid(Key::ErrFlagNeedsValue, _))
+        ));
+        // 未知旗不吞。
+        assert!(matches!(
+            parse_args(["runtime", "dream", "--force"]),
+            Err(ArgsError::UnknownFlag(ref s)) if s == "--force"
+        ));
+    }
+
     /// 负例：未知 flag / -p 缺 goal / runtime 缺 sub / 未知 sub / --init 多参。
     #[test]
     fn negatives_are_actionable() {
@@ -4069,7 +4171,12 @@ mod tests {
         let e = ArgsError::UnknownRuntimeSub("dance".into());
         assert_eq!(
             e.message(Lang::Zh),
-            "未知 runtime 子命令：dance——可用：start | status | stop | restart | logs"
+            "未知 runtime 子命令：dance——可用：start | status | stop | restart | logs | dream"
+        );
+        let e = ArgsError::BadMaxItems("-3".into());
+        assert_eq!(
+            e.message(Lang::Zh),
+            "--max-items 值非法：-3——须为正整数"
         );
     }
 

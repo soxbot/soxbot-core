@@ -111,7 +111,7 @@ pub const USAGE: &[Text] = &[
 pub const SUBCOMMANDS: &[SubcommandHelp] = &[
     SubcommandHelp {
         name: "runtime",
-        usage: "runtime <start|status|stop|restart|logs>",
+        usage: "runtime <start|status|stop|restart|logs|dream>",
         desc: Text::key(Key::HelpSubRuntimeDesc),
     },
     SubcommandHelp {
@@ -560,6 +560,26 @@ pub fn subcommand(topic: &str, lang: Lang) -> Option<String> {
         }
     }
     s.push_str(Key::HelpOverviewHint.get(lang));
+    // P1 / plan-memory-dream：`runtime dream` 专有段（旗面与 models sync 同形登记——
+    // AC-9 扫描的是 args.rs 字面量，帮助漏写即红；此段是 dream 的唯一帮助面）。
+    if topic == "runtime" {
+        s.push_str(Key::HelpDreamFlagsHeader.get(lang));
+        for (form, value, desc) in [
+            ("--apply", "", Key::HelpFlagDreamApplyDesc),
+            ("--max-items", "<N>", Key::HelpFlagDreamMaxItemsDesc),
+        ] {
+            let value_part = if value.is_empty() {
+                String::new()
+            } else {
+                format!(" {value}")
+            };
+            s.push_str(&format!(
+                "  {:<24}  {}\n",
+                format!("{form}{value_part}"),
+                Text::Key(desc).get(lang)
+            ));
+        }
+    }
     Some(s)
 }
 
