@@ -5590,10 +5590,11 @@ fn session_model_display(
 /// provider 记成 B 家的」错配）；无活跃会话 / 库不可用 ⇒ 诚实拒绝（fail-loud，
 /// 不静默回落全局——回落正是本次修复要消灭的行为）。
 ///
-/// 返回回显（成功/失败各态；i18n 文案表单一真源）。
+/// `auto` 臂是全局开关 ⇒ 走 [`config_set_key`] 同款「盘写 + 热重绑」；会话臂只写
+/// DB 行、不触碰 config。返回回显（成功/失败各态；i18n 文案表单一真源）。
 fn apply_session_model(
     paths: &RuntimePaths,
-    config: &Config,
+    config: &mut Arc<Config>,
     store: &Option<soxbot_core::session::SessionStore>,
     session_id: Option<&str>,
     full: &str,
@@ -5602,18 +5603,12 @@ fn apply_session_model(
     // **ADR-063 §3**：`auto` 是意图路由**全局开关**（不是会话模型）——先于会话臂
     // 接住（无会话也可开/关路由）；保留字优先于同名真实模型（D2）。
     if full.trim() == soxbot_runtime::config::AUTO_MODEL {
-        // `auto` 臂写全局 config（热生效）⇒ 局部克隆可变副本给它；会话臂不触碰
-        // config，克隆无副作用（调用方保持 &Config，免动 6 处调用点）。
-        let cfg_json = std::fs::read_to_string(paths.root().join("config.json"));
-        let cloned = cfg_json.and_then(|j| {
-            Config::from_json_validated(&j)
-                .map(std::sync::Arc::new)
-                .map_err(|e| std::io::Error::other(e.to_string()))
-        });
-        return match cloned {
-            Ok(mut cfg_clone) => apply_auto_choice(paths, &mut cfg_clone),
-            Err(e) => soxbot_core::i18n::Key::TuiSwitchReject.render(lang, &[&e.to_string()]),
-        };
+        // **auto 臂热重绑修复**：auto 写全局 config ⇒ 必须像 `config_set_key` 一样
+        // 盘写 + 重读 + 内存重绑（#112-P1「所有切换立即生效」同一口径）。旧实现把
+        // 克隆副本交给 `apply_auto_choice`——盘上翻了、回环内存没翻 ⇒ picker 的
+        // 「当前=auto」标记 / footer intent 段 / CtrlP 基准当帧全部停留在旧值，
+        // 显示与实跑不一致（重启前不收敛）。
+        return apply_auto_choice(paths, config);
     }
     let Some(sid) = session_id.filter(|s| !s.is_empty()) else {
         return soxbot_core::i18n::Key::TuiModelNeedsSession
@@ -7969,7 +7964,7 @@ pub fn run_tui(
                                 let sid = session_cell.lock().ok().and_then(|g| g.clone());
                                 sb.push(&apply_session_model(
                                     &paths,
-                                    &config,
+                                    &mut config,
                                     &store,
                                     sid.as_deref(),
                                     &full,
@@ -8721,7 +8716,7 @@ pub fn run_tui(
                                     let sid = session_cell.lock().ok().and_then(|g| g.clone());
                                     sb.push(&apply_session_model(
                                         &paths,
-                                        &config,
+                                        &mut config,
                                         &store,
                                         sid.as_deref(),
                                         &name,
@@ -10588,7 +10583,7 @@ pub fn run_tui(
                                     let sid = session_cell.lock().ok().and_then(|g| g.clone());
                                     sb.push(&apply_session_model(
                                         &paths,
-                                        &config,
+                                        &mut config,
                                         &store,
                                         sid.as_deref(),
                                         &name,
@@ -18026,7 +18021,7 @@ mod tests {
     #[test]
     fn apply_session_model_writes_session_row_only() {
         let _g = crate::tui_style::test_lock_globals();
-        let (config, paths, _ws, _info, _tmp) = deps();
+        let (mut config, paths, _ws, _info, _tmp) = deps();
         let sessions_dir = paths.root().join("sessions");
         let meta = {
             let store =
@@ -18037,7 +18032,7 @@ mod tests {
         let echo = {
             let store =
                 soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库2");
-            apply_session_model(&paths, &config, &Some(store), None, "glm-4.7")
+            apply_session_model(&paths, &mut config, &Some(store), None, "glm-4.7")
         };
         assert!(echo.contains("活跃会话"), "无会话必须拒绝：{echo}");
         // ② 未知模型 ⇒ 当场拒绝（行不动）。
@@ -18046,7 +18041,7 @@ mod tests {
                 soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库3");
             apply_session_model(
                 &paths,
-                &config,
+                &mut config,
                 &Some(store),
                 Some(meta.id.as_str()),
                 "nosuch",
@@ -18067,7 +18062,7 @@ mod tests {
                 soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库4");
             apply_session_model(
                 &paths,
-                &config,
+                &mut config,
                 &Some(store),
                 Some(meta.id.as_str()),
                 "glm-4.7",
@@ -18117,13 +18112,20 @@ mod tests {
                 soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库2");
             apply_session_model(
                 &paths,
-                &config,
+                &mut config,
                 &Some(store),
                 Some(meta.id.as_str()),
                 "auto",
             )
         };
         assert!(echo.contains("意图路由已开启"), "auto 臂回显：{echo}");
+        // **热重绑判据**（auto 臂修复）：盘上翻 + 回环内存翻必须同时成立——
+        // 旧实现只翻盘（克隆副本丢弃）⇒ picker「当前=auto」/ footer intent 段
+        // / CtrlP 基准当帧停留旧值，显示与实跑不一致。
+        assert!(
+            config.decision.as_ref().is_some_and(|d| d.enabled),
+            "auto 臂必须热重绑内存 config（picker/footer/CtrlP 当帧同源）：{echo}"
+        );
         {
             let st = soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("读库");
             assert_eq!(
@@ -18133,7 +18135,7 @@ mod tests {
             );
         }
         // 无会话 + auto ⇒ 同样可达（全局开关不要求活跃会话）。
-        let echo = apply_session_model(&paths, &config, &None, None, "auto");
+        let echo = apply_session_model(&paths, &mut config, &None, None, "auto");
         assert!(echo.contains("意图路由已开启"), "无会话 auto 臂：{echo}");
         let on_disk = std::fs::read_to_string(paths.root().join("config.json")).unwrap();
         assert!(

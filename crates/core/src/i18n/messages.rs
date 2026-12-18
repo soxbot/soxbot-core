@@ -5777,7 +5777,9 @@ catalog! { Key:
     /// **backlog#5**：模型循环不可用（无候选：models.json 缺失/当前 provider 无模型）。
     TuiModelCycleNA = { zh: "✘ 无可循环的模型（检查 models.json）\n", en: "✘ no models to cycle (check models.json)\n", ja: "✘ 循環可能なモデルなし（models.json を確認）\n" },
     /// **backlog-model-auto-toggle S1**：`/model auto` 成功开启意图路由（{} = 裁断模型）。
-    TuiAutoSelected = { zh: "✔ 意图路由已开启（裁断模型 {}）；再选具体模型即关闭路由\n", en: "✔ intent routing enabled (decision model {}) — pick a concrete model to turn it off\n", ja: "✔ 意図ルーティング有効（判定モデル {}）；具体モデルを選ぶと無効になります\n" },
+    /// **ADR-063 §6 文案更正**：旧文案「再选具体模型即关闭路由」随会话隔离退役——
+    /// 选具体模型只写当前会话（全局路由不动）；关闭全局路由经 `/model auto` 再按 / `/settings`。
+    TuiAutoSelected = { zh: "✔ 意图路由已开启（裁断模型 {}）；会话自选模型只作用于当前会话（路由不动）；关闭全局路由：/model auto\n", en: "✔ intent routing enabled (decision model {}) — session model picks apply to this session only (routing untouched); turn global routing off with /model auto\n", ja: "✔ 意図ルーティング有効（判定モデル {}）；セッションのモデル指定は本セッションのみ（ルーティングは不変）；グローバル無効化は /model auto\n" },
     /// **backlog-model-auto-toggle S1**：`/model auto` 未齐备 ⇒ 当场拒绝（{} = 缺失的配置路径）。
     /// **backlog-model-auto-toggle S1**：`/model auto` 未齐备 ⇒ 当场拒绝（{} = 缺失的配置路径）。
     TuiAutoUnavailable = { zh: "✘ auto 不可用：config.json 缺少 {}（需同时配好 decision.model 与 decision.low）\n", en: "✘ auto unavailable: config.json is missing {} (needs both decision.model and decision.low)\n", ja: "✘ auto 利用不可: config.json に {} がありません（decision.model と decision.low の両方が必要です）\n" },

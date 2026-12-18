@@ -2371,9 +2371,12 @@ mod tests {
     /// 源码结构断言：`cmd_tui` 调 `apply_model_auto_or_exit`；`run_tui_round` **不**调。
     ///
     /// 为什么必须是结构断言：「每轮重放」与「只启动一次」在单轮行为上完全相同，
-    /// 只有 TUI 里用户改了 config（`/model <具体模型>` 写 `decision.enabled=false`）
-    /// 后的下一轮才分岔——行为测试要驱动整段 TUI 主循环才能区分。结构断言把
-    /// 「`run_tui_round` 里不得出现这个调用」钉死，改回去即红。
+    /// 只有跨轮（旗标重放 vs 盘上真源）才能区分——行为测试要驱动整段 TUI 主循环。
+    /// 结构断言把「`run_tui_round` 里不得出现这个调用」钉死，改回去即红。
+    /// **ADR-063 注**：旧注释的前提「TUI 里选具体模型写 `decision.enabled=false`」
+    /// 已随会话隔离退役（选具体模型只写会话 DB 行）；本断言守护的是「旗标不抢盘上
+    /// 真源」这一仍然成立的口径——`/model auto`（唯一全局路由开关入口）落盘后
+    /// 同样不得被每轮重放覆盖。
     #[test]
     fn mat_5_5_model_auto_applied_once_at_boot_not_every_round() {
         let src = include_str!("main.rs");

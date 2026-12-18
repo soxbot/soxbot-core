@@ -101,3 +101,28 @@ overrides.session_model（本会话自选） > overrides.model_spec（派生链 
 （cheap 端口零请求 / 生效模型 = 自选 / journal 不新增 `intent-route` 行）、
 `t197_session_unpinned_restores_routing`、`mat_4_3_session_pinned_hides_intent_segment`。
 反向校验：去掉 runtime 判据 ⇒ 正向测试红。
+
+## §7 auto 臂热重绑 + 文案更正（2026-12-26 picker/auto 文案核查）
+
+**缺陷①（真 bug）**：`apply_session_model` 的 `auto` 臂把**局部克隆副本**交给
+`apply_auto_choice`——盘上 `decision.enabled` 翻了，但 TUI 回环内存 `config` 从不
+重绑（`reload_config` 只在 `config_set_key` 路径里调用，auto 臂绕过了它）。后果：
+选 auto 后 picker 的「当前=auto」标记、footer intent 段、CtrlP 基准当帧全部停留
+旧值，显示与实跑不一致（重启前不收敛）——违反 #112-P1「所有切换立即生效」。
+
+**缺陷②（文案）**：`TuiAutoSelected` 三语均写「再选具体模型即关闭路由」——会话
+隔离后该语义已死（选具体模型只写会话 DB 行，全局路由不动），会误导用户。
+
+**决定**：
+1. `apply_session_model` 签名改 `&mut Arc<Config>`，auto 臂直接走
+   `apply_auto_choice`（内部经 `config_set_key` = 盘写 + 热重绑，与其余 set 同口径）；
+   会话臂仍不触碰 config。5 处调用点 + 5 处测试调用点同步 `&mut`。
+2. `TuiAutoSelected` 文案更正：自选模型只作用当前会话（路由不动）；关闭全局
+   路由经 `/model auto` 再按 / `/settings`。`TuiAutoDetail`（描述全局路由状态）
+   核对无误不改。
+3. `mat_5_5` 结构断言注释的旧前提（「选具体模型写 decision.enabled=false」）
+   更新为 ADR-063 口径；断言本身（`run_tui_round` 不重放 `--model auto`）仍成立。
+
+**判据**：`apply_session_model_auto_arm_routes_globally` 新增内存重绑断言
+（`config.decision.enabled == true`，与盘上同翻）。反向校验：还原「克隆副本丢弃」
+旧行为 ⇒ 测试红；恢复 ⇒ 绿。
