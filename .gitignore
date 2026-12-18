@@ -55,3 +55,13 @@ spikes/media-render/assets/
 # 并卡住 negative-tests.sh 的干净树守卫 exit 2）
 *.profraw
 .task/
+
+# ── 开源清理：以下目录/文件已从 git 跟踪移出（本地保留，永不进开源仓库）──
+# 内部流程文档与任务台账（业主工作流，非产品内容）
+docs/agents/
+docs/tasks/
+# 一次性验证 spike（不入 workspace，证据按需本地保留）
+spikes/
+# 真云探针（指向私有网关，需供应商凭证，非开源内容）
+crates/core/tests/sp5_cache_probe.rs
+bench/sp5-cache-hit-evidence.md
