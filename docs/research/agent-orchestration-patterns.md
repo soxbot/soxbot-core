@@ -2,7 +2,7 @@
 
 > **研究类型**：外部方法论研究（无源码，材料 = 公开文档整理图 + 公开长文）
 > **材料与版本凭证**：
-> - 图 ×10：《Gemini 4 Agent 设计模式》系列（整理自 Google Cloud 官方文档；原图 @0xMovez，中文重绘 @JBondBuilds；本地副本 `/Users/liangbo/Downloads/HYmiUa*.png`，2026-12-06 Vision OCR 全文识别）
+> - 图 ×10：《Gemini 4 Agent 设计模式》系列（整理自 Google Cloud 官方文档；原图 @0xMovez，中文重绘 @JBondBuilds；2026-12-06 Vision OCR 全文识别）
 > - 文：《Loops and Graphs》Hanako（@hanakoxbt）原文 + liangbo.me 译文解读（https://liangbo.me/agent-loops-graphs-autonomy/）
 > **登记**：业主指示（2026-12-06，会话「十大模式 × Loops & Graphs 学习」）
 

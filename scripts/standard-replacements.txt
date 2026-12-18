@@ -5,5 +5,5 @@ soxbot/soxbot-core	<OWNER>/<REPO>
 git@github.com:soxbot/soxbot-core.git	<REMOTE_URL>
 soxbot-core	本项目
 # 豁免（2A：身份与邮箱全局保留，视为合法）
-# liangbo-odn	（豁免）
-# liangbo@onedotnet.com	（豁免）
+# <maintainer-identity>	（豁免）
+# <maintainer-email>	（豁免）
