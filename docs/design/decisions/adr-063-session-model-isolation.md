@@ -62,9 +62,19 @@ overrides.session_model（本会话自选） > overrides.model_spec（派生链 
 - `switch.rs::switch_model`（全局写库的旧 RPC 路径）失去唯一生产调用方，保留为
   库函数（未删——删除属不可逆面，另案处理）。
 - 随本收口退役（仅测试可达，`#[allow(dead_code)]` 标记，未删——同「另案处理」口径）：
-  `apply_model_choice` / `apply_model_pick` / `apply_auto_choice` / `turn_routing_off` /
+  `apply_model_choice` / `apply_model_pick` / `turn_routing_off` /
   `routing_off_note`（全局落盘 + 顺手关路由旧路径；`/model auto` 生产路径改由
   `apply_session_model` 的会话臂承担——注：`auto` 本身仍是全局路由开关，见 §3）。
+  注：`apply_auto_choice` 仍生产可达（经 `apply_session_model` 的 `auto` 臂），不在退役清单。
+- ~~模型选择器「当前」标记仍取全局（`open_model_picker` 入参未会话化）。~~
+  **已收口（ADR-063 §5 后续切片二，fastlane 记账）**：`open_model_picker` 改收
+  `cur_provider/cur_model`（弃用旧 `provider/model` 形参），三个打开点（`CtrlL`、
+  `/model` 无参 ×2）经 `session_effective_pair` 传入**会话实际生效模型**——
+  「当前」标记与光标随会话移动，打开回显的模型名同源；无自选/无会话/读库失败 ⇒
+  回落全局（旧 picker 语义不变）。picker 的 Enter 派发本就落会话行（§3），
+  标记与落点自此一致（无假闸）。单一真相源函数：`session_effective_model`
+  （串形）/ `session_effective_pair`（provider/model 两段），`session_cycle_current`
+  与 footer 的 `session_model_display` 与其同口径。
 
 ## 后果
 

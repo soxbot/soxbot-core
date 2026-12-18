@@ -4325,10 +4325,10 @@ fn open_session_picker(
 /// `defaultModel` 那一行不标；路由关时保持原口径（`defaultModel` 标当前）。
 fn open_model_picker(
     paths: &RuntimePaths,
-    provider: &str,
-    model: &str,
     auto_ready: bool,
     routing_on: bool,
+    cur_provider: &str,
+    cur_model: &str,
 ) -> Result<OpenPicker, String> {
     let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| {
@@ -4346,7 +4346,10 @@ fn open_model_picker(
                 detail.push_str(" · reasoning");
             }
             // 路由开 ⇒ 当前 = `auto`，具体模型行一律不标（D8）。
-            let is_cur = !routing_on && p == provider && id == model;
+            // **ADR-063 §5 后续切片**：「当前」= 会话实际生效模型（调用方经
+            // [`session_effective_pair`] 传入；与 CtrlP 循环当前位、footer 同源），
+            // 不再无条件取全局 `defaultProvider/defaultModel`。
+            let is_cur = !routing_on && p == cur_provider && id == cur_model;
             if is_cur {
                 detail
                     .push_str(soxbot_core::i18n::Key::TuiCurrentMark.get(crate::tui_style::lang()));
@@ -4399,6 +4402,11 @@ fn open_model_picker(
     })
 }
 
+/// 打开**模型选择器**（候选行排序 = provider → 模型 id 字典序）。「当前」标记与光标
+/// 对准的 `cur_provider/cur_model` 由调用方经 [`session_effective_pair`] 传入——
+/// **ADR-063 §5 后续切片**：= 会话实际生效模型（与 footer / CtrlP 循环同源），
+/// 不再取全局默认。Enter 派发（`PickKind::Models` 臂）落当前会话 DB 行。
+///
 /// `/model <名>` 与**模型选择器**共用的落盘路径：先校验 `models.json`（当场拒绝 ⇒ 不掉配置）。
 ///
 /// **backlog-model-picker-search S2（Q3=A）**：名字含 `/` ⇒ `provider/model` 全名形态，
@@ -4584,10 +4592,11 @@ fn model_cycle_candidates(paths: &RuntimePaths) -> Result<Vec<String>, String> {
     Ok(rows)
 }
 
-/// **ADR-063 §5 收口**：循环「当前位」= 会话实际生效模型（与 footer 显示同源）——
-/// 会话行有自选 ⇒ `provider/model`；有模型名无 provider 快照 ⇒ 按当前生效 provider
-/// 补全；无会话/无自选/读库失败 ⇒ 回落全局 `defaultProvider/defaultModel`。
-fn session_cycle_current(
+/// **ADR-063 §5 后续切片**：会话**实际生效模型**的单一真相源（与 runtime 选模链
+/// `resolve_model_spec` 同口径：会话行自选 > 全局回落）——`CtrlP/CtrlShiftP` 循环
+/// 「当前位」、模型选择器「当前」标记与打开回显、footer 状态栏全部经此取数
+/// （显示与实跑一致）。
+fn session_effective_model(
     store: &Option<soxbot_core::session::SessionStore>,
     session_id: Option<&str>,
     config: &Config,
@@ -4607,6 +4616,38 @@ fn session_cycle_current(
         },
         Err(_) => fallback,
     }
+}
+
+/// `model_cycle` 适配：「当前位」串（会话生效模型；无会话/无自选 ⇒ 全局回落）。
+fn session_cycle_current(
+    store: &Option<soxbot_core::session::SessionStore>,
+    session_id: Option<&str>,
+    config: &Config,
+) -> String {
+    session_effective_model(store, session_id, config)
+}
+
+/// picker 适配：拆成 `(provider, model)` 两段——`open_model_picker` 的候选行匹配用。
+/// 无自选/无会话/读库失败 ⇒ 全局回落两段（旧 picker 语义不变）。
+fn session_effective_pair(
+    store: &Option<soxbot_core::session::SessionStore>,
+    session_id: Option<&str>,
+    config: &Config,
+) -> (String, String) {
+    let sid = session_id.filter(|s| !s.is_empty());
+    if let (Some(sid), Some(st)) = (sid, store) {
+        if let Ok(view) = st.get(sid) {
+            if let (Some(p), Some(m)) =
+                (&view.meta.model_provider, view.meta.model_name.as_deref())
+            {
+                return (p.clone(), m.to_string());
+            }
+            if let Some(m) = view.meta.model_name.as_deref() {
+                return (config.default_provider.clone(), m.to_string());
+            }
+        }
+    }
+    (config.default_provider.clone(), config.default_model.clone())
 }
 
 /// **backlog#5**：模型循环切换落盘（方向 `forward`：下/上一个；**纯函数**段——
@@ -8071,18 +8112,20 @@ pub fn run_tui(
             // 与 `/model`、`/thinking` 共用落盘路径（校验/回显/热更新同一口径）。
             Key::CtrlL => {
                 // `ctrl+l` = 打开模型选择器（等价 `/model` 无参）。
+                let sid = session_cell.lock().ok().and_then(|g| g.clone());
+                let (cur_p, cur_m) = session_effective_pair(&store, sid.as_deref(), &config);
                 match open_model_picker(
                     &paths,
-                    &config.default_provider,
-                    &config.default_model,
                     config.decision_ready(),
                     config.decision.as_ref().is_some_and(|d| d.enabled),
+                    &cur_p,
+                    &cur_m,
                 ) {
                     Ok(op) => {
                         let n = op.picker.len();
                         sb.push(&soxbot_core::i18n::Key::TuiModelList.render(
                             crate::tui_style::lang(),
-                            &[&(n).to_string(), &(config.default_model).to_string()],
+                            &[&(n).to_string(), &cur_m],
                         ));
                         picker = Some(op);
                     }
@@ -8625,21 +8668,20 @@ pub fn run_tui(
                                 let name = args.trim();
                                 if name.is_empty() {
                                     // **#149 P2**：无参 ⇒ 打开**模型选择器**（↑↓ 选，Enter 切换）。
+                                    let sid = session_cell.lock().ok().and_then(|g| g.clone());
+                                    let (cur_p, cur_m) = session_effective_pair(&store, sid.as_deref(), &config);
                                     match open_model_picker(
                                         &paths,
-                                        &config.default_provider,
-                                        &config.default_model,
                                         config.decision_ready(),
                                         config.decision.as_ref().is_some_and(|d| d.enabled),
+                                        &cur_p,
+                                        &cur_m,
                                     ) {
                                         Ok(op) => {
                                             let n = op.picker.len();
                                             sb.push(&soxbot_core::i18n::Key::TuiModelList.render(
                                                 crate::tui_style::lang(),
-                                                &[
-                                                    &(n).to_string(),
-                                                    &(config.default_model).to_string(),
-                                                ],
+                                                &[&(n).to_string(), &cur_m],
                                             ));
                                             picker = Some(op);
                                         }
@@ -10493,21 +10535,20 @@ pub fn run_tui(
                                 let name = args.trim();
                                 if name.is_empty() {
                                     // **#149 P2**：无参 ⇒ 打开**模型选择器**（↑↓ 选，Enter 切换）。
+                                    let sid = session_cell.lock().ok().and_then(|g| g.clone());
+                                    let (cur_p, cur_m) = session_effective_pair(&store, sid.as_deref(), &config);
                                     match open_model_picker(
                                         &paths,
-                                        &config.default_provider,
-                                        &config.default_model,
                                         config.decision_ready(),
                                         config.decision.as_ref().is_some_and(|d| d.enabled),
+                                        &cur_p,
+                                        &cur_m,
                                     ) {
                                         Ok(op) => {
                                             let n = op.picker.len();
                                             sb.push(&soxbot_core::i18n::Key::TuiModelList.render(
                                                 crate::tui_style::lang(),
-                                                &[
-                                                    &(n).to_string(),
-                                                    &(config.default_model).to_string(),
-                                                ],
+                                                &[&(n).to_string(), &cur_m],
                                             ));
                                             picker = Some(op);
                                         }
@@ -25501,7 +25542,8 @@ mod session_cli_tests {
     fn p2_model_picker_marks_current_and_selects_it() {
         let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（（当前））：防并发 set_lang(En) flake
         let (_config, paths, _w, _i, _t) = deps();
-        let op = open_model_picker(&paths, "jingyuan", "glm-4.7", false, false).expect("模型列表");
+        let op = open_model_picker(&paths, false, false, "jingyuan", "glm-4.7")
+            .expect("模型列表");
         assert_eq!(op.kind, PickKind::Models);
         assert_eq!(op.picker.len(), 2);
         assert_eq!(
@@ -25533,7 +25575,8 @@ mod session_cli_tests {
         let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（models.json 加载失败）：防并发 set_lang(En) flake
         let tmp = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(tmp.path().to_path_buf());
-        let err = open_model_picker(&paths, "jingyuan", "glm-5.3", false, false).unwrap_err();
+        let err = open_model_picker(&paths, false, false, "jingyuan", "glm-5.3")
+            .unwrap_err();
         assert!(err.contains("models.json 加载失败"), "{err}");
     }
 
@@ -26626,10 +26669,10 @@ mod session_cli_tests {
         assert!(config.decision_ready() && config.decision.as_ref().unwrap().enabled);
         let op = open_model_picker(
             &paths,
+            true,
+            true,
             &config.default_provider,
             &config.default_model,
-            true,
-            true,
         )
         .expect("模型列表");
         assert_eq!(op.kind, PickKind::Models);
@@ -26682,7 +26725,7 @@ mod session_cli_tests {
             };
             // 调用方按 `decision_ready()` 传参；未齐备 ⇒ 既无 auto 行也不能标它。
             assert!(!ready);
-            let op = open_model_picker(&paths, "jingyuan", "glm-5.3", picker_ready, false)
+            let op = open_model_picker(&paths, picker_ready, false, "jingyuan", "glm-5.3")
                 .expect("模型列表");
             assert_eq!(
                 op.payloads,
@@ -28556,6 +28599,80 @@ mod tc_tsf_defect_tests {
             st2.get(&meta_id).expect("读2").meta.model_name.as_deref(),
             Some("glm-5.3"),
             "backward 必须写回会话行（当前位随会话移动）"
+        );
+    }
+
+    /// **ADR-063 §5 后续切片（picker 会话化）**：「当前」标记与光标随**会话生效模型**
+    /// 移动——会话自选 glm-4.7（全局默认仍是 glm-5.3）⇒ 标 glm-4.7 且光标对准它；
+    /// 旧 picker 语义（标全局默认）就此退役。
+    #[test]
+    fn p2_model_picker_marks_session_effective_current() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（（当前））：防并发 set_lang(En) flake
+        let (config, paths, _w, _i, _t) = deps();
+        assert_eq!(config.default_model, "glm-5.3", "全局默认必须是 glm-5.3（判据前提）");
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开库");
+        let st: Option<soxbot_core::session::SessionStore> = Some(store);
+        let meta = {
+            let m = st.as_ref().unwrap().create_session("picker 会话化").expect("建会话");
+            m
+        };
+        st.as_ref().unwrap()
+            .set_model_override(&meta.id, Some("jingyuan"), Some("glm-4.7"))
+            .expect("写会话行");
+        let (p, m) = session_effective_pair(&st, Some(meta.id.as_str()), &config);
+        assert_eq!((p.as_str(), m.as_str()), ("jingyuan", "glm-4.7"), "生效对必须随会话移动");
+        let op = open_model_picker(&paths, false, false, &p, &m).expect("模型列表");
+        let cur = op.picker.selected().expect("选中");
+        assert!(cur.label.ends_with("glm-4.7"), "光标对准会话自选档：{cur:?}");
+        assert!(cur.detail.as_deref().unwrap().contains("（当前）"), "{cur:?}");
+        let other = op
+            .picker
+            .items()
+            .iter()
+            .find(|i| i.label.ends_with("glm-5.3"))
+            .expect("全局默认档");
+        assert!(
+            !other.detail.as_deref().unwrap().contains("（当前）"),
+            "会话自选后全局默认档不再标当前：{other:?}"
+        );
+    }
+
+    /// **ADR-063 §5 后续切片（picker 会话化）**：`session_effective_pair` 的回落臂——
+    /// 无会话 / 会话未自选 ⇒ 全局 `defaultProvider/defaultModel`（旧 picker 语义不变）。
+    #[test]
+    fn p2_session_effective_pair_falls_back_to_global() {
+        let (config, paths, _w, _i, _t) = deps();
+        let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+            .expect("开库");
+        // 显式类型标注的 Option（与 run_tui 内 `Option<SessionStore>` 同形）
+        let st: Option<soxbot_core::session::SessionStore> = Some(store);
+        // 无会话
+        assert_eq!(
+            session_effective_pair(&st, None, &config),
+            ("jingyuan".to_string(), "glm-5.3".to_string()),
+            "无会话 ⇒ 全局回落"
+        );
+        // 会话未自选（NULL）
+        let meta = st.as_ref().unwrap().create_session("未自选").expect("建会话");
+        assert_eq!(
+            session_effective_pair(&st, Some(meta.id.as_str()), &config),
+            ("jingyuan".to_string(), "glm-5.3".to_string()),
+            "未自选 ⇒ 全局回落"
+        );
+        // 自选只有模型名、无 provider 快照 ⇒ provider 按当前生效 provider 补全
+        st.as_ref().unwrap().set_model_override(&meta.id, None, Some("glm-4.7")).expect("写会话行");
+        assert_eq!(
+            session_effective_pair(&st, Some(meta.id.as_str()), &config),
+            ("jingyuan".to_string(), "glm-4.7".to_string()),
+            "无 provider 快照 ⇒ 生效 provider 补全"
+        );
+        // 库不可用（store=None）⇒ 全局回落
+        let none_store: Option<soxbot_core::session::SessionStore> = None;
+        assert_eq!(
+            session_effective_pair(&none_store, Some(meta.id.as_str()), &config),
+            ("jingyuan".to_string(), "glm-5.3".to_string()),
+            "库不可用 ⇒ 全局回落"
         );
     }
 
