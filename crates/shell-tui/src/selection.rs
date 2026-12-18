@@ -13,6 +13,22 @@
 
 use unicode_width::UnicodeWidthChar as _;
 
+/// 选区所在的**区域**（业主 2026-12：「状态区 / 报错行也要能选」）。
+///
+/// 两个可选区域（**不得跨区域拖选**，pi 同款 `anchor.scrollView !== focus.scrollView`
+/// 即不成立选区）：
+/// - [`Area::Doc`]：文档区（锚在**文档绝对行号**，随滚动走 —— 见模块头 §1）；
+/// - [`Area::Frame`]：活动区帧（状态区树 / events / 输入框 / footer）——行号是
+///   **帧内行号**，文本源是**上一帧的整屏快照**的帧尾段（不是文档）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Area {
+    /// 文档区（缺省；既有语义不变）。
+    #[default]
+    Doc,
+    /// 活动区帧（钉屏底的区域）。
+    Frame,
+}
+
 /// 文档坐标下的一个点：`line` = 文档行号（0 基），`col` = **可见列**（0 基）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spot {
@@ -20,13 +36,29 @@ pub struct Spot {
     pub line: usize,
     /// 可见列（0 基）——SGR / 标记不占列。
     pub col: usize,
+    /// 该点属于哪个区域（缺省 = 文档区；既有调用方逐字节不变）。
+    pub area: Area,
 }
 
 impl Spot {
-    /// 构造一个点。
+    /// 构造一个点在**文档区**。
     #[must_use]
     pub fn new(line: usize, col: usize) -> Self {
-        Self { line, col }
+        Self {
+            line,
+            col,
+            area: Area::Doc,
+        }
+    }
+
+    /// 构造一个点在**活动区帧**（`line` = 帧内行号）。
+    #[must_use]
+    pub fn frame(line: usize, col: usize) -> Self {
+        Self {
+            line,
+            col,
+            area: Area::Frame,
+        }
     }
 }
 
@@ -247,15 +279,28 @@ impl Selection {
         }
     }
 
-    /// 当前区间（闭区间，已排序）；未按下过 ⇒ `None`。
+    /// 当前区间（闭区间，已排序）；未按下过、或两端**不在同一区域** ⇒ `None`。
+    ///
+    /// 跨区域拖选不成立（pi 同款：`anchor.scrollView !== focus.scrollView` 即
+    /// `getSelectionBounds` 返回 undefined）——文档区的行号与帧内行号不可比。
     #[must_use]
     pub fn bounds(&self) -> Option<(Spot, Spot)> {
         let (a, f) = (self.anchor?, self.focus?);
+        if a.area != f.area {
+            return None;
+        }
         if (a.line, a.col) <= (f.line, f.col) {
             Some((a, f))
         } else {
             Some((f, a))
         }
+    }
+
+    /// 选区所在区域（`None` = 无选区）。
+    #[must_use]
+    pub fn area(&self) -> Option<Area> {
+        let (a, f) = (self.anchor?, self.focus?);
+        (a.area == f.area).then_some(a.area)
     }
 
     /// 是否正在按下（拖动中）。
@@ -309,6 +354,19 @@ impl Selection {
             Spot::new(end.line.saturating_sub(shift), end.col),
             lines,
         )
+    }
+
+    /// **活动区帧的取文本**（业主 2026-12）：行号即**帧内行号**，直接切 `frame_lines`。
+    ///
+    /// 与 [`Self::text_shifted`] 的区别：帧区不做文档平移；且只在该选区**真的落在
+    /// 帧区**时返回 `Some`（否则 `None`——避免文档选区被误当帧行切错内容）。
+    #[must_use]
+    pub fn text_frame(&self, frame_lines: &[String]) -> Option<String> {
+        let (start, end) = self.bounds()?;
+        if start.area != Area::Frame {
+            return None;
+        }
+        Self::text_between(start, end, frame_lines)
     }
 
     /// 取 `[start, end]`（闭区间、已排序）对应的文本——[`Self::text`] 的**无状态**形式。
@@ -659,6 +717,38 @@ mod tests {
         assert_eq!(slice_visible_cols("abc", 5, 9), "");
         assert_eq!(highlight("", 0, 3), "");
         assert_eq!(highlight("abc", 0, 3), "\x1b[7mabc\x1b[27m");
+    }
+
+    /// **业主 2026-12**：帧区选区（状态区树 / events / 输入框 / footer）——
+    /// 行号即帧内行号，文本源是帧行快照；与文档选区**不可跨区**（pi 同款）。
+    #[test]
+    fn frame_area_selection_and_no_cross_area() {
+        let frame = vec![
+            "─ 状态区 ─".to_string(),
+            "⏳ BASH: cargo test (运行中 3s)".to_string(),
+            "✗ task sh-2 (shell) exceeded its timeout".to_string(),
+        ];
+        // 帧区选第 3 行（报错行）整行。
+        let mut s = Selection::new();
+        s.press(Spot::frame(2, 0));
+        s.drag(Spot::frame(2, 40));
+        assert_eq!(s.area(), Some(Area::Frame));
+        assert_eq!(
+            s.text_frame(&frame).as_deref(),
+            Some("✗ task sh-2 (shell) exceeded its timeout")
+        );
+        // text_frame 只认帧区：文档选区不得被当帧行切（返回 None）。
+        let mut d = Selection::new();
+        d.press(Spot::new(0, 0));
+        d.drag(Spot::new(0, 3));
+        assert_eq!(d.area(), Some(Area::Doc));
+        assert!(d.text_frame(&frame).is_none(), "文档选区不得走帧区取文本");
+        // 跨区域拖选不成立（anchor=文档、focus=帧）。
+        let mut x = Selection::new();
+        x.press(Spot::new(1, 0));
+        x.drag(Spot::frame(0, 5));
+        assert!(x.bounds().is_none(), "跨区域不得成立选区");
+        assert!(x.area().is_none());
     }
 
     /// `clear()` 回到空态（pi 在点击 / 滚动条按下时清选区）。

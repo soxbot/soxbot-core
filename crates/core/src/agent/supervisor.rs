@@ -58,6 +58,19 @@ impl TrackedKind {
         matches!(self, Self::Subagent | Self::Model)
     }
 
+    /// 该 kind 是否受**硬超时（budget）**巡检约束。
+    ///
+    /// **前台 shell（`TrackedKind::Shell`）不走巡检**：它的硬超时由 `bash_tool` 自己
+    /// 以 20ms 轮询强制执行（`bash_tool::execute` 的 deadline），而巡检的计时起点是
+    /// `ToolStarted`——那一刻命令可能还卡在审批闸门后面没启动。两个计时源不同源 ⇒
+    /// 巡检会在命令**真正开始之前**就判「超过预算」，并在真实运行期每秒重复报。
+    /// 单一真相源：前台命令的超时只由 `bash_tool` 判定，结果经 `ToolFinished` 落到
+    /// 状态区（成功/失败），巡检不重复判。
+    #[must_use]
+    pub fn has_hard_timeout_judgement(self) -> bool {
+        !matches!(self, Self::Shell)
+    }
+
     /// 机器面标签（journal / 日志用；不翻译）。
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -147,10 +160,18 @@ pub struct TrackedTask {
 }
 
 /// 已告警标记（去重键）。
+///
+/// **所有结论都去重（每档只报一次）**：失败类结论（`IdleFail` / `TimedOut`）此前是
+/// 「每拍都报」，理由写的是「调用方据此终止并 untrack」——但调用方（TUI 主循环）只
+/// 对 `is_terminal()` 的节点 untrack，而超时那一刻 shell 节点仍是 Running ⇒ 每秒
+/// 重复出一条红行 ⇒ 事件环被填满 ⇒ 帧行数变化 ⇒ 文档区上下跳动（业主实测）。
+/// 去重后同一档结论只报一次；真终态由 `ToolFinished` 落到状态区。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WarnMark {
     Idle,
+    IdleFail,
     Near,
+    TimedOut,
 }
 
 /// **统一任务巡检器**：注册 → 喂进展 → 按节拍轮询。
@@ -233,24 +254,38 @@ impl TaskSupervisor {
         self.tasks.iter().any(|t| t.id == id)
     }
 
-    /// 一次巡检（按节拍调用）：返回「值得呈现」的结论（告警去重、失败每拍都报）。
+    /// 一次巡检（按节拍调用）：返回「值得呈现」的结论（**结论去重**）。
     ///
-    /// 去重口径：同一任务的同一档告警只报一次（`warned` 标记）；失败结论每拍都返回
-    /// （调用方据此终止并 `untrack`——不终止就会每拍重复，这是呼叫方的责任）。
+    /// 去重口径：同一任务的同一档结论只报一次（`warned` 标记）；有新进展（
+    /// [`Self::note_progress`]）则清零，下次卡住重新报。失败结论**不**每拍重复——
+    /// 重复报会抬高事件行数 ⇒ 文档区跳动（业主实测）。
     pub fn poll(&mut self, now_secs: u64) -> Vec<SupervisorVerdict> {
         let mut out = Vec::new();
         for t in &mut self.tasks {
             let elapsed = now_secs.saturating_sub(t.started_at);
             let idle = now_secs.saturating_sub(t.last_progress_at);
             // ① 硬超时优先（更硬的原因先讲）。
-            if let Some(budget) = t.budget_secs {
+            //
+            // **前台 shell 不在此判**（见 `TrackedKind::has_hard_timeout_judgement`）：
+            // 它的硬超时由 `bash_tool` 自己判（单一真相源），巡检起点是 `ToolStarted`
+            // 会早于命令真正启动，重复误报。跳过后本条对 Shell 只剩 idle（也不适用）
+            // ⇒ Shell 实为「不巡检」的 kind。
+            if let Some(budget) = t.budget_secs
+                && t.kind.has_hard_timeout_judgement()
+            {
                 if budget > 0 && elapsed >= budget {
-                    out.push(SupervisorVerdict::TimedOut {
-                        id: t.id.clone(),
-                        kind: t.kind,
-                        elapsed_secs: elapsed,
-                        budget_secs: budget,
-                    });
+                    // 同一任务的超时结论只报一次（与告警同款去重）——否则调用方尚未
+                    // untrack 期间（终态事件还没到）每秒重复出一条红行，事件环被填满
+                    // ⇒ 帧行数变化 ⇒ 文档区上下跳动。
+                    if t.warned != Some(WarnMark::TimedOut) {
+                        t.warned = Some(WarnMark::TimedOut);
+                        out.push(SupervisorVerdict::TimedOut {
+                            id: t.id.clone(),
+                            kind: t.kind,
+                            elapsed_secs: elapsed,
+                            budget_secs: budget,
+                        });
+                    }
                     continue;
                 }
                 // 临近超时（80% 口径，与 status_area::URGENT_PCT 一致）。
@@ -272,11 +307,15 @@ impl TaskSupervisor {
                 continue;
             }
             if idle >= IDLE_FAIL_SECS {
-                out.push(SupervisorVerdict::IdleFail {
-                    id: t.id.clone(),
-                    kind: t.kind,
-                    idle_secs: idle,
-                });
+                // 失败结论同样只报一次：重复每拍报会抬高事件行数 ⇒ 页面跳动。
+                if t.warned != Some(WarnMark::IdleFail) {
+                    t.warned = Some(WarnMark::IdleFail);
+                    out.push(SupervisorVerdict::IdleFail {
+                        id: t.id.clone(),
+                        kind: t.kind,
+                        idle_secs: idle,
+                    });
+                }
                 continue;
             }
             if idle >= IDLE_WARN_SECS {
@@ -356,19 +395,38 @@ mod tests {
     #[test]
     fn budget_timeout_beats_idle() {
         let mut s = TaskSupervisor::new();
-        s.track("sh-1", TrackedKind::Shell, 0, Some(60));
+        // 后台任务（`TrackedKind::Background`）仍由巡检判硬超时；前台 shell 不判
+        //（单一真相源在 `bash_tool`，见 `has_hard_timeout_judgement`）。
+        s.track("bg-1", TrackedKind::Background, 0, Some(60));
         let v = s.poll(60);
         assert!(
             matches!(v.as_slice(), [SupervisorVerdict::TimedOut { budget_secs: 60, .. }]),
             "{v:?}"
         );
         assert!(v[0].is_failure());
+        // 同一任务的超时结论只报一次（不每拍重复）。
+        assert!(s.poll(61).is_empty(), "超时结论去重：不得每拍重复");
+    }
+
+    #[test]
+    fn foreground_shell_is_not_judged_by_hard_timeout() {
+        let mut s = TaskSupervisor::new();
+        // 前台 shell 的硬超时由 `bash_tool` 自己轮询强制（单一真相源）。
+        // 巡检起点是 `ToolStarted`（可能早于命令真正启动，中间还隔着审批闸门）
+        // ⇒ 巡检不得对 Shell 判超时，否则会提前误报并每秒重复。
+        s.track("sh-1", TrackedKind::Shell, 0, Some(60));
+        assert!(s.poll(60).is_empty(), "前台 shell 不走巡检硬超时");
+        assert!(s.poll(3600).is_empty(), "再久也不判（我是另一层的事）");
+        assert!(!TrackedKind::Shell.has_hard_timeout_judgement());
+        assert!(TrackedKind::Background.has_hard_timeout_judgement());
+        assert!(TrackedKind::Subagent.has_hard_timeout_judgement());
+        assert!(TrackedKind::Model.has_hard_timeout_judgement());
     }
 
     #[test]
     fn near_timeout_warns_once_at_80pct() {
         let mut s = TaskSupervisor::new();
-        s.track("sh-1", TrackedKind::Shell, 0, Some(100));
+        s.track("bg-1", TrackedKind::Background, 0, Some(100));
         assert!(s.poll(79).is_empty());
         let v = s.poll(80);
         assert!(matches!(v.as_slice(), [SupervisorVerdict::NearTimeout { .. }]), "{v:?}");

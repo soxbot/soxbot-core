@@ -1486,19 +1486,30 @@ impl NodeClock {
             .or_insert_with(std::time::Instant::now);
     }
 
-    /// 推进把每天 Running 节点的 `elapsed_secs`（返回 true = 有变化）。
-    /// 已终态节点：把 elapsed 定格在 `now - start`（终态时刻以最后一次 tick 为准）。
+    /// 推进每个 **Running** 节点的 `elapsed_secs`（返回 true = 有变化）。
+    ///
+    /// **业主 2026-12**：「运行结束的任务可以不用再计时了（ran xxx s）——一旦超时、
+    /// 报错、完成，这个计时要停掉」。终态节点的 elapsed **不再增长**：本拍做一次
+    /// 「定格」（把 elapsed 写为 `now - start` 终值）后**摘掉时钟记录**（也避免
+    /// `started` 表随会话无限增长）。
     fn tick(&mut self, area: &mut soxbot_shell_tui::status_area::StatusArea) -> bool {
         let mut changed = false;
         fn walk(
             nodes: &mut [soxbot_shell_tui::status_area::TaskNode],
-            clock: &NodeClock,
+            clock: &mut NodeClock,
             changed: &mut bool,
         ) {
             for n in nodes {
                 if let Some(t) = clock.started.get(&n.id) {
                     let secs = t.elapsed().as_secs();
-                    if n.elapsed_secs != secs {
+                    if n.state.is_terminal() {
+                        // 终态：定格在终值（只写一次），随后摘掉时钟记录。
+                        if n.elapsed_secs != secs {
+                            n.elapsed_secs = secs;
+                            *changed = true;
+                        }
+                        clock.started.remove(&n.id);
+                    } else if n.elapsed_secs != secs {
                         n.elapsed_secs = secs;
                         *changed = true;
                     }
@@ -1770,6 +1781,9 @@ impl ShellToolTracker {
             && let Some(n) = area.nodes.iter_mut().find(|n| n.id == id)
         {
             n.detail = Some(detail);
+            // **业主 2026-12**：「运行结束的任务可以不用再计时了（ran xxx s）」——
+            // 转终态这一刻把 elapsed 定死为精确终值（不是最后一次 120ms 拍的近似值）。
+            n.elapsed_secs = started.elapsed().as_secs();
         }
         if ok {
             self.failed_pending.retain(|e| e != &id);
@@ -1796,7 +1810,9 @@ impl ShellToolTracker {
         let mut changed = false;
         for (id, started) in &self.in_flight {
             let secs = started.elapsed().as_secs();
+            // **业主 2026-12**：终态节点不再推进计时（「运行结束的任务不用再计时了」）。
             if let Some(n) = area.nodes.iter_mut().find(|n| &n.id == id)
+                && !n.state.is_terminal()
                 && n.elapsed_secs != secs
             {
                 n.elapsed_secs = secs;
@@ -1952,6 +1968,65 @@ fn word_span_of_line(line: &str, col: usize) -> Option<(usize, usize)> {
 /// - Line ⇒ 整行（`(0, usize::MAX)` 列哨兵）。
 ///
 /// 行号以**文档绝对行号**表达（窗口切片行 = 绝对 − `win_start`）。
+/// **业主 2026-12**：按选区点的区域选「文本源切片 + 起始行号」——
+/// 文档区 ⇒ `(doc_screen_lines_last, doc_window_start)`；帧区 ⇒ `(frame_lines_last, 0)`。
+fn sel_source<'a>(
+    sp: soxbot_shell_tui::selection::Spot,
+    doc_lines: &'a [String],
+    frame_lines: &'a [String],
+    doc_window_start: usize,
+) -> (&'a [String], usize) {
+    if sp.area == soxbot_shell_tui::selection::Area::Frame {
+        (frame_lines, 0)
+    } else {
+        (doc_lines, doc_window_start)
+    }
+}
+
+/// **业主 2026-12**：选区取文本——按选区**所在区域**分派（文档区走平移切片，
+/// 帧区直接切帧行）。
+fn selection_text(
+    selection: &soxbot_shell_tui::selection::Selection,
+    doc_window_start: usize,
+    doc_lines: &[String],
+    frame_lines: &[String],
+) -> Option<String> {
+    match selection.area()? {
+        soxbot_shell_tui::selection::Area::Frame => selection.text_frame(frame_lines),
+        soxbot_shell_tui::selection::Area::Doc => {
+            selection.text_shifted(doc_window_start, doc_lines)
+        }
+    }
+}
+
+/// **业主 2026-12**：给活动区帧套选区反显高亮——选区**落在帧区**时才动，
+/// 文档选区原样返回（帧行与文档行号不可比）。返回新的帧串。
+fn apply_frame_highlight(
+    selection: &soxbot_shell_tui::selection::Selection,
+    frame_str: &str,
+) -> String {
+    if selection.area() != Some(soxbot_shell_tui::selection::Area::Frame) {
+        return frame_str.to_string();
+    }
+    let Some((start, end)) = selection.highlight_ranges() else {
+        return frame_str.to_string();
+    };
+    let mut fl: Vec<String> = frame_str.split("\r\n").map(str::to_string).collect();
+    for (i, row) in fl.iter_mut().enumerate() {
+        if i < start.line || i > end.line {
+            continue;
+        }
+        let from = if i == start.line { start.col } else { 0 };
+        let to = if i == end.line {
+            end.col.saturating_add(1)
+        } else {
+            usize::MAX
+        };
+        *row = soxbot_shell_tui::selection::highlight(row, from, to);
+    }
+    fl.join("\r\n")
+}
+
 fn expand_spot_gran(
     point: soxbot_shell_tui::selection::Spot,
     gran: soxbot_shell_tui::selection::Granularity,
@@ -1961,7 +2036,7 @@ fn expand_spot_gran(
     soxbot_shell_tui::selection::Spot,
     soxbot_shell_tui::selection::Spot,
 ) {
-    use soxbot_shell_tui::selection::{Granularity as G, Spot as S};
+    use soxbot_shell_tui::selection::{Area, Granularity as G, Spot as S};
     match gran {
         G::Character => (point, point),
         G::Line => (S::new(point.line, 0), S::new(point.line, usize::MAX)),
@@ -1975,7 +2050,11 @@ fn expand_spot_gran(
             else {
                 return (point, point);
             };
-            (S::new(point.line, c0), S::new(point.line, c1))
+            let mk = |col| match point.area {
+                Area::Doc => S::new(point.line, col),
+                Area::Frame => S::frame(point.line, col),
+            };
+            (mk(c0), mk(c1))
         }
     }
 }
@@ -2146,12 +2225,22 @@ pub(crate) fn push_event_line(
 }
 
 /// [`push_event_line`] 的注入时钟版（守卫测试用——TTL 无法快进真时钟）。
+///
+/// **同文本去重（业主 2026-12）**：同一段文本已在环里 ⇒ 只**刷新时间戳**（把该行
+/// 移到最末 = 最新），不再追加一行。重复告警会把 3 行环填满 ⇒ 帧行数变化 ⇒
+/// 文档区上下跳动；去重让「同一条告警反复报」不再挤占行数（消息本身仍可见，只是
+/// 不重复占位）。
 fn push_event_line_at(
     events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>,
     sgr: &str,
     msg: String,
     at: std::time::Instant,
 ) {
+    if let Some(pos) = events.iter().position(|(_, _, m)| *m == msg) {
+        let (_, s, m) = events.remove(pos).expect("pos 来自 iter().position()");
+        events.push_back((at, s, m)); // 刷新时间戳 + 移到最新位（顺序即「旧→新」）
+        return;
+    }
     if events.len() >= 3 {
         events.pop_front();
     }
@@ -5847,6 +5936,11 @@ pub fn run_tui(
     // ⇒ 内容行 i 的真实屏 y = pad + i；鼠标映射必须扣掉 pad，否则点击内容行整体下偏、
     // 越界后被夹到末行（选区/复制定位偏移的根因）。
     let mut doc_pad_last: usize = 0;
+    // **业主 2026-12**：活动区帧的上屏行快照（帧内行号 → 文本）——帧区选区取文本用。
+    //
+    // 帧是每帧从 `FrameCtx` 现算的字符串，算完就丢；选区要能从「你看到的屏幕」
+    // 取字，就必须留一份上屏行的克隆（与 `doc_screen_lines_last` 同思路）。
+    let mut frame_lines_last: Vec<String> = Vec::new();
     // #142 DOC-6：**全屏三键**（pi `fullscreenScrollbar` / `fullscreenWheelScrollLines` /
     // `fullscreenCopyOnSelect`）——缺省一律取 **pi 缺省**（auto / auto / **true**）。
     let scrollbar_mode = config
@@ -6411,10 +6505,23 @@ pub fn run_tui(
             Ok(Some(k)) => {
                 // **业主 B2（2026-11-06）**：任一真实按键 = 红行「已确认」⇒ 提前清走
                 //（鼠标/超时哨兵不算——见 ack_red_events 注释）。清了就标 dirty。
-                let before = events.len();
-                ack_red_events(&mut events);
-                if events.len() != before {
-                    frame_dirty = true;
+                //
+                // **业主 2026-12**：鼠标事件**不**算确认——否则在报错行上按下鼠标
+                // 的那一瞬间红行就被清掉了（`Key::MouseDown` 也是 `Some(k)`），
+                // 「soxbot 自己的报错选不了」的直接原因。选区手势起手时红行必须还在。
+                let is_mouse = matches!(
+                    k,
+                    Key::MouseDown(..)
+                        | Key::MouseDrag(..)
+                        | Key::MouseUp(..)
+                        | Key::MouseMove(..)
+                );
+                if !is_mouse {
+                    let before = events.len();
+                    ack_red_events(&mut events);
+                    if events.len() != before {
+                        frame_dirty = true;
+                    }
                 }
                 k
             }
@@ -7789,7 +7896,13 @@ pub fn run_tui(
                 // **缺陷 ②（2026-11-04）**：选区锚是**文档绝对行号**而
                 // `doc_screen_lines_last` 是**窗口切片**——滚动后 `s0 > 0`，
                 // 绝对行号直接索引切片必错行 / 越界。平移 `- doc_window_start` 后再切。
-                let text = selection.text_shifted(doc_window_start, &doc_screen_lines_last);
+                // **业主 2026-12**：帧区选区走帧行快照（`selection_text` 按区域分派）。
+                let text = selection_text(
+                    &selection,
+                    doc_window_start,
+                    &doc_screen_lines_last,
+                    &frame_lines_last,
+                );
                 copy_selection(&mut *backend, &mut events, text.as_deref());
                 selection.clear(); // 复制后清选区（pi 同）⇒ 再按 CtrlC 走清空/退出，不粘连
                 frame_dirty = true;
@@ -7942,6 +8055,18 @@ pub fn run_tui(
                 // 被 `min` 夹到末行（「定位偏、不是我点的字」的根因）。落到活动区（帧）里
                 // ⇒ 夹到文档末行（pi 夹到滚动视口可见范围）。
                 let spot = |x: usize, y: usize| {
+                    // **业主 2026-12**：按屏 y 判区域——文档窗口占屏顶 `doc_rows_last`
+                    // 行，其余屏行（状态区树 / events / 输入框 / footer）是**活动区帧**。
+                    // 帧内行号 = `y - doc_rows_last`（帧行与屏行同序，`paint_document`
+                    // 就是把帧行接在文档窗口之后）。
+                    if y >= doc_rows_last && doc_rows_last > 0 {
+                        let fi = y - doc_rows_last;
+                        let fl = frame_lines_last.len().saturating_sub(1);
+                        return soxbot_shell_tui::selection::Spot::frame(
+                            fi.min(fl),
+                            x,
+                        );
+                    }
                     let y_in_win = y
                         .saturating_sub(doc_pad_last)
                         .min(doc_screen_lines_last.len().saturating_sub(1));
@@ -7977,15 +8102,16 @@ pub fn run_tui(
                         } else {
                             // backlog#8：连击判定（同词/同行 + 500ms）⇒ 字符/词/行粒度。
                             let sp = spot(x, y);
-                            let span = doc_screen_lines_last
-                                .get(sp.line.saturating_sub(doc_window_start))
+                            let (src, start) = sel_source(sp, &doc_screen_lines_last, &frame_lines_last, doc_window_start);
+                            let span = src
+                                .get(sp.line.saturating_sub(start))
                                 .and_then(|line| word_span_of_line(line, sp.col));
                             let now_ms = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map_or(0, |d| d.as_millis());
                             let gran = click_track.press(now_ms, sp.line, span);
                             selection.press_gran(sp, gran, |point, g| {
-                                expand_spot_gran(point, g, &doc_screen_lines_last, doc_window_start)
+                                expand_spot_gran(point, g, src, start)
                             });
                             autoscroll = None;
                         }
@@ -8001,13 +8127,10 @@ pub fn run_tui(
                             // backlog#8：按粒度整段外扩（未按下 ⇒ 内部忽略）。
                             let sp = spot(x, y);
                             let gran = selection.gran;
+                            let (src, start) =
+                                sel_source(sp, &doc_screen_lines_last, &frame_lines_last, doc_window_start);
                             selection.drag_gran(sp, |point| {
-                                expand_spot_gran(
-                                    point,
-                                    gran,
-                                    &doc_screen_lines_last,
-                                    doc_window_start,
-                                )
+                                expand_spot_gran(point, gran, src, start)
                             });
                             // 拖到视口边缘 ⇒ 起自动滚动（pi `y <= top ⇒ -1`、`y >= bottom ⇒ +1`）。
                             autoscroll =
@@ -8022,13 +8145,10 @@ pub fn run_tui(
                         } else {
                             let gran = selection.gran;
                             let rel_spot = spot(x, y);
+                            let (src, start) =
+                                sel_source(rel_spot, &doc_screen_lines_last, &frame_lines_last, doc_window_start);
                             match selection.release_gran(rel_spot, |point| {
-                                expand_spot_gran(
-                                    point,
-                                    gran,
-                                    &doc_screen_lines_last,
-                                    doc_window_start,
-                                )
+                                expand_spot_gran(point, gran, src, start)
                             }) {
                                 // 点击（未拖动且同格）⇒ 清选区——**仅单击**（pi：连击
                                 // 2/3 击的粒度选区保留，copyOnSelect 时释放即复制）。
@@ -8039,8 +8159,12 @@ pub fn run_tui(
                                 {
                                     // pi：连击释放保留粒度选区，copyOnSelect 照常复制。
                                     if copy_on_select {
-                                        let text = selection
-                                            .text_shifted(doc_window_start, &doc_screen_lines_last);
+                                        let text = selection_text(
+                                            &selection,
+                                            doc_window_start,
+                                            &doc_screen_lines_last,
+                                            &frame_lines_last,
+                                        );
                                         copy_selection(&mut *backend, &mut events, text.as_deref());
                                     }
                                     frame_dirty = true; // 粒度选区保留 ⇒ 重上屏反显
@@ -8056,8 +8180,12 @@ pub fn run_tui(
                                         // 而 `doc_screen_lines_last` 是**窗口切片**——滚动后
                                         // `s0 > 0`，绝对行号直接索引切片必错行 / 越界。
                                         // 平移 `- doc_window_start` 后再切。
-                                        let text = selection
-                                            .text_shifted(doc_window_start, &doc_screen_lines_last);
+                                        let text = selection_text(
+                                            &selection,
+                                            doc_window_start,
+                                            &doc_screen_lines_last,
+                                            &frame_lines_last,
+                                        );
                                         copy_selection(&mut *backend, &mut events, text.as_deref());
                                         frame_dirty = true; // 新事件 ⇒ 下一帧上屏
                                     }
@@ -11909,6 +12037,14 @@ pub fn run_tui(
             // **业主实测（2026-11-04）**：与窗口切片同帧记录顶部补空行数（`paint_document`
             // 内部按 `avail - shown.len()` 补）——鼠标屏 y → 窗口偏移要扣 pad。
             doc_pad_last = doc_rows.saturating_sub(e0 - s0);
+            // **业主 2026-12**：活动区帧的**行快照**（帧内行号 → 该行文本）——
+            // 鼠标选区落在帧区（状态区树 / events / 输入框 / footer）时，取文本的
+            // 唯一来源就是这几个上屏行（与文档 `doc_screen_lines_last` 同源的思路，
+            // 只是帧区不随滚动）。剥离尾部空行无意义，整段留作切片。
+            frame_lines_last = frame_str
+                .split("\r\n")
+                .map(str::to_string)
+                .collect::<Vec<_>>();
             let mut window: Vec<String> = lines[s0..e0].to_vec();
             // **S5（#bg-governance）**：viewer 打开时**接管文档窗口**（整屏换成任务输出）：
             // 第 1 行 = 标题（任务 id / 当前页字节范围），末 2 行 = 提示（或搜索输入框），
@@ -12029,6 +12165,10 @@ pub fn run_tui(
                     }
                 }
             }
+            // **业主 2026-12**：帧区选区的反显高亮（与文档区同一套 `selection::highlight`，
+            // 只是对象是帧行）。必须在 `paint_document` 之前改 `frame_str`——
+            // 帧行是传给 paint_document 的原串，paint 之后就没有改的机会了。
+            let frame_str = apply_frame_highlight(&selection, &frame_str);
             let _ = backend.paint_document(&window, &ctx, &frame_str);
             // #166-perf-probe：paint_document 计时
             if let Some(tp) = _perf_paint {
@@ -12147,22 +12287,41 @@ mod tests {
             supervise_status_area(&mut sup, &area, 300 + 179).is_empty(),
             "进展后 idle 重新计时（未到告警档）"
         );
-        // 硬超时（bash 的 timeout 预算）：到点出 TimedOut。
+        // **业主 2026-12**：前台 shell 的硬超时由 `bash_tool` 自己判（单一真相源），
+        // 巡检**不**对它判超时（巡检起点是 `ToolStarted`，会早于命令真正启动 ⇒
+        // 提前误报并每秒重复 ⇒ 事件行数变化 ⇒ 页面跳动）。故这里断言「不报」。
         area.nodes.push(TaskNode {
             state: TaskState::Running,
             budget_secs: Some(10),
             ..TaskNode::new("sh-1", TaskKind::Shell, "sleep 100")
         });
-        // 第 1 拍纳管 sh-1（起点 700），第 2 拍（710）到点 ⇒ TimedOut。
         let _ = supervise_status_area(&mut sup, &area, 700);
         let v = supervise_status_area(&mut sup, &area, 710);
         assert!(
-            v.iter().any(|(_, m)| m.contains("sh-1")),
-            "到点命令须报超时：{v:?}"
+            !v.iter().any(|(_, m)| m.contains("sh-1")),
+            "前台 shell 不得由巡警报超时：{v:?}"
+        );
+        // 后台任务仍由巡警报硬超时（那一层没有别的执行者）；且**只报一次**。
+        area.nodes.push(TaskNode {
+            state: TaskState::Running,
+            budget_secs: Some(10),
+            ..TaskNode::new("bg-1", TaskKind::Background, "long job")
+        });
+        let _ = supervise_status_area(&mut sup, &area, 700);
+        let v = supervise_status_area(&mut sup, &area, 710);
+        assert!(
+            v.iter().any(|(_, m)| m.contains("bg-1")),
+            "后台任务到点须报超时：{v:?}"
+        );
+        assert!(
+            supervise_status_area(&mut sup, &area, 711)
+                .iter()
+                .all(|(_, m)| !m.contains("bg-1")),
+            "同一任务的超时结论只报一次（不每拍重复 ⇒ 事件环不被填满 ⇒ 页面不跳）"
         );
         // 终态（节点变 Failed）⇒ 自动摘除。
         area.nodes[2].state = TaskState::Failed;
-        let _ = supervise_status_area(&mut sup, &area, 711);
+        let _ = supervise_status_area(&mut sup, &area, 712);
         assert!(!sup.is_tracked("sh-1"), "终态节点必须摘除");
         // 空树（无任务）：已纳管项仍在（摘除归终态臂）——但**不再新增**任何纳管。
         let empty = StatusArea::default();
@@ -12565,6 +12724,56 @@ mod tests {
         assert_eq!(area.nodes[1].elapsed_secs, 11);
         area.nodes[1].elapsed_secs = 12; // 12/15 = 80% ⇒ 渲染层转橙（见 status_area 测试）
         assert_eq!(area.nodes[1].elapsed_secs, 12);
+    }
+
+    /// **业主 2026-12**：「运行结束的任务可以不用再计时了（ran xxx s）」——
+    /// 一旦完成/失败，`tick_elapsed` 必须停掉该节点（不再推进 elapsed）。
+    #[test]
+    fn tick_elapsed_stops_for_terminal_nodes() {
+        use serde_json::json;
+        use soxbot_shell_tui::status_area::{StatusArea, TaskState};
+        let mut area = StatusArea::default();
+        let mut t = ShellToolTracker::new();
+        t.on_started(&json!({"command": "a"}), &mut area);
+        t.on_started(&json!({"command": "b"}), &mut area);
+        // 第 1 个转成功（终态），第 2 个仍在跑。
+        assert!(t.on_finished(true, "exit: 0", 500, &mut area));
+        let done_elapsed = area.nodes[0].elapsed_secs;
+        // 手动把终态节点的 elapsed 写成一个哨兵值——tick 不得改它。
+        area.nodes[0].elapsed_secs = 7;
+        let _ = t.tick_elapsed(&mut area);
+        assert_eq!(
+            area.nodes[0].elapsed_secs, 7,
+            "终态节点不得再被 tick 推进（run 完就不计时了）"
+        );
+        assert_eq!(area.nodes[0].state, TaskState::Succeeded);
+        assert!(done_elapsed <= 1, "刚结束的终值应按 0（毫秒级耗时）");
+    }
+
+    /// **业主 2026-12**：`NodeClock::tick` 对终态节点**定格 + 摘表**（不再增长、
+    /// 也不让 `started` 表随会话无限膨胀）。
+    #[test]
+    fn node_clock_tick_freezes_and_drops_terminal() {
+        use soxbot_shell_tui::status_area::{StatusArea, TaskKind, TaskNode, TaskState};
+        let mut area = StatusArea::default();
+        let mut c = NodeClock::default();
+        area.nodes
+            .push(TaskNode::new("sub-1", TaskKind::Subagent, "a"));
+        area.nodes
+            .push(TaskNode::new("sh-1", TaskKind::Shell, "b"));
+        c.start("sub-1");
+        c.start("sh-1");
+        area.nodes[0].state = TaskState::Failed; // sub-1 进终态
+        let _ = c.tick(&mut area);
+        assert!(
+            !c.started.contains_key("sub-1"),
+            "终态节点摘掉时钟记录（定格后不再计）"
+        );
+        assert!(c.started.contains_key("sh-1"), "运行中节点仍在计时");
+        // 终态节点的 elapsed 定格后不再被 tick 改写。
+        let frozen = area.nodes[0].elapsed_secs;
+        let _ = c.tick(&mut area);
+        assert_eq!(area.nodes[0].elapsed_secs, frozen, "定格后不得增长");
     }
 
     /// **评审 B1/M2**：失败节点不走 `retain_due` 门（驻留到用户提交）；
@@ -22707,6 +22916,58 @@ mod tests {
         );
     }
 
+    // ══ 业主 2026-12：帧区选区（状态区 / events / 输入框 / footer 可选）══
+
+    /// 帧区选区取文本 + 高亮：选区在帧区 ⇒ 从帧行快照切、对帧行反显；
+    /// 文档选区 ⇒ 帧串**逐字节不动**（帧行与文档行号不可比）。
+    #[test]
+    fn frame_area_text_and_highlight_dispatch() {
+        use soxbot_shell_tui::selection::{Area, Selection, Spot};
+        let frame_str = "─ 状态区 ─\r\n⏳ BASH: cargo test (运行中 3s)\r\n✗ task sh-2 exceeded its timeout";
+        // 帧区选第 3 行（报错行）。
+        let mut s = Selection::new();
+        s.press(Spot::frame(2, 0));
+        s.drag(Spot::frame(2, 6));
+        assert_eq!(s.area(), Some(Area::Frame));
+        // 取文本：帧行（剥 SGR、纯可见文本）。
+        let frame_lines: Vec<String> = frame_str.split("\r\n").map(str::to_string).collect();
+        let text = selection_text(&s, 0, &[], &frame_lines);
+        assert_eq!(text.as_deref(), Some("✗ task "));
+        // 高亮：帧行套反显（7m…27m），未涉及行不动。
+        let hl = apply_frame_highlight(&s, frame_str);
+        assert!(hl.contains("\x1b[7m"), "帧选区必须反显：{hl:?}");
+        assert!(hl.starts_with("─ 状态区 ─\r\n"), "未涉及行不动：{hl:?}");
+        // 文档选区 ⇒ 帧串逐字节不动。
+        let mut d = Selection::new();
+        d.press(Spot::new(0, 0));
+        d.drag(Spot::new(0, 3));
+        assert_eq!(apply_frame_highlight(&d, frame_str), frame_str);
+        // 无选区 ⇒ 帧串不动。
+        let empty = Selection::new();
+        assert_eq!(apply_frame_highlight(&empty, frame_str), frame_str);
+        // 跨区域拖选不成立 ⇒ 无文本、帧串不动。
+        let mut x = Selection::new();
+        x.press(Spot::new(0, 0));
+        x.drag(Spot::frame(1, 3));
+        assert!(selection_text(&x, 0, &[], &frame_lines).is_none());
+        assert_eq!(apply_frame_highlight(&x, frame_str), frame_str);
+    }
+
+    /// `sel_source`：按区域选文本源切片 + 起始行号（帧区起始 0、文档区起始
+    /// `doc_window_start`）。
+    #[test]
+    fn sel_source_picks_by_area() {
+        use soxbot_shell_tui::selection::Spot;
+        let doc = vec!["d0".to_string()];
+        let frame = vec!["f0".to_string()];
+        let (src, start) = sel_source(Spot::new(3, 0), &doc, &frame, 2);
+        assert_eq!(start, 2);
+        assert_eq!(src, doc.as_slice());
+        let (src, start) = sel_source(Spot::frame(1, 0), &doc, &frame, 2);
+        assert_eq!(start, 0);
+        assert_eq!(src, frame.as_slice());
+    }
+
     // ══ 业主 B2（2026-11-06）：事件行分级 TTL + 红行按键确认 ══
 
     /// **意图路由瞬时行的三态口径**（业主 2026-12-16 裁定：未命中是设计内默认路径，
@@ -22776,6 +23037,24 @@ mod tests {
         assert_eq!(ev.len(), 1, "红 30s 兜底前应存活");
         retain_events(&mut ev, t0 + Duration::from_secs(30));
         assert!(ev.is_empty(), "红 30s 兜底应过期");
+    }
+
+    /// **业主 2026-12**：同一段告警文本重复入队时**去重**（只刷新时间戳 + 移到最新）——
+    /// 否则重复告警会把 3 行环填满 ⇒ 帧行数变化 ⇒ 文档区上下跳动。
+    #[test]
+    fn ev_push_dedups_same_text() {
+        let t0 = std::time::Instant::now();
+        let mut ev = std::collections::VecDeque::new();
+        push_event_line_at(&mut ev, EV_ERR, "任务 sh-1 超时".into(), t0);
+        push_event_line_at(&mut ev, EV_ERR, "任务 sh-1 超时".into(), t0);
+        push_event_line_at(&mut ev, EV_ERR, "任务 sh-1 超时".into(), t0);
+        assert_eq!(ev.len(), 1, "同文本重复告警只占 1 行：{ev:?}");
+        // 环里有别的行时，重复文本也仍不占新行（不挤掉别人）。
+        push_event_line_at(&mut ev, EV_OK, "已复制".into(), t0);
+        push_event_line_at(&mut ev, EV_ERR, "任务 sh-1 超时".into(), t0);
+        assert_eq!(ev.len(), 2, "去重不新增行、不挤掉别的行：{ev:?}");
+        // 去重时移到最新位（顺序 = 旧→新）。
+        assert_eq!(ev.back().map(|(_, _, m)| m.as_str()), Some("任务 sh-1 超时"));
     }
 
     /// 红行按键确认：任一真实按键提前清红行；黄/绿行**不受**按键影响，
