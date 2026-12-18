@@ -120,6 +120,12 @@ pub struct Selection {
     focus: Option<Spot>,
     press_active: bool,
     dragged: bool,
+    /// 按下时按粒度外扩得到的**初始区间** `(start, end)`（闭区间）。
+    ///
+    /// 反方向拖动时，选区靠前的一端必须固定取这个初始区间（向上拖不粘连尾巴），
+    /// 不能读会被拖动改写的 `anchor` / `focus`——否则每次移动都会把锚点挪到
+    /// 上一次的焦点上，选区随鼠标一起漂移（业主实测：从右往左、从下往上选不了）。
+    press_span: Option<(Spot, Spot)>,
     /// 本次手势的粒度（pi `selectionGranularity`；缺省字符）。
     pub gran: Granularity,
 }
@@ -151,6 +157,7 @@ impl Selection {
         let (a, f) = expand(spot, gran);
         self.anchor = Some(a);
         self.focus = Some(f);
+        self.press_span = Some((a, f));
         self.press_active = true;
         self.dragged = false;
     }
@@ -174,20 +181,29 @@ impl Selection {
             return;
         }
         self.dragged = true;
+        self.update_focus(spot, expand);
+    }
+
+    /// 按粒度更新焦点：以**按下时的初始区间**为锚，不读会被上一次拖动改写的
+    /// `anchor` / `focus`。
+    ///
+    /// pi 口径：焦点区间在初始区间**之前**（向左 / 向上拖）⇒ 选区靠前的一端固定取初始
+    /// 区间的末点（不粘连粒度尾巴），另一端取新段首；否则靠前的一端固定取初始区间首点、
+    /// 另一端取新段末。锚点在手势期间保持不变，因此连续多次反向拖动选区稳定扩展。
+    fn update_focus(&mut self, spot: Spot, expand: impl Fn(Spot) -> (Spot, Spot)) {
         let (seg_start, seg_end) = expand(spot);
-        // pi 反向前置：焦点区间在初始区间**之前** ⇒ anchor 取初始 end、focus 取新 start
-        // （向上拖时不粘连尾巴）。
-        let (Some(anchor), true) = (self.anchor, self.press_active) else {
+        let Some((init_start, init_end)) = self.press_span.or_else(|| {
+            let anchor = self.anchor?;
+            Some((anchor, self.focus.unwrap_or(anchor)))
+        }) else {
             return;
         };
-        let before = (seg_start.line, seg_start.col) < (anchor.line, anchor.col);
+        let before = (seg_start.line, seg_start.col) < (init_start.line, init_start.col);
         if before {
-            // 反向前置：anchor 取**初始区间 end**（按下时 focus），focus = 新段首。
-            if let Some(init_end) = self.focus {
-                self.anchor = Some(init_end);
-            }
+            self.anchor = Some(init_end);
             self.focus = Some(seg_start);
         } else {
+            self.anchor = Some(init_start);
             self.focus = Some(seg_end);
         }
     }
@@ -201,16 +217,7 @@ impl Selection {
             self.focus = None;
             return Release::Idle;
         };
-        let (seg_start, seg_end) = expand(spot);
-        let before = (seg_start.line, seg_start.col) < (anchor.line, anchor.col);
-        if before {
-            if let Some(init_end) = self.focus {
-                self.anchor = Some(init_end);
-            }
-            self.focus = Some(seg_start);
-        } else {
-            self.focus = Some(seg_end);
-        }
+        self.update_focus(spot, expand);
         let is_click = !self.dragged && anchor == spot;
         if is_click {
             return Release::Click;
@@ -273,6 +280,7 @@ impl Selection {
     pub fn clear(&mut self) {
         self.anchor = None;
         self.focus = None;
+        self.press_span = None;
         self.press_active = false;
         self.dragged = false;
     }
@@ -736,6 +744,62 @@ mod gran_tests {
             s2.bounds(),
             Some((Spot::new(1, 0), Spot::new(3, usize::MAX))),
             "反向前置：区间仍归一化且不粘连尾部"
+        );
+    }
+
+    /// **业主实测（2026-11）**：**从右往左、从下往上**拖选——连续多次 motion 都要把
+    /// 选区向反方向扩展，不能随光标漂移。
+    ///
+    /// 旧实现每次 `drag_gran` 都拿会被上一次移动改写的 `self.anchor` 来判方向：
+    /// 第一次反向 motion 把 anchor 改成初始区间末点、focus 改成新段首；第二次 motion
+    /// 又拿新 anchor 比较 ⇒ 方向判定翻转，选区塌缩到光标附近。实测表现就是
+    /// 「反向选不了」。
+    #[test]
+    fn reverse_drag_extends_stably_across_multiple_motions() {
+        // 字符粒度反向：同一行内从右往左多次移动。
+        let mut s = Selection::new();
+        s.press(Spot::new(2, 10));
+        for col in [9, 7, 4, 1] {
+            s.drag(Spot::new(2, col));
+        }
+        assert_eq!(
+            s.bounds(),
+            Some((Spot::new(2, 1), Spot::new(2, 10))),
+            "字符粒度反向多次拖动 ⇒ 选区稳定扩展到最左点（不得随光标漂移）"
+        );
+
+        // 跨行向上反向拖。
+        let mut s = Selection::new();
+        s.press(Spot::new(5, 8));
+        for (line, col) in [(4, 3), (3, 9), (1, 2)] {
+            s.drag(Spot::new(line, col));
+        }
+        assert_eq!(
+            s.bounds(),
+            Some((Spot::new(1, 2), Spot::new(5, 8))),
+            "跨行反向多次拖动 ⇒ 起点固定为按下点、终点跟到光标"
+        );
+        let lines: Vec<String> = (0..8).map(|i| format!("行{i} abcdefghij")).collect();
+        assert_eq!(
+            s.text(&lines).as_deref(),
+            Some("1 abcdefghij\n行2 abcdefghij\n行3 abcdefghij\n行4 abcdefghij\n行5 abcde"),
+            "反向选区取文本 = 从光标列到按下点列（闭区间）"
+        );
+
+        // 词/行粒度反向：anchor 固定为初始区间末点，不粘连粒度尾巴。
+        let mut s = Selection::new();
+        s.press_gran(Spot::new(3, 5), Granularity::Word, |sp, _| {
+            (Spot::new(sp.line, 4), Spot::new(sp.line, 7))
+        });
+        for col in [2, 0] {
+            s.drag_gran(Spot::new(3, col), |_| {
+                (Spot::new(3, 0), Spot::new(3, 2))
+            });
+        }
+        assert_eq!(
+            s.bounds(),
+            Some((Spot::new(3, 0), Spot::new(3, 7))),
+            "词粒度反向多次拖动 ⇒ 靠前取段首、靠后固定初始段尾"
         );
     }
 }

@@ -22247,6 +22247,60 @@ mod tests {
         );
     }
 
+    /// **业主实测（轻轨 2026-11）**：**从右往左、从下往上**拖选也必须能选中——
+    /// 连续多次反向 motion 不得让选区塌缩到光标附近。
+    ///
+    /// 旧实现每次 `drag_gran` 都拿上一次移动改写过的 `anchor` 判方向，第二次反向
+    /// motion 起方向判定翻转、选区只剩最后一步的跨度。用 5 行短文档（一屏内，
+    /// 几何稳定，口径同 `doc4_short_doc_selection_maps_screen_y_with_pad`），按下在
+    /// 末行、两次反向 `MouseDrag` 到首行，断言复制文本同时含首行与末行。
+    #[test]
+    fn doc4_reverse_drag_selects_and_copies() {
+        let body: String = (1..=5).map(|i| format!("行{i:02} abc\n")).collect();
+        let events = vec![RunEvent::TextDelta(body)];
+        let probe_keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::MouseDown(0, 0), Key::CtrlC])
+            .collect();
+        let probe = run_doc1(probe_keys, events.clone(), Some("结论"));
+        let pad = *probe.doc_pads().last().expect("至少渲染过一帧");
+        let snap = probe
+            .docs
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("应有最终快照");
+        let i_first = snap
+            .iter()
+            .position(|l| l.contains("行01"))
+            .expect("快照应含行01");
+        let i_last = snap
+            .iter()
+            .position(|l| l.contains("行05"))
+            .expect("快照应含行05");
+        let keys: Vec<Key> = text_keys("目标")
+            .into_iter()
+            .chain([
+                Key::Enter,
+                // 按下在末行（行05），向左上方连续拖两次到首行（行01）。
+                Key::MouseDown(6, pad + i_last),
+                Key::MouseDrag(4, pad + (i_first + i_last) / 2),
+                Key::MouseDrag(1, pad + i_first),
+                Key::MouseUp(1, pad + i_first),
+            ])
+            .collect();
+        let backend = run_doc1(keys, events, Some("结论"));
+        let clips = backend.clipboard();
+        let seq = clips.first().expect("释放即复制 1 条");
+        let payload = &seq["\u{1b}]52;c;".len()..seq.len() - 1];
+        let text = String::from_utf8(b64_decode(payload)).expect("UTF-8");
+        assert!(
+            text.contains("行01") && text.contains("行05"),
+            "反向拖选必须覆盖从按下点到终点：{text:?}"
+        );
+    }
+
     /// **业主实测（轻轨 2026-11-04）**：文档**不足一屏**时拖选，高亮塌缩到最后一行。
     ///
     /// `paint_document` 布局是「文档贴活动区之上、不足一屏上方补空行」⇒ 可见文档行
