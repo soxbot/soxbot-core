@@ -626,6 +626,21 @@ fn make_journal_sink(
             E::ToolsetChanged { text } => {
                 Some(("toolset.changed", serde_json::json!({ "text": text })))
             }
+            // 超时预算升级（业主 2026-12）：留痕可回放（存结构不存渲染句——#169 T4-C）。
+            E::TimeoutEscalated {
+                unit,
+                attempt,
+                timeout_secs,
+                exhausted,
+            } => Some((
+                "timeout.escalated",
+                serde_json::json!({
+                    "unit": unit,
+                    "attempt": attempt,
+                    "timeout_secs": timeout_secs,
+                    "exhausted": exhausted,
+                }),
+            )),
             _ => None,
         };
         if let Some((kind, payload)) = rec
@@ -2275,6 +2290,14 @@ fn run_delegate_child(
     // 这是「用真实状态反映 subagent」的机械面：轮次 / 工具调用 / 正文增量都算进展。
     let last_activity = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
     let activity_touch = std::sync::Arc::clone(&last_activity);
+    // **业主 2026-12 修复**：子代理在跑**长工具**（例如 `bash` 给了 600s 预算）时，
+    // 工具执行期间不会有任何事件 ⇒ 旧口径下 300s 的 idle 判据会把**正在正常等待**
+    // 的子代理误判成卡住并取消（实测：子代理跑 600s 命令 300s 就被杀）。
+    // 口径修正：工具开始时按它自己的超时预算给 idle 判据一个**宽限窗**
+    // （`tool_grace_until`），窗内不判无进展；工具结束事件到达即清空（回到正常口径）。
+    let tool_grace_until: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let grace_touch = std::sync::Arc::clone(&tool_grace_until);
     let idle_timeout_secs = dcfg.idle_timeout_secs;
     let token_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     // 子 Run 事件透传（D1 观测面）+ token 聚合（D5）。
@@ -2286,20 +2309,42 @@ fn run_delegate_child(
     ));
     let stop_capture = std::sync::Arc::clone(&stop_reason);
     let mut child_on_event = move |ev: &soxbot_core::agent::RunEvent| {
+        use soxbot_core::agent::RunEvent as E;
         // 活性心跳：任何事件都是「有进展」（RoundStarted / ToolStarted / 正文增量…）。
         if let Ok(mut t) = activity_touch.lock() {
             *t = std::time::Instant::now();
         }
-        if let soxbot_core::agent::RunEvent::Usage { input, output, .. } = ev {
+        // 长工具宽限窗：工具开始 ⇒ 按该工具自己的超时预算开窗；工具结束 ⇒ 关窗。
+        match ev {
+            E::ToolStarted { args, .. } => {
+                let secs = args
+                    .get("timeout")
+                    .and_then(serde_json::Value::as_u64)
+                    .filter(|t| *t > 0)
+                    .unwrap_or(0);
+                if secs > 0
+                    && let Ok(mut g) = grace_touch.lock()
+                {
+                    *g = Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+                }
+            }
+            E::ToolFinished { .. } => {
+                if let Ok(mut g) = grace_touch.lock() {
+                    *g = None;
+                }
+            }
+            _ => {}
+        }
+        if let E::Usage { input, output, .. } = ev {
             counter.fetch_add(input + output, std::sync::atomic::Ordering::Relaxed);
         }
-        if let soxbot_core::agent::RunEvent::StopReason { reason } = ev {
+        if let E::StopReason { reason } = ev {
             stop_capture
                 .lock()
                 .expect("stop reason capture lock")
                 .replace(*reason);
         }
-        if let soxbot_core::agent::RunEvent::ToolStarted { .. } = ev {
+        if let E::ToolStarted { .. } = ev {
             sink.emit(0, ev.clone());
         }
     };
@@ -2344,12 +2389,21 @@ fn run_delegate_child(
             let child_cancel_ref = &child_cancel;
             let counter_ref = std::sync::Arc::clone(&counter);
             let activity_ref = std::sync::Arc::clone(&last_activity);
+            let grace_ref = std::sync::Arc::clone(&tool_grace_until);
             s.spawn(move || {
                 loop {
                     if child_cancel_ref.load(std::sync::atomic::Ordering::Relaxed) {
                         return; // 已取消或子 Run 已结束（scope 退出时线程被 join）。
                     }
+                    // **长工具宽限窗**（业主 2026-12）：工具正在跑（还没 ToolFinished）时，
+                    // 按它自己的超时预算开窗——窗内不判无进展（等工具跑完是正常现象）。
+                    let in_tool_grace = grace_ref
+                        .lock()
+                        .ok()
+                        .and_then(|g| *g)
+                        .is_some_and(|until| std::time::Instant::now() < until);
                     let idle_exceeded = idle_timeout_secs > 0
+                        && !in_tool_grace
                         && activity_ref.lock().is_ok_and(|t| {
                             t.elapsed() >= std::time::Duration::from_secs(idle_timeout_secs)
                         });
@@ -5154,7 +5208,9 @@ impl RpcProjector {
             // 上 wire（同 PreStepRejected 判例）。
             // 运行级自动续跑（Q6A）：同组（进程内呈现 + journal 留痕）。
             | RunEvent::LoopGuard { .. }
-            | RunEvent::GuardianRestart { .. } => return None,
+            | RunEvent::GuardianRestart { .. }
+            // 超时预算升级（业主 2026-12）：同组（进程内呈现 + journal 留痕）。
+            | RunEvent::TimeoutEscalated { .. } => return None,
         })
     }
 }

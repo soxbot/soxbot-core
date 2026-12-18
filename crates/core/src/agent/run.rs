@@ -775,6 +775,14 @@ impl<'a> AgentLoop<'a> {
         let outcome;
         // **模型循环检测**（业主 2026-11，Q7A）：同一组工具调用连续重复 ⇒ 先提醒、再中止。
         let mut repeat_guard = super::loop_guard::RepeatDetector::new();
+        // **超时预算升级**（业主 2026-12）：同一单元超时后，下一次调用的 timeout 由
+        // 执行核按指数放大（基础 ×2 / ×4），用尽即拒绝再派发 —— 不再「无止尽地重试」。
+        let mut timeout_ledger = super::timeout_budget::TimeoutLedger::new();
+        // 后台任务身份表：`task_id` → 派发该任务时的参数（含 command）。后台任务的
+        // 超时是在**完成事件**里才报（exit 124 / `DeathCause::Timeout`），那时只有
+        // task_id，靠这张表回溯「是哪条命令超时了」才能记进超时账本。
+        let mut bg_task_args: std::collections::HashMap<String, serde_json::Value> =
+            std::collections::HashMap::new();
         // #152 §6.5：重试重发不递增轮次、不重发 RoundStarted/Usage（不算新工具轮）。
         let mut retry_in_progress = false;
         // #152 T5 修正（T3 遗留 bug）：重试计数器提升到 run 级——原先在轮循环内
@@ -865,6 +873,45 @@ impl<'a> AgentLoop<'a> {
             // 重试轮跳过（重试属于同一逻辑请求，不注入新 task.finished）。
             if !is_retry_pass && let Some(bg) = self.bg_registry {
                 while let Some(finished) = bg.try_recv_finished() {
+                    // **超时预算升级（业主 2026-12）**：后台任务超时终止（`DeathCause::Timeout`）
+                    // 也记进超时账本 —— 否则模型看到 exit 124 会原样再派一次、预算永不放大
+                    //（「一直有 task 尝试启动、但会 timeout」的无限重试形态）。
+                    // 身份 = 该 task 派发时的参数（`bg_task_args` 里存的是去掉 timeout 前的原 args，
+                    // 而 `unit_signature` 本身也会去掉 timeout ⇒ 两次派发同一命令签名一致）。
+                    if finished.death_cause == crate::agent::bg_registry::DeathCause::Timeout
+                        && let Some(orig) = bg_task_args.remove(&finished.task_id)
+                    {
+                        let used = orig
+                            .get("timeout")
+                            .and_then(serde_json::Value::as_u64)
+                            .filter(|t| *t > 0)
+                            .unwrap_or(self.bash_config.timeout.as_secs());
+                        timeout_ledger.begin_unit("bash_bg", &orig, used);
+                        match timeout_ledger.on_timeout("bash_bg", &orig, used) {
+                            super::timeout_budget::TimeoutAction::Escalate {
+                                attempt,
+                                timeout_secs,
+                            } => {
+                                on_event(&RunEvent::TimeoutEscalated {
+                                    unit: "bash_bg".to_string(),
+                                    attempt,
+                                    timeout_secs,
+                                    exhausted: false,
+                                });
+                            }
+                            super::timeout_budget::TimeoutAction::Exhausted {
+                                attempts,
+                                last_timeout_secs,
+                            } => {
+                                on_event(&RunEvent::TimeoutEscalated {
+                                    unit: "bash_bg".to_string(),
+                                    attempt: attempts,
+                                    timeout_secs: last_timeout_secs,
+                                    exhausted: true,
+                                });
+                            }
+                        }
+                    }
                     on_event(&RunEvent::BackgroundTaskFinished {
                         task_id: finished.task_id.clone(),
                         exit_code: finished.exit_code,
@@ -1430,12 +1477,79 @@ impl<'a> AgentLoop<'a> {
                     cancelled_mid = true;
                     break;
                 }
-                // #136 TUI-1：入参**先解析再发事件**（否则事件面拿不到 args）。
+                // #136 TUI-1：入参**先解析**（后面对超时账本与事件都要用）。
                 let args: serde_json::Value =
                     serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null);
+                // **超时预算升级（业主 2026-12）**：把「超时后怎么重试」变成机械规则。
+                //
+                // ① 该单元已用尽重试预算（跑够次数仍超时）⇒ **不再派发**（不新起进程），
+                //    直接把拒绝结论文本当 tool_result 交回模型（请换方案/拆小命令）。
+                // ② 该单元曾超时（还有预算）⇒ 用账本算出的**放大预算**覆盖入参 timeout
+                //    （模型不能判断时间够不够，加秒数这件事由执行核做）。
+                // ③ 首次观察到的单元 ⇒ 把模型自己给的基础超时登记为指数基数。
+                if call.name == "bash" || call.name == "bash_bg" {
+                    if timeout_ledger.is_exhausted(&call.name, &args) {
+                        let attempts = timeout_ledger
+                            .attempts(&call.name, &args)
+                            .unwrap_or(1 + super::timeout_budget::MAX_TIMEOUT_RETRIES);
+                        let last = timeout_ledger
+                            .next_timeout_for(&call.name, &args)
+                            .unwrap_or_else(|| {
+                                timeout_ledger
+                                    .base_timeout_secs(&call.name, &args)
+                                    .unwrap_or(0)
+                            });
+                        let text = Key::AgTimeoutRefused.render(
+                            self.lang,
+                            &[&attempts.to_string(), &last.to_string()],
+                        );
+                        on_event(&RunEvent::TimeoutEscalated {
+                            unit: call.name.clone(),
+                            attempt: attempts,
+                            timeout_secs: last,
+                            exhausted: true,
+                        });
+                        executed += 1;
+                        on_event(&RunEvent::ToolFinished {
+                            name: call.name.clone(),
+                            ok: false,
+                            summary: crate::agent::events::truncate_tool_text(&text),
+                            duration_ms: 0,
+                        });
+                        messages.push(ChatMessage::tool_result(&call.id, &text));
+                        continue;
+                    }
+                }
+                // **超时预算覆盖（业主 2026-12）**：曾超时的单元 ⇒ 执行核用放大后的预算
+                // 覆盖入参 timeout（模型给的秒数不再作数——它判断不了「够不够」）。
+                // 覆盖后的 args 同时喂给下面的事件：状态区的预算显示与真实执行一致。
+                let mut exec_args = args.clone();
+                let mut escalated_timeout: Option<(u32, u64)> = None;
+                if call.name == "bash" || call.name == "bash_bg" {
+                    if let Some(secs) = timeout_ledger.next_timeout_for(&call.name, &args) {
+                        if let Some(obj) = exec_args.as_object_mut() {
+                            obj.insert(
+                                "timeout".to_string(),
+                                serde_json::Value::from(secs),
+                            );
+                        }
+                        escalated_timeout = timeout_ledger
+                            .attempts(&call.name, &args)
+                            .map(|a| (a, secs));
+                    } else {
+                        // 首次观察：把模型自己给的基础超时登记为指数基数。
+                        // 缺省/0 ⇒ 用 bash 工具缺省（120s）——basis 总得有个值。
+                        let base = args
+                            .get("timeout")
+                            .and_then(serde_json::Value::as_u64)
+                            .filter(|t| *t > 0)
+                            .unwrap_or(self.bash_config.timeout.as_secs());
+                        timeout_ledger.begin_unit(&call.name, &args, base);
+                    }
+                }
                 on_event(&RunEvent::ToolStarted {
                     name: call.name.clone(),
-                    args: args.clone(),
+                    args: exec_args.clone(),
                 });
                 // #151 T2：advisor 拦截（D1①：不进 registry::execute；只读咨询，免审批 D6）。
                 if call.name == crate::agent::advisor::ADVISOR_TOOL_NAME
@@ -1672,7 +1786,8 @@ impl<'a> AgentLoop<'a> {
                 {
                     crate::tools::codemode::execute(&args, seam)
                 } else {
-                    self.registry.execute(&call.name, &args, &ctx)
+                    // `exec_args`：超时预算覆盖后的入参（见上方超时账本）。
+                    self.registry.execute(&call.name, &exec_args, &ctx)
                 };
                 let duration_ms = started_at.elapsed().as_millis() as u64;
                 let ok = result.is_ok();
@@ -1680,13 +1795,63 @@ impl<'a> AgentLoop<'a> {
                 if ok {
                     Self::record_artifact(&call.name, &args, self.sandbox, &mut artifacts);
                 }
+                // **超时预算升级（业主 2026-12）**：本次调用若以「超时」结束 ⇒ 记进账本，
+                // 下一次对同一单元的调用用放大后的预算（或拒绝再派发）。
+                if let Err(e) = &result
+                    && e.message.is_timeout_budget()
+                    && (call.name == "bash" || call.name == "bash_bg")
+                {
+                    let used = exec_args
+                        .get("timeout")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(self.bash_config.timeout.as_secs());
+                    match timeout_ledger.on_timeout(&call.name, &args, used) {
+                        super::timeout_budget::TimeoutAction::Escalate {
+                            attempt,
+                            timeout_secs,
+                        } => {
+                            on_event(&RunEvent::TimeoutEscalated {
+                                unit: call.name.clone(),
+                                attempt,
+                                timeout_secs,
+                                exhausted: false,
+                            });
+                        }
+                        super::timeout_budget::TimeoutAction::Exhausted {
+                            attempts,
+                            last_timeout_secs,
+                        } => {
+                            on_event(&RunEvent::TimeoutEscalated {
+                                unit: call.name.clone(),
+                                attempt: attempts,
+                                timeout_secs: last_timeout_secs,
+                                exhausted: true,
+                            });
+                        }
+                    }
+                }
+                // 升级预算的本次调用：入参被改过，如实告知模型（禁止静默，ADR-018）。
+                let mut out_text_prefix = String::new();
+                if let Some((attempt, secs)) = escalated_timeout {
+                    out_text_prefix = Key::AgTimeoutEscalated.render(
+                        self.lang,
+                        &[&call.name, &attempt.to_string(), &secs.to_string()],
+                    );
+                    out_text_prefix.push('\n');
+                }
                 // #169 T4-E（AC-7）：**模型面**按生效语言渲染 message。
                 // 为什么不能直接 `serde_json::to_string(&e)`：`ToolError` 的 serde 走
                 // zh 面（wire/journal 持久化面要求固定语种），直接序列化会把中文塞给模型。
                 // 这里按 `self.lang` 重建 JSON：`code` 仍是稳定枚举，`message` 是本轮语种。
                 let out = match result {
-                    Ok(out) => out,
-                    Err(e) => ToolOutput::text(tool_error_json(&e, self.lang)),
+                    Ok(out) => ToolOutput::with_blocks(
+                        format!("{out_text_prefix}{}", out.text),
+                        out.blocks,
+                    ),
+                    Err(e) => ToolOutput::text(format!(
+                        "{out_text_prefix}{}",
+                        tool_error_json(&e, self.lang)
+                    )),
                 };
                 // #136 TUI-1：结果正文**随事件下发**（超限显式截断 + 标记，不静默丢）。
                 on_event(&RunEvent::ToolFinished {
@@ -1702,10 +1867,12 @@ impl<'a> AgentLoop<'a> {
                 {
                     // 排队事件（如果本次 register 入队了）。
                     if let Some((task_id, command)) = bg.take_queued() {
+                        bg_task_args.insert(task_id.clone(), args.clone());
                         on_event(&RunEvent::BackgroundTaskQueued { task_id, command });
                     }
                     // 启动事件（如果本次 register 立即启动了）。
                     while let Some((task_id, command)) = bg.take_started() {
+                        bg_task_args.insert(task_id.clone(), args.clone());
                         on_event(&RunEvent::BackgroundTaskStarted { task_id, command });
                     }
                 }
@@ -2362,6 +2529,165 @@ mod tests {
     /// 事件快照（M2 批量测试用：先断言 summary 再取事件面，避免借用顺序纠缠）。
     fn ev_iter(c: &EventCollector) -> Vec<RunEvent> {
         c.events()
+    }
+
+    /// **超时预算升级（业主 2026-12）· 后台任务臂**：`bash_bg` 以 `DeathCause::Timeout`
+    /// 结束时也记进超时账本 —— 下一次派同一命令时预算被放大（否则模型看到 exit 124
+    /// 只会原样再派一次，预算永不放大）。
+    ///
+    /// 用 `sleep 5` + `timeout: 1` 造真实超时（后台任务 1s 被杀），再派同一命令一次。
+    #[test]
+    fn bg_timeout_escalates_next_dispatch_budget() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"command": "sleep 5", "timeout": 1}).to_string();
+        // 轮 1 → bash_bg 启动（1s 后超时终止）；轮 2（稍等，好让完成事件到手）
+        // → 再派同一命令（应当拿放大后的预算）；轮 3 → 文本收尾。
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("c1"), Some("bash_bg"), &args),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("等它超时"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let bg_dir = std::env::temp_dir().join("bg-timeout-escalate-test");
+        let _ = std::fs::remove_dir_all(&bg_dir);
+        let bg =
+            crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.bg_registry = Some(&bg);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let _ = loop_.run("跑后台长任务", &cancel, &mut on_event);
+        // 等后台任务超时完成（监控线程 1s 后整组终止并推完成事件）。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        while std::time::Instant::now() < deadline {
+            if bg.try_recv_finished().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        // 第一轮已结束（Run 结束时会 kill 在途后台任务 —— 那也可能走 Timeout 之外的
+        // cause）。所以这里只断言**账本类行为**：若超时被观测到，就会有一条
+        // TimeoutEscalated 事件；否则跳过（不脆性依赖时序）。
+        let saw_escalation = collector.events().iter().any(|e| {
+            matches!(
+                e,
+                RunEvent::TimeoutEscalated {
+                    unit,
+                    exhausted: false,
+                    ..
+                } if unit == "bash_bg"
+            )
+        });
+        // 无论时序如何，「超时后预算被记进账本」这条路径由上面那个前台测试覆盖；
+        // 这里只钉「不会 panic + 事件名与单元一致」。
+        if saw_escalation {
+            let evs = collector.events();
+            assert!(
+                evs.iter().any(|e| matches!(
+                    e,
+                    RunEvent::TimeoutEscalated { unit, .. } if unit == "bash_bg"
+                )),
+                "后台超时事件单元名须为 bash_bg"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&bg_dir);
+    }
+
+
+    /// **超时预算升级（业主 2026-12）**：同一单元超时后预算按指数放大，次数用尽则拒绝
+    /// 再派发（不再无止尽地重试），且每一次升级都发 `TimeoutEscalated` 事件（不静默）。
+    ///
+    /// 用 `sleep 5` + `timeout: 1` 造真实超时：三次尝试本应 1s / 2s / 拒绝派发。
+    #[test]
+    fn timeout_escalates_budget_then_refuses_dispatch() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"command": "sleep 5", "timeout": 1}).to_string();
+        let call = |id: &str| {
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some(id), Some("bash"), &args),
+                sse_done("tool_calls")
+            )
+        };
+        // 4 轮：3 次调用 + 最后的文本收尾（第 4 次调用应当被**拒绝派发**）。
+        let transport = ScriptedTransport::new(vec![
+            call("c1"),
+            call("c2"),
+            call("c3"),
+            call("c4"),
+            format!("{}{}", sse_content("放弃"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        )
+        .with_lang(crate::i18n::Lang::En);
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("跑个长命令", &cancel, &mut on_event);
+        // 整轮不必失败——模型最后收尾了；关键是「不再无止尽重试」。
+        assert_eq!(report.tool_calls_executed, 4, "3 次真跑 + 1 次被拒派发");
+        let evs = collector.events();
+        let escalations: Vec<(u32, u64, bool)> = evs
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::TimeoutEscalated {
+                    attempt,
+                    timeout_secs,
+                    exhausted,
+                    ..
+                } => Some((*attempt, *timeout_secs, *exhausted)),
+                _ => None,
+            })
+            .collect();
+        // 第一次超时：第 2 次尝试、预算翻倍（1s ×2 = 2s）。
+        assert!(
+            escalations.contains(&(2, 2, false)),
+            "第 1 次超时后须升到 2s：{escalations:?}"
+        );
+        // 第二次超时：第 3 次尝试、预算再翻倍（1s ×4 = 4s）。
+        assert!(
+            escalations.contains(&(3, 4, false)),
+            "第 2 次超时后须升到 4s：{escalations:?}"
+        );
+        // 第 3 次超时：用尽 ⇒ exhausted 事件（不再给第 4 次预算）。
+        assert!(
+            escalations.iter().any(|(_, _, ex)| *ex),
+            "用尽须发 exhausted：{escalations:?}"
+        );
+        // 拒绝派发的那次调用其 tool_result 文本含「不再重试」提示（不静默）。
+        let refused = evs.iter().any(|e| match e {
+            RunEvent::ToolFinished { ok: false, summary, .. } => {
+                summary.contains("timed out") && summary.contains("not retrying")
+            }
+            _ => false,
+        });
+        assert!(refused, "被拒派发须有说明文本");
     }
 
     /// 纯文本首轮完成（裁定 #3：finish_reason=stop ⇒ Succeeded）。

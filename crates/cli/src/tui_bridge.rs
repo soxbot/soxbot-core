@@ -291,6 +291,24 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
                 &[&repeat_count.to_string(), signature.as_str()],
             ))
         }
+        // 超时预算升级（业主 2026-12）：Push 提示行（禁止静默放大预算，ADR-018）。
+        RunEvent::TimeoutEscalated {
+            unit,
+            attempt,
+            timeout_secs,
+            exhausted,
+        } => {
+            let lang = crate::tui_style::lang();
+            let key = if *exhausted {
+                Key::AgTimeoutExhausted
+            } else {
+                Key::AgTimeoutEscalated
+            };
+            UiAction::Push(key.render(
+                lang,
+                &[unit.as_str(), &attempt.to_string(), &timeout_secs.to_string()],
+            ))
+        }
         // 运行级自动续跑（业主 2026-11 Q6A）：Push 提示行（禁止静默重试，ADR-018）。
         RunEvent::GuardianRestart {
             attempt,
@@ -540,6 +558,64 @@ mod tests {
             assert!(!line.is_empty(), "{lang}");
         }
         crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+    }
+
+    /// **超时预算升级（业主 2026-12）**：`TimeoutEscalated` 两态各自 Push 提示行——
+    /// 升级型与用尽型文本不同、均含单元名与秒数；三语渲染都不为空。
+    #[test]
+    fn timeout_escalated_events_push_distinct_lines() {
+        let _g = crate::tui_style::test_lock_globals(); // 本测试 set_lang ⇒ 必须持锁
+        let st = TuiState::Tool;
+        let esc = translate_run_event(
+            &RunEvent::TimeoutEscalated {
+                unit: "bash".into(),
+                attempt: 2,
+                timeout_secs: 600,
+                exhausted: false,
+            },
+            &st,
+        );
+        let exhausted = translate_run_event(
+            &RunEvent::TimeoutEscalated {
+                unit: "bash".into(),
+                attempt: 3,
+                timeout_secs: 1200,
+                exhausted: true,
+            },
+            &st,
+        );
+        let (UiAction::Push(a), UiAction::Push(b)) = (&esc, &exhausted) else {
+            panic!("期望 Push：{esc:?} / {exhausted:?}");
+        };
+        assert_ne!(a, b, "升级与用尽必须是不同文案");
+        assert!(a.contains("bash") && a.contains("600"), "{a}");
+        assert!(b.contains("bash") && b.contains("1200"), "{b}");
+        // 三语渲染非空且互不相同。
+        let mut seen = Vec::new();
+        for lang in [
+            soxbot_core::i18n::Lang::Zh,
+            soxbot_core::i18n::Lang::En,
+            soxbot_core::i18n::Lang::Ja,
+        ] {
+            crate::tui_style::set_lang(lang);
+            let UiAction::Push(line) = translate_run_event(
+                &RunEvent::TimeoutEscalated {
+                    unit: "bash".into(),
+                    attempt: 2,
+                    timeout_secs: 600,
+                    exhausted: false,
+                },
+                &st,
+            ) else {
+                panic!("期望 Push");
+            };
+            assert!(!line.is_empty(), "{lang} 文案为空");
+            seen.push(line);
+        }
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        assert_eq!(seen.len(), 3);
+        assert_ne!(seen[0], seen[1]);
+        assert_ne!(seen[1], seen[2]);
     }
 
     /// 子代理事件**不得**推动 7 态状态机（它们是旁路观测面，不是 Run 生命周期）。

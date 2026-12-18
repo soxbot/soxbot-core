@@ -38,6 +38,8 @@ pub mod report;
 pub mod run;
 /// 统一任务巡检（业主 2026-11：卡住探测 + 超时判定，纯逻辑可单测）。
 pub mod supervisor;
+/// 超时预算升级账本（业主 2026-12：超时后指数放大超时、次数有界，纯逻辑可单测）。
+pub mod timeout_budget;
 pub mod verdict;
 
 pub use admission::{GateDecision, PreStepHook, PreStepRegistry};

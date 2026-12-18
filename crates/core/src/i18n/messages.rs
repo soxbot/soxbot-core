@@ -5392,6 +5392,11 @@ catalog! { Key:
     // 运行级自动续跑（业主 2026-11，Q6A）：整轮 Error 后的续跑（禁止静默，ADR-018）。
     AgGuardianRestart = { zh: "本轮以错误结束——第 {}/{} 次自动续跑（{}s 后重试；连停三次才暂停等您）", en: "run ended with an error — automatic restart {}/{} (retrying after {}s; pauses for you after three)", ja: "実行がエラーで終了 — 自動再開 {}/{} 回目（{}s 後に再試行、3 回で停止し您の指示を待つ）" },
     AgGuardianPaused = { zh: "自动续跑已用尽（{} 次失败）——已暂停，请检查后输入「继续」恢复", en: "automatic restarts exhausted ({} failures) — paused; inspect and type \"continue\" to resume", ja: "自動再開を使い切った（{} 回失敗）— 一時停止しました。確認後「続行」と入力して再開してください" },
+    // 超时预算升级（业主 2026-12）：超时后下一次调用用指数放大的超时预算（禁止静默）。
+    AgTimeoutEscalated = { zh: "超时后升级预算：{} 第 {} 次尝试将用 {}s（指数放大）；模型不必自己加秒数", en: "timeout budget escalated: {} attempt {} will use {}s (exponential); the model does not need to add seconds itself", ja: "タイムアウト後に予算を引き上げ：{} の {} 回目の試行は {}s を使用（指数増加）。モデルが自分で秒数を増やす必要はありません" },
+    AgTimeoutExhausted = { zh: "超时重试已用尽（{} 跑了 {} 次，末次预算 {}s）——该调用不再重试，请换策略或拆小命令", en: "timeout retries exhausted ({} ran {} times, last budget {}s) — this call will not be retried; change approach or split the command", ja: "タイムアウトの再試行を使い切りました（{} は {} 回実行、最後の予算 {}s）— この呼び出しは再試行しません。戦略を変えるかコマンドを分割してください" },
+    // 超时预算用尽后拒绝再派发的 tool_result 正文（模型可见面，恒 zh 同判例）。
+    AgTimeoutRefused = { zh: "该调用已超时 {} 次（末次预算 {}s）——不再重试，请换方案或拆小命令", en: "this call timed out {} times (last budget {}s) — not retrying; change approach or split the command", ja: "この呼び出しは {} 回タイムアウトしました（最後の予算 {}s）— 再試行しません。方法を変えるかコマンドを分割してください" },
     // 统一任务巡检（业主 2026-11，5C）：无进展告警/失败 + 硬超时。
     AgTaskIdleWarn = { zh: "任务 {}（{}）{}s 无进展——疑似卡住，{}s 后将判失败", en: "task {} ({}) no progress for {}s — possibly stuck, will be judged failed after {}s", ja: "タスク {}（{}）が {}s 進展なし — 詰まっている可能性、{}s 後に失敗判定" },
     AgTaskIdleFail = { zh: "任务 {}（{}）{}s 无进展——判定卡住并终止", en: "task {} ({}) no progress for {}s — judged stuck and terminated", ja: "タスク {}（{}）が {}s 進展なし — 詰まりと判定し終了" },

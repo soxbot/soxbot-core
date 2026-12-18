@@ -271,6 +271,20 @@ pub enum RunEvent {
         attempt: u32,
         backoff_secs: u64,
     },
+    /// **超时预算升级**（业主 2026-12）：同一单元超时后，执行核把下一次的超时预算
+    /// 按指数放大（基础 ×2、×4），并把这件事如实告知（禁止静默，ADR-018）。
+    ///
+    /// 两次载荷（同事件，用 `exhausted` 区分）——
+    /// - `exhausted=false`：下一次对该单元的调用会用 `timeout_secs`（`attempt` = 第几次尝试）；
+    /// - `exhausted=true`：重试预算已用尽 —— 该单元**不再派发**（`attempt` = 已跑过的次数）。
+    ///
+    /// `unit` = 单元签名（工具名 + 参数，不含 timeout 字段）；`timeout_secs` = 本次/末次预算。
+    TimeoutEscalated {
+        unit: String,
+        attempt: u32,
+        timeout_secs: u64,
+        exhausted: bool,
+    },
     /// **意图路由判定完成**（#197 T4）：本轮 run 入口判定后派发（每 run 至多一次，
     /// AC-5 不重判）。**进程内呈现事件**（与 `SubagentStarted` 同组——不上 wire，
     /// RPC 消费方看 journal `intent-route` 行）。

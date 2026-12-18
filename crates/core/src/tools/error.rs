@@ -291,6 +291,38 @@ pub enum ToolErrorKind {
 }
 
 impl ToolErrorKind {
+    /// 本次错误是否属于「**超时预算不够**」（业主 2026-12：超时后才允许放大预算重试）。
+    ///
+    /// 口径 = **结构化判定**，不看渲染后的文案（文案随语言变，盯字符串必然漏）：
+    /// - `BashTimedOut` / `CodeTimeout`：明确就是超时；
+    /// - `BashAbort { reason }`：bash 的复合超时/取消形态 —— 只有**超时**这一类才该
+    ///   升级预算（取消是业主意图，放大预算重试违背意图 ⇒ 不算）。
+    ///   `reason` 是已渲染文本（`TeMsgBashTimedOut` 或 `TeMsgBashCancelled` 的产物），
+    ///   这里只比**三个语种各自**的超时模板首段，不猜自由文本。
+    #[must_use]
+    pub fn is_timeout_budget(&self) -> bool {
+        match self {
+            Self::BashTimedOut { .. } | Self::CodeTimeout { .. } => true,
+            Self::BashAbort { reason, .. } => {
+                // 超时模板的渲染产物以 TeMsgBashTimedOut 的三种语言文案为准；
+                // 任一命中即超时（`reason` 由 `abort_with_output` 用 `message(lang)`
+                // 生成，语言与本次 `lang` 同源 ⇒ 三语都查得到）。
+                [
+                    Key::TeMsgBashTimedOut.get(crate::i18n::Lang::Zh),
+                    Key::TeMsgBashTimedOut.get(crate::i18n::Lang::En),
+                    Key::TeMsgBashTimedOut.get(crate::i18n::Lang::Ja),
+                ]
+                .iter()
+                .any(|t| {
+                    // 模板带 `{}` —— 取占位符之前的固定前缀做前缀匹配。
+                    let head = t.split("{}").next().unwrap_or("");
+                    !head.is_empty() && reason.starts_with(head)
+                })
+            }
+            _ => false,
+        }
+    }
+
     /// 文案键（**单一真源**：渲染与扫描门禁共用）。
     #[must_use]
     pub fn key(&self) -> Key {
@@ -646,6 +678,68 @@ impl From<ForeignMessage> for ToolErrorKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **超时预算判定**（业主 2026-12）：`is_timeout_budget` 只看结构，不看渲染后的文案。
+    ///
+    /// - `BashTimedOut` / `CodeTimeout` ⇒ 是超时（该放大预算重试）；
+    /// - `BashAbort { reason }` ⇒ 只有**超时**那一类才算（取消不算）；
+    /// - 其它错误（参数错 / 文件不存在等）⇒ 不算。
+    #[test]
+    fn is_timeout_budget_discriminates_by_structure() {
+        // 明确的超时变体。
+        assert!(
+            ToolErrorKind::BashTimedOut {
+                secs: "120".into()
+            }
+            .is_timeout_budget()
+        );
+        assert!(ToolErrorKind::CodeTimeout { ms: "100".into() }.is_timeout_budget());
+        // BashAbort 的超时形态（三语各自渲染后都要认出来）。
+        for lang in [
+            crate::i18n::Lang::Zh,
+            crate::i18n::Lang::En,
+            crate::i18n::Lang::Ja,
+        ] {
+            let reason = Key::TeMsgBashTimedOut
+                .render(lang, &["120"])
+                .to_string();
+            assert!(
+                ToolErrorKind::BashAbort {
+                    reason,
+                    elapsed: "120.0".into(),
+                    outputs: None,
+                }
+                .is_timeout_budget(),
+                "{lang} 的超时形态必须认出"
+            );
+        }
+        // BashAbort 的取消形态 ⇒ 不算超时（取消是业主意图，不该放大预算重试）。
+        for lang in [
+            crate::i18n::Lang::Zh,
+            crate::i18n::Lang::En,
+            crate::i18n::Lang::Ja,
+        ] {
+            let reason = Key::TeMsgBashCancelled.render(lang, &[]).to_string();
+            assert!(
+                !ToolErrorKind::BashAbort {
+                    reason,
+                    elapsed: "1.0".into(),
+                    outputs: None,
+                }
+                .is_timeout_budget(),
+                "{lang} 的取消形态不该算超时"
+            );
+        }
+        // 其它错误一律不算。
+        assert!(!ToolErrorKind::Denied.is_timeout_budget());
+        assert!(!ToolErrorKind::QueryEmpty.is_timeout_budget());
+        assert!(
+            !ToolErrorKind::FileNotFound {
+                path: "a".into()
+            }
+            .is_timeout_budget()
+        );
+    }
 
     /// 错误显示含 code 与 message（可操作文案纪律）。
     #[test]
