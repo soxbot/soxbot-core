@@ -826,6 +826,9 @@ fn cmd_run_print(
         // #173 M4（AC-5）：模型覆盖仅派生链使用；CLI 主面恒 None（现状零变化）。
         advisor: models.advisor.clone(),
         model_spec: None,
+        // **会话模型隔离**：CLI 主面不显式注入——`run_once_in_session` 按会话 DB 行
+        // 自读兜底（`/model` 写进行 ⇒ 下一轮即用；未自选 ⇒ 跟随全局默认，语义不变）。
+        session_model: None,
         // ADR-033 M2：CLI 主面恒 false（缺省 ⇒ 现状字节级不变；派生链经 clone 后置 true）。
         skip_recover: false,
         // **#esc-stop-all（2026-11）**：-p 面无 TUI 跨线程取消需求 ⇒ 不接 kill 通道。
@@ -1679,6 +1682,9 @@ fn run_tui_round(
         // #173 M4（AC-5）：模型覆盖仅派生链使用；CLI 主面恒 None（现状零变化）。
         advisor: models.advisor.clone(),
         model_spec: None,
+        // **会话模型隔离**：TUI 主面同样靠 `run_once_in_session` 的会话行自读兜底
+        // （`/model` 写进行 ⇒ 下一轮即用；每轮重读 = 切换即时生效）。
+        session_model: None,
         // ADR-033 M2：TUI 主面恒 false（同 CLI 主面口径）。
         skip_recover: false,
         // **ADR-033 M3**：intercom 共享 steer 队列（远端 /tell ⇒ 主 Run 轮边界排水；

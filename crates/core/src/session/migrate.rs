@@ -246,8 +246,8 @@ mod tests {
             matches!(
                 err,
                 SessionError::SchemaTooNew {
-                    found: 5,
-                    current: 2,
+                    found: 6,
+                    current: 3,
                     ..
                 }
             ),

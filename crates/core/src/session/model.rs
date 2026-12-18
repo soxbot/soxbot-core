@@ -24,7 +24,10 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 ///
 /// 与 [`CURRENT_SCHEMA_VERSION`]（JSONL）分离：journal 行型加变体不需 DB 迁移。
 /// `ensure_schema` 用本常量判 DB 版本；迁移注册表 `to` = 本常量。
-pub const CURRENT_DB_SCHEMA_VERSION: u32 = 2;
+/// 历史：`1` = 首发；`2` = #149 P1（`sessions` 增 `cwd`）；
+/// `3` = **会话模型隔离**（`sessions` 增 `model_provider` / `model_name`——
+/// 每会话自选模型，切换不再污染全局 config；纯加列，可读 N-1）。
+pub const CURRENT_DB_SCHEMA_VERSION: u32 = 3;
 
 /// 消息角色（JSONL/DB 统一小写序列化）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +205,19 @@ pub struct SessionMeta {
     /// 视图里出现并如实标注，**不**参与工作区作用域过滤。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// **会话自选模型 provider**（会话模型隔离；DB schema v3 加列）。
+    ///
+    /// `None` = 未选 ⇒ 跟随全局 `config.defaultProvider`（旧会话语义不变）。
+    /// 与 [`SessionMeta::model_name`] 成对生效；写入口 = `/model`（TUI）与
+    /// `model.switch` RPC（daemon 面）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_provider: Option<String>,
+    /// **会话自选模型名**（会话模型隔离；DB schema v3 加列）。
+    ///
+    /// `None` = 未选 ⇒ 跟随全局 `config.defaultModel`；`Some` ⇒ 本会话选模
+    /// **只**用本对（provider+model），**不**读写全局 config——多会话互不影响。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
 }
 
 /// Run 记录（DB `runs` 行的内存映像）。

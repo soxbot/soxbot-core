@@ -1,0 +1,64 @@
+# ADR-063：会话模型隔离（per-session model；`model.switch` 写会话行，不再写全局 config）
+
+- **日期**：2026-12-26
+- **状态**：已接受（业主指令「接下来解决一下会话模型隔离的问题……这是一个重要的基础功能，立刻修复」）
+- **关联**：#171 T3（热切换族）、backlog-model-auto-toggle（auto/路由）、#149 P1（会话归属）
+
+## 背景（缺陷）
+
+`/model`、模型选择器、`CtrlP/CtrlShiftP` 循环与 `model.switch` RPC 全部经
+`config_ops::set` 写**全局** `~/.soxbot/config.json` 的 `defaultProvider/defaultModel`：
+
+1. 任一会话切换模型 ⇒ **所有**会话/进程的下一轮都跟着变（跨会话污染）；
+2. 「在当前会话随时切换模型而不影响其他会话」无法表达；
+3. 子代理指定模型只能靠 role sidecar `[model] preferred`（静态文件），无会话级/调用级通道。
+
+## 决定
+
+### 1. 模型选择的单一真源下移到会话行（DB schema v2→v3）
+
+`sessions` 表新增 `model_provider` / `model_name` 两列（纯加列，迁移链 v1→v2→v3，
+旧行 NULL = 未自选 ⇒ 跟随全局 config，旧会话语义逐字节不变）。
+`SessionMeta` 相应新增 `model_provider: Option<String>` / `model_name: Option<String>`。
+
+### 2. 选模优先级（`run_once` / `run_once_in_session` 共用 `resolve_model_spec`）
+
+```
+overrides.session_model（本会话自选） > overrides.model_spec（派生链 role preferred）
+> config.defaultProvider/defaultModel（全局默认）
+```
+
+`run_once_in_session` 在调用方未注入 `session_model` 时按会话 DB 行**自读兜底**
+（fail-open：库坏/会话不存在 ⇒ 回落旧链，不因存储抖动阻断会话）——旧调用面零改动
+即获得隔离语义。
+
+### 3. 写入口全部改落会话行
+
+- **TUI** `/model <名>` / 模型选择器 / `CtrlP` 循环：`apply_session_model` 复验
+  （`models.select` 同域）后 `SessionStore::set_model_override` 写当前会话行；
+  **无活跃会话 ⇒ 诚实拒绝**（fail-loud，不静默回落全局——回落正是要消灭的行为）；
+  `auto`（意图路由开关）仍走全局 config（路由是全局决策面，非会话模型）。
+- **daemon** `model.switch` RPC：`ModelSwitch` 消息新增 `session_id = 3`（纯新增字段，
+  旧字段 1/2 类型与名字均未变——wire 后向兼容）；空 ⇒ `DECODE_ERROR`，未知会话 ⇒
+  `NOT_FOUND`，模型不可选 ⇒ `Error` + 会话行不动。**不再触碰全局 config**。
+- **footer/状态区**：显示会话实际生效模型（`session_model_display`，显示与实跑一致）。
+
+### 4. 兼容性
+
+- proto：`ModelSwitch.session_id` 纯新增（reserved 3→4..15 顺延）；无删除/改型。
+- DB：纯加列；`CURRENT_DB_SCHEMA_VERSION` 2→3，迁移链完整（v1→v2→v3 各一步）。
+- 行为：旧会话（未自选）行为不变；全局 `defaultModel` 仍是**新会话与未自选会话**的
+  回落基准（`/model auto` 关路由的回落基准语义保留）。
+
+### 5. 已知语义变化（诚实登记）
+
+- `model_cycle` 的「当前位」在路由开启 + 会话已自选时仍取全局 `defaultModel`
+  （循环序列基准未随会话自选移动）——后续切片可把「当前位」对齐会话生效模型。
+- `switch.rs::switch_model`（全局写库的旧 RPC 路径）失去唯一生产调用方，保留为
+  库函数（未删——删除属不可逆面，另案处理）。
+
+## 后果
+
+- 多会话并发各用各的模型成为可能（隔离是选模链层面的，与并发模型无关）。
+- 「会话里指定模型跑子代理」的后续通道：调用级 `RunOverrides::session_model`
+  已就位（本次只接了会话行自读；spawn 级显式指定属后续切片）。

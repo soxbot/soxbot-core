@@ -195,6 +195,9 @@ pub(crate) enum RpcDetail {
         /// 请求中的 approval_id（原样）。
         approval_id: String,
     },
+    /// **会话模型隔离**：model.switch 未带会话上下文（`session_id` 空串——切换
+    /// 归属不明；不再落全局 config，协议错误 fail-loud）。
+    MissingSessionForSwitch,
 }
 
 impl RpcDetail {
@@ -241,6 +244,9 @@ impl RpcDetail {
             }
             Self::ApprovalNotFound { approval_id } => Key::RpcDetailApprovalNotFound
                 .render(soxbot_core::i18n::Lang::Zh, &[approval_id.as_str()]),
+            Self::MissingSessionForSwitch => {
+                Key::RpcDetailMissingSessionForSwitch.render(soxbot_core::i18n::Lang::Zh, &[])
+            }
         }
     }
 }
@@ -489,19 +495,62 @@ pub fn route_request(
             }
         }
         // ── #171 T3：热切换族（AC-4）——config_ops::set 单一真源（与 CLI/TUI 同库同语义）。
+        // **会话模型隔离**：model.switch 不再落全局 config——目标 = `session_id` 所指
+        // 会话的 DB 行（`set_model_override`）；复验仍走 `models.select` 同域
+        // （不可选 ⇒ Error + 会话行不动）。session_id 空 ⇒ fail-loud（切换归属不明）。
         Some(envelope::Body::ModelSwitch(ms)) => {
-            match crate::switch::switch_model(paths, &ms.model, &ms.provider) {
-                Ok(msg) => Envelope {
+            if ms.session_id.is_empty() {
+                return error_response(
+                    ErrorCode::DecodeError,
+                    RpcDetail::MissingSessionForSwitch.zh(),
+                );
+            }
+            if store.get(&ms.session_id).is_err() {
+                return error_response(
+                    ErrorCode::NotFound,
+                    RpcDetail::SessionNotFound {
+                        session_id: ms.session_id.clone(),
+                    }
+                    .zh(),
+                );
+            }
+            let models = match soxbot_core::provider::config::ModelsConfig::load(
+                &paths.root().join("models.json"),
+            ) {
+                Ok(m) => m,
+                Err(e) => return error_response(ErrorCode::DecodeError, e.to_string()),
+            };
+            // 复验先行（失败 ⇒ 会话行不动）：provider 空 ⇒ 用盘上当前 defaultProvider。
+            let effective_provider = if ms.provider.is_empty() {
+                crate::config::Config::load(&crate::config_ops::config_path(paths))
+                    .map(|c| c.default_provider)
+                    .unwrap_or_default()
+            } else {
+                ms.provider.clone()
+            };
+            let env = |name: &str| std::env::var(name).ok();
+            if let Err(e) = models.select(&effective_provider, &ms.model, &env) {
+                return error_response(ErrorCode::DecodeError, e.to_string());
+            }
+            match store.set_model_override(
+                &ms.session_id,
+                Some(&effective_provider),
+                Some(&ms.model),
+            ) {
+                Ok(()) => Envelope {
                     seq: 0,
                     body: Some(envelope::Body::SwitchApplied(
                         soxbot_protocol::v1::SwitchApplied {
-                            key: "default_model".into(),
+                            key: "session_model".into(),
                             value: ms.model.clone(),
-                            message: msg,
+                            message: soxbot_core::i18n::Key::RtSwitchSessionScoped.render(
+                                soxbot_core::i18n::Lang::Zh,
+                                &[&ms.session_id, &effective_provider, &ms.model],
+                            ),
                         },
                     )),
                 },
-                Err(e) => error_response(ErrorCode::DecodeError, e.message),
+                Err(e) => error_response(ErrorCode::DecodeError, e.to_string()),
             }
         }
         Some(envelope::Body::ThinkingSwitch(ts)) => {
@@ -3306,13 +3355,16 @@ mod tests {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
         }
-        // 模型切换:models.json 缺失/模型不可选 ⇒ Error(路由面透传失败原因)。
+        // 模型切换:模型不可选 ⇒ Error(路由面透传失败原因;会话行不动)。
+        let ms_store = test_store();
+        let ms_meta = ms_store.create_session("切模型").expect("create");
         let ghost = Envelope {
             seq: 0,
             body: Some(envelope::Body::ModelSwitch(
                 soxbot_protocol::v1::ModelSwitch {
                     model: "ghost-model".into(),
                     provider: String::new(),
+                    session_id: ms_meta.id.clone(),
                 },
             )),
         };
@@ -3324,7 +3376,7 @@ mod tests {
             &mut crate::steer::SteerQueue::new(),
             &bus_for_route_test(),
             None,
-            &test_store(),
+            &ms_store,
             &tp,
             None,
             None,
@@ -3333,10 +3385,66 @@ mod tests {
             envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
             other => panic!("期望 Error，得到 {other:?}"),
         }
+        // **会话模型隔离**：session_id 空 ⇒ fail-loud（不再落全局 config）。
+        let no_sid = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::ModelSwitch(
+                soxbot_protocol::v1::ModelSwitch {
+                    model: "gpt-test".into(),
+                    provider: String::new(),
+                    session_id: String::new(),
+                },
+            )),
+        };
+        let resp4 = route_request(
+            &no_sid,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &ms_store,
+            &tp,
+            None,
+            None,
+        );
+        match resp4.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::DecodeError as i32)),
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
+        // **会话模型隔离**：未知会话 ⇒ NOT_FOUND（fail-closed）。
+        let unknown = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::ModelSwitch(
+                soxbot_protocol::v1::ModelSwitch {
+                    model: "gpt-test".into(),
+                    provider: String::new(),
+                    session_id: "no-such-session".into(),
+                },
+            )),
+        };
+        let resp5 = route_request(
+            &unknown,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut crate::steer::SteerQueue::new(),
+            &bus_for_route_test(),
+            None,
+            &ms_store,
+            &tp,
+            None,
+            None,
+        );
+        match resp5.body.expect("有 body") {
+            envelope::Body::Error(e) => assert_eq!(e.code, Some(ErrorCode::NotFound as i32)),
+            other => panic!("期望 Error，得到 {other:?}"),
+        }
     }
 
-    /// ModelSwitch 成功臂（coverage 补真）：models.json 含目标模型 ⇒ SwitchApplied
-    /// (route_request 直测——热切换族与 config_ops::set 单源一致)。
+    /// ModelSwitch 成功臂（**会话模型隔离**语义）：models.json 含目标模型 ⇒
+    /// SwitchApplied(key=session_model) + **会话 DB 行落自选** + **全局 config 不动**。
     #[test]
     fn model_switch_ok_route() {
         let tp = test_paths();
@@ -3356,12 +3464,15 @@ mod tests {
             .to_string(),
         )
         .expect("write models");
+        let ts = test_store();
+        let meta = ts.create_session("隔离切模").expect("create");
         let req = Envelope {
             seq: 0,
             body: Some(envelope::Body::ModelSwitch(
                 soxbot_protocol::v1::ModelSwitch {
                     model: "gpt-test".into(),
                     provider: String::new(),
+                    session_id: meta.id.clone(),
                 },
             )),
         };
@@ -3373,18 +3484,32 @@ mod tests {
             &mut crate::steer::SteerQueue::new(),
             &bus_for_route_test(),
             None,
-            &test_store(),
+            &ts,
             &tp,
             None,
             None,
         );
         match resp.body.expect("有 body") {
             envelope::Body::SwitchApplied(sa) => {
-                assert_eq!(sa.key, "default_model");
+                assert_eq!(sa.key, "session_model");
                 assert_eq!(sa.value, "gpt-test");
             }
             other => panic!("期望 SwitchApplied，得到 {other:?}"),
         }
+        // 会话行落自选（provider 快照 = 盘上 defaultProvider）。
+        let view = ts.get(&meta.id).expect("读回");
+        assert_eq!(view.meta.model_name.as_deref(), Some("gpt-test"));
+        assert_eq!(view.meta.model_provider.as_deref(), Some("openai"));
+        // **全局 config 不动**（其他会话不受影响——隔离的核心判据）。
+        let cfg =
+            crate::config::Config::load(&crate::config_ops::config_path(&tp)).expect("读 config");
+        assert_eq!(cfg.default_model, "gpt-test"); // 盘上原值未被本路由触碰
+        let raw = std::fs::read_to_string(crate::config_ops::config_path(&tp)).expect("读原文");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        assert!(
+            v.get("sessionModel").is_none() && v.get("model").is_none(),
+            "全局 config 不得被 model.switch 写入会话级键"
+        );
     }
 
     /// AC-5：SessionTree ⇒ `TreeGraph`（与 TUI /tree 同源）；SessionImport 缺省标题。

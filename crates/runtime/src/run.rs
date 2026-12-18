@@ -66,8 +66,7 @@ pub fn make_mid_run_compact(
     cancel: std::sync::Arc<AtomicBool>,
     lang: Lang,
     ctx: MidRunCompactCtx,
-) -> std::sync::Arc<dyn Fn() -> Option<(u64, Vec<ChatMessage>)> + Send + Sync>
-{
+) -> std::sync::Arc<dyn Fn() -> Option<(u64, Vec<ChatMessage>)> + Send + Sync> {
     // **#esc-stop-all（2026-11）**：seam 闭包必须 `'static + Send + Sync`（经 `Arc`
     // 跨线程持有——core `AgentLoop` 字段类型要求）⇒ 值入参全部 **owned**（克隆成本
     // 每 Run 一次，可忽略）。`cancel` 是 **共享取消位**（runtime 构造、AgentLoop
@@ -679,6 +678,14 @@ pub struct RunOverrides {
     /// `Some(spec)` ⇒ 本函数**只**按 spec 选模（不读 defaultProvider/Model）。
     /// `None` = 现状零变化。CLI 主面恒 `None`（覆盖仅派生链使用）。
     pub model_spec: Option<String>,
+    /// **会话模型隔离**：本会话自选模型（`"provider/model"` 或短名）。
+    ///
+    /// 调用面（TUI 每轮 / daemon driver）从会话 DB 行读出后传入（[`effective_session_model`]
+    /// 归一）；短名按 `config.default_provider` 补全。**优先级最高**：
+    /// `session_model` > `model_spec`（派生链）> config 默认——会话一旦自选，
+    /// 本会话每轮都用它，直到再次切换/清除；**不读写**全局 config（其他会话不受影响）。
+    /// `None` = 未自选 ⇒ 走旧链（model_spec / config 默认）。
+    pub session_model: Option<String>,
     /// **ADR-033 M2**：跳过 `SessionStore::open` 的 E5 崩溃恢复（派生链专用）。
     ///
     /// C4：并行 fanout 下子 Run 与父 Run 同时 open 同一 index.db，先到者的
@@ -2660,6 +2667,44 @@ fn settle_parts(
     (text, ok)
 }
 
+/// **会话模型隔离**：会话自选模型的读点（调用面每轮 / 每 Run 一次；fail-open——
+/// 库坏/会话不存在 ⇒ `None` 回落旧链，不因存储抖动阻断会话，与分类器同判例）。
+///
+/// `model_name = Some` ⇒ 返回 `Some(model_name)`（短名；provider 快照由
+/// [`RunOverrides::session_model`] 承载进选模链）；未自选 / 无行 ⇒ `None`。
+fn session_model_override(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> Option<(Option<String>, String)> {
+    let store = soxbot_core::session::SessionStore::open_skip_recover(sessions_dir, None).ok()?;
+    let view = store.get(session_id).ok()?;
+    let name = view.meta.model_name?;
+    Some((view.meta.model_provider, name))
+}
+
+/// **会话模型隔离**：选模 spec 归一（`run_once` / `run_once_in_session` 两入口共用）。
+///
+/// 优先级：`overrides.session_model`（本会话自选，来自会话 DB 行）>
+/// `overrides.model_spec`（派生链 role preferred）> config 默认。
+/// 短名（无 `/`）按 `config.default_provider` 补全——与两处旧内联块逐字节同口径。
+fn resolve_model_spec<'a>(config: &'a Config, overrides: &'a RunOverrides) -> (String, String) {
+    let spec = overrides
+        .session_model
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or(overrides.model_spec.as_deref().filter(|s| !s.is_empty()));
+    match spec {
+        Some(spec) => match spec.split_once('/') {
+            Some((p, m)) => (p.to_string(), m.to_string()),
+            None => (config.default_provider.clone(), spec.to_string()),
+        },
+        None => (
+            config.default_provider.clone(),
+            config.default_model.clone(),
+        ),
+    }
+}
+
 fn resolve_advisor(
     config: &Config,
     models: &soxbot_core::provider::config::ModelsConfig,
@@ -3330,16 +3375,9 @@ pub fn run_once(
     // #101-T3/T4（C-1）：useKeychain=true 时走 ENV > keychain 回退链；false = M1a 行为。
     // #173 M4（AC-5）：`overrides.model_spec`（派生链专用）> config 默认——
     // 仅当 Some 时生效（"provider/model" 或短名，advisor 同语义）。
-    let (sel_provider, sel_model) = match overrides.model_spec.as_deref() {
-        Some(spec) if !spec.is_empty() => match spec.split_once('/') {
-            Some((p, m)) => (p.to_string(), m.to_string()),
-            None => (config.default_provider.clone(), spec.to_string()),
-        },
-        _ => (
-            config.default_provider.clone(),
-            config.default_model.clone(),
-        ),
-    };
+    // **会话模型隔离**：`overrides.session_model`（本会话自选）优先级最高，
+    // 归一见 [`resolve_model_spec`]（两处内联块的单一真源）。
+    let (sel_provider, sel_model) = resolve_model_spec(config, overrides);
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
         models
@@ -3637,7 +3675,7 @@ pub fn run_once(
                 cancel,
                 &sel,
                 transport.as_ref(),
-                None, // **#esc-stop-all**：no-session 面 seam 未接线 ⇒ 无 transport_arc
+                None,        // **#esc-stop-all**：no-session 面 seam 未接线 ⇒ 无 transport_arc
                 &first_hist, // #132：附件前置（空 ⇒ 与既有行为逐字节一致）
                 on_event,
                 on_ask,
@@ -3905,16 +3943,28 @@ pub fn run_once_in_session(
     // `run_once` 同款归一（role sidecar `[model] preferred` 经 overrides 承载）。
     // 子代理续跑若落回 config 默认模型，则 role 的 preferred 模型在 resume 后静默
     // 丢失（不诚实降级）；与 `run_once` 逐字节同口径。
-    let (sel_provider, sel_model) = match overrides.model_spec.as_deref() {
-        Some(spec) if !spec.is_empty() => match spec.split_once('/') {
-            Some((p, m)) => (p.to_string(), m.to_string()),
-            None => (config.default_provider.clone(), spec.to_string()),
-        },
-        _ => (
-            config.default_provider.clone(),
-            config.default_model.clone(),
-        ),
+    // **会话模型隔离**：`overrides.session_model`（本会话自选）优先级最高，
+    // 归一见 [`resolve_model_spec`]（与 `run_once` 同一真源）。
+    // **会话模型隔离**：调用方（TUI 每轮 / daemon driver）未填 `session_model` 时，
+    // 本函数按会话 DB 行自读兜底——旧调用面零改动即获得隔离语义；调用方已填
+    // ⇒ 尊重调用方（TUI 热路径不二次开库）。
+    let resolved_model = if overrides.session_model.as_deref().is_none_or(str::is_empty) {
+        let sessions_dir = overrides
+            .sessions_dir
+            .clone()
+            .unwrap_or_else(|| paths.root().join("sessions"));
+        session_model_override(&sessions_dir, session_id).map(|(provider, name)| match provider {
+            Some(p) => format!("{p}/{name}"),
+            None => name,
+        })
+    } else {
+        None
     };
+    let overrides = &RunOverrides {
+        session_model: resolved_model.or_else(|| overrides.session_model.clone()),
+        ..overrides.clone()
+    };
+    let (sel_provider, sel_model) = resolve_model_spec(config, &overrides);
     let sel = if config.use_keychain {
         let kc = soxbot_core::provider::keychain::MacKeychain;
         models
@@ -4000,7 +4050,10 @@ pub fn run_once_in_session(
     // 不能用路由后的 `sel`——那是 `to` 的语义）；无真值不造数：任一空 ⇒ 空串。
     // journal `intent-route` 行口径不动（from/to 仍只承载路由面——AC-5/AC-6 钉板不回归）。
     let effective_model = if route_trace.as_ref().is_some_and(|tr| !tr.to.is_empty()) {
-        route_trace.as_ref().map(|tr| tr.to.clone()).unwrap_or_default()
+        route_trace
+            .as_ref()
+            .map(|tr| tr.to.clone())
+            .unwrap_or_default()
     } else if sel_provider.is_empty() || sel_model.is_empty() {
         String::new()
     } else {
@@ -4549,8 +4602,8 @@ pub fn dream_now(
     max_items: Option<usize>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<String, String> {
-    use soxbot_core::agent::memory_dream as md;
     use soxbot_core::agent::learning_edge::now_ms;
+    use soxbot_core::agent::memory_dream as md;
     let constraints_path = paths.root().join("constraints.json");
     let mut store =
         soxbot_core::agent::learning_edge::ConstraintStore::open(constraints_path.clone())
@@ -5448,7 +5501,7 @@ pub fn run_once_with_selected(
         None, // steer 排水口（兼容入口不接——派生链经 RunOverrides.steer_inbox 承载）
         soxbot_core::session::model::SessionMode::Normal, // ADR-043 #186：兼容入口无 overrides ⇒ Normal
         false, // #196 M3：兼容入口无 overrides ⇒ 不放宽（现状零变化）
-        None, // **#auto-compact-fix**：兼容入口无会话语境 ⇒ 不接 Run 内压缩（现状零变化）
+        None,  // **#auto-compact-fix**：兼容入口无会话语境 ⇒ 不接 Run 内压缩（现状零变化）
         // **#esc-stop-all（2026-11）**：兼容入口无共享句柄 ⇒ 本地包装（行为零变化——
         // 兼容入口无 TUI 跨线程取消需求；Arc 包装仅满足 seam 类型）。
         &std::sync::Arc::new(AtomicBool::new(false)),
@@ -15143,8 +15196,7 @@ data: [DONE]\n\n";
         // 先建一个会话（fresh 轮同样走兜底），再续跑它。
         let first = run_with(&cfg, &root, "任意消息").expect("fresh run");
         assert!(first.ok);
-        let second =
-            run_session_with(&cfg, &root, &first.session_id, "再来一轮").expect("续跑");
+        let second = run_session_with(&cfg, &root, &first.session_id, "再来一轮").expect("续跑");
         assert!(second.ok);
         assert_eq!(
             second.effective_model, "mock/m1",
@@ -15157,8 +15209,8 @@ data: [DONE]\n\n";
 #[cfg(test)]
 mod dream_tests {
     use super::*;
-    use soxbot_core::agent::memory_dream as md;
     use soxbot_core::agent::learning_edge::{LearnedConstraint, TaskPattern};
+    use soxbot_core::agent::memory_dream as md;
     use std::io::{Read as _, Write as _};
 
     /// 一条测试约束（可指定 id 文本与 source_verdict）。
@@ -15183,7 +15235,11 @@ mod dream_tests {
             .create_session_with_id(session_id, "t")
             .expect("建会话");
         store
-            .append_message(session_id, soxbot_core::session::model::Role::User, "先做这个单元")
+            .append_message(
+                session_id,
+                soxbot_core::session::model::Role::User,
+                "先做这个单元",
+            )
             .expect("msg");
         store
             .append_event(
@@ -15327,9 +15383,15 @@ data: [DONE]\n\n",
         let lines: Vec<&str> = r.lines().collect();
         // 段序：warning 最前，no-source 次之，skipped 再次，verdict 其后，mode 收尾。
         assert_eq!(lines[0], "warning: scan failed: x");
-        assert!(lines[1].starts_with("no-source: 1 constraint(s)"), "{lines:?}");
+        assert!(
+            lines[1].starts_with("no-source: 1 constraint(s)"),
+            "{lines:?}"
+        );
         assert!(lines[2].starts_with("  [no-source] lc-9"), "{lines:?}");
-        assert!(lines[3].starts_with("skipped: 2 constraint(s)"), "{lines:?}");
+        assert!(
+            lines[3].starts_with("skipped: 2 constraint(s)"),
+            "{lines:?}"
+        );
         assert_eq!(lines[4], "lc-1 [drop]  — error text");
         assert_eq!(lines[5], "mode: dry-run");
         // dry-run 不得出现 changed/backup 段。
@@ -15383,9 +15445,10 @@ data: [DONE]\n\n",
         // 预置一条约束（可反查来源，确保走到模型调用）。
         let sessions = root.path().join("sessions");
         session_with_verdict(&sessions, "s-1", "sub-10-1");
-        let mut store =
-            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
-                .expect("open store");
+        let mut store = soxbot_core::agent::learning_edge::ConstraintStore::open(
+            root.path().join("constraints.json"),
+        )
+        .expect("open store");
         store
             .learn(lc(
                 "lc-1",
@@ -15418,9 +15481,10 @@ data: [DONE]\n\n",
         let cfg = Config::load(&root.path().join("config.json")).expect("load config");
         let sessions = root.path().join("sessions");
         session_with_verdict(&sessions, "s-1", "sub-10-1");
-        let mut store =
-            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
-                .expect("open store");
+        let mut store = soxbot_core::agent::learning_edge::ConstraintStore::open(
+            root.path().join("constraints.json"),
+        )
+        .expect("open store");
         store
             .learn(lc(
                 "lc-1",
@@ -15442,17 +15506,17 @@ data: [DONE]\n\n",
     /// dry-run（无 `--apply`）：只出报告，`constraints.json` **字节级不变**。
     #[test]
     fn dream_now_dry_run_leaves_store_untouched() {
-        let (port, h) = stub_server(
-            r#"[{"id":"lc-1","action":"drop","reason":"error text, not advice"}]"#,
-        );
+        let (port, h) =
+            stub_server(r#"[{"id":"lc-1","action":"drop","reason":"error text, not advice"}]"#);
         let root = dream_root(port);
         let paths = RuntimePaths::from_root(root.path());
         let cfg = Config::load(&root.path().join("config.json")).expect("load config");
         let sessions = root.path().join("sessions");
         session_with_verdict(&sessions, "s-1", "sub-10-1");
-        let mut store =
-            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
-                .expect("open store");
+        let mut store = soxbot_core::agent::learning_edge::ConstraintStore::open(
+            root.path().join("constraints.json"),
+        )
+        .expect("open store");
         store
             .learn(lc(
                 "lc-1",
@@ -15482,17 +15546,17 @@ data: [DONE]\n\n",
     /// `--apply`：三态生效 + 写前备份 + `reviewed` 事件落来源会话。
     #[test]
     fn dream_now_apply_writes_backup_and_events() {
-        let (port, h) = stub_server(
-            r#"[{"id":"lc-1","action":"drop","reason":"error text, not advice"}]"#,
-        );
+        let (port, h) =
+            stub_server(r#"[{"id":"lc-1","action":"drop","reason":"error text, not advice"}]"#);
         let root = dream_root(port);
         let paths = RuntimePaths::from_root(root.path());
         let cfg = Config::load(&root.path().join("config.json")).expect("load config");
         let sessions = root.path().join("sessions");
         session_with_verdict(&sessions, "s-1", "sub-10-1");
-        let mut store =
-            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
-                .expect("open store");
+        let mut store = soxbot_core::agent::learning_edge::ConstraintStore::open(
+            root.path().join("constraints.json"),
+        )
+        .expect("open store");
         store
             .learn(lc(
                 "lc-1",
@@ -15532,7 +15596,11 @@ data: [DONE]\n\n",
             .into_iter()
             .filter(|e| e.kind == "constraint.lifecycle" && e.payload["action"] == "reviewed")
             .collect();
-        assert_eq!(reviewed.len(), 1, "来源会话应有 reviewed 事件：{reviewed:?}");
+        assert_eq!(
+            reviewed.len(),
+            1,
+            "来源会话应有 reviewed 事件：{reviewed:?}"
+        );
         assert_eq!(reviewed[0].payload["id"], "lc-1");
         h.join().expect("stub");
     }
@@ -15548,9 +15616,10 @@ data: [DONE]\n\n",
         let sessions = root.path().join("sessions");
         session_with_verdict(&sessions, "s-1", "sub-10-1");
         session_with_verdict(&sessions, "s-2", "sub-10-2");
-        let mut store =
-            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
-                .expect("open store");
+        let mut store = soxbot_core::agent::learning_edge::ConstraintStore::open(
+            root.path().join("constraints.json"),
+        )
+        .expect("open store");
         store
             .learn(lc(
                 "lc-1",
@@ -15586,9 +15655,10 @@ data: [DONE]\n\n",
         let paths = RuntimePaths::from_root(root.path());
         let cfg = Config::load(&root.path().join("config.json")).expect("load config");
         std::fs::create_dir_all(root.path().join("sessions")).expect("sessions");
-        let mut store =
-            soxbot_core::agent::learning_edge::ConstraintStore::open(root.path().join("constraints.json"))
-                .expect("open store");
+        let mut store = soxbot_core::agent::learning_edge::ConstraintStore::open(
+            root.path().join("constraints.json"),
+        )
+        .expect("open store");
         store
             .learn(lc(
                 "lc-1",

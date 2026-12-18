@@ -46,7 +46,7 @@ message Envelope {
     SessionTree session_tree = 26; // journal 事件树投影请求
     SessionImport session_import = 27; // 外部 journal 导入
     // #171 T3：热切换族（自客户端预留位取 28~29——客户端预留位末 2 个）。
-    ModelSwitch model_switch = 28; // 默认模型热切换
+    ModelSwitch model_switch = 28; // 会话模型热切换（写会话 DB 行，仅本会话生效）
     ThinkingSwitch thinking_switch = 29; // 默认思考档位热切换
     // ADR-033 M3 slice 2（跨进程 ask/handover）：自客户端新批 100..101 取 100~101
     //（20..29 已满；编号只增不改，60..99 留给事件；语义防呆见 intercom.md）。

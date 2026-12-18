@@ -45,7 +45,7 @@ mod tests {
     #[test]
     fn reexports_are_stable() {
         assert_eq!(CURRENT_SCHEMA_VERSION, 4);
-        assert_eq!(CURRENT_DB_SCHEMA_VERSION, 2);
+        assert_eq!(CURRENT_DB_SCHEMA_VERSION, 3);
         assert_eq!(
             run_state_names(),
             [

@@ -3954,6 +3954,12 @@ catalog! { Key:
         en: "approval request not found or already resolved: {}",
         ja: "承認リクエストが存在しないか処理済みです: {}"
     },
+    /// 会话模型隔离：model.switch 缺会话上下文。
+    RpcDetailMissingSessionForSwitch = {
+        zh: "模型切换需要会话上下文：session_id 为空（模型只写进指定会话，不再改全局默认——其他会话不受影响）",
+        en: "model switch requires session context: session_id is empty (models are written to the given session only; the global default is no longer changed)",
+        ja: "モデル切替にはセッションコンテキストが必要です：session_id が空（モデルは指定セッションにのみ書き込み、グローバル設定は変更しません）"
+    },
     // ── 业主需求（2026-11-06，轻轨）：intercom 客户端错误面出表（i18n 棘轮清零）──
     // ★ 占位符只承载 Debug 输出 / 底层 reason / 数字等「不翻译载荷」；wire 恒 zh
     //   （对齐 `RpcDetail*` 判例，所有调用点 `render(Lang::Zh)`，zh 输出逐字节不变）。
@@ -5029,6 +5035,12 @@ catalog! { Key:
         en: "model target is empty",
         ja: "モデル目標が空です"
     },
+    /// 会话模型隔离：model.switch 成功回执（daemon 面 wire 消息）。
+    RtSwitchSessionScoped = {
+        zh: "会话 {} 的模型已切换为 {}/{}（仅本会话生效）",
+        en: "session {} model switched to {}/{} (this session only)",
+        ja: "セッション {} のモデルを {}/{} に切替えました（本セッションのみ）"
+    },
     /// 思考档位热切换：未知档位（`{}` = 档位值，`{}` = 值域表）。
     SwitchThinkingUnknown = {
         zh: "未知思考档位 {}(值域:{})",
@@ -5188,6 +5200,8 @@ catalog! { Key:
     SesMgTxCommit = { zh: "提交迁移事务失败：{}", en: "failed to commit migration transaction: {}", ja: "移行トランザクションのコミットに失敗：{}" },
     /// migration step 描述。
     SesMgV1toV2 = { zh: "v1→v2：sessions 增 cwd（会话所属工作区）", en: "v1→v2: sessions gains cwd (session workspace)", ja: "v1→v2：sessions に cwd を追加（セッションのワークスペース）" },
+    /// 会话模型隔离迁移（e）。
+    SesMgV2toV3 = { zh: "v2→v3：sessions 增 model_provider/model_name（会话自选模型，切换不再污染全局）", en: "v2→v3: sessions gains model_provider/model_name (per-session model, switching no longer touches global config)", ja: "v2→v3：sessions に model_provider/model_name を追加（セッションごとのモデル選択）" },
     /// artifact（s）。
     SesArtBadScheme = { zh: "artifact 引用方案非法：{}（须 artifact://）", en: "invalid artifact reference scheme: {} (must be artifact://)", ja: "artifact 参照のスキーム不正：{}（artifact:// であること）" },
     /// artifact（s）。
@@ -5752,6 +5766,14 @@ catalog! { Key:
     TuiThinkingCycleNA = { zh: "✘ 当前模型不支持思考档位（仅 off）\n", en: "✘ current model does not support thinking levels (off only)\n", ja: "✘ 現在のモデルは思考レベル非対応（off のみ）\n" },
     /// **backlog#5**：模型循环切换成功（{} = provider/model）。
     TuiModelCycled = { zh: "✔ 模型切换：{}\n", en: "✔ model switched: {}\n", ja: "✔ モデル切替: {}\n" },
+    /// **会话模型隔离**：模型切换写进当前会话（不再动全局默认——其他会话不受影响）。
+    TuiModelSessionScoped = { zh: "✔ 模型已切换到 {}（仅本会话生效；全局默认不变）\n", en: "✔ model switched to {} (this session only; global default unchanged)\n", ja: "✔ モデルを {} に切替えました（本セッションのみ；グローバル設定は不変）\n" },
+    /// **会话模型隔离**：会话模型切换成功的「已生效」回执后缀（与旧全局热生效路径同语义）。
+    TuiModelSessionApplied = { zh: "已生效", en: "applied", ja: "適用済み" },
+    /// **会话模型隔离**：无活跃会话时模型切换被拒（切换必须有归属会话）。
+    TuiModelNeedsSession = { zh: "✘ 模型切换需要活跃会话（先发消息或 /resume 建会话；切换只写会话自身，不再改全局默认）\n", en: "✘ model switch requires an active session (send a message or /resume first; switching writes to the session only)\n", ja: "✘ モデル切替にはアクティブなセッションが必要です（まずメッセージ送信か /resume でセッション作成）\n" },
+    /// **会话模型隔离**：会话模型切换失败（DB 写失败——原值不动，诚实回显）。
+    TuiModelSessionFail = { zh: "✘ 会话模型写入失败：{}\n", en: "✘ failed to write session model: {}\n", ja: "✘ セッションモデルの書き込みに失敗：{}\n" },
     /// **backlog#5**：模型循环不可用（无候选：models.json 缺失/当前 provider 无模型）。
     TuiModelCycleNA = { zh: "✘ 无可循环的模型（检查 models.json）\n", en: "✘ no models to cycle (check models.json)\n", ja: "✘ 循環可能なモデルなし（models.json を確認）\n" },
     /// **backlog-model-auto-toggle S1**：`/model auto` 成功开启意图路由（{} = 裁断模型）。

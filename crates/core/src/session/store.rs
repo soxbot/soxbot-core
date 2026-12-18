@@ -47,8 +47,18 @@ pub fn scope_key(cwd: &Path) -> String {
         .unwrap_or_else(|_| cwd.to_string_lossy().into_owned())
 }
 
-/// `sessions` 行的原始列（列序 = `id,title,status,created_at_ms,updated_at_ms,message_count,cwd`）。
-type MetaRow = (String, String, String, i64, i64, i64, Option<String>);
+/// `sessions` 行的原始列（列序 = `id,title,status,created_at_ms,updated_at_ms,message_count,cwd,model_provider,model_name`）。
+type MetaRow = (
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// **journal 写串行化锁**（seq 竞争修复，`plan-session-journal-seq-race` D1-A）。
 ///
@@ -113,12 +123,24 @@ fn meta_from_row(r: &rusqlite::Row<'_>) -> Result<MetaRow, rusqlite::Error> {
         r.get::<_, i64>(4)?,
         r.get::<_, i64>(5)?,
         r.get::<_, Option<String>>(6)?,
+        r.get::<_, Option<String>>(7)?,
+        r.get::<_, Option<String>>(8)?,
     ))
 }
 
 /// 列 → [`SessionMeta`]（状态字符串解析失败 ⇒ [`SessionError::CorruptRow`]，不猜）。
 fn meta_from_parts(t: MetaRow) -> Result<SessionMeta, SessionError> {
-    let (id, title, status, created_at_ms, updated_at_ms, message_count, cwd) = t;
+    let (
+        id,
+        title,
+        status,
+        created_at_ms,
+        updated_at_ms,
+        message_count,
+        cwd,
+        model_provider,
+        model_name,
+    ) = t;
     let status = SessionStatus::parse(&status).map_err(|detail| SessionError::CorruptRow {
         table: "sessions",
         id: id.clone(),
@@ -132,26 +154,46 @@ fn meta_from_parts(t: MetaRow) -> Result<SessionMeta, SessionError> {
         updated_at_ms,
         message_count: u64::try_from(message_count).unwrap_or(0),
         cwd,
+        model_provider,
+        model_name,
     })
 }
 
-/// 生产迁移注册表：`v1 → v2`（#149 P1：`sessions` 增 `cwd` 列）。
+/// 生产迁移注册表：`v1 → v2`（#149 P1：`sessions` 增 `cwd` 列）与
+/// `v2 → v3`（**会话模型隔离**：`sessions` 增 `model_provider` / `model_name`）。
 ///
-/// 纯加列 ⇒ **不触碰既有行**（旧会话 `cwd = NULL` = 位置未知，由调用面如实标注）；
+/// 纯加列 ⇒ **不触碰既有行**（旧会话两列 = NULL = 未选模型，跟随全局 config，
+/// 语义与旧版一致；`cwd = NULL` = 位置未知，由调用面如实标注）；
 /// 备份/回滚由 [`super::migrate::migrate_schema`] 的既有机制保证。
 #[must_use]
 pub fn default_migrations() -> Vec<MigrationStep> {
-    vec![MigrationStep {
-        from: 1,
-        to: CURRENT_DB_SCHEMA_VERSION,
-        name: crate::i18n::Key::SesMgV1toV2
-            .get(crate::i18n::Lang::Zh)
-            .into(),
-        apply: |conn| {
-            conn.execute_batch("ALTER TABLE sessions ADD COLUMN cwd TEXT;")
-                .map_err(|e| e.to_string())
+    vec![
+        MigrationStep {
+            from: 1,
+            to: 2,
+            name: crate::i18n::Key::SesMgV1toV2
+                .get(crate::i18n::Lang::Zh)
+                .into(),
+            apply: |conn| {
+                conn.execute_batch("ALTER TABLE sessions ADD COLUMN cwd TEXT;")
+                    .map_err(|e| e.to_string())
+            },
         },
-    }]
+        MigrationStep {
+            from: 2,
+            to: CURRENT_DB_SCHEMA_VERSION,
+            name: crate::i18n::Key::SesMgV2toV3
+                .get(crate::i18n::Lang::Zh)
+                .into(),
+            apply: |conn| {
+                conn.execute_batch(
+                    "ALTER TABLE sessions ADD COLUMN model_provider TEXT;
+                     ALTER TABLE sessions ADD COLUMN model_name TEXT;",
+                )
+                .map_err(|e| e.to_string())
+            },
+        },
+    ]
 }
 
 /// 会话存储门面（`Connection` 非 `Sync` ⇒ `Mutex` 包裹；M1a 单守护进程低并发）。
@@ -307,7 +349,9 @@ impl SessionStore {
                    updated_at_ms INTEGER NOT NULL,
                    message_count INTEGER NOT NULL DEFAULT 0,
                    journal_file TEXT NOT NULL,
-                   cwd TEXT
+                   cwd TEXT,
+                   model_provider TEXT,
+                   model_name TEXT
                  );
                  CREATE TABLE runs(
                    id TEXT PRIMARY KEY,
@@ -317,7 +361,7 @@ impl SessionStore {
                    updated_at_ms INTEGER NOT NULL
                  );
                  CREATE INDEX idx_runs_session ON runs(session_id);
-                 INSERT INTO meta(key, value) VALUES ('schema_version', 2);
+                 INSERT INTO meta(key, value) VALUES ('schema_version', 3);
                  COMMIT;",
             )
             .map_err(|e| {
@@ -420,6 +464,9 @@ impl SessionStore {
             updated_at_ms: now,
             message_count: 0,
             cwd: cwd.map(str::to_string),
+            // 会话模型隔离：新会话不预置 ⇒ NULL = 跟随全局默认（显式 `/model` 才写）。
+            model_provider: None,
+            model_name: None,
         })
     }
 
@@ -439,7 +486,7 @@ impl SessionStore {
     /// 列表查询实现（`cwd = None` ⇒ 不过滤）。
     fn list_filtered(&self, cwd: Option<&str>) -> Result<Vec<SessionMeta>, SessionError> {
         let conn = self.lock()?;
-        let sql = "SELECT id, title, status, created_at_ms, updated_at_ms, message_count, cwd
+        let sql = "SELECT id, title, status, created_at_ms, updated_at_ms, message_count, cwd, model_provider, model_name
                    FROM sessions";
         let order = " ORDER BY updated_at_ms DESC, created_at_ms DESC";
         let mut out = Vec::new();
@@ -1124,6 +1171,37 @@ impl SessionStore {
         Ok(())
     }
 
+    /// **会话模型隔离**：写会话自选模型（`/model` 与 `model.switch` RPC 的落点）。
+    ///
+    /// `provider = None` ⇒ 写入当前生效 provider 快照（调用面已复验，`models.select`
+    /// 同域）；`model = None` ⇒ 清除自选（回到跟随全局 config 的旧语义）。
+    /// 只动本会话的行——**不触碰**全局 config.json（其他会话不受影响）。
+    /// 未知 id ⇒ NotFound（fail-closed，与 [`SessionStore::rename_session`] 同口径）。
+    ///
+    /// # Errors
+    /// DB 失败 / 会话不存在。
+    pub fn set_model_override(
+        &self,
+        session_id: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<(), SessionError> {
+        let conn = self.lock()?;
+        let n = conn
+            .execute(
+                "UPDATE sessions SET model_provider=?2, model_name=?3, updated_at_ms=?4 WHERE id=?1",
+                params![session_id, provider, model, now_ms()],
+            )
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpRename), e))?;
+        if n == 0 {
+            return Err(SessionError::NotFound {
+                entity: SessionEntity::Session,
+                id: session_id.into(),
+            });
+        }
+        Ok(())
+    }
+
     /// 外部 journal 导入为**新会话**（#106-T3 /import）：文件级校验（SessionJournal::open
     /// 解析失败/撕裂中段 ⇒ fail-closed）+ 全量行复制（seq 重编号）；title 沿用源内
     /// 消息不可得 ⇒ 调用方给 title（缺省「导入会话」）。行序/种类保持（开放 kind 不白名单——
@@ -1152,7 +1230,7 @@ impl SessionStore {
         let conn = self.lock()?;
         let row = conn
             .query_row(
-                "SELECT id, title, status, created_at_ms, updated_at_ms, message_count, cwd
+                "SELECT id, title, status, created_at_ms, updated_at_ms, message_count, cwd, model_provider, model_name
                  FROM sessions WHERE id = ?1",
                 params![session_id],
                 meta_from_row,
@@ -1738,6 +1816,50 @@ mod tests {
         assert!(matches!(e, SessionError::NotFound { .. }), "{e:?}");
     }
 
+    /// **会话模型隔离**：set_model_override——写会话行（provider 快照 + 模型名）、
+    /// 清除回退全局语义、未知 id fail-closed；**全局 config 不在本层**（行级隔离）。
+    #[test]
+    fn set_model_override_persists_and_clears() {
+        let dir = tmp();
+        let store = SessionStore::open(dir.path(), None).expect("开库");
+        let a = store.create_session("会话A").expect("建A");
+        let b = store.create_session("会话B").expect("建B");
+        // 初始：未自选 ⇒ 跟随全局。
+        assert_eq!(store.get(&a.id).expect("读A").meta.model_name, None);
+        // 写入自选（跨会话重开仍有效——持久化真源）。
+        store
+            .set_model_override(&a.id, Some("anthropic"), Some("glm-5.3-flash"))
+            .expect("写自选");
+        let va = store.get(&a.id).expect("读A");
+        assert_eq!(va.meta.model_provider.as_deref(), Some("anthropic"));
+        assert_eq!(va.meta.model_name.as_deref(), Some("glm-5.3-flash"));
+        // **隔离判据**：另一会话不受影响。
+        let vb = store.get(&b.id).expect("读B");
+        assert_eq!(vb.meta.model_name, None, "会话B 不得被会话A 的切换波及");
+        // 清除 ⇒ 回退全局语义。
+        store
+            .set_model_override(&a.id, None, None)
+            .expect("清除自选");
+        let va2 = store.get(&a.id).expect("读A2");
+        assert_eq!(va2.meta.model_name, None);
+        assert_eq!(va2.meta.model_provider, None);
+        // 未知 id ⇒ NotFound（fail-closed）。
+        let e = store
+            .set_model_override("no-such-id", Some("p"), Some("m"))
+            .expect_err("未知 id");
+        assert!(matches!(e, SessionError::NotFound { .. }), "{e:?}");
+        // 重开库仍可读（落盘真源）。
+        drop(store);
+        let store2 = SessionStore::open(dir.path(), None).expect("重开");
+        store2
+            .set_model_override(&a.id, Some("openai"), Some("gpt-x"))
+            .expect("再写");
+        assert_eq!(
+            store2.get(&a.id).expect("读").meta.model_name.as_deref(),
+            Some("gpt-x")
+        );
+    }
+
     /// 假 `v1→v2`（**只加标记表**，不动真实列——真实库建库时已是 v2 DDL）。
     fn step_v1_to_v2() -> MigrationStep {
         MigrationStep {
@@ -1746,6 +1868,18 @@ mod tests {
             name: "test:v1→v2 加标记表".into(),
             apply: |conn| {
                 conn.execute_batch("CREATE TABLE IF NOT EXISTS migrated_marker_v2(x INTEGER);")
+                    .map_err(|e| e.to_string())
+            },
+        }
+    }
+
+    fn step_v2_to_v3() -> MigrationStep {
+        MigrationStep {
+            from: 2,
+            to: 3,
+            name: "test:v2→v3 加标记表".into(),
+            apply: |conn| {
+                conn.execute_batch("CREATE TABLE IF NOT EXISTS migrated_marker_v3(x INTEGER);")
                     .map_err(|e| e.to_string())
             },
         }
@@ -1775,7 +1909,7 @@ mod tests {
     }
 
     #[test]
-    fn wal_is_enforced_and_fresh_schema_is_v2() {
+    fn wal_is_enforced_and_fresh_schema_is_current() {
         let d = tmp();
         let store = SessionStore::open(d.path(), None).expect("打开");
         let conn_path = SessionStore::db_path(d.path());
@@ -1791,7 +1925,7 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("读版本");
-        assert_eq!(v, "2", "#149 P1：全新库直接建 v2（含 cwd 列）");
+        assert_eq!(v, "3", "全新库直接建当前版本（含 cwd 与模型隔离列）");
         drop(store);
     }
 
@@ -2043,7 +2177,7 @@ mod tests {
         let store = SessionStore::open_with_migrations(
             &dir,
             Some(&logs),
-            vec![step_v0_to_v1(), step_v1_to_v2()],
+            vec![step_v0_to_v1(), step_v1_to_v2(), step_v2_to_v3()],
         )
         .expect("带注册表重开");
         // 迁移体生效（两步都跑了）。
@@ -2067,7 +2201,7 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("读版本");
-        assert_eq!(v, "2", "版本必须写回 CURRENT");
+        assert_eq!(v, "3", "版本必须写回 CURRENT");
         // 备份存在。
         let backups: Vec<_> = std::fs::read_dir(&dir)
             .expect("列目录")
@@ -2106,12 +2240,16 @@ mod tests {
             apply: |_conn| Err("故意失败".into()),
         };
         // 注册表必须**链完整**（缺失 ⇒ 链完整性检查会先报 MissingMigration，测不到失败回滚）。
-        let err = SessionStore::open_with_migrations(&dir, Some(&logs), vec![bad, step_v1_to_v2()])
-            .expect_err("必须失败");
+        let err = SessionStore::open_with_migrations(
+            &dir,
+            Some(&logs),
+            vec![bad, step_v1_to_v2(), step_v2_to_v3()],
+        )
+        .expect_err("必须失败");
         match &err {
             SessionError::MigrationFailed {
                 from: 0,
-                to: 2,
+                to: 3,
                 detail,
                 ..
             } => {
@@ -2153,9 +2291,12 @@ mod tests {
             "{err:?}"
         );
         assert!(err.to_string().contains("数据未被触碰"), "{err}");
-        let store =
-            SessionStore::open_with_migrations(&dir, None, vec![step_v0_to_v1(), step_v1_to_v2()])
-                .expect("带注册表重开成功");
+        let store = SessionStore::open_with_migrations(
+            &dir,
+            None,
+            vec![step_v0_to_v1(), step_v1_to_v2(), step_v2_to_v3()],
+        )
+        .expect("带注册表重开成功");
         assert_eq!(store.list().expect("列表").len(), 1);
     }
 
@@ -2196,7 +2337,7 @@ mod tests {
             )
             .expect("建 v1 库");
         }
-        // 生产注册表（`SessionStore::open`）必须自动迁移。
+        // 生产注册表（`SessionStore::open`）必须自动迁移（v1 → 当前，链式两步）。
         let store = SessionStore::open(&dir, None).expect("自动迁移 + 打开");
         let v: String = {
             let conn = Connection::open(&db).expect("旁路开库");
@@ -2207,7 +2348,7 @@ mod tests {
             )
             .expect("读版本")
         };
-        assert_eq!(v, "2", "生产注册表必须把 v1 库迁到 v2");
+        assert_eq!(v, "3", "生产注册表必须把 v1 库链式迁到当前版本（v3）");
         // 旧行走迁后**原样保留**，`cwd` 为空（不回填、不猜）。
         let all = store.list().expect("全局列表");
         assert_eq!(all.len(), 1, "旧行不得丢失");
@@ -2215,6 +2356,8 @@ mod tests {
         assert_eq!(all[0].title, "旧会话");
         assert_eq!(all[0].message_count, 3);
         assert_eq!(all[0].cwd, None, "迁移不回填 ⇒ 位置未知");
+        assert_eq!(all[0].model_provider, None, "模型自选迁移不回填 ⇒ 跟随全局");
+        assert_eq!(all[0].model_name, None, "模型自选迁移不回填 ⇒ 跟随全局");
         assert!(
             store.list_in("/ws/a").expect("作用域列表").is_empty(),
             "归属未知的旧会话**不入**工作区列表"
@@ -2313,7 +2456,7 @@ mod tests {
                 err,
                 SessionError::SchemaTooNew {
                     found: 9,
-                    current: 2,
+                    current: 3,
                     ..
                 }
             ),

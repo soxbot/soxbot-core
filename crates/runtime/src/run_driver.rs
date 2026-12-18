@@ -18,8 +18,8 @@
 //! AC-7 诚实降级（无 driver ⇒ UNSUPPORTED 保持）。AC-3 的 wire 投递在 T3 接线。
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use prost::Message as _;
 use soxbot_protocol::v1::envelope::Body;
@@ -30,7 +30,7 @@ use soxbot_protocol::v1::{
 use crate::cancel::CancelRegistry;
 use crate::dispatch::EventBus;
 use crate::run::RpcProjector;
-use crate::{ApprovalPolicy, queue::RunGate};
+use crate::{queue::RunGate, ApprovalPolicy};
 
 /// daemon 执行核依赖包（`serve_with` 装配一次，跨连接共享）。
 ///
@@ -247,6 +247,20 @@ impl TaggedProjector {
 /// RunStart 真入口（serve 循环侧，async 上下文）：
 /// 拿 `RunGate` permit（AC-5）→ spawn_blocking 跑阻塞执行核 → 终态回流。
 ///
+/// **会话模型隔离**（daemon 面）：从会话 DB 行读出自选模型（`provider/model`
+/// 全名；无 provider 快照 ⇒ 短名，选模链按 config 默认 provider 补全）。
+/// 未自选 / 库不可开 ⇒ `None`（回落旧链——与 run.rs 兜底同语义，fail-open）。
+fn session_model_for(driver: &RunDriver, session_id: &str) -> Option<String> {
+    let sessions_dir = driver.paths.sessions_dir();
+    let store = soxbot_core::session::SessionStore::open_skip_recover(&sessions_dir, None).ok()?;
+    let view = store.get(session_id).ok()?;
+    let name = view.meta.model_name?;
+    Some(match view.meta.model_provider {
+        Some(p) => format!("{p}/{name}"),
+        None => name,
+    })
+}
+
 /// **permit 归属裁定**：`route_request` 是同步纯函数 ⇒ `RunGate::acquire`（async）
 /// 不能在路由内等。permit 由 **serve 循环侧**（async，本函数调用方）持有并在
 /// spawn_blocking 任务体 drop 时归还——本函数签名中的 `gate` 仅作装配完整性
@@ -359,6 +373,10 @@ pub fn start_run_task(
             &crate::run::RunOverrides {
                 // steer 排水口：daemon 级两臂队列（#171 T1）——run 侧每轮开始排水。
                 steer_inbox: driver.steer_inbox.clone(),
+                // **会话模型隔离**：daemon 的 model.switch 落会话 DB 行 ⇒ 每 Run
+                // 从这里读回自选（`run_once_in_session` 的兜底自读同库同值；
+                // 此处显式注入 = 选模链单一入口可观测）。
+                session_model: session_model_for(&driver, &session_ev),
                 ..crate::run::RunOverrides::default()
             },
             None, // role_name：daemon 首版无 role 面（同 role_prompt 诚实降级）
