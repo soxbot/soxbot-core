@@ -28,6 +28,23 @@ model layer.
 
 ## Install
 
+### One-line installer (prebuilt binary)
+
+```bash
+curl -fsSL https://get.sox.bot | sh
+soxbot --version
+```
+
+Supported platforms: **Linux** (x86_64, aarch64; glibc >= 2.17) and **macOS**
+(arm64, x86_64). The installer downloads the latest GitHub release binary,
+verifies its SHA-256 against `SHA256SUMS.txt`, and installs it into your PATH.
+
+**Windows is not supported yet** — the runtime uses Unix domain sockets and a
+POSIX shell (`sh -c`) for tool execution. Use WSL and run the Linux installer
+inside your distribution.
+
+### From source
+
 Requires Rust 1.96+ (pinned by `rust-toolchain.toml`).
 
 ```bash
@@ -41,9 +58,6 @@ Or directly:
 ```bash
 cargo install --path crates/cli   # installs to ~/.cargo/bin/soxbot
 ```
-
-Prebuilt binaries and a one-line installer (`curl ... | sh`) are published separately;
-see the website for the current channel.
 
 ## Quickstart
 

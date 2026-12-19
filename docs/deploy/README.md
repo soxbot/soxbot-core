@@ -4,16 +4,19 @@
 
 ## 一键安装器（get.sox.bot）
 
-落地页承诺 `curl -fsSL https://get.sox.bot | sh`（Linux/macOS）与
-`irm https://get.sox.bot/install.ps1 | iex`（Windows）。安装器脚本在
+落地页承诺 `curl -fsSL https://get.sox.bot | sh`（Linux/macOS）。安装器脚本在
 [`web/install/`](../../web/install/)，部署约定：
 
 | 路径 | 内容 | 来源 |
 | ---- | ---- | ---- |
 | `get.sox.bot/`（根） | 默认分发 `install.sh`（内容即 `web/install/install.sh`） | `web/install/install.sh` |
-| `get.sox.bot/install.ps1` | Windows PowerShell 安装器 | `web/install/install.ps1` |
+| `get.sox.bot/install.ps1` | Windows PowerShell 安装器（**暂未启用**：原生 Windows 尚无 release 资产，见下） | `web/install/install.ps1` |
 
-- 安装器**下载 GitHub Release 二进制**（`soxbot-<arch>-<os>.tar.gz` / `.zip`），
+> **原生 Windows 暂不支持**：运行时依赖 Unix domain socket 与 POSIX shell（`sh -c`），
+> 移植是独立工作项。Windows 用户请用 WSL + Linux 安装器。
+> `install.ps1` 已随仓库发布以备后续移植，当前运行会报「no release asset for this platform」。
+
+- 安装器**下载 GitHub Release 二进制**（`soxbot-<arch>-<os>.tar.gz`），
   按 `SHA256SUMS.txt` 校验后装入 PATH——不从源码构建、不要求 Rust 工具链。
   （源码构建版安装器是 [`scripts/install.sh`](../../scripts/install.sh)，面向开发者，二者不同。）
 - 发布新版本时：打 tag → GitHub Release 附 `SHA256SUMS.txt`（含每个资产的 SHA-256）
