@@ -1475,14 +1475,24 @@ impl BgTaskStatus {
 #[derive(Default)]
 struct NodeClock {
     started: std::collections::HashMap<String, std::time::Instant>,
+    /// **业主 2026-12**：最近一次活动时刻（心跳 / 进度事件）——用于渲染
+    /// 「最近活动 Xs 前」。与 `started` 同纪律：只在 Running 节点上活跃。
+    last_activity: std::collections::HashMap<String, std::time::Instant>,
 }
 
 impl NodeClock {
     /// 记一个节点的开始时刻（重复 id 不覆盖——首次为准）。
     fn start(&mut self, id: &str) {
-        self.started
-            .entry(id.to_string())
-            .or_insert_with(std::time::Instant::now);
+        let now = std::time::Instant::now();
+        self.started.entry(id.to_string()).or_insert(now);
+        // 开始也算一次活动，否则刚派生的节点会没有「最近活动」段。
+        self.last_activity.entry(id.to_string()).or_insert(now);
+    }
+
+    /// 记一次活动（心跳 / 进度）：刷新该节点的「最近活动」起点。
+    fn touch(&mut self, id: &str) {
+        self.last_activity
+            .insert(id.to_string(), std::time::Instant::now());
     }
 
     /// 推进每个 **Running** 节点的 `elapsed_secs`（返回 true = 有变化）。
@@ -1508,9 +1518,23 @@ impl NodeClock {
                             *changed = true;
                         }
                         clock.started.remove(&n.id);
-                    } else if n.elapsed_secs != secs {
-                        n.elapsed_secs = secs;
-                        *changed = true;
+                        clock.last_activity.remove(&n.id);
+                        if n.since_activity_secs.take().is_some() {
+                            *changed = true;
+                        }
+                    } else {
+                        if n.elapsed_secs != secs {
+                            n.elapsed_secs = secs;
+                            *changed = true;
+                        }
+                        // **业主 2026-12**：「最近活动 Xs 前」——每拍从 `last_activity` 现算。
+                        if let Some(a) = clock.last_activity.get(&n.id) {
+                            let since = a.elapsed().as_secs();
+                            if n.since_activity_secs != Some(since) {
+                                n.since_activity_secs = Some(since);
+                                *changed = true;
+                            }
+                        }
                     }
                 }
                 walk(&mut n.children, clock, changed);
@@ -1562,6 +1586,12 @@ fn handle_subagent_event(
             {
                 last.detail = if tool.is_empty() { None } else { Some(tool) };
             }
+        }
+        SubagentEvent::Heartbeat { .. } => {
+            // **业主 2026-12**：心跳只负责刷新「最近活动」与巡检 idle 计时——
+            // 具体的 `since_activity_secs` 由主循环的 NodeClock 拍回写（与
+            // `elapsed_secs` 同纪律），这里不动详情/状态。
+            // （此臂存在是为了穷尽匹配；刷新由调用方经 `note_progress` + NodeClock 做。）
         }
         SubagentEvent::Finished { id, ok, .. } => {
             let state = if ok {
@@ -6794,9 +6824,46 @@ pub fn run_tui(
             supervisor_last = std::time::Instant::now();
             let now_secs = supervisor_epoch.elapsed().as_secs();
             let msgs = supervise_status_area(&mut task_supervisor, &status_area, now_secs);
-            for (sgr, msg) in msgs {
-                push_event_line(&mut events, &sgr, msg);
+            for (sgr, msg) in &msgs {
+                push_event_line(&mut events, sgr, msg.clone());
                 frame_dirty = true;
+            }
+            // **业主 2026-12：孤儿子代理收口**——当前没有任何能养子代理的执行上下文
+            // （主 Run / spawn / 链 / council 全不在）**且**该节点已超过无进展失败阈值
+            // ⇒ 那个线程已经不在了（panic 或提前退出却没发 `SubagentFinished`）。
+            // 不如此，节点会永久挂「运行中」⇒ `running_count() > 0` 恒真 ⇒ 会话永远
+            // 进不了全终态分支（状态区永不收掳）。
+            //
+            // 为什么还要看「超阈值」：事件流是异步的，帧边界上可能 `running` 已 None
+            // 而 `SubagentFinished` 还在队列里等 drain——只看执行上下文会把刚正常
+            // 结束的子代理误报成孤儿。
+            let any_executor = running.is_some()
+                || spawn_running.is_some()
+                || chain_running.is_some()
+                || council_running.is_some();
+            let orphan_threshold = soxbot_core::agent::IDLE_FAIL_SECS;
+            if !any_executor {
+                let ids: Vec<String> = status_area
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        n.kind == soxbot_shell_tui::status_area::TaskKind::Subagent
+                            && n.state == soxbot_shell_tui::status_area::TaskState::Running
+                            && n.since_activity_secs.is_some_and(|s| s >= orphan_threshold)
+                    })
+                    .map(|n| n.id.clone())
+                    .collect();
+                if !ids.is_empty() && status_area.orphan_running_subagents() > 0 {
+                    for id in &ids {
+                        push_event_line(
+                            &mut events,
+                            EV_WARN,
+                            soxbot_core::i18n::Key::TuiEvSubagentOrphaned
+                                .render(crate::tui_style::lang(), &[id]),
+                        );
+                    }
+                    frame_dirty = true;
+                }
             }
         }
 
@@ -7225,8 +7292,18 @@ pub fn run_tui(
                     // 本轮进度）即算「有进展」⇒ 重置 idle 计时。这就是「每一个 turn 都
                     // 可以重置一下 idle 时间」在呈现面的落点（runtime 侧的 idle 看护
                     // 线程则按子 Run 的**任意 RunEvent** 重置，两者同源同口径）。
-                    if let crate::tui_bridge::SubagentEvent::Progress { id, .. } = &sub_ev {
-                        task_supervisor.note_progress(id, supervisor_epoch.elapsed().as_secs());
+                    //
+                    // **业主 2026-12 补全**：`Heartbeat` 也算进展——子 Run 长时间纯思考/
+                    // 流式输出（无工具调用）时，runtime 侧算它有进展，TUI 此前只聁
+                    // Progress ⇒ 300s 误报「卡住」。心跳让两处口径真正同源。
+                    let activity_id = match &sub_ev {
+                        crate::tui_bridge::SubagentEvent::Progress { id, .. }
+                        | crate::tui_bridge::SubagentEvent::Heartbeat { id } => Some(id.clone()),
+                        _ => None,
+                    };
+                    if let Some(id) = activity_id {
+                        task_supervisor.note_progress(&id, supervisor_epoch.elapsed().as_secs());
+                        node_clock.touch(&id);
                     }
                     handle_subagent_event(sub_ev, &mut status_area);
                     if let Some(id) = started_id {

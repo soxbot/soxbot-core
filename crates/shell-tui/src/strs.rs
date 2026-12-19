@@ -253,6 +253,16 @@ pub const STATUS_STATE_QUEUED: Str = Str {
     ja: "待機",
 };
 
+/// 子代理行的「最近一次活动距今」段（业主 2026-12）。
+///
+/// 回答「它还活着吗、刚才有没有动静」——只给数字不给「无进展」判定（判定在巡检层）。
+/// `{t}` = 已格式化好的时长（如 `8s` / `2m30s`）。
+pub const STATUS_LAST_ACTIVE: Str = Str {
+    zh: "最近活动 {t} 前",
+    en: "last active {t} ago",
+    ja: "最終活動 {t} 前",
+};
+
 // ── 排队行 / 用量行（`render::queued_line` / `usage_line`） ──────────────────
 
 /// 排队行整句，`{p}` = 位次。

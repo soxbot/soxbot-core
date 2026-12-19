@@ -240,6 +240,16 @@ pub enum RunEvent {
     /// 与 [`RunEvent::SubagentStarted`] 配套：状态区据此显示「子代理当前在干什么」
     /// （而不是只有一个「运行中」的哑行）。`tool` = 子 Run 当前工具名。
     SubagentProgress { id: String, tool: String },
+    /// **子代理活性心跳**（业主 2026-12）：子 Run 仍在活动（有任意进展事件）时按
+    /// 节流窗由执行核定期派发，使呈现层能回答「它还活着吗、最近一次动静是什么时候」。
+    ///
+    /// 为什么需要它：runtime 侧的无进展判据把**任意** `RunEvent`（轮次开始 / 正文增量 /
+    /// 工具始末）都算进展，而呈现层此前只收到 `SubagentProgress`（仅工具开始）⇒
+    /// 子代理长时间纯思考/流式输出时，TUI 的 300s 巡检会误报「卡住」。
+    /// 心跳让两处口径同源（同一份 `last_activity`）。
+    ///
+    /// 载荷只有 `id`（状态区节点关联键）；`elapsed`/`tokens` 等统计由呈现层自算。
+    SubagentHeartbeat { id: String },
     /// **子代理结束**（ADR-033 D1）：结果交回主模型之前派发。
     ///
     /// * `ok`：子 Run 是否成功（false ⇒ 错误文本已入 tool_result，模型可换方案）。

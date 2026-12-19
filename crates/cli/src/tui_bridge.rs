@@ -35,6 +35,11 @@ pub enum SubagentEvent {
     },
     /// 子代理当前在跑什么工具（就地更新节点的 detail 段）。
     Progress { id: String, tool: String },
+    /// 子代理活性心跳（业主 2026-12）：子 Run 仍有任意进展（轮次/正文增量/工具）。
+    ///
+    /// 状态区据此刷新「最近活动」并复位巡检 idle 计时——与 runtime 看护线程的
+    /// 进展判定同源（同一份 `last_activity`），避免「纯思考时 TUI 误报卡住」。
+    Heartbeat { id: String },
     /// 结束（就地更新为终态；终态项由上层延迟清理）。
     Finished {
         id: String,
@@ -265,6 +270,9 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             id: id.clone(),
             tool: tool.clone(),
         }),
+        RunEvent::SubagentHeartbeat { id } => UiAction::Subagent(SubagentEvent::Heartbeat {
+            id: id.clone(),
+        }),
         RunEvent::SubagentFinished {
             id,
             ok,
@@ -454,6 +462,20 @@ mod tests {
                 id: "sub-1".into(),
                 ok: true,
                 duration_ms: 1234,
+            })
+        );
+
+        // **业主 2026-12**：活性心跳 → Heartbeat 动作（只刷新活动计时，不入 scrollback）。
+        let hb = translate_run_event(
+            &RunEvent::SubagentHeartbeat {
+                id: "sub-1".into(),
+            },
+            &st,
+        );
+        assert_eq!(
+            hb,
+            UiAction::Subagent(SubagentEvent::Heartbeat {
+                id: "sub-1".into(),
             })
         );
     }

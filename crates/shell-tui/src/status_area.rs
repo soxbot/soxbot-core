@@ -144,6 +144,11 @@ pub struct TaskNode {
     pub budget_secs: Option<u64>,
     /// 子节点（当前为空；fanout / 深度 > 1 时启用）。
     pub children: Vec<TaskNode>,
+    /// **最近一次活动距今的秒数**（业主 2026-12：状态区回答「它还活着吗」）。
+    ///
+    /// `None` = 未知/未收到过心跳；`Some(n)` = n 秒前有过进展（任意事件或心跳）。
+    /// 由消费方每拍写回（与 `elapsed_secs` 同纪律：本模块纯逻辑、无时钟）。
+    pub since_activity_secs: Option<u64>,
 }
 
 impl TaskNode {
@@ -160,6 +165,7 @@ impl TaskNode {
             elapsed_secs: 0,
             budget_secs: None,
             children: Vec::new(),
+            since_activity_secs: None,
         }
     }
 
@@ -295,6 +301,29 @@ impl StatusArea {
             false
         }
         walk(&mut self.nodes, id, state)
+    }
+
+    /// **业主 2026-12：孤儿子代理收口**——把所有仍为 Running 的**子代理**节点标成
+    /// `Orphaned`（无任何在跑的执行上下文时调用：子代理线程 panic / 提前结束却没发
+    /// `SubagentFinished`⇒ 节点会永久挂在「运行中」）。
+    ///
+    /// 只动 `TaskKind::Subagent`（后台任务与前台 shell 各有自己的终态源）。
+    /// 返回被收口的节点数。
+    pub fn orphan_running_subagents(&mut self) -> usize {
+        fn walk(nodes: &mut [TaskNode]) -> usize {
+            let mut n = 0;
+            for node in nodes {
+                if node.kind == TaskKind::Subagent && node.state == TaskState::Running {
+                    node.state = TaskState::Orphaned;
+                    node.detail = None;
+                    node.since_activity_secs = None;
+                    n += 1;
+                }
+                n += walk(&mut node.children);
+            }
+            n
+        }
+        walk(&mut self.nodes)
     }
 
     /// 按 id 就地更新运行中任务的**当前动作**（子代理「正在跑什么工具」）。
@@ -586,6 +615,18 @@ fn render_subagent_line(
     body.push_str(state_text(node.state));
     body.push(' ');
     body.push_str(&format_elapsed(node.elapsed_secs));
+    // **业主 2026-12**：运行中的子代理额外显示「最近活动 Xs 前」——
+    // 回答「它还活着吗」（时长在涨不等于在干活；无心跳的旧节点不显示此段）。
+    if node.state == TaskState::Running
+        && let Some(secs) = node.since_activity_secs
+    {
+        body.push_str(strs::STATUS_DETAIL_SEP.current());
+        body.push_str(
+            &strs::STATUS_LAST_ACTIVE
+                .current()
+                .replace("{t}", &format_elapsed(secs)),
+        );
+    }
     body.push(')');
     let color = state_color(node, c);
     crate::render::truncate_cols(&format!("{lead}{}", c.paint(&color, &body)), width)
@@ -1177,6 +1218,48 @@ mod tests {
         assert!(l1.contains("Subagent1 (glm-5.4): review"), "{l1}");
         let l2 = node_line(&lines, "impl");
         assert!(l2.contains("Subagent2: impl"), "无模型不画括号: {l2}");
+    }
+
+    /// **业主 2026-12**：运行中的子代理行显示「最近活动 Xs 前」；无心跳（None）不画。
+    #[test]
+    fn subagent_row_shows_last_activity_when_known() {
+        let _lock = crate::strs::test_lock_lang();
+        let mut a = StatusArea::default();
+        let mut n = TaskNode::new("s1", TaskKind::Subagent, "review");
+        n.since_activity_secs = Some(8);
+        a.nodes.push(n);
+        a.nodes.push(TaskNode::new("s2", TaskKind::Subagent, "impl"));
+        let lines = a.render(140, &colors());
+        let l1 = node_line(&lines, "review");
+        assert!(
+            l1.contains(&strs::STATUS_LAST_ACTIVE.current().replace("{t}", "8s")),
+            "活跃节点应显示最近活动：{l1}"
+        );
+        let l2 = node_line(&lines, "impl");
+        assert!(
+            !l2.contains("last active") && !l2.contains("最近活动"),
+            "无心跳不画最近活动：{l2}"
+        );
+    }
+
+    /// **业主 2026-12：孤儿子代理收口**——只动 Running 的子代理，不伤其他 kind/终态。
+    #[test]
+    fn orphan_running_subagents_only_touches_running_subagents() {
+        let mut a = StatusArea::default();
+        a.nodes
+            .push(TaskNode::new("s1", TaskKind::Subagent, "running-goal"));
+        a.nodes
+            .push(TaskNode::new("s2", TaskKind::Subagent, "done-goal"));
+        a.set_state("s2", TaskState::Succeeded);
+        a.nodes
+            .push(TaskNode::new("bg-1", TaskKind::Background, "bg-cmd"));
+        a.nodes.push(TaskNode::new("sh-1", TaskKind::Shell, "sleep"));
+        assert_eq!(a.orphan_running_subagents(), 1, "只收口一个运行中的子代理");
+        assert_eq!(a.nodes[0].state, TaskState::Orphaned);
+        assert_eq!(a.nodes[1].state, TaskState::Succeeded, "终态不动");
+        assert_eq!(a.nodes[2].state, TaskState::Running, "后台任务不动");
+        assert_eq!(a.nodes[3].state, TaskState::Running, "shell 不动");
+        assert_eq!(a.orphan_running_subagents(), 0, "幂等");
     }
 
     /// with_detail 空串不占位（None）。

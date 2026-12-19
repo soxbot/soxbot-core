@@ -1244,7 +1244,7 @@ fn execute_delegate_batch(
                     };
                     // 事件 sink：本子任务的事件带 fanoutIndex 回主线程归并。
                     let ev_tx = tx_w.clone();
-                    let sink = ChildEventSink::ChannelIndexed(ev_tx);
+                    let sink = ChildEventSink::ChannelIndexed { idx, tx: ev_tx };
                     // D5 护栏①②：逐子任务 acquire（拒绝 ⇒ 槽位 fail-closed 文本）。
                     let out = match budget.try_acquire(dcfg.max_subagents, dcfg.max_concurrent) {
                         Err(e) => soxbot_core::agent::delegate::ChildResult {
@@ -1302,12 +1302,20 @@ fn execute_delegate_batch(
         drop(tx);
         // 主线程归并：worker 事件带 fanoutIndex ⇒ Progress 用对应 probe id 转发父回调。
         while let Ok((idx, ev)) = rx.recv() {
-            // 其余子事件不倒灌（ADR-033 D1 上下文隔离）——只翻译 ToolStarted。
-            if let soxbot_core::agent::RunEvent::ToolStarted { name, .. } = ev {
-                on_event(&soxbot_core::agent::RunEvent::SubagentProgress {
-                    id: probe_ids[idx].clone(),
-                    tool: name,
-                });
+            // 其余子事件不倒灌（ADR-033 D1 上下文隔离）——只翻译 ToolStarted / 心跳。
+            match ev {
+                soxbot_core::agent::RunEvent::ToolStarted { name, .. } => {
+                    on_event(&soxbot_core::agent::RunEvent::SubagentProgress {
+                        id: probe_ids[idx].clone(),
+                        tool: name,
+                    });
+                }
+                soxbot_core::agent::RunEvent::SubagentHeartbeat { .. } => {
+                    on_event(&soxbot_core::agent::RunEvent::SubagentHeartbeat {
+                        id: probe_ids[idx].clone(),
+                    });
+                }
+                _ => {}
             }
         }
     });
@@ -1429,11 +1437,20 @@ pub fn run_delegate_spawn(
     // 子 Run 事件转发：Progress 逐条透传（状态区据此显示子代理当前工具），
     // TextDelta 等正文不倒灌（ADR-033 D1 上下文隔离，同 core 拦截臂口径）。
     let mut fwd = |ev: &soxbot_core::agent::RunEvent| {
-        if let soxbot_core::agent::RunEvent::ToolStarted { name, .. } = ev {
-            on_event(&soxbot_core::agent::RunEvent::SubagentProgress {
-                id: probe_id.clone(),
-                tool: name.clone(),
-            });
+        match ev {
+            soxbot_core::agent::RunEvent::ToolStarted { name, .. } => {
+                on_event(&soxbot_core::agent::RunEvent::SubagentProgress {
+                    id: probe_id.clone(),
+                    tool: name.clone(),
+                });
+            }
+            // 活性心跳：子 Run 进展 ⇒ 带本节点 id 转发心跳（与 Progress 同源）。
+            soxbot_core::agent::RunEvent::SubagentHeartbeat { .. } => {
+                on_event(&soxbot_core::agent::RunEvent::SubagentHeartbeat {
+                    id: probe_id.clone(),
+                });
+            }
+            _ => {}
         }
     };
     let child = match run_delegate_child(
@@ -1858,11 +1875,19 @@ pub fn run_delegate_resume(
         if let soxbot_core::agent::RunEvent::Usage { input, output, .. } = ev {
             counter.fetch_add(input + output, std::sync::atomic::Ordering::Relaxed);
         }
-        if let soxbot_core::agent::RunEvent::ToolStarted { name, .. } = ev {
-            on_event(&soxbot_core::agent::RunEvent::SubagentProgress {
-                id: child_session_id.to_string(),
-                tool: name.clone(),
-            });
+        match ev {
+            soxbot_core::agent::RunEvent::ToolStarted { name, .. } => {
+                on_event(&soxbot_core::agent::RunEvent::SubagentProgress {
+                    id: child_session_id.to_string(),
+                    tool: name.clone(),
+                });
+            }
+            soxbot_core::agent::RunEvent::SubagentHeartbeat { .. } => {
+                on_event(&soxbot_core::agent::RunEvent::SubagentHeartbeat {
+                    id: child_session_id.to_string(),
+                });
+            }
+            _ => {}
         }
     };
     let outcome = if deadline.is_some() || tokens_cap > 0 {
@@ -2258,20 +2283,23 @@ impl ChildRunInfo {
 enum ChildEventSink<'a> {
     Direct(&'a mut dyn FnMut(&soxbot_core::agent::RunEvent)),
     /// 批量 worker 用：事件带 fanoutIndex 回主线程归并（Progress 据此映射 probe id）。
-    ChannelIndexed(std::sync::mpsc::Sender<(usize, soxbot_core::agent::RunEvent)>),
+    ///
+    /// `idx` 在构造时就固定（每个 worker 对应自己的子任务序号）——此前 `emit` 恒传 0，
+    /// 导致批量路径的进度/心跳全被归到第一个 probe 上。
+    ChannelIndexed {
+        idx: usize,
+        tx: std::sync::mpsc::Sender<(usize, soxbot_core::agent::RunEvent)>,
+    },
 }
 
 impl ChildEventSink<'_> {
     /// 发射事件（Direct = 直调父回调；ChannelIndexed = 带 fanoutIndex 入队）。
-    ///
-    /// `idx` 仅 ChannelIndexed 消费（批量 worker 的子任务序号——主线程归并时映射
-    /// probe id）；Direct 路径忽略（单任务无批量语境）。
-    fn emit(&mut self, idx: usize, ev: soxbot_core::agent::RunEvent) {
+    fn emit(&mut self, ev: soxbot_core::agent::RunEvent) {
         match self {
             Self::Direct(f) => f(&ev),
-            Self::ChannelIndexed(tx) => {
+            Self::ChannelIndexed { idx, tx } => {
                 // 接收端已收线（整批已结束）⇒ 丢弃即可（观测面事件不保正确性）。
-                let _ = tx.send((idx, ev));
+                let _ = tx.send((*idx, ev));
             }
         }
     }
@@ -2330,11 +2358,21 @@ fn run_delegate_child(
         Option::<soxbot_core::agent::StopReason>::None,
     ));
     let stop_capture = std::sync::Arc::clone(&stop_reason);
+    // **子代理活性心跳的节流窗**（业主 2026-12）：子 Run 每来一个事件（无论正文增量 /
+    // 轮次 / 工具）都是「有进展」，但不必每个 token 都往父事件流发一条——
+    // 按 [`SUBAGENT_HEARTBEAT_SECS`] 节流，既能让状态区回答「最近一次动静是什么时候」，
+    // 又不把事件流灌满。
+    let mut last_heartbeat = std::time::Instant::now() - std::time::Duration::from_secs(60);
     let mut child_on_event = move |ev: &soxbot_core::agent::RunEvent| {
         use soxbot_core::agent::RunEvent as E;
         // 活性心跳：任何事件都是「有进展」（RoundStarted / ToolStarted / 正文增量…）。
         if let Ok(mut t) = activity_touch.lock() {
             *t = std::time::Instant::now();
+        }
+        // 节流心跳：两条之间至少间隔 `SUBAGENT_HEARTBEAT_SECS`。
+        if last_heartbeat.elapsed() >= std::time::Duration::from_secs(SUBAGENT_HEARTBEAT_SECS) {
+            last_heartbeat = std::time::Instant::now();
+            sink.emit(E::SubagentHeartbeat { id: String::new() });
         }
         // 长工具宽限窗：工具开始 ⇒ 按该工具自己的超时预算开窗；工具结束 ⇒ 关窗。
         match ev {
@@ -2367,7 +2405,7 @@ fn run_delegate_child(
                 .replace(*reason);
         }
         if let E::ToolStarted { .. } = ev {
-            sink.emit(0, ev.clone());
+            sink.emit(ev.clone());
         }
     };
     // 子 role 面（fail-closed：未知/坏 sidecar ⇒ Err 文本回模型，主会话继续）。
@@ -3264,6 +3302,13 @@ pub struct FirstInputs {
 ///
 /// 超出 ⇒ **fail-loud**（不静默截断——截断会让模型基于残缺输入作答，用户却不知情）。
 pub const STDIN_LIMIT_BYTES: usize = 5 * 1024 * 1024;
+
+/// **子代理活性心跳的节流间隔**（秒，业主 2026-12）。
+///
+/// 取值依据：TUI 的巡检告警档是 180s、失败档 300s——心跳 20s 一条能保证
+/// 正常活着的子代理永远不会被误判成「无进展」（最多 20s 才重置一次 idle），
+/// 同时 20s 的发包间隔对事件流完全可忽略（一条小事件、不入 transcript）。
+pub const SUBAGENT_HEARTBEAT_SECS: u64 = 20;
 
 /// 从流读取首轮 stdin 文本（#132 T4.3）。
 ///
@@ -5476,6 +5521,7 @@ impl RpcProjector {
             // 子会话 id / 角色 / 耗时序列化成对外契约，而该形状尚未定版。
             | RunEvent::SubagentStarted { .. }
             | RunEvent::SubagentProgress { .. }
+            | RunEvent::SubagentHeartbeat { .. }
             | RunEvent::SubagentFinished { .. }
             // ADR-032：Compacted 决定不上 wire（M3 TUI footer 呈现接入）。
             | RunEvent::Compacted { .. }

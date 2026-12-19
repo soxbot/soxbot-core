@@ -2548,6 +2548,13 @@ catalog! { Key:
         en: "✗ subagent {} failed ({}ms)",
         ja: "✗ サブエージェント {} 失敗（{}ms）"
     },
+    /// 孤儿子代理收口告警（业主 2026-12：执行线程已不在但节点仍改运行中——
+    /// 可能是 panic / 提前结束却没发 Finished；红灯告知并收口节点，不无限等待）。
+    TuiEvSubagentOrphaned = {
+        zh: "⚠ 子代理 {} 已无执行上下文（线程结束但未上报结果）——已收口为终止",
+        en: "⚠ subagent {} has no execution context (thread ended without reporting) — marked terminated",
+        ja: "⚠ サブエージェント {} の実行コンテキストがありません（スレッド終了、結果未報告）— 終了として収束"
+    },
     /// Run 失败摘要告警（RunOutcome::Failed；红）。
     TuiEvRunFailed = {
         zh: "✗ 本轮失败：{}",
@@ -5421,7 +5428,7 @@ catalog! { Key:
     AgTimeoutRefused = { zh: "该调用已超时 {} 次（末次预算 {}s）——不再重试，请换方案或拆小命令", en: "this call timed out {} times (last budget {}s) — not retrying; change approach or split the command", ja: "この呼び出しは {} 回タイムアウトしました（最後の予算 {}s）— 再試行しません。方法を変えるかコマンドを分割してください" },
     // 统一任务巡检（业主 2026-11，5C）：无进展告警/失败 + 硬超时。
     AgTaskIdleWarn = { zh: "任务 {}（{}）{}s 无进展——疑似卡住，{}s 后将判失败", en: "task {} ({}) no progress for {}s — possibly stuck, will be judged failed after {}s", ja: "タスク {}（{}）が {}s 進展なし — 詰まっている可能性、{}s 後に失敗判定" },
-    AgTaskIdleFail = { zh: "任务 {}（{}）{}s 无进展——判定卡住并终止", en: "task {} ({}) no progress for {}s — judged stuck and terminated", ja: "タスク {}（{}）が {}s 進展なし — 詰まりと判定し終了" },
+    AgTaskIdleFail = { zh: "任务 {}（{}）{}s 无进展——判定卡住（runtime 看护线程会取消它）", en: "task {} ({}) no progress for {}s — judged stuck (the runtime watchdog cancels it)", ja: "タスク {}（{}）が {}s 進展なし — 詰まりと判定（runtime の監視スレッドが終了します）" },
     AgTaskTimedOut = { zh: "任务 {}（{}）超过超时预算 {}s（已运行 {}s）——已终止", en: "task {} ({}) exceeded its timeout budget of {}s (ran {}s) — terminated", ja: "タスク {}（{}）がタイムアウト予算 {}s を超過（実行 {}s）— 終了" },
     // #201 S5（4.7）：中断补记——取消时未执行的工具调用以合成错误结果入史
     //（tool_use/tool_result 配对不变量：DSH ToolCallRecovery 同款；fail-closed 口径）。

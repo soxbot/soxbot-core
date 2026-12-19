@@ -2087,13 +2087,24 @@ impl<'a> AgentLoop<'a> {
                         // Finished 由执行核派发（真子会话 id）。
                         let probe_all = probe_ids.clone();
                         let mut fwd = |ev: &RunEvent| {
-                            if let RunEvent::ToolStarted { name, .. } = ev {
-                                for pid in &probe_all {
-                                    on_event(&RunEvent::SubagentProgress {
-                                        id: pid.clone(),
-                                        tool: name.clone(),
-                                    });
+                            match ev {
+                                RunEvent::ToolStarted { name, .. } => {
+                                    for pid in &probe_all {
+                                        on_event(&RunEvent::SubagentProgress {
+                                            id: pid.clone(),
+                                            tool: name.clone(),
+                                        });
+                                    }
                                 }
+                                // 活性心跳：批量面广播（与 Progress 同口径——fanout 子任务的
+                                // 心跳无法从既有事件载荷区分是谁，逐 probe 广播即所有在跑节点
+                                // 都刷新「最近活动」，宁多勿漏）。
+                                RunEvent::SubagentHeartbeat { .. } => {
+                                    for pid in &probe_all {
+                                        on_event(&RunEvent::SubagentHeartbeat { id: pid.clone() });
+                                    }
+                                }
+                                _ => {}
                             }
                         };
                         match batch_exec(&dispatch_tasks, &dispatch_ids, &mut fwd) {
@@ -2213,11 +2224,20 @@ impl<'a> AgentLoop<'a> {
             model: self.subagent_model.and_then(|f| f(role.as_deref())),
         });
         let mut fwd = |ev: &RunEvent| {
-            if let RunEvent::ToolStarted { name, .. } = ev {
-                on_event(&RunEvent::SubagentProgress {
-                    id: probe_id.clone(),
-                    tool: name.clone(),
-                });
+            match ev {
+                RunEvent::ToolStarted { name, .. } => {
+                    on_event(&RunEvent::SubagentProgress {
+                        id: probe_id.clone(),
+                        tool: name.clone(),
+                    });
+                }
+                // 活性心跳：把子 Run 的进展转发成带 probe id 的心跳（呈现层据此刷新「最近活动」）。
+                RunEvent::SubagentHeartbeat { .. } => {
+                    on_event(&RunEvent::SubagentHeartbeat {
+                        id: probe_id.clone(),
+                    });
+                }
+                _ => {}
             }
         };
         let r = self
