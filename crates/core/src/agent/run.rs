@@ -2088,11 +2088,17 @@ impl<'a> AgentLoop<'a> {
                         let probe_all = probe_ids.clone();
                         let mut fwd = |ev: &RunEvent| {
                             match ev {
-                                RunEvent::ToolStarted { name, .. } => {
+                                RunEvent::ToolStarted { name, args } => {
+                                    // 工具自带的超时预算（与看护线程开宽限窗同口径）。
+                                    let t = args
+                                        .get("timeout")
+                                        .and_then(serde_json::Value::as_u64)
+                                        .filter(|t| *t > 0);
                                     for pid in &probe_all {
                                         on_event(&RunEvent::SubagentProgress {
                                             id: pid.clone(),
                                             tool: name.clone(),
+                                            timeout_secs: t,
                                         });
                                     }
                                 }
@@ -2225,10 +2231,15 @@ impl<'a> AgentLoop<'a> {
         });
         let mut fwd = |ev: &RunEvent| {
             match ev {
-                RunEvent::ToolStarted { name, .. } => {
+                RunEvent::ToolStarted { name, args } => {
+                    let t = args
+                        .get("timeout")
+                        .and_then(serde_json::Value::as_u64)
+                        .filter(|t| *t > 0);
                     on_event(&RunEvent::SubagentProgress {
                         id: probe_id.clone(),
                         tool: name.clone(),
+                        timeout_secs: t,
                     });
                 }
                 // 活性心跳：把子 Run 的进展转发成带 probe id 的心跳（呈现层据此刷新「最近活动」）。

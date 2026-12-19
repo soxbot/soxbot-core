@@ -239,7 +239,15 @@ pub enum RunEvent {
     ///
     /// 与 [`RunEvent::SubagentStarted`] 配套：状态区据此显示「子代理当前在干什么」
     /// （而不是只有一个「运行中」的哑行）。`tool` = 子 Run 当前工具名。
-    SubagentProgress { id: String, tool: String },
+    ///
+    /// `timeout_secs` = 该工具自带的超时预算（模型给的 `timeout` 参数；`None` =
+    /// 未知）。**呈现层据此开宽限窗**——与 runtime 看护线程同一口径：子代理在跑一个
+    /// 给了 600s 预算的 bash 时，300s 的「无进展」判据不该把它报成卡住。
+    SubagentProgress {
+        id: String,
+        tool: String,
+        timeout_secs: Option<u64>,
+    },
     /// **子代理活性心跳**（业主 2026-12）：子 Run 仍在活动（有任意进展事件）时按
     /// 节流窗由执行核定期派发，使呈现层能回答「它还活着吗、最近一次动静是什么时候」。
     ///

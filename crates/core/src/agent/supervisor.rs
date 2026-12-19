@@ -155,6 +155,10 @@ pub struct TrackedTask {
     pub last_progress_at: u64,
     /// 硬超时预算（秒；None = 无硬超时，只走 idle 判据）。
     pub budget_secs: Option<u64>,
+    /// **工具宽限窗的终点**（秒）：子代理在跑一个自带 `timeout` 预算的工具时，
+    /// 到该时刻前不判「无进展」（与 runtime 看护线程的 `tool_grace_until` 同口径）。
+    /// 工具结束时清空（回到正常口径）。
+    grace_until: Option<u64>,
     /// 已发过告警的结论（避免每拍重复告警——同一档只报一次）。
     warned: Option<WarnMark>,
 }
@@ -213,6 +217,7 @@ impl TaskSupervisor {
             last_progress_at: now_secs,
             budget_secs,
             warned: None,
+            grace_until: None,
         });
     }
 
@@ -226,6 +231,29 @@ impl TaskSupervisor {
                 true
             }
             None => false,
+        }
+    }
+
+    /// **工具宽限窗**（业主 2026-12）：子代理开始跑一个带 `timeout` 预算的工具 ⇒
+    /// 到 `until_secs` 前不判无进展（与 runtime 看护线程同口径：跑 600s 命令是
+    /// 正常等待，不是卡住）。`until_secs` 用与 `now_secs` 同一时钟。
+    pub fn note_tool_grace(&mut self, id: &str, until_secs: u64) -> bool {
+        match self.tasks.iter_mut().find(|t| t.id == id) {
+            Some(t) => {
+                t.grace_until = Some(until_secs);
+                t.warned = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 工具结束 ⇒ 关宽限窗（回到正常 idle 口径），并以「此刻」重置 idle 计时。
+    pub fn clear_tool_grace(&mut self, id: &str, now_secs: u64) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.grace_until = None;
+            t.last_progress_at = now_secs;
+            t.warned = None;
         }
     }
 
@@ -306,6 +334,10 @@ impl TaskSupervisor {
             if !t.kind.has_idle_judgement() {
                 continue;
             }
+            // **工具宽限窗**（业主 2026-12）：窗内不判无进展（与 runtime 看护线程同口径）。
+            if t.grace_until.is_some_and(|u| now_secs < u) {
+                continue;
+            }
             if idle >= IDLE_FAIL_SECS {
                 // 失败结论同样只报一次：重复每拍报会抬高事件行数 ⇒ 页面跳动。
                 if t.warned != Some(WarnMark::IdleFail) {
@@ -358,6 +390,29 @@ mod tests {
             "{v:?}"
         );
         assert!(v[0].is_failure());
+    }
+
+    /// **业主 2026-12：工具宽限窗**——子代理跑一个带 `timeout` 预算的工具时，
+    /// 窗内不判无进展（与 runtime 看护线程同口径）；关窗后按新起点重新计时。
+    #[test]
+    fn tool_grace_window_suppresses_idle_verdicts() {
+        let mut s = TaskSupervisor::new();
+        s.track("sub-1", TrackedKind::Subagent, 0, None);
+        // 600s 的 bash 开始：宽限到 600。
+        assert!(s.note_tool_grace("sub-1", 600));
+        assert!(s.poll(300).is_empty(), "宽限窗内不得报无进展");
+        assert!(s.poll(599).is_empty(), "窗口边界内");
+        // 窗过期（未关窗但时间到了）⇒ 恢复判据（且 idle 已远超 300s）。
+        let v = s.poll(610);
+        assert!(
+            v.iter().any(|x| x.is_failure()),
+            "宽限窗过期后应判失败：{v:?}"
+        );
+        // 关窗 ⇒ idle 从此刻重新计时。
+        s.clear_tool_grace("sub-1", 610);
+        assert!(s.poll(610 + 179).is_empty(), "关窗后 idle 重新计时");
+        let v = s.poll(610 + 300);
+        assert!(v.iter().any(|x| x.is_failure()), "重新数到 300s 再次判失败：{v:?}");
     }
 
     #[test]

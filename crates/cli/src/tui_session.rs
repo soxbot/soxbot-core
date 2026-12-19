@@ -1576,7 +1576,7 @@ fn handle_subagent_event(
         // Progress 的 id 是**占位 id**（core 侧 `sub-N`），Finished 的 id 可能是真子会话 id
         // ⇒ 两个 id 都可能找不到节点。找不到时退回「更新最后一个未终态子代理」，
         // 这是 fanout 场景下的正确行为（进度属于最近派生的那个）。
-        SubagentEvent::Progress { id, tool } => {
+        SubagentEvent::Progress { id, tool, .. } => {
             if !area.set_detail(&id, &tool)
                 && let Some(last) = area
                     .nodes
@@ -7296,14 +7296,30 @@ pub fn run_tui(
                     // **业主 2026-12 补全**：`Heartbeat` 也算进展——子 Run 长时间纯思考/
                     // 流式输出（无工具调用）时，runtime 侧算它有进展，TUI 此前只聁
                     // Progress ⇒ 300s 误报「卡住」。心跳让两处口径真正同源。
+                    let now_secs = supervisor_epoch.elapsed().as_secs();
                     let activity_id = match &sub_ev {
                         crate::tui_bridge::SubagentEvent::Progress { id, .. }
                         | crate::tui_bridge::SubagentEvent::Heartbeat { id } => Some(id.clone()),
                         _ => None,
                     };
                     if let Some(id) = activity_id {
-                        task_supervisor.note_progress(&id, supervisor_epoch.elapsed().as_secs());
+                        task_supervisor.note_progress(&id, now_secs);
                         node_clock.touch(&id);
+                    }
+                    // **工具宽限窗**（业主 2026-12）：子代理在跑一个自带 `timeout` 预算的
+                    // 工具 ⇒ 宽限到该时刻（与 runtime 看护线程的 `tool_grace_until`
+                    // 同口径）——跑 600s 命令是正常等待，不是卡住。工具结束由下一条
+                    // Progress（不同工具名）或 Finished 关窗。
+                    if let crate::tui_bridge::SubagentEvent::Progress {
+                        id, timeout_secs, ..
+                    } = &sub_ev
+                    {
+                        match timeout_secs {
+                            Some(secs) => {
+                                task_supervisor.note_tool_grace(id, now_secs + secs);
+                            }
+                            None => task_supervisor.clear_tool_grace(id, now_secs),
+                        }
                     }
                     handle_subagent_event(sub_ev, &mut status_area);
                     if let Some(id) = started_id {
@@ -12781,6 +12797,7 @@ mod tests {
             SubagentEvent::Progress {
                 id: "sub-1".into(),
                 tool: "fs_read".into(),
+                timeout_secs: None,
             },
             &mut area,
         );
@@ -12830,6 +12847,7 @@ mod tests {
             SubagentEvent::Progress {
                 id: "ghost".into(),
                 tool: "bash".into(),
+                timeout_secs: None,
             },
             &mut area,
         );
@@ -12868,6 +12886,7 @@ mod tests {
             SubagentEvent::Progress {
                 id: "x".into(),
                 tool: "t".into(),
+                timeout_secs: None,
             },
             &mut area,
         );

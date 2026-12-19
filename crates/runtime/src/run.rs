@@ -1304,10 +1304,11 @@ fn execute_delegate_batch(
         while let Ok((idx, ev)) = rx.recv() {
             // 其余子事件不倒灌（ADR-033 D1 上下文隔离）——只翻译 ToolStarted / 心跳。
             match ev {
-                soxbot_core::agent::RunEvent::ToolStarted { name, .. } => {
+                soxbot_core::agent::RunEvent::ToolStarted { name, args } => {
                     on_event(&soxbot_core::agent::RunEvent::SubagentProgress {
                         id: probe_ids[idx].clone(),
                         tool: name,
+                        timeout_secs: tool_timeout_secs(&args),
                     });
                 }
                 soxbot_core::agent::RunEvent::SubagentHeartbeat { .. } => {
@@ -1438,10 +1439,11 @@ pub fn run_delegate_spawn(
     // TextDelta 等正文不倒灌（ADR-033 D1 上下文隔离，同 core 拦截臂口径）。
     let mut fwd = |ev: &soxbot_core::agent::RunEvent| {
         match ev {
-            soxbot_core::agent::RunEvent::ToolStarted { name, .. } => {
+            soxbot_core::agent::RunEvent::ToolStarted { name, args } => {
                 on_event(&soxbot_core::agent::RunEvent::SubagentProgress {
                     id: probe_id.clone(),
                     tool: name.clone(),
+                    timeout_secs: tool_timeout_secs(args),
                 });
             }
             // 活性心跳：子 Run 进展 ⇒ 带本节点 id 转发心跳（与 Progress 同源）。
@@ -1876,10 +1878,11 @@ pub fn run_delegate_resume(
             counter.fetch_add(input + output, std::sync::atomic::Ordering::Relaxed);
         }
         match ev {
-            soxbot_core::agent::RunEvent::ToolStarted { name, .. } => {
+            soxbot_core::agent::RunEvent::ToolStarted { name, args } => {
                 on_event(&soxbot_core::agent::RunEvent::SubagentProgress {
                     id: child_session_id.to_string(),
                     tool: name.clone(),
+                    timeout_secs: tool_timeout_secs(args),
                 });
             }
             soxbot_core::agent::RunEvent::SubagentHeartbeat { .. } => {
@@ -2274,6 +2277,16 @@ impl ChildRunInfo {
             self.timeout_secs,
         )
     }
+}
+
+/// 子 Run 的工具超时预算提取（模型给的 `timeout` 参数；None = 未知）。
+///
+/// 与看护线程开宽限窗的判据同源（一处函数，两处消费）：子代理在跑一个
+/// 给了 600s 预算的 bash 时，300s 的「无进展」不该把它报成卡住。
+fn tool_timeout_secs(args: &serde_json::Value) -> Option<u64> {
+    args.get("timeout")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|t| *t > 0)
 }
 
 /// 子 Run 事件透传 sink（D1 观测面 + D5 token 聚合的公共逻辑）。

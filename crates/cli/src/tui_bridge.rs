@@ -34,7 +34,13 @@ pub enum SubagentEvent {
         model: Option<String>,
     },
     /// 子代理当前在跑什么工具（就地更新节点的 detail 段）。
-    Progress { id: String, tool: String },
+    Progress {
+        id: String,
+        tool: String,
+        /// 该工具自带的超时预算（与 runtime 看护线程的宽限窗同口径：
+        /// 子代理在跑一个给了 600s 预算的命令时，300s 的「无进展」不该报卡住）。
+        timeout_secs: Option<u64>,
+    },
     /// 子代理活性心跳（业主 2026-12）：子 Run 仍有任意进展（轮次/正文增量/工具）。
     ///
     /// 状态区据此刷新「最近活动」并复位巡检 idle 计时——与 runtime 看护线程的
@@ -266,9 +272,14 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             goal: goal.clone(),
             model: model.clone(),
         }),
-        RunEvent::SubagentProgress { id, tool } => UiAction::Subagent(SubagentEvent::Progress {
+        RunEvent::SubagentProgress {
+            id,
+            tool,
+            timeout_secs,
+        } => UiAction::Subagent(SubagentEvent::Progress {
             id: id.clone(),
             tool: tool.clone(),
+            timeout_secs: *timeout_secs,
         }),
         RunEvent::SubagentHeartbeat { id } => UiAction::Subagent(SubagentEvent::Heartbeat {
             id: id.clone(),
@@ -437,6 +448,7 @@ mod tests {
             &RunEvent::SubagentProgress {
                 id: "sub-1".into(),
                 tool: "fs_read".into(),
+                timeout_secs: None,
             },
             &st,
         );
@@ -445,6 +457,7 @@ mod tests {
             UiAction::Subagent(SubagentEvent::Progress {
                 id: "sub-1".into(),
                 tool: "fs_read".into(),
+                timeout_secs: None,
             })
         );
 
@@ -655,6 +668,7 @@ mod tests {
             RunEvent::SubagentProgress {
                 id: "x".into(),
                 tool: "t".into(),
+                timeout_secs: None,
             },
             RunEvent::SubagentFinished {
                 id: "x".into(),
