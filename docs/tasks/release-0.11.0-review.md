@@ -41,3 +41,11 @@
 ## 处置建议
 
 F1（帧循环双查询合并）与 F4（错误键语义）修复成本极低，建议随本发布一并收口；F2/F3 可记入轻轨流水账另案处理。
+
+## 处置记录（业主裁定 A：随本批收口）
+
+- **F1 已修**：`tui_session.rs` 新增 `session_model_view()`——每帧一次 `meta()` 点查同时产出 `display` + `pinned`，替换原两次独立点查（锁取/查询各减半）；启动帧与帧循环两处调用点同步。
+- **F4 已修**：`set_model_override` 错误键改用新增 `SesOpSetModel`（zh/en/ja 三语），不再借用 `SesOpRename`。
+- **F6 顺手收口**：`session_effective_model` / `session_effective_pair` 从 `st.get()` 全量回放改走 `st.meta()` 点查（与 CPU 修复 b4ce51ee 同款纪律）。
+- **F2/F3/F5 转轻轨另案**（记入 docs/tasks/fastlane.md）；F7 随 F1 重构自然消解（函数合并）。
+- 验证：cli+core 单测全绿（560+1173 passed / 0 failed）、i18n 棘轮 0 行、cargo check 无新 warning。

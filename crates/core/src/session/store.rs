@@ -1192,7 +1192,7 @@ impl SessionStore {
                 "UPDATE sessions SET model_provider=?2, model_name=?3, updated_at_ms=?4 WHERE id=?1",
                 params![session_id, provider, model, now_ms()],
             )
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpRename), e))?;
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSetModel), e))?;
         if n == 0 {
             return Err(SessionError::NotFound {
                 entity: SessionEntity::Session,
