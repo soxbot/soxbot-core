@@ -71,10 +71,16 @@ scripts/sync-standard.sh
 # `check-lane-c`（#217 S6）：Lane C 硬拒门禁（scripts/check-lane-c.sh），仅 `crates/core/src/tools/*`
 #   变更触发（审批核心面：blast_radius.rs / approval.rs / bash_assess.rs 均在此目录）；
 #   **不进** GATES_ALL（全量门禁计数维持 11，同 i18n/negative/capability-matrix 先例）。
-#   运行：`bash scripts/check-lane-c.sh`（判定）+ `--self-negative`（负例自检，R3 必跑）。
+# 运行：`bash scripts/check-lane-c.sh`（判定）+ `--self-negative`（负例自检，R3 必跑）。
 #   与 negative 同形态：**不是 gate.sh 子命令**，由本脚本选中后直接调脚本（TC-G-9 独立对照
 #   要求 gate_criteria 分支数 == GATES_ALL 词数，条件触发门禁不得在 gate.sh 登记判据分支）。
-GATE_ORDER='unit coverage conformance locale-robust standard ci-check i18n negative capability-matrix check-lane-c'
+# `doc-flags`（业主 2026-12）：文档履约门禁——已跟踪 `*.md` 里以 `soxbot <flag>` 形态
+#   出现的长旗标必须被 `crates/cli/src/args.rs` 接受（拦「文档承诺了不存在的旗标」，
+#   实测案例：`--from-pi` 已移除却仍写在产品文档里）。触发面 = 文档面 + 解析器面，
+#   二者任一变更都可能让「文档 ↔ 解析器」失配。**不进** GATES_ALL（轻轨不新增门禁，
+#   沿用 i18n/negative/capability-matrix/check-lane-c 先例，全量计数维持 11）。
+#   运行：`bash scripts/check-doc-flags.sh` + `--self-negative`（负例自检，R3 必跑）。
+GATE_ORDER='unit coverage conformance locale-robust standard ci-check i18n negative capability-matrix check-lane-c doc-flags'
 
 PASSED=0
 FAILED=0
@@ -165,6 +171,12 @@ gates_for_path() {
   # check-lane-c（#217 S6）：审批核心面（Lane C 判定 + 闸门）任一变更 ⇒ Lane C 门禁必跑。
   #   不进 GATES_ALL（同 capability-matrix 先例）；只盯 tools/ 目录，不扩大触发面。
   crates/core/src/tools/*) acc="${acc} check-lane-c" ;;
+  esac
+  case "${path}" in
+  # doc-flags（业主 2026-12）：文档履约面——文档里 `soxbot <flag>` 的承诺必须真存在。
+  #   触发面 = 文档（*.md）+ 解析器（args.rs）任一边变更（二者失配才会红）；
+  #   不进 GATES_ALL（同 i18n/capability-matrix 先例）。
+  *.md | crates/cli/src/args.rs) acc="${acc} doc-flags" ;;
   esac
   printf '%s' "${acc}" | tr -s ' ' | sed 's/^ //; s/ $//'
 }
@@ -343,7 +355,7 @@ assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 g
 printf 'INFO  self-test：九例逐项比对\n'
 assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'unit,coverage,conformance,ci-check' '1'
 assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check,i18n' '1'
-assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check' '1'
+assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check,doc-flags' '1'
 assert_case '④无改动' '' '0' 'none' '0'
 assert_case '⑤scripts 面（#89）' 'scripts/foo.sh' '0' 'locale-robust,ci-check,negative' '1'
 # ⑥⑦：**含 `*` 的敏感面模式**（Issue #127）——引号化 pattern 会使这两例全灭。
@@ -352,6 +364,10 @@ assert_case '⑦清单内（glob 路径 scripts/check-*.sh）' 'scripts/check-fo
 # ⑧⑨：check-lane-c 条件触发（#217 S6 / TC-LCC-6-1~6-2）——审批核心面选中，其他目录不扩大。
 assert_case '⑧审批核心面（tools/）选中 check-lane-c' 'crates/core/src/tools/approval.rs' '0' 'unit,coverage,ci-check,i18n,check-lane-c' '1'
 assert_case '⑨非审批面（agent/）不选 check-lane-c' 'crates/core/src/agent/run.rs' '0' 'unit,coverage,ci-check,i18n' '1'
+# ⑩⑪：doc-flags 条件触发（业主 2026-12）——文档面与解析器面各选中一次，
+#      crate 源码（不碰文档/解析器）必须**不**选中（触发面不扩大）。
+assert_case '⑩解析器面（args.rs）选中 doc-flags' 'crates/cli/src/args.rs' '0' 'unit,coverage,ci-check,i18n,doc-flags' '1'
+assert_case '⑪非文档/解析器面不选 doc-flags' 'crates/core/src/agent/supervisor.rs' '0' 'unit,coverage,ci-check,i18n' '1'
 
 if [ "${FAILED}" -eq 0 ]; then
   printf 'CLASSIFY SELF-TEST SUMMARY  passed=%s failed=%s\n' "${PASSED}" "${FAILED}"

@@ -2289,6 +2289,28 @@ fn tool_timeout_secs(args: &serde_json::Value) -> Option<u64> {
         .filter(|t| *t > 0)
 }
 
+/// **无进展判据的单一真源**（runtime 看护线程 / TUI 巡检必须给出同一结论）。
+///
+/// 输入 = 两个时刻 + 阈值 + 是否处于工具宽限窗；输出 = 是否判定「卡住」。
+/// 抽成纯函数的理由（业主 2026-12）：此判据此前写成看护线程里的内联表达式，
+/// TUI 侧（`TaskSupervisor::poll`）另有一份——两处**各自正确但抬杠**：
+/// 宽限窗一加，TUI 仍按 300s 报卡住（实测误报）。同一判据只有一处文本，
+/// 才能被接缝测试直接对拍（`idle_predicate_shared_with_tui_supervisor`）。
+///
+/// 口径：`idle_timeout_secs == 0` ⇒ 关闭（永不判 idle）；宽限窗内 ⇒ 不判；
+/// 否则 `now - last_activity >= idle_timeout_secs` ⇒ 判卡住。
+fn idle_predicate(
+    now: std::time::Instant,
+    last_activity: std::time::Instant,
+    idle_timeout_secs: u64,
+    in_tool_grace: bool,
+) -> bool {
+    idle_timeout_secs > 0
+        && !in_tool_grace
+        && now.saturating_duration_since(last_activity)
+            >= std::time::Duration::from_secs(idle_timeout_secs)
+}
+
 /// 子 Run 事件透传 sink（D1 观测面 + D5 token 聚合的公共逻辑）。
 ///
 /// 单任务路径 = 直调父 `on_event`（原语义）；批量 worker = `mpsc::Sender`
@@ -2388,14 +2410,12 @@ fn run_delegate_child(
             sink.emit(E::SubagentHeartbeat { id: String::new() });
         }
         // 长工具宽限窗：工具开始 ⇒ 按该工具自己的超时预算开窗；工具结束 ⇒ 关窗。
+        // ★ 与 `SubagentProgress.timeout_secs` **同一个 helper**（`tool_timeout_secs`）：
+        //   宽限窗与呈现面必须同口径，否则「TUI 显示在跑 600s 工具」而「watchdog 按
+        //   idle 300s 杀」这类双源分裂会重现（业主 2026-12 实测过）。
         match ev {
             E::ToolStarted { args, .. } => {
-                let secs = args
-                    .get("timeout")
-                    .and_then(serde_json::Value::as_u64)
-                    .filter(|t| *t > 0)
-                    .unwrap_or(0);
-                if secs > 0
+                if let Some(secs) = tool_timeout_secs(args)
                     && let Ok(mut g) = grace_touch.lock()
                 {
                     *g = Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
@@ -2475,11 +2495,14 @@ fn run_delegate_child(
                         .ok()
                         .and_then(|g| *g)
                         .is_some_and(|until| std::time::Instant::now() < until);
-                    let idle_exceeded = idle_timeout_secs > 0
-                        && !in_tool_grace
-                        && activity_ref.lock().is_ok_and(|t| {
-                            t.elapsed() >= std::time::Duration::from_secs(idle_timeout_secs)
-                        });
+                    let idle_exceeded = activity_ref.lock().is_ok_and(|t| {
+                        idle_predicate(
+                            std::time::Instant::now(),
+                            *t,
+                            idle_timeout_secs,
+                            in_tool_grace,
+                        )
+                    });
                     if deadline.is_some_and(|d| std::time::Instant::now() >= d)
                         || idle_exceeded
                         || (tokens_cap > 0
@@ -16349,5 +16372,159 @@ data: [DONE]\n\n",
         assert!(report.contains("no-verdict-event-found"), "{report}");
         let after = std::fs::read(root.path().join("constraints.json")).expect("read");
         assert_eq!(before, after, "no-source 不得改库");
+    }
+}
+
+// ═══ 接缝一致性（seam）测试：同一事实的两个计算点必须给出同一答案 ═══
+//
+// 为什么单列一组（业主 2026-12）：本轮集中暴露的 4 个 bug 都是「每个函数
+// 各自跑对、接缝处不一致」——
+//   ① `SubagentStarted.model`（呈现）vs `resolve_model_spec`（实跑选模）；
+//   ② runtime 看护线程（任意事件算进展）vs TUI 巡检（只认 Progress）；
+//   ③ fanout 的 `ChildEventSink::ChannelIndexed.emit` 恒传 idx=0（事件全归 sub-1-1）；
+//   ④ 孤儿节点无终态（`Running` 永不收口）。
+// 单测各自覆盖不到这些：它们要么跨层、要么是「本该存在而不存在」的臂。
+// 本组按「凡同一事实有两处计算，必有一处断言二者相等」的纪律新增。
+#[cfg(test)]
+mod seam_tests {
+    use super::*;
+
+    /// **接缝 ①**：呈现的模型名必须等于选模真源算出的模型。
+    ///
+    /// 两个函数（`resolve_subagent_model` 供 `SubagentStarted.model`、
+    /// `resolve_model_spec` 供实际请求）此前优先级不同 ⇒ 会话固定模型时
+    /// 标签写 config 默认值（「选了 A 显示 B」）。
+    /// 断言方式：同一组 `(config, overrides)` 喂两个函数，比较**去掉 provider 前缀
+    /// 后的模型名**——不写死字面量（否则配置一改测试就假红，测的是常量不是接缝）。
+    #[test]
+    fn subagent_model_display_matches_model_selection_source() {
+        let cfg = Config::from_json_validated(
+            r#"{
+                "schema_version": 1,
+                "defaultProvider": "mock",
+                "defaultModel": "m1",
+                "defaultThinkingLevel": "off",
+                "sessionDir": "~/.soxbot/sessions",
+                "approval": { "mode": "ask" },
+                "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+                "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+                "retryMaxAttempts": 3
+            }"#,
+        )
+        .expect("黄金形状配置");
+        let root = std::env::temp_dir().join(format!(
+            "soxbot-seam-model-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join("roles")).expect("建 roles");
+        std::fs::write(
+            root.join("roles").join("coder.toml"),
+            "can_delegate = true\n\n[model]\npreferred = \"mock/role-model\"\n",
+        )
+        .expect("写 role sidecar");
+        let paths = RuntimePaths::from_root(&root);
+
+        // 三种情形：无自选 / 会话自选 / 自选为空串（回落）。
+        for (session_model, role) in [
+            (None, Some("coder")),
+            (Some("mock/pinned-model"), Some("coder")),
+            (Some(""), Some("coder")),
+            (Some("mock/pinned-model"), None),
+            (None, None),
+        ] {
+            let mut overrides = RunOverrides::default();
+            overrides.session_model = session_model.map(str::to_string);
+            // **镜像生产接线**（`run_delegate_child`）：角色 preferred 由调用方装进
+            // `model_spec`，再交给选模链——接缝测试必须喂与生产同一组输入，否则测的是
+            // 测试自己的漏项。`role = None` ⇒ preferred 缺省。
+            overrides.model_spec = match role {
+                Some(rn) => soxbot_core::prompt::load_role_preferred(paths.root(), rn)
+                    .expect("读 role preferred"),
+                None => None,
+            };
+            // 实际选模（真源）。
+            let (_, actual_model) = resolve_model_spec(&cfg, &overrides);
+            // 呈现标签。
+            let shown = resolve_subagent_model(
+                &cfg,
+                paths.root(),
+                role,
+                overrides.session_model.as_deref(),
+            );
+            assert_eq!(
+                shown.as_deref(),
+                Some(actual_model.as_str()),
+                "呈现的模型名必须等于实际选模（session_model={session_model:?} role={role:?}）"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **接缝 ②**：runtime 看护线程与 TUI 巡检对「无进展」必须给出同一结论。
+    ///
+    /// 两者此前各自实现一份：看护线程认任意 `RunEvent`、TUI 只认 `Progress`
+    /// ⇒ 子代理纯思考时 TUI 报「判定卡住」而 runtime 认为它健康。
+    /// 断言方式：把同一组输入（经过时间 × 宽限窗）同时喂给
+    /// `idle_predicate`（runtime 真源）与 `TaskSupervisor`（TUI），比较是否判失败。
+    #[test]
+    fn idle_predicate_shared_with_tui_supervisor() {
+        use soxbot_core::agent::{IDLE_FAIL_SECS, TaskSupervisor, TrackedKind};
+        use std::time::{Duration, Instant};
+
+        let base = Instant::now();
+        // 经过 0s / 299s / 300s / 301s × 是否在宽限窗内。
+        for elapsed in [0u64, IDLE_FAIL_SECS - 1, IDLE_FAIL_SECS, IDLE_FAIL_SECS + 1] {
+            for in_grace in [false, true] {
+                let last_activity = base;
+                let now = base + Duration::from_secs(elapsed);
+                let rt_verdict = idle_predicate(now, last_activity, IDLE_FAIL_SECS, in_grace);
+
+                // TUI 侧：同一组输入。track 起点 = 0，进展也在 0（等价 last_activity=0）。
+                let mut sup = TaskSupervisor::new();
+                sup.track("sub-1", TrackedKind::Subagent, 0, None);
+                if in_grace {
+                    // 宽限窗终点放在 now 之后（窗内）。
+                    sup.note_tool_grace("sub-1", elapsed + 1);
+                }
+                let tui_fail = sup
+                    .poll(elapsed)
+                    .iter()
+                    .any(|v| matches!(v, soxbot_core::agent::SupervisorVerdict::IdleFail { .. }));
+
+                assert_eq!(
+                    rt_verdict, tui_fail,
+                    "接缝分裂：runtime idle_predicate={rt_verdict}，TUI TaskSupervisor={tui_fail}\
+                     （elapsed={elapsed}s，宽限窗={in_grace}）"
+                );
+            }
+        }
+    }
+
+    /// **接缝 ③**：fanout 的每个 worker 的进展/心跳必须带**自己的** probe id。
+    ///
+    /// 此前 `ChildEventSink::ChannelIndexed.emit` 恒传 `idx = 0` ⇒ 批量路径的
+    /// `SubagentProgress` / 心跳全归到第一个 probe id（`sub-1-1`）。
+    /// 断言方式：直接构造两个带不同 idx 的 sink，各自 emit 一条，比较收到的
+    /// `fanoutIndex` 与构造时的 idx —— 不经过 mock 模型，纯接缝。
+    #[test]
+    fn fanout_sink_preserves_per_worker_index() {
+        use soxbot_core::agent::RunEvent;
+        let (tx, rx) = std::sync::mpsc::channel();
+        for idx in [0usize, 1, 3] {
+            let mut sink = ChildEventSink::ChannelIndexed {
+                idx,
+                tx: tx.clone(),
+            };
+            sink.emit(RunEvent::SubagentHeartbeat {
+                id: String::new(),
+            });
+        }
+        drop(tx);
+        let got: Vec<usize> = rx.iter().map(|(idx, _)| idx).collect();
+        assert_eq!(
+            got,
+            vec![0, 1, 3],
+            "每个 worker 的事件必须带自己的 fanoutIndex（不得恒为 0）"
+        );
     }
 }

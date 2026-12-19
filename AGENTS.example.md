@@ -94,3 +94,19 @@ them.
 - Affected gates selected and all green.
 - Fast-lane ledger appended (one line: commit + affected gates).
 - No direct push to `main` (work on a non-`main` branch).
+- **Changing how a fact is computed? Grep for every other place that computes the
+  same fact first.** A "fact" is anything two layers both derive: an effective model
+  name, an idle/no-progress verdict, "is this child still alive", an error
+  classification. If a second site exists, either route both through one function or
+  add a test asserting the two answers are equal for the same input.
+  (Rationale: the expensive bugs are not wrong lines inside a function — those the
+  unit tests catch — but two functions that each pass their own tests and disagree at
+  the seam. Coverage cannot see that; only an equality assertion can.)
+- **Claiming a capability in docs, UI copy or a helper script? Verify the code can
+  actually do it.** Example: docs naming a CLI flag that no longer parses, or an
+  installer line for a platform with no release asset. `scripts/check-doc-flags.sh`
+  mechanically checks the CLI-flag case; everything else you verify by running it.
+- **Adding a new state to a state machine? Give it an exit.** Every non-terminal
+  state needs a reachable transition to a terminal state, and a test asserting that
+  the exit exists. A "missing" branch has no line for coverage to hit.
+

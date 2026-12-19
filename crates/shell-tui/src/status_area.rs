@@ -1316,4 +1316,116 @@ mod tests {
         let s = a.collapse_summary().expect("摘要");
         assert!(s.contains('\u{25d0}') || s.contains('\u{25d1}'), "运行计数: {s}");
     }
+
+    // ═══ 状态机完备性不变量（业主 2026-12）════════════════════════════════════
+    //
+    // 为什么要有这一组：前一轮暴露的一类 bug 是「**本该存在而不存在**的分支」——
+    // 孤儿子代理（线程 panic / 提前退出却没发 Finished）节点会**永久停在 Running**
+    // ⇒ `running_count() > 0` 恒真 ⇒ 状态区永不收口。这种缺陷没有「错误的代码行」，
+    // 行覆盖天然看不见；靠逐用例补测也补不完。
+    //
+    // 不变量（**与用例无关，对所有节点成立**）：
+    //   I1 每个 `TaskState` 变体的 `is_terminal()` 极性正确，且终态集合 = 非 Running/Queued；
+    //   I2 **出口存在**：每个非终态都有公开 API 能把它带到终态（不是死状态）；
+    //   I3 **无泄漏**：跑完一轮「派发 → 结束」事件序列后，不得残留 Running；
+    //   I4 **收口能力**：`orphan_running_subagents()` 能把任意 Running 子代理变成终态
+    //      （且对终态节点与其它 kind 是 no-op）。
+    //
+    // 新加一个 `TaskState` 变体而没想清楚它的终态性/出口 ⇒ I1 或 I2 直接红。
+
+    /// **I1**：终态极性正确，且 `is_terminal` 与「非 Running/Queued」等价。
+    #[test]
+    fn state_machine_terminal_polarity_is_exhaustive() {
+        // 穷举（新增变体不更新这里 ⇒ 编译期 `non-exhaustive` 提醒 + 本表要跟着改）。
+        let all = [
+            TaskState::Queued,
+            TaskState::Running,
+            TaskState::Succeeded,
+            TaskState::Failed,
+            TaskState::Orphaned,
+        ];
+        let terminal: Vec<TaskState> = all.iter().copied().filter(|s| s.is_terminal()).collect();
+        assert_eq!(
+            terminal,
+            vec![TaskState::Succeeded, TaskState::Failed, TaskState::Orphaned],
+            "终态集合必须恰为「成功/失败/孤儿」（Running 与 Queued 不是终态）"
+        );
+        for s in all {
+            let expect = !matches!(s, TaskState::Queued | TaskState::Running);
+            assert_eq!(s.is_terminal(), expect, "{s:?} 的 is_terminal 极性错");
+        }
+    }
+
+    /// **I2**：每个非终态都有公开 API 能把它带到终态（不是死状态）。
+    #[test]
+    fn state_machine_every_non_terminal_has_an_exit() {
+        for s in [TaskState::Queued, TaskState::Running] {
+            // 出口 1：`set_state`（任意非终态 ⇒ 任意终态）。
+            let mut a = StatusArea::default();
+            let mut n = TaskNode::new("x", TaskKind::Subagent, "goal");
+            n.state = s;
+            a.nodes.push(n);
+            assert!(a.set_state("x", TaskState::Failed), "{s:?} 经 set_state 可到终态");
+            assert!(a.nodes[0].state.is_terminal(), "{s:?} ⇒ Failed 是终态");
+
+            // 出口 2（子代理专用）：`orphan_running_subagents` 必须能收口它。
+            let mut a = StatusArea::default();
+            let mut n = TaskNode::new("y", TaskKind::Subagent, "goal");
+            n.state = s;
+            a.nodes.push(n);
+            if s == TaskState::Running {
+                assert_eq!(
+                    a.orphan_running_subagents(),
+                    1,
+                    "Running 子代理必须有孤儿收口出口"
+                );
+                assert!(a.nodes[0].state.is_terminal());
+            }
+        }
+    }
+
+    /// **I3**：完整事件序列「派发 → 结束」之后不得残留 Running（无泄漏）。
+    ///
+    /// 用 `handle_subagent_event` 的真实翻译路径（Started → Progress → Finished），
+    /// 断言终态后 `running_count() == 0`——这样任何新增的子代理事件臂若漏掉
+    /// 「置终态」，此处立即红。
+    #[test]
+    fn state_machine_no_running_left_after_finish_sequence() {
+        // 本 crate（shell-tui）不依赖 cli 的 `handle_subagent_event`，故此处用等价
+        // 公开 API 序列：新建 Running 节点 → 更新 detail → set_state(终态)。
+        let mut a = StatusArea::default();
+        a.nodes
+            .push(TaskNode::new("sub-1", TaskKind::Subagent, "review the diff"));
+        assert_eq!(a.running_count(), 1, "新节点默认 Running");
+        assert!(a.set_detail("sub-1", "fs_read"));
+        assert!(a.set_state("sub-1", TaskState::Succeeded));
+        assert_eq!(a.running_count(), 0, "结束后不得残留 Running");
+
+        // 失败路径同样收口。
+        a.nodes
+            .push(TaskNode::new("sub-2", TaskKind::Subagent, "another"));
+        assert_eq!(a.running_count(), 1);
+        assert!(a.set_state("sub-2", TaskState::Failed));
+        assert_eq!(a.running_count(), 0);
+    }
+
+    /// **I4**：孤儿收口覆盖所有深度（子节点也要收），且对终态/其它 kind 是 no-op。
+    #[test]
+    fn state_machine_orphan_reap_covers_nested_nodes() {
+        let mut a = StatusArea::default();
+        let mut parent = TaskNode::new("p", TaskKind::Subagent, "parent");
+        parent
+            .children
+            .push(TaskNode::new("c", TaskKind::Subagent, "child"));
+        a.nodes.push(parent);
+        a.nodes
+            .push(TaskNode::new("bg", TaskKind::Background, "bg cmd"));
+        assert_eq!(a.orphan_running_subagents(), 2, "父子两个 Running 子代理都要收");
+        assert!(a.nodes[0].state.is_terminal());
+        assert!(a.nodes[0].children[0].state.is_terminal());
+        assert_eq!(a.nodes[1].state, TaskState::Running, "后台任务不受影响");
+        assert_eq!(a.orphan_running_subagents(), 0, "幂等");
+        assert_eq!(a.running_count(), 1, "仅剩后台任务在跑");
+    }
 }
+
