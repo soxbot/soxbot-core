@@ -1413,14 +1413,12 @@ pub fn run_delegate_spawn(
     // 观测面：派生即刻通知（子 Run 开跑前——状态区在子任务运行期间就能显示它）。
     // **ADR-063 B 批次**：调用方显式指定（`overrides.session_model`，`/spawn --model`）
     // ⇒ 状态区显示指定模型；未指定 ⇒ 角色 preferred / 默认（旧口径不变）。
-    let spawn_model = overrides
-        .session_model
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map_or_else(
-            || resolve_subagent_model(config, paths.root(), child_role),
-            |s| Some(s.split_once('/').map_or(s, |(_, m)| m).to_string()),
-        );
+    let spawn_model = resolve_subagent_model(
+        config,
+        paths.root(),
+        child_role,
+        overrides.session_model.as_deref(),
+    );
     on_event(&soxbot_core::agent::RunEvent::SubagentStarted {
         id: probe_id.clone(),
         role: child_role.map(str::to_string),
@@ -2056,14 +2054,12 @@ pub fn run_delegate_chain(
         // 观测面：resume 棒补发 Started/Finished（首棒 spawn 自带——单源不双发）。
         // id 用子会话 id（已回填）；不新增 RunEvent 变体（§7.3）。
         // **ADR-063 B 批次**：首棒 `--model` 指定 ⇒ 每棒显示同一指定模型（链内一致）。
-        let chain_model = chain_overrides
-            .session_model
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map_or_else(
-                || resolve_subagent_model(config, paths.root(), child_role),
-                |s| Some(s.split_once('/').map_or(s, |(_, m)| m).to_string()),
-            );
+        let chain_model = resolve_subagent_model(
+            config,
+            paths.root(),
+            child_role,
+            chain_overrides.session_model.as_deref(),
+        );
         let step_id = last_session_id.clone();
         let started_at = std::time::Instant::now();
         if i > 0 {
@@ -2884,9 +2880,13 @@ fn load_models_for_classifier(soxbot_home: &Path) -> soxbot_core::provider::conf
 
 /// **状态区显示（业主 2B 裁定）**：子代理**生效模型名**解析（`SubagentStarted.model`）。
 ///
-/// 口径与选模链一致：角色 `[model] preferred`（`provider/model` 或短名）优先，
-/// 无 preferred ⇒ 主会话默认模型。失败（sidecar 坏）⇒ `None`（呈现层不编造，
-/// 照旧显示角色与目标）。
+/// 口径与选模链 [`resolve_model_spec`] **同源**：会话自选 `session_model`
+/// （ADR-063 会话模型隔离，优先级最高；子代理经 `overrides` 继承）>
+/// 角色 `[model] preferred`（`provider/model` 或短名）> 主会话默认模型。
+/// 失败（sidecar 坏）⇒ `None`（呈现层不编造，照旧显示角色与目标）。
+///
+/// 呈现层必须报「实际生效」的模型：此前只读 role preferred / config 默认，
+/// 会话固定模型时标签与实跑不符（选了 A 显示 B）。
 ///
 /// 字形：只回**模型名**（不强制带 provider 前缀——短名原样显示，与业主示例
 /// `(deepseek-v4.1-flash)` 同形）。
@@ -2894,7 +2894,14 @@ fn resolve_subagent_model(
     config: &Config,
     soxbot_home: &Path,
     role: Option<&str>,
+    session_model: Option<&str>,
 ) -> Option<String> {
+    if let Some(sm) = session_model.filter(|s| !s.is_empty()) {
+        return Some(
+            sm.split_once('/')
+                .map_or(sm.to_string(), |(_, m)| m.to_string()),
+        );
+    }
     let pref = match role {
         Some(rn) => soxbot_core::prompt::load_role_preferred(soxbot_home, rn).ok()?,
         None => None,
@@ -3803,6 +3810,7 @@ pub fn run_once(
                 // 面同样接线——kill 通道与压缩无关，TUI 置位即生效）。
                 &cancel_shared,
                 overrides.bg_kill.as_ref(),
+                overrides.session_model.as_deref(),
             );
             return Ok((
                 RunOnceOutcome {
@@ -3938,6 +3946,7 @@ pub fn run_once(
             // **#esc-stop-all（2026-11）**：cancel 共享句柄 + kill 通道。
             &cancel_shared,
             overrides.bg_kill.as_ref(),
+            overrides.session_model.as_deref(),
         );
         {
             let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -4520,6 +4529,7 @@ pub fn run_once_in_session(
             // **#esc-stop-all（2026-11）**：cancel 共享句柄 + kill 通道。
             &cancel_shared,
             overrides.bg_kill.as_ref(),
+            overrides.session_model.as_deref(),
         );
         Ok(outcome)
     }); // scope 至此已 join 全部后台 worker（P1：scope 结束 = 强制 join，裁决 A）
@@ -5611,6 +5621,7 @@ pub fn run_once_with_selected(
         // 兼容入口无 TUI 跨线程取消需求；Arc 包装仅满足 seam 类型）。
         &std::sync::Arc::new(AtomicBool::new(false)),
         None, // 兼容入口无 kill 通道（现状零变化）
+        None, // 兼容入口无会话语境 ⇒ 无 session_model（现状零变化）
     )
 }
 
@@ -5693,6 +5704,10 @@ pub fn run_once_with_prompt(
     // **#esc-stop-all（2026-11）**：外部后台任务 kill 通道（TUI 主线程跨线程共享的
     // `Arc<BgTaskRegistry>`；None = 未接线 = 现状零变化）。
     bg_kill: Option<&std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>>,
+    // **会话模型隔离（ADR-063）**：本会话自选模型（已归一 `provider/model` 或短名）。
+    // 呈现层 `SubagentStarted.model` 与实际选模链同源——会话固定模型时子代理继承它，
+    // 标签不得回落到 role preferred / config 默认（「选 A 显示 B」不诚实）。
+    session_model: Option<&str>,
 ) -> RunOnceOutcome {
     let sandbox = if dangerously_bypass {
         match PathSandbox::new_relaxed(workspace) {
@@ -5970,7 +5985,9 @@ pub fn run_once_with_prompt(
     loop_.bg_kill = Some(std::sync::Arc::clone(&bg_registry));
     // **状态区显示（业主 2B 裁定）**：子代理生效模型名解析 seam——状态区据此显示
     // 「SubagentN (模型): 目标」，不显示则留空（呈现层不编造）。
-    let model_fn = |role: Option<&str>| resolve_subagent_model(config, soxbot_home, role);
+    let model_fn = |role: Option<&str>| {
+        resolve_subagent_model(config, soxbot_home, role, session_model)
+    };
     loop_.subagent_model = Some(&model_fn);
     // #168：技能库 → AgentLoop → ToolContext（层 4 索引的按需加载面；两者同源）。
     loop_.skills = Some(skill_lib.skills());
@@ -6998,18 +7015,41 @@ mod tests {
         let cfg = config();
         // 有 preferred ⇒ 取模型段（去 provider 前缀，与业主示例同形）。
         assert_eq!(
-            resolve_subagent_model(&cfg, paths.root(), Some("coder")).as_deref(),
+            resolve_subagent_model(&cfg, paths.root(), Some("coder"), None).as_deref(),
             Some("deepseek-v4.1-flash")
         );
         // 无角色 ⇒ 主会话默认模型。
         assert_eq!(
-            resolve_subagent_model(&cfg, paths.root(), None).as_deref(),
+            resolve_subagent_model(&cfg, paths.root(), None, None).as_deref(),
             Some(cfg.default_model.as_str())
         );
         // sidecar 不存在（未知角色）⇒ 回默认，不报错（呈现层不炸）。
         assert_eq!(
-            resolve_subagent_model(&cfg, paths.root(), Some("nobody")).as_deref(),
+            resolve_subagent_model(&cfg, paths.root(), Some("nobody"), None).as_deref(),
             Some(cfg.default_model.as_str())
+        );
+        // **会话模型隔离（ADR-063）**：会话自选模型优先级最高（与 `resolve_model_spec`
+        // 同源）——会话固定后子代理继承它，标签必须显示实际生效模型，而不是 role
+        // preferred / config 默认（「选 A 显示 B」不诚实）。
+        assert_eq!(
+            resolve_subagent_model(
+                &cfg,
+                paths.root(),
+                Some("coder"),
+                Some("jingyuan/deepseek-flash")
+            )
+            .as_deref(),
+            Some("deepseek-flash")
+        );
+        // 短名（无 provider 前缀）原样返回。
+        assert_eq!(
+            resolve_subagent_model(&cfg, paths.root(), None, Some("glm-4.7")).as_deref(),
+            Some("glm-4.7")
+        );
+        // 空串视为未自选（回落 role preferred / 默认）。
+        assert_eq!(
+            resolve_subagent_model(&cfg, paths.root(), Some("coder"), Some("")).as_deref(),
+            Some("deepseek-v4.1-flash")
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -8829,6 +8869,177 @@ data: [DONE]\n\n"
         assert!(
             parent_raw.contains("续跑面子任务完成"),
             "子 run 结果回传主模型：{parent_raw}"
+        );
+        server.join().expect("mock 线程");
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&ws).ok();
+    }
+
+    /// **呈现层同源（ADR-063 会话模型隔离）**：会话固定模型（DB 行 `model_name`）
+    /// ⇒ 子代理继承该模型，`SubagentStarted.model` 必须显示它，不得回落到
+    /// config 默认 / role preferred（「选 A 显示 B」不诚实，2026-12 实测发现）。
+    ///
+    /// 变异面：改动前 `resolve_subagent_model` 只读 role preferred + config 默认，
+    /// 本测试钉死的 e2e 契约是 `SubagentStarted.model == 会话固定模型`（= 实际
+    /// 选模链 `resolve_model_spec` 的 `session_model` 臂）。
+    #[test]
+    fn subagent_started_model_follows_pinned_session_model() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let sse_for = |call_seq: usize| -> String {
+            if call_seq == 1 {
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"子任务完成\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            if call_seq == 0 {
+                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_pin1\",\"function\":{\"name\":\"delegate\",\"arguments\":\"{\\\"goal\\\":\\\"固定模型下的子任务\\\"}\"}}]}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+data: [DONE]\n\n"
+                    .to_string();
+            }
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"轮次完成\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n"
+                .to_string()
+        };
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).expect("非阻塞");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut calls = 0usize;
+            loop {
+                if std::time::Instant::now() > deadline {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        sock.set_nonblocking(false).ok();
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut header_end = 0usize;
+                        let mut body_len = 0usize;
+                        loop {
+                            let n = sock.read(&mut tmp).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end == 0
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = pos + 4;
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                body_len = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())?
+                                    })
+                                    .unwrap_or(0);
+                            }
+                            if header_end > 0 && buf.len() >= header_end + body_len {
+                                break;
+                            }
+                        }
+                        let seq = calls;
+                        calls += 1;
+                        let _ = sock.write_all(sse_for(seq).as_bytes());
+                        let _ = sock.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if calls >= 3 {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let root =
+            std::env::temp_dir().join(format!("soxbot-pinned-delegate-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        std::fs::write(
+            root.join("models.json"),
+            format!(
+                r#"{{"providers":{{"mock":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"m1":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}},"m2":{{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .expect("写 models.json");
+        let paths = RuntimePaths::from_root(&root);
+        let cfg = Config::from_json_validated(
+            r#"{
+  "schema_version": 1,
+  "defaultProvider": "mock",
+  "defaultModel": "m1",
+  "defaultThinkingLevel": "off",
+  "sessionDir": "~/.soxbot/sessions",
+  "approval": { "mode": "auto" },
+  "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
+  "logging": { "level": "info", "dir": "~/.soxbot/logs" },
+  "delegate": { "enabled": true }
+}"#,
+        )
+        .expect("配置");
+        let ws = std::env::temp_dir().join("soxbot-pinned-delegate-ws");
+        std::fs::create_dir_all(&ws).expect("建 workspace");
+        let sessions_dir = root.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("建 sessions");
+        let store = soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库");
+        let meta = store.create_session("固定模型 delegate").expect("建会话");
+        store
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::User,
+                "背景：会话固定了模型",
+            )
+            .expect("写历史");
+        // ★ 前置：会话行固定模型 = mock/m2（config 默认是 m1，可区分）。
+        store
+            .set_model_override(&meta.id, Some("mock"), Some("m2"))
+            .expect("固定会话模型");
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let events: std::sync::Arc<std::sync::Mutex<Vec<RunEvent>>> = std::sync::Arc::default();
+        let ev_sink = std::sync::Arc::clone(&events);
+        let mut on_event = move |ev: &RunEvent| {
+            ev_sink.lock().expect("ev 锁").push(ev.clone());
+        };
+        // 不显式传 session_model（默认 overrides）——靠 session DB 行自读兜底。
+        let out = run_once_in_session(
+            &cfg,
+            &paths,
+            ws.as_path(),
+            "固定模型下做个子任务",
+            ApprovalPolicy::Deny,
+            &cancel,
+            &meta.id,
+            &mut on_event,
+            None,
+            None,
+            None,
+            &SkillRoots::default(),
+            None,
+            &RunOverrides::default(),
+            None,
+        )
+        .expect("续跑成功");
+        assert!(out.ok, "续跑成功：{}", out.contract);
+        let evs = events.lock().expect("ev 锁").clone();
+        let shown = evs.iter().find_map(|ev| match ev {
+            RunEvent::SubagentStarted { model, .. } => model.clone(),
+            _ => None,
+        });
+        assert_eq!(
+            shown.as_deref(),
+            Some("m2"),
+            "SubagentStarted.model 必须等于会话固定模型（m2），不得回落 config 默认 m1"
         );
         server.join().expect("mock 线程");
         std::fs::remove_dir_all(&root).ok();
