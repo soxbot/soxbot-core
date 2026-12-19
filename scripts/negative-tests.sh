@@ -734,19 +734,26 @@ case " ${m1_out} " in
 *)
   ok "$CASE (iii) 纯文档面 ⇒ 不含 negative/unit（实得 [$m1_out]；判据有鉴别力）" ;;
 esac
-# (v) doc-flags 触发面（业主 2026-12）：文档面与解析器面各选中一次，
-#     普通 crate 源码（不碰文档/解析器）不选（触发面不扩大）。
+# (v) doc-flags 触发面（业主 2026-12）：文档面 ⇒ 命中 doc-flags；解析器面
+#     （`crates/cli/src/args.rs` 同时命中 crates/* 的 unit/coverage/i18n）⇒ **含** doc-flags；
+#     普通 crate 源码（不碰文档/解析器）⇒ 不选（触发面不扩大）。
 m1_doc="$(sh -c ". '$gpf_fn'; gates_for_path 'docs/design/README.md'" 2>/dev/null)"
 m1_args="$(sh -c ". '$gpf_fn'; gates_for_path 'crates/cli/src/args.rs'" 2>/dev/null)"
 m1_src="$(sh -c ". '$gpf_fn'; gates_for_path 'crates/core/src/agent/supervisor.rs'" 2>/dev/null)"
-if [ "$m1_doc" = "doc-flags" ] && [ "$m1_args" = "doc-flags" ]; then
-  ok "$CASE (v) doc-flags 触发面：*.md 与 args.rs 各选中（实得 [${m1_doc}] / [${m1_args}]）"
+if [ "$m1_doc" = "doc-flags" ]; then
+  ok "$CASE (v) 文档面（*.md）命中 doc-flags（实得 [$m1_doc]）"
 else
-  ko "$CASE (v) doc-flags 触发面异常（文档=[$m1_doc] 解析器=[$m1_args]；期望均为 doc-flags）"
+  ko "$CASE (v) 文档面未命中 doc-flags（实得 [$m1_doc]；期望 doc-flags）"
 fi
+case " ${m1_args} " in
+*" doc-flags "*)
+  ok "$CASE (v) 解析器面（args.rs）含 doc-flags（实得 [$m1_args]；同时带 crates/* 的 unit/coverage/i18n）" ;;
+*)
+  ko "$CASE (v) 解析器面未命中 doc-flags（实得 [$m1_args]）" ;;
+esac
 case " ${m1_src} " in
 *" doc-flags "*)
-  ko "$CASE (v) 非文档/解析器面竟选中 doc-flags（实得 [$m1_src]；触发面扩大）" ;;
+  ko "$CASE (v) 非文档/解析器面竟命中 doc-flags（实得 [$m1_src]；触发面扩大）" ;;
 *)
   ok "$CASE (v) 非文档/解析器面不选 doc-flags（实得 [$m1_src]）" ;;
 esac
