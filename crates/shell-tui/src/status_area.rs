@@ -1365,7 +1365,10 @@ mod tests {
             let mut n = TaskNode::new("x", TaskKind::Subagent, "goal");
             n.state = s;
             a.nodes.push(n);
-            assert!(a.set_state("x", TaskState::Failed), "{s:?} 经 set_state 可到终态");
+            assert!(
+                a.set_state("x", TaskState::Failed),
+                "{s:?} 经 set_state 可到终态"
+            );
             assert!(a.nodes[0].state.is_terminal(), "{s:?} ⇒ Failed 是终态");
 
             // 出口 2（子代理专用）：`orphan_running_subagents` 必须能收口它。
@@ -1394,8 +1397,11 @@ mod tests {
         // 本 crate（shell-tui）不依赖 cli 的 `handle_subagent_event`，故此处用等价
         // 公开 API 序列：新建 Running 节点 → 更新 detail → set_state(终态)。
         let mut a = StatusArea::default();
-        a.nodes
-            .push(TaskNode::new("sub-1", TaskKind::Subagent, "review the diff"));
+        a.nodes.push(TaskNode::new(
+            "sub-1",
+            TaskKind::Subagent,
+            "review the diff",
+        ));
         assert_eq!(a.running_count(), 1, "新节点默认 Running");
         assert!(a.set_detail("sub-1", "fs_read"));
         assert!(a.set_state("sub-1", TaskState::Succeeded));
@@ -1420,7 +1426,11 @@ mod tests {
         a.nodes.push(parent);
         a.nodes
             .push(TaskNode::new("bg", TaskKind::Background, "bg cmd"));
-        assert_eq!(a.orphan_running_subagents(), 2, "父子两个 Running 子代理都要收");
+        assert_eq!(
+            a.orphan_running_subagents(),
+            2,
+            "父子两个 Running 子代理都要收"
+        );
         assert!(a.nodes[0].state.is_terminal());
         assert!(a.nodes[0].children[0].state.is_terminal());
         assert_eq!(a.nodes[1].state, TaskState::Running, "后台任务不受影响");
@@ -1428,4 +1438,3 @@ mod tests {
         assert_eq!(a.running_count(), 1, "仅剩后台任务在跑");
     }
 }
-

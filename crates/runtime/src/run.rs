@@ -16412,10 +16412,7 @@ mod seam_tests {
             }"#,
         )
         .expect("黄金形状配置");
-        let root = std::env::temp_dir().join(format!(
-            "soxbot-seam-model-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("soxbot-seam-model-{}", std::process::id()));
         std::fs::create_dir_all(root.join("roles")).expect("建 roles");
         std::fs::write(
             root.join("roles").join("coder.toml"),
@@ -16515,9 +16512,7 @@ mod seam_tests {
                 idx,
                 tx: tx.clone(),
             };
-            sink.emit(RunEvent::SubagentHeartbeat {
-                id: String::new(),
-            });
+            sink.emit(RunEvent::SubagentHeartbeat { id: String::new() });
         }
         drop(tx);
         let got: Vec<usize> = rx.iter().map(|(idx, _)| idx).collect();
