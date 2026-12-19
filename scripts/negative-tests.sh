@@ -962,7 +962,7 @@ for _m7p in target/llvm-cov-target/*.profdata; do
 done
 if [ -n "${M7_PROF}" ] && [ -s "${M7_PROF}" ]; then
   m7_real_rc=0
-  python3 "${M7_SCRIPT}" --out "${M7_T}/real.txt" \
+  python3 "${M7_SCRIPT}" --profdata "${M7_PROF}" --out "${M7_T}/real.txt" \
     >"${M7_T}/real.out" 2>"${M7_T}/real.err" || m7_real_rc=$?
   m7_real_sum="$(grep -c 'COVERAGE-DEBT-SUMMARY' "${M7_T}/real.txt" || true)"
   m7_real_pt="$(grep -c 'crates/.*:[0-9][0-9]* ' "${M7_T}/real.txt" || true)"
