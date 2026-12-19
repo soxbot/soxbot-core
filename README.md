@@ -63,12 +63,16 @@ cargo install --path crates/cli   # installs to ~/.cargo/bin/soxbot
 
 ```bash
 export OPENAI_API_KEY=<your key>   # or your provider's env var
-soxbot --init                      # writes ~/.soxbot/config.json + models.json (idempotent)
 cd <your project>                  # the workspace is the process cwd (sandbox boundary)
 
 soxbot                             # start the TUI
 soxbot -p "count TODOs under src/ and write docs/todos.md"   # one-shot, non-interactive
 ```
+
+On the first interactive run, if `~/.soxbot/config.json` or `models.json` is missing,
+soxbot asks `[y/N]` and creates the default files when you answer `y`. Non-interactive
+runs stay fail-loud, so scripts should call `soxbot --init` (same files, idempotent) or
+install through the one-line installer, which does it for you.
 
 Edit `~/.soxbot/models.json` to point at your own gateway or local model server; the
 default template targets the OpenAI-compatible API and is a placeholder, not a

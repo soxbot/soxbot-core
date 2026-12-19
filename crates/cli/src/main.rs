@@ -79,6 +79,53 @@ fn main() {
     }
 }
 
+/// 首次运行自检：`~/.soxbot/` 缺 `config.json` 或 `models.json` 时，**交互终端**下询问
+/// 是否创建默认配置（`run_init_with` 同一模板，幂等）；用户同意才写盘。
+///
+/// 非交互环境（stdin 或 stderr 不是 TTY）**不询问、不写盘**——保持既有 fail-loud 语义
+/// （`Config::load` 报错并提示 `soxbot --init`）。
+fn ensure_initialized_or_exit(paths: &RuntimePaths) {
+    let missing = soxbot_cli::init::missing_defaults(paths);
+    if missing.is_empty() {
+        return;
+    }
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return;
+    }
+    let lang = config_lang_probe();
+    let list = missing
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    eprint!("{}", Key::AutoInitPrompt.render(lang, &[&list]));
+    let mut line = String::new();
+    let accepted = std::io::stdin()
+        .read_line(&mut line)
+        .map(|_| soxbot_cli::init::prompt_accepts(&line))
+        .unwrap_or(false);
+    if !accepted {
+        eprintln!("{}", Key::AutoInitDeclined.get(lang));
+        std::process::exit(1);
+    }
+    match run_init_with(paths, false) {
+        Ok(report) => {
+            println!("{}", Key::AutoInitCreated.render(lang, &[&paths.root().display().to_string()]));
+            for o in &report.outcomes {
+                println!("  {:<36} {}", o.verb(lang), o.path().display());
+            }
+            if let Some(ex) = &report.role_example {
+                println!("  {:<36} {}", ex.verb(lang), ex.path().display());
+            }
+        }
+        Err(e) => {
+            eprintln!("soxbot init: {}", e.message(lang));
+            std::process::exit(1);
+        }
+    }
+}
+
 /// #169 T3：按语言渲染解析期告警（`soxbot: ` 前缀由这里拼，与其余面同款）。
 ///
 /// 语言取**轻量窥视**（`peek_lang`）而非完整 `Config::load`：告警必须在 config 的
@@ -667,6 +714,8 @@ fn cmd_run_print(
     };
     // #194 CLI-8 T2：`--runtime` 分派（AC-1 旗面语义）。attach ⇒ 全链路走 daemon；
     // local（auto 且 socket 不可达）⇒ 原有本地路径零变化（AC-4）。
+    // 首次运行：缺 config.json / models.json ⇒ 交互终端下询问（非交互保持 fail-loud）。
+    ensure_initialized_or_exit(&paths);
     match soxbot_cli::attach::decide(
         paths.socket().exists(),
         runtime.mode,
@@ -1754,6 +1803,9 @@ fn cmd_tui(
         }
     };
     let action = tui_bootstrap(lifecycle::probe_socket(&paths.socket()));
+    // 首次运行：缺 config.json / models.json ⇒ 交互终端下询问是否创建默认配置。
+    // 置于终端初始化之前（不进备用屏，提示与行为都在主屏可见可读）。
+    ensure_initialized_or_exit(&paths);
     // #169 T3：config 尚未加载（它在终端之后）⇒ 与 `--init`/`--help` 同口径：轻量窥视
     // `config.lang`，读不到则回落 locale 判定链。这几行都是「启动前的诚实提示」，
     // 必须在同一时刻可打印。

@@ -314,6 +314,27 @@ pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, In
     })
 }
 
+/// 默认配置里**缺失**的文件（`config.json` / `models.json`）。
+///
+/// 空表 = 已初始化（无需询问）。顺序固定（`config.json` 在前），供提示文案稳定引用。
+/// 只判「文件不存在」——存在但损坏属另一件事，仍由 `Config::load` fail-closed 报出。
+#[must_use]
+pub fn missing_defaults(paths: &RuntimePaths) -> Vec<PathBuf> {
+    ["config.json", "models.json"]
+        .into_iter()
+        .map(|name| paths.root().join(name))
+        .filter(|path| !path.exists())
+        .collect()
+}
+
+/// 解析首次运行询问的回答：仅 `y` / `yes`（忽略大小写与首尾空白）视为同意。
+///
+/// 缺省（空行、EOF、任何其它输入）一律**不同意**——默认安全，不静默写盘。
+#[must_use]
+pub fn prompt_accepts(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +344,44 @@ mod tests {
         let d = tempfile::tempdir().expect("tmpdir");
         let root = d.path().to_path_buf(); // 先算 root 再返回（E0382 move-then-borrow，T3/T4 教训）
         (d, RuntimePaths::from_root(root))
+    }
+
+    /// `missing_defaults`：空目录认两个文件为缺失；`run_init` 之后为空表。
+    #[test]
+    fn missing_defaults_reports_both_then_none_after_init() {
+        let (_d, paths) = tmp_paths();
+        let before = missing_defaults(&paths);
+        assert_eq!(before.len(), 2, "空目录应认两文件都缺失：{before:?}");
+        assert!(before[0].ends_with("config.json"), "顺序固定：{before:?}");
+        assert!(before[1].ends_with("models.json"), "顺序固定：{before:?}");
+
+        run_init(&paths).expect("init");
+        assert!(
+            missing_defaults(&paths).is_empty(),
+            "init 后两文件都在，不应再报缺失"
+        );
+    }
+
+    /// `missing_defaults`：只有一个文件缺失时，只报那一个（不误报已存在的）。
+    #[test]
+    fn missing_defaults_reports_only_the_absent_one() {
+        let (_d, paths) = tmp_paths();
+        run_init(&paths).expect("init");
+        std::fs::remove_file(paths.root().join("models.json")).expect("删 models.json");
+        let missing = missing_defaults(&paths);
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].ends_with("models.json"), "{missing:?}");
+    }
+
+    /// `prompt_accepts`：只有 y/yes（忽略大小写与首尾空白）算同意；缺省拒绝。
+    #[test]
+    fn prompt_accepts_only_explicit_yes() {
+        for yes in ["y", "Y", "yes", "YES", "  y  ", "Yes\n"] {
+            assert!(prompt_accepts(yes), "{yes:?} 应视为同意");
+        }
+        for no in ["", "\n", "n", "N", "no", "maybe", "yep", "1", "\u{4e00}"] {
+            assert!(!prompt_accepts(no), "{no:?} 不得视为同意");
+        }
     }
 
     /// TC-AC7-1（第一次）：created×2 + config 过 runtime 校验 + models 结构键 + R13。
