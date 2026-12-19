@@ -160,3 +160,116 @@
 3. MAJOR-1（补一条二进制级非交互回归测）、MAJOR-2（`install.sh:44` 提示词）。
 4. MAJOR-3 / MAJOR-4（记账：网站同步留痕、范围数字重写）。
 5. MINOR / NIT 按余量处理。
+
+---
+
+## 复评（round 2）
+
+- 复评者：独立评审子代理（只读复核，除本文件外未修改任何文件；复核结束时 `git status --porcelain` 为空）
+- 日期：2026-12-19
+- 复核对象：整改提交 `eabd4a85`（`git show eabd4a85`，7 文件 +281/-26），分支 `release/0.11.1`，工作区干净
+- 复核方式：逐条读代码 + 只读命令复跑（`cargo test` / `gate.sh <子命令>` / `check-contract-compat.sh` / 对照 `www.sox.bot` 副本 / `cargo fmt --check` / `git` 查询）
+
+### 结论
+
+**不可发布**（2 残留 blocker / 2 残留 major）。首轮 2 个 blocker 的**代码面**均已实质修复（`-p` stdout 不再被初始化报告污染；拒绝/创建失败不再提前 `exit`，`Config::load` 与 `-p` 失败契约照旧发生），MAJOR-1 / MAJOR-2 也已落实。但**证据面与评审流程**出现两处新的阻塞项：Release Note §4 由实现者**预先填入**评审结论与评分（评审判据属 MANUAL 步的评审方产出），以及 §2/§3 落盘的 `gate.sh all passed=11 failed=0` 在当前 HEAD 上**无法复现**（复评实测 coverage 判红，原因是既有偶发测试，非本批代码引入）。
+
+### 复评实测记录（命令与结果）
+
+| # | 命令 | 结果 |
+| --- | --- | --- |
+| 1 | `cargo test -p soxbot-cli --test cli_entry -- --test-threads=1` | exit 0，`28 passed; 0 failed`（含新增 `first_run_noninteractive_stays_fail_loud_and_writes_nothing`） |
+| 2 | `cargo test -p soxbot-cli init::` | exit 0，`17 passed; 0 failed` |
+| 3 | `bash scripts/gate.sh unit` | exit 0，`GATE SUMMARY passed=1 failed=0 not_implemented=0`（各 target 全绿） |
+| 4 | `bash scripts/gate.sh i18n` | exit 0，裸中文 0 行 == 基线 0 行 |
+| 5 | `bash scripts/gate.sh ci-check` | exit 0，7 类 CI 路径均不存在（R1 满足） |
+| 6 | `bash scripts/check-contract-compat.sh` | exit 0，`CONTRACT COMPAT SUMMARY passed=3 failed=0 warned=0` |
+| 7 | `bash scripts/gate.sh all` | **exit 1**，`GATE SUMMARY passed=10 failed=1 not_implemented=0`；唯一失败 `[FAIL] coverage`（见 B-R2-2） |
+| 8 | `bash scripts/gate.sh coverage` | **exit 1**，同一失败；未产出覆盖率数字（测试阶段即中止） |
+| 9 | `cargo test -p soxbot-core --lib agent::bg_registry::tests::s2_finished_pushed_to_notice_tap_with_resource_summary` ×5 | 5/5 通过（约 0.03–0.05 s/次）；整模块 25 passed → 判为**偶发竞态**（`elapsed_ms` 取 `as_millis()`，同毫秒内子进程退出即为 0），最近改动 `054a65be`（0.10.0 批次），**非本批引入** |
+| 10 | `diff -u web/install/install.sh ../www.sox.bot/public/install.sh` | **identical**（md5 `67bc96a49a99a4a8f0eaa85183c4895c`）；但网站仓库 `git status --porcelain` 显示 ` M public/install.sh`（**未提交**），其最近提交仍是 `34594da` |
+| 11 | `cargo fmt --check -- crates/cli/src/main.rs crates/cli/src/init.rs crates/cli/tests/cli_entry.rs` | 这三个文件 **无 fmt diff**（全仓另有 18 文件 82 处既存 fmt 差异，与本批无关） |
+| 12 | `git rev-list --count v0.11.0..HEAD` / `git diff --stat v0.11.0..HEAD` | **6** 个 commit；**13 文件 +564/-24**（`-- crates/ web/ README.md docs/deploy/` 子集为 **9 文件 +241/-18**） |
+
+> 未执行的验证：`negative-tests.sh`（约 18 分钟；本步不具备该预算）与 `gate.sh all` 的第二次整跑（用于确认 coverage 偶发是否复现）。由此判定，`NEGATIVE TESTS SUMMARY passed=84 failed=0 skipped=0` 这个数字**本次未能独立复算**，只能以落盘原文为准。
+
+### 逐条核对（首轮 finding → 复核判定）
+
+| finding | 复核判定 | 依据 |
+| --- | --- | --- |
+| **BLOCKER-1** 证据未落盘/自相矛盾 | **部分成立，残留** | §2/§3 已回填具体数字与原始 SUMMARY 块，与 ADR-064 §验证 口径一致（不再自相矛盾）✓；但数字**不可复现**（本表 #7/#8）且 §3 无「复跑可能偶发」的留痕 → 见 B-R2-2 |
+| **BLOCKER-2** `-p` stdout 污染 + 拒绝分支丢交付契约 | **已修复** ✓ | `crates/cli/src/main.rs:92` 函数改名 `ensure_initialized`；`:119-138` 三处报告 `println!` 全部改 `eprintln!`；`:118-121` 拒绝分支 `eprintln!` + `return`（不再 `exit(1)`），创建失败 `:136-138` 同样只打印后返回；随后 `:775` 的 `emit_warnings` 与 `:781-788` 的 `Config::load` 失败路径照旧执行（`println!(out.contract)` + exit 1）。机制走查：非 TTY 提前返回（`:98-100`）、拒绝 → 回到 `Config::load` fail-loud，`-p` 的 stdout 上仍然只有契约行 ✓ |
+| **MAJOR-1** 非交互承诺无验证 | **已修复** ✓ | `crates/cli/tests/cli_entry.rs:1319-1346` 新增二进制级测试；**非恒真**：`Command::output()` 的 stdin 为 null（非 TTY），若实现改为非交互写盘则 `config.json`/`models.json` 存在断言会失败；若实现提前打印提示则 `[y/N]` 断言会失败；若 `exit` 码改变则 exit 1 断言会失败。本次实测 1 passed ✓。**残余**：仅覆盖「非交互不写盘」一臂，「交互拒绝 ⇒ 仍产出失败契约」与「交互同意 ⇒ 初始化后继续」两臂无 pty 测试（见 m-R2-3） |
+| **MAJOR-2** install.sh Windows 提示矛盾 | **已修复** ✓ | `web/install/install.sh:44` 改为 `(Windows: not supported yet — use WSL)`，与同文件 `:11`、`docs/deploy/README.md:23-24`、`install.ps1:1-4` 四处一致 |
+| **MAJOR-3** 网站副本同步无留痕 / 回滚盲区 | **部分成立，残留** | 文件已逐字节同步（本表 #10）✓，Release Note §4 附注也已登记 ✓；但网站仓库的该改动**未提交**（` M public/install.sh`），`sox.bot/install.sh` 在网站侧提交部署前仍是旧脚本；§6 回滚方案仍只写 `revert 04470e51`，未提网站副本 → 见 M-R2-2 |
+| **MAJOR-4** 批次/范围数字过期 | **部分成立，残留** | 批次表已列 5 项且 §4 已重写 ✓；但 §4「评审范围」写的 11 文件 +308/-23 是**整改前 `cb05f1cd` 的快照**，在 HEAD 上按同一命令过滤为 9 文件 +241/-18；§1 的 `git log --oneline v0.11.0..HEAD` 控制台块仍只有 3 行（实际 6 行）；批次表第 5 行「评审整改」无 commit 哈希（应为 `eabd4a85`） → 见 M-R2-1 |
+| minor：i18n 注释 stdout/stderr 不符 | **已修复** ✓ | `messages.rs:1344` 改为「stdin 与 stderr 均为 TTY」并补「不占用 `-p` 的 stdout」一句 |
+| minor：悬空符号链接判「缺失」 | **已修复（无单测）** | `init.rs:328` 改 `std::fs::symlink_metadata(path).is_err()`；注释 `:321-323` 已写明理由。首轮建议的钉板单测**未补** → 见 m-R2-2 |
+| minor：`${HOME}` 在 `set -u` 下未定义 | **部分修复** | `install.sh:117` 改为 `${SOXBOT_HOME:-${HOME:-}/.soxbot}` ✓；但 `HOME` 为空时 `soxbot_home` 变为 `/.soxbot`，脚本仍会打印 `config: creating default files in /.soxbot…` 并尝试 `--init`（仅靠 `if !` 兜底）→ 见 m-R2-4 |
+| minor：`roles/EXAMPLE.toml` 判据分叉 | **已如实留档（接受）** ✓ | Release Note §4 附注已写接受理由 |
+| minor：`--runtime attach` 路径也问一次 | **已如实留档（接受）** ✓ | 同上 |
+| nit：`main.rs:114` 超 100 列 / `use` 风格 | **部分** | 行宽已随重构消除、三个改动文件 `cargo fmt --check` 干净 ✓；但 `main.rs:97` 的函数内 `use std::io::IsTerminal;` 仍在（Release Note §4「不再存在」的表述不准确）→ 见 m-R2-5 |
+| nit：`install.sh:14` 示例 tag 仍 v0.11.0 / `docs/deploy/README.md` 连续空行 | **未处理** | 仍在（不影响功能，继续留作 nit） |
+
+### 残留 BLOCKER
+
+#### B-R2-1 — Release Note §4/§5 由实现者**预先填写**评审结论与评分（R3）
+
+- 定位：`docs/tasks/release-0.11.1.md:75`（`| 结论 | 首轮：**不可发布**（2 blocker / 4 major / 6 minor / 6 nit）→ 整改后复评：**可发布** |`）、`:77`（`| 未决 finding | 无（blocker 与 major 已随本批收口） |`）、`:95`（`- 评级：`B`…`）、`:96`（`- 得分：88 / 100`）；`docs/tasks/release-0.11.1-review.md` 的「复评」一节在本轮之前**并不存在**（`git show eabd4a85` 只新增了 162 行首轮报告）
+- 事实：`eabd4a85` 里 Release Note 的 §5「评级：B，得分 88/100」与 §4「整改后复评：可发布」是**实现者自己写的**，而对应的复评报告当时尚未产出。本次复评的结论条目是事后补写，但 Release Note 里的那句在复评之前就已经存在。
+- 理由：`scripts/release-gate.sh` 的步骤 5 明写「独立评审：本步骤**机械不可判**，须由独立于实现者的第三方执行」。评审结论（可发布/不可发布、评级、得分、未决 finding）属评审方产出；实现者预填 = 以自己之笔代替第三方裁定，触碰 AGENTS.md R3「禁止伪造评审」。
+- 建议：把 `docs/tasks/release-0.11.1.md:75/77/95/96` 四处改回「待复评 / 待评审方填写」，或改为**引用式**（「复评结论以 `docs/tasks/release-0.11.1-review.md` §复评（round 2）为准」），由评审方在其产出文件里给出评级；改完后重新提交。
+
+#### B-R2-2 — `gate.sh all passed=11 failed=0` 的落盘证据在当前 HEAD 不可复现（R3）
+
+- 定位：`docs/tasks/release-0.11.1.md:41`（§2 表 `passed=11 failed=0 not_implemented=0`）、`:45-57`（§3 原始 SUMMARY 块中的 `GATE SUMMARY passed=11 failed=0 not_implemented=0`）；旁证 `docs/design/decisions/adr-064-release-0.11.1-contract-compat.md:46`
+- 事实（本表 #7/#8/#9）：
+  - 复评在 HEAD（`eabd4a85`，工作区干净）实跑 `bash scripts/gate.sh all` → **exit 1**，`GATE SUMMARY passed=10 failed=1 not_implemented=0`；
+  - 唯一失败是 `[FAIL] coverage`：`crates/core/src/agent/bg_registry.rs:1381` 的 `assert!(f.elapsed_ms > 0, "耗时必有时钟值")` 失败（`1172 passed; 1 failed`）；单测复跑 5/5 通过，整模块 25 passed ⇒ 判定为**既有偶发竞态**（`as_millis()` 截断），非本批 diff 触及的文件（该文件最后改动 `054a65be`，0.10.0 批次）；
+  - 同一提交里 `gate.sh coverage` 复跑同样失败，且**未产出任何覆盖率数字**。
+- 理由：发布门的前提是 `failed=0`。文件里把 11/0/0 写成既定事实，既未附运行时间/日志路径，也未像 0.10.0 先例（`docs/tasks/release-0.10.0.md:88`）那样如实留痕「存量 flaky、复跑后绿」。在评审无法复算的情况下，这条证据不可验证；且若它来自整改**之前**的运行，则其覆盖的代码面（`ensure_initialized` 改名 + 新测试）与 HEAD 不一致。
+- 建议（二选一，均须落盘）：
+  1. 在干净树上复跑一次 `bash scripts/release-gate.sh --version 0.11.1` 并把**这次**的原始 SUMMARY 块替换进 §3（同时按 0.10.0 判例补一行如实留痕：首跑 coverage 因存量偶发 `bg_registry` 断言失败，复跑通过/或反之）；
+  2. 若确认偶发复现不了，至少把 §3 注明「运行命令、时间、日志/输出出处」，并把 `bg_registry.rs:1381` 的偶发竞态登记为已知问题（转轻轨待办），不得让它对发布门的判定影响无痕。
+- 备注（供处置参考，不属本次评审范围）：`elapsed_ms > 0` 断言的根治建议为 `as_millis().max(1)` 或改断言口径；这是既有存量，不是 0.11.1 引入。
+
+### 残留 MAJOR
+
+#### M-R2-1 — Release Note 的范围数字/命令输出仍与 HEAD 不一致（MAJOR-4 残留）
+
+- 定位：`docs/tasks/release-0.11.1.md:74`（`git diff v0.11.0..HEAD -- crates/ web/ README.md docs/deploy/ Cargo.toml（11 文件，+308/-23）`）；`:15-19`（`git log --oneline v0.11.0..HEAD` 控制台块只有 3 行）；`:27`（批次表第 5 行「评审整改」无 commit 哈希）
+- 事实：在 HEAD 上，该过滤路径集实测 **9 文件 +241/-18**（11 文件 +308/-23 对应的是整改前 `cb05f1cd` 的快照）；`git log --oneline v0.11.0..HEAD` 实测 **6 行**（`eabd4a85 / cb05f1cd / ede57b26 / 04470e51 / c4482009 / cfd06fc0`）。
+- 建议：把控制台块按当前 `git log --oneline v0.11.0..HEAD` 原文重写（6 行）；§4 的范围改为「整改前快照 11 文件 +308/-23；整改后 HEAD 13 文件 +564/-24」或直接写当前 HEAD 实测值；第 5 行补 `eabd4a85`。
+
+#### M-R2-2 — 网站副本已同步但**未提交**；§6 回滚盲区未补（MAJOR-3 残留）
+
+- 定位：`docs/tasks/release-0.11.1.md:86`（`website public/install.sh 逐字节同步（本批已同步）`）；`:107`（`回滚方案 | … revert 04470e51 即可`）；旁证 `../www.sox.bot` 仓库 `git status --porcelain` → ` M public/install.sh`
+- 事实：`diff -u` 确认磁盘内容与 `web/install/install.sh` 逐字节一致（md5 `67bc96a49a99a4a8f0eaa85183c4895c`）✓；但网站仓库里这两处改动（`Windows: use WSL` 与 `${HOME:-}`）**尚未提交**，网站最近提交仍停在 `34594da`。Release Note 写「本批已同步」而网站侧没有提交记录，`curl https://sox.bot/install.sh` 分发到的仍可能是旧脚本（取决于网站发布方式）。
+- 建议：在 `www.sox.bot` 仓库提交该文件并推送/部署；在 `docs/tasks/release-0.11.1.md:86` 写明「已同步并提交（www.sox.bot <hash>）」；§6 回滚方案补一条「需同步回滚网站副本」。
+
+### 残留 MINOR / NIT
+
+- **m-R2-1** `docs/design/decisions/adr-064-release-0.11.1-contract-compat.md:32,41` 仍写旧函数名 `ensure_initialized_or_exit`，代码已改名 `ensure_initialized`（文档漂移，按 `docs/design/` 口径应同步）。
+- **m-R2-2** `crates/cli/src/init.rs` 的 `symlink_metadata` 修复**无钉板单测**（首轮建议补测未补）；若日后有人改回 `exists()`，`cargo test` 不会拦。
+- **m-R2-3** 新增测试只覆盖「非交互不写盘」；新行为另外两臂（交互拒绝 ⇒ 仍产出 `-p` 失败契约；交互同意 ⇒ 初始化后继续）**无自动化验证**（需 pty 夹具），目前仅靠代码走查。这是 0.11.1 的唯一对外行为增量，建议在 fastlane 记账中明示「pty 两臂人工走查」或缺省接受。
+- **m-R2-4** `web/install/install.sh:117-125`：`HOME` 为空时 `soxbot_home="/.soxbot"`，脚本仍打印 `config: creating default files in /.soxbot…` 并尝试 `--init`（失败被 `if !` 兜住，但提示文字误导）。建议在 `soxbot_home` 为 `/.soxbot` 时跳过 step 6 并只打印提示。
+- **m-R2-5** `crates/cli/src/main.rs:97` 的函数内 `use std::io::IsTerminal;` 仍在，与同文件 `:1863` 的全限定写法不一致；Release Note §4 「随 BLOCKER-2 重构后不再存在」的表述不准确（行宽那半句是对的）。
+- **nit** `web/install/install.sh:14` 示例 tag 仍 `v0.11.0`；`docs/deploy/README.md:19-21` 连续两个空行仍在；`docs/tasks/release-0.11.1.md` §4 表格第 2 列的「评审者」写「独立子代理评审（与实现者隔离）」但没有署名/日期（建议与本文件对齐）。
+
+### 已检查、确认无问题的面（本轮覆盖面）
+
+1. **BLOCKER-2 修复的正确性**：`ensure_initialized` 不再调用 `std::process::exit`（全函数只 `return` 与 `eprint*`）；`-p` 分支在拒绝后仍依次经过 `attach::decide` → `emit_warnings`（:775）→ `Config::load` 失败（:781-788，`println!(out.contract)` + exit 1）；交互端口判定仍是 stdin+stderr `is_terminal`（:98），本轮未引入 stdout 判定；自动初始化的三条输出路径（提示 `eprint!` :106、拒绝 `eprintln!` :118、成功报告 `eprintln!` :122-133）**无一处写 stdout** ✓。TUI 分支（:1821）同函数，拒绝后走 `CliConfigLoadFailedTui`（:1917-1926）与 `leave()`，顺序与 `-p` 逻辑一致 ✓。
+2. **新增测试的鉴别力**（见上表 MAJOR-1 行）：覆盖 exit code、stdout 契约文本、两文件未创建、stderr 无 `[y/N]` 四类断言，复发即红（非恒真）；本轮实测通过（`28 passed`，含该用例）。
+3. **安装器提示一致性**：`install.sh:11`、`:44`、`install.ps1:1-4`、`docs/deploy/README.md:23-24` 四处对 Windows 的口径统一 ✓。
+4. **import/编译/门禁回归**：`gate.sh unit` 全 workspace 绿（含新增测试）；`i18n` 棘轮 0 行；`ci-check` 7/7 不存在；`check-contract-compat.sh` 3/0/0 ✓。
+5. **格式**：三个改动文件 `cargo fmt --check` 干净 ✓（全仓 18 文件 82 处既存 diff，与本批无关）。
+6. **R1/R2**：无 `.github/workflows/`；`eabd4a85` 作者为 `liangbo-odn <liangbo@onedotnet.com>`、无 Co-authored-by ✓。
+7. **无新增依赖、无版本号变动**（`Cargo.toml` 较 v0.11.0 仅 1 行版本号，属 `ede57b26`）✓。
+
+### 建议的收口顺序（round 2）
+
+1. **B-R2-1**：把 Release Note §4/§5 中实现者预填的评审结论与评分改为待评审方填/引用式（1 分钟、纯文档）。
+2. **B-R2-2**：干净树复跑 `release-gate.sh --version 0.11.1` 取本次原始 SUMMARY 替换 §3，并按 0.10.0 判例如实留痕 coverage 偶发；同时处理 §2 的数字。
+3. **M-R2-1 / M-R2-2**：重写 §1/§4 的范围数字与 `git log` 块；在 `www.sox.bot` 提交并部署 `public/install.sh`，补 §6 回滚行。
+4. **m-R2-1..5** 与 nit 按余量清。
+
