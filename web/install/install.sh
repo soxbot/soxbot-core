@@ -41,7 +41,7 @@ sha256_of() {
 case "$(uname -s)" in
   Linux)  os="linux" ;;
   Darwin) os="apple-darwin" ;;
-  *)      err "unsupported OS: $(uname -s) (Windows: use install.ps1)" ;;
+  *)      err "unsupported OS: $(uname -s) (Windows: not supported yet — use WSL)" ;;
 esac
 
 case "$(uname -m)" in
@@ -114,7 +114,7 @@ fi
 # Create ~/.soxbot/config.json + models.json when absent (never overwrites).
 # The same check runs on first interactive start; doing it here means the first
 # `soxbot` works without a separate `soxbot --init`.
-soxbot_home="${SOXBOT_HOME:-${HOME}/.soxbot}"
+soxbot_home="${SOXBOT_HOME:-${HOME:-}/.soxbot}"
 if [ -f "${soxbot_home}/config.json" ] && [ -f "${soxbot_home}/models.json" ]; then
   msg "config: ${soxbot_home} already initialized"
 else

@@ -1341,8 +1341,9 @@ catalog! { Key:
     },
     /// 首次运行（TUI / `-p`）：`config.json` 或 `models.json` 缺失时**询问**是否创建默认配置。
     ///
-    /// `{}` = 缺失文件路径（逗号分隔）。只在**交互终端**（stdin 与 stdout 均为 TTY）才问；
-    /// 非交互环境保持既有 fail-loud 行为（不询问、不写盘）。
+    /// `{}` = 缺失文件路径（逗号分隔）。只在**交互终端**（stdin 与 stderr 均为 TTY）才问；
+    /// 非交互环境保持既有 fail-loud 行为（不询问、不写盘）。提示与回答都走 stderr/stdin，
+    /// 不占用 `-p` 的 stdout（机器可读面）。
     AutoInitPrompt = {
         zh: "未找到 {} —— 是否现在创建默认配置？[y/N] ",
         en: "{} not found — create the default configuration now? [y/N] ",

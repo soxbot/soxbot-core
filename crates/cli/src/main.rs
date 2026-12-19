@@ -84,7 +84,12 @@ fn main() {
 ///
 /// 非交互环境（stdin 或 stderr 不是 TTY）**不询问、不写盘**——保持既有 fail-loud 语义
 /// （`Config::load` 报错并提示 `soxbot --init`）。
-fn ensure_initialized_or_exit(paths: &RuntimePaths) {
+///
+/// **本函数不 `exit`**：同意且创建成功 ⇒ 继续启动；拒绝或创建失败 ⇒ 打印一行后**返回**，
+/// 由后续既有的 `Config::load` 失败路径收尾（`-p` 面仍产出失败契约，TUI 面仍走
+/// `CliConfigLoadFailedTui`）。报告与提示一律写 **stderr**——`-p` 的 stdout 是机器可读面
+/// （json 事件流 / rpc 帧），不得混入人类可读文本。
+fn ensure_initialized(paths: &RuntimePaths) {
     let missing = soxbot_cli::init::missing_defaults(paths);
     if missing.is_empty() {
         return;
@@ -106,22 +111,30 @@ fn ensure_initialized_or_exit(paths: &RuntimePaths) {
         .map(|_| soxbot_cli::init::prompt_accepts(&line))
         .unwrap_or(false);
     if !accepted {
+        // 拒绝（含 EOF/空行）：**不写盘**，并把控制权交回既有 fail-loud 路径
+        // （`Config::load` 报错 + `-p` 面照旧产出失败契约）——不得在此提前 `exit(1)`，
+        // 否则 `-p` 的「失败也要交付」契约与 `emit_warnings` 都会被绕过。
         eprintln!("{}", Key::AutoInitDeclined.get(lang));
-        std::process::exit(1);
+        return;
     }
     match run_init_with(paths, false) {
         Ok(report) => {
-            println!("{}", Key::AutoInitCreated.render(lang, &[&paths.root().display().to_string()]));
+            // 报告只走 stderr：`-p` 的 stdout 是机器可读面（json 事件流 / rpc 帧），
+            // 不得混入人类可读的初始化摘要（与 `emit_warnings` 同口径）。
+            eprintln!(
+                "{}",
+                Key::AutoInitCreated.render(lang, &[&paths.root().display().to_string()])
+            );
             for o in &report.outcomes {
-                println!("  {:<36} {}", o.verb(lang), o.path().display());
+                eprintln!("  {:<36} {}", o.verb(lang), o.path().display());
             }
             if let Some(ex) = &report.role_example {
-                println!("  {:<36} {}", ex.verb(lang), ex.path().display());
+                eprintln!("  {:<36} {}", ex.verb(lang), ex.path().display());
             }
         }
         Err(e) => {
+            // 创建失败同样回落既有 fail-loud 路径（配置仍缺失 ⇒ `Config::load` 报错）。
             eprintln!("soxbot init: {}", e.message(lang));
-            std::process::exit(1);
         }
     }
 }
@@ -715,7 +728,7 @@ fn cmd_run_print(
     // #194 CLI-8 T2：`--runtime` 分派（AC-1 旗面语义）。attach ⇒ 全链路走 daemon；
     // local（auto 且 socket 不可达）⇒ 原有本地路径零变化（AC-4）。
     // 首次运行：缺 config.json / models.json ⇒ 交互终端下询问（非交互保持 fail-loud）。
-    ensure_initialized_or_exit(&paths);
+    ensure_initialized(&paths);
     match soxbot_cli::attach::decide(
         paths.socket().exists(),
         runtime.mode,
@@ -1805,7 +1818,7 @@ fn cmd_tui(
     let action = tui_bootstrap(lifecycle::probe_socket(&paths.socket()));
     // 首次运行：缺 config.json / models.json ⇒ 交互终端下询问是否创建默认配置。
     // 置于终端初始化之前（不进备用屏，提示与行为都在主屏可见可读）。
-    ensure_initialized_or_exit(&paths);
+    ensure_initialized(&paths);
     // #169 T3：config 尚未加载（它在终端之后）⇒ 与 `--init`/`--help` 同口径：轻量窥视
     // `config.lang`，读不到则回落 locale 判定链。这几行都是「启动前的诚实提示」，
     // 必须在同一时刻可打印。

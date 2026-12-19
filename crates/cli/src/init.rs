@@ -318,12 +318,14 @@ pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, In
 ///
 /// 空表 = 已初始化（无需询问）。顺序固定（`config.json` 在前），供提示文案稳定引用。
 /// 只判「文件不存在」——存在但损坏属另一件事，仍由 `Config::load` fail-closed 报出。
+/// 用 `symlink_metadata` 而非 `exists()`：**悬空符号链接**算「存在」（否则会提示
+/// 「缺失」并穿过链接写盘），此时由 `Config::load` 的 fail-loud 收尾。
 #[must_use]
 pub fn missing_defaults(paths: &RuntimePaths) -> Vec<PathBuf> {
     ["config.json", "models.json"]
         .into_iter()
         .map(|name| paths.root().join(name))
-        .filter(|path| !path.exists())
+        .filter(|path| std::fs::symlink_metadata(path).is_err())
         .collect()
 }
 

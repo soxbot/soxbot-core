@@ -1310,3 +1310,37 @@ fn mat_5_2_model_auto_flag_without_decision_exits_2() {
         "拒绝时不得改盘"
     );
 }
+
+/// 首次运行自检的**非交互**回归：缺 `config.json` 且 stdin/stderr 非 TTY ⇒
+/// **不询问、不写盘**，仍由 `Config::load` fail-closed 报错（既有契约逐字不变）。
+///
+/// 这条锁住 0.11.1 新增的交互提示不会污染脚本/CI：`Command::output()` 的 stdin 是
+/// null（非 TTY）⇒ `ensure_initialized` 直接返回，`~/.soxbot/` 必须保持空。
+#[test]
+fn first_run_noninteractive_stays_fail_loud_and_writes_nothing() {
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let out = bin()
+        .args(["-p", "hello"])
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("运行 soxbot -p 失败");
+    assert_eq!(out.status.code(), Some(1), "缺配置应退出 1：{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("config.json"),
+        "应走 Config::load 的 fail-loud 契约：{stdout}"
+    );
+    assert!(
+        !tmp.path().join("config.json").exists(),
+        "非交互环境不得写盘（config.json 不应被创建）"
+    );
+    assert!(
+        !tmp.path().join("models.json").exists(),
+        "非交互环境不得写盘（models.json 不应被创建）"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("[y/N]"),
+        "非交互环境不得出现询问提示：{stderr}"
+    );
+}
