@@ -1339,6 +1339,27 @@ catalog! { Key:
         en: "skipped (already exists, not overwritten)",
         ja: "skipped（既存のため上書きしません）"
     },
+    /// 首次运行（TUI / `-p`）：`config.json` 或 `models.json` 缺失时**询问**是否创建默认配置。
+    ///
+    /// `{}` = 缺失文件路径（逗号分隔）。只在**交互终端**（stdin 与 stdout 均为 TTY）才问；
+    /// 非交互环境保持既有 fail-loud 行为（不询问、不写盘）。
+    AutoInitPrompt = {
+        zh: "未找到 {} —— 是否现在创建默认配置？[y/N] ",
+        en: "{} not found — create the default configuration now? [y/N] ",
+        ja: "{} が見つかりません——今すぐデフォルト設定を作成しますか？[y/N] "
+    },
+    /// 首次运行询问：用户拒绝（或 EOF）⇒ 退出，提示之后可显式 `--init`。
+    AutoInitDeclined = {
+        zh: "未初始化：已退出。之后可运行 `soxbot --init` 创建默认配置。",
+        en: "not initialized: exiting. Run `soxbot --init` later to create the default configuration.",
+        ja: "未初期化：終了します。後で `soxbot --init` を実行してデフォルト設定を作成できます。"
+    },
+    /// 首次运行询问：用户同意并创建成功（单行摘要；详细报告随后打印）。
+    AutoInitCreated = {
+        zh: "已创建默认配置：{}",
+        en: "created default configuration: {}",
+        ja: "デフォルト設定を作成しました：{}"
+    },
     /// `--init`：roles 示例 sidecar 的**说明行**（示例文件本身是纯注释英文，见
     /// `init::ROLE_EXAMPLE_TOML`；此处只解释「它不是角色，要改名才生效」）。
     InitRoleExampleHint = {

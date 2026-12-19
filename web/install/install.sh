@@ -1,14 +1,14 @@
 #!/bin/sh
 # ============================================================================
-# soxbot installer — served at https://get.sox.bot/install.sh
+# soxbot installer — served at https://sox.bot/install.sh
 #
-#   curl -fsSL https://get.sox.bot/install.sh | sh
+#   curl -fsSL https://sox.bot/install.sh | sh
 #
 # Downloads the latest GitHub release binary for your OS/arch, verifies the
 # SHA-256 checksum, and installs `soxbot` into your PATH.
 #
 # Supported: Linux (x86_64 / aarch64), macOS (x86_64 / arm64).
-# Windows:   use install.ps1  →  irm https://get.sox.bot/install.ps1 | iex
+# Windows:   not supported yet — use WSL and run this script inside it
 #
 # Env overrides:
 #   SOXBOT_VERSION   install a specific tag (e.g. v0.11.0); default: latest
@@ -109,4 +109,19 @@ if command -v "$BIN" >/dev/null 2>&1; then
 else
   msg "installed. Restart your shell (or fix PATH) and run: soxbot --version"
 fi
-msg "done. Run 'soxbot' to start, or 'soxbot --init' to set up ~/.soxbot."
+
+# --- 6. default config (idempotent) ----------------------------------------
+# Create ~/.soxbot/config.json + models.json when absent (never overwrites).
+# The same check runs on first interactive start; doing it here means the first
+# `soxbot` works without a separate `soxbot --init`.
+soxbot_home="${SOXBOT_HOME:-${HOME}/.soxbot}"
+if [ -f "${soxbot_home}/config.json" ] && [ -f "${soxbot_home}/models.json" ]; then
+  msg "config: ${soxbot_home} already initialized"
+else
+  msg "config: creating default files in ${soxbot_home}…"
+  if ! "${destdir}/${BIN}" --init; then
+    msg "note: could not create the default config automatically — run '${BIN} --init' after install"
+  fi
+fi
+
+msg "done. Run 'soxbot' to start."
