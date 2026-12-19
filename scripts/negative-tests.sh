@@ -62,6 +62,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PASS=0
 FAIL=0
 SKIPPED=0
+NA=0
 FAILED_CASES=""
 
 ok() {
@@ -82,6 +83,17 @@ skipped() { # $1=用例编号/说明 $2=原因（可诊断信息，如 rc 与 st
   SKIPPED=$((SKIPPED + 1))
   printf '        · %s 跳过（%s）\n' "$1" "$2"
 }
+
+# ★开源检出守卫（open-source guard）：真源在内部流程文档（docs/agents/**、docs/tasks/**、
+#   .pi/agents/*）里的 TC 组，在**真源不在检出中**时判据不适用 —— 计入 NA（not applicable），
+#   打印原因、显式可见，**不计入 passed 也不计入 failed/skipped**（不静默降级、不读作通过）。
+na() { # $1=用例组说明 $2=原因
+  NA=$((NA + 1))
+  printf '        · %s 不适用（%s）\n' "$1" "$2"
+}
+
+INTERNAL_DOCS_PRESENT=0
+if [ -f "${ROOT_DIR}/docs/agents/AGENTS.global.md" ]; then INTERNAL_DOCS_PRESENT=1; fi
 
 assert_eq() { # $1=期望 $2=实际 $3=用例说明
   if [ "$1" = "$2" ]; then
@@ -735,6 +747,10 @@ else
 fi
 reset_worktree
 
+# ★开源检出守卫（open-source guard）
+if [ "${INTERNAL_DOCS_PRESENT}" -eq 0 ]; then
+  na "TC-M3（unit 面计时断言登记表：docs/agents/gate-judgment-audit.md）" "内部流程文档缺席（docs/agents/** 不随开源仓库分发）→ 判据不适用"
+else
 # ============================================================ TC-M3（Issue #170 AC-4）
 CASE="TC-M3（AC-4：unit 面时间不等式断言 == 登记表逐项相等；ignore 排除面正确；合成探针防恒真）"
 printf '\n===== %s =====\n' "$CASE"
@@ -833,6 +849,7 @@ else
 fi
 rm -rf "${M3_T}" 2>/dev/null || true
 printf '用例：TC-M3（Issue #170 AC-4：unit 面时间不等式断言面 == 登记表逐项相等（新增未登记即红，单向通道闭合）；ignore 排除面正确；合成探针非恒真）\n'
+fi  # ★开源检出守卫 结束
 # ============================================================ TC-M7（Issue #170 AC-10）
 CASE="TC-M7（AC-10：覆盖债务报告——双路交叉闭合（lcov DA vs export-JSON segments 移植），单侧丢失/篡改必红；fixture 变异与真 profdata 报告）"
 printf '\n===== %s =====\n' "$CASE"
@@ -935,8 +952,15 @@ else
 fi
 
 # ④ 真 profdata 报告（有则真跑校验格式；无则显式 skip 留痕——AC-3 不静默）
-M7_PROF="target/llvm-cov-target/sox.bot.profdata"
-if [ -s "${M7_PROF}" ]; then
+# ★文件名由 cargo-llvm-cov 按**工作区目录名**派生（`sox.bot.profdata` / `soxbot-fresh.profdata`…）
+#   ⇒ 不写死：机械发现 target/llvm-cov-target/ 下第一个非空 *.profdata。
+M7_PROF=""
+for _m7p in target/llvm-cov-target/*.profdata; do
+  [ -s "${_m7p}" ] || continue
+  M7_PROF="${_m7p}"
+  break
+done
+if [ -n "${M7_PROF}" ] && [ -s "${M7_PROF}" ]; then
   m7_real_rc=0
   python3 "${M7_SCRIPT}" --out "${M7_T}/real.txt" \
     >"${M7_T}/real.out" 2>"${M7_T}/real.err" || m7_real_rc=$?
@@ -1217,7 +1241,19 @@ else
   git -C "$ROOT_DIR" status --porcelain | sed -e 's/^/        | /'
 fi
 
+# ★TT-step3：n57_nument 自 span 上提（span 在开源检出下被守卫跳过；TC-G-2 仍需它）
+n57_nument() { # $1=任意字符串 → stdout=非负整数（非数值/空 → 0；判定在外层，绝不静默）
+  case "${1:-}" in
+  '' | *[!0-9]*) printf '0\n' ;;
+  *) printf '%s\n' "$1" ;;
+  esac
+}
+
 # ============================================================================
+# ★开源检出守卫（open-source guard）
+if [ "${INTERNAL_DOCS_PRESENT}" -eq 0 ]; then
+  na "Issue #8/#14/#17/#23/#26/#35/#32/#39/#47/#54/#53/#59/#57/#60/#64/#65（标准同步/台账/文档机械断言，真源 docs/agents/** + docs/tasks/**）" "内部流程文档缺席（docs/agents/** 不随开源仓库分发）→ 判据不适用"
+else
 # Issue #8 —— 标准同步 / 漂移检查：负向与回归用例（全部在临时 PI_AGENT_DIR 内）
 # ============================================================================
 printf '\n── Issue #8: 标准同步与漂移检查 ──\n'
@@ -3269,12 +3305,6 @@ n57_field() { # $1=检查器输出 $2=字段（violations/checked/rc）→ stdou
   printf '%s\n' "$1" | sed -n "s/.*NO-GLOBAL-WRITES SUMMARY .*${2}=\([0-9][0-9]*\).*/\1/p" | tail -n 1
 }
 
-n57_nument() { # $1=任意字符串 → stdout=非负整数（非数值/空 → 0；判定在外层，绝不静默）
-  case "${1:-}" in
-  '' | *[!0-9]*) printf '0\n' ;;
-  *) printf '%s\n' "$1" ;;
-  esac
-}
 
 n57_make_copy() { # $1=目标根 → 建立检查器所需**最小完整副本**（scripts/ + docs/agents/templates/standard-sync.md）
   local d="$1"
@@ -4472,6 +4502,7 @@ printf '      TC-W-1~5（Issue #57 全局写守卫：链接 wt 五场景 fail-cl
 printf '      TC-I-1/I-2（Issue #60 判据 1b（同文件间接写法）：四类注入（单跳赋值+重定向/多跳拼接+W 词/「~」字面量+mkdir/花括号+export 前缀声明）各 ⇒ 副本 rc=1 且含「间接」+ 「文件:行号」；删注入 ⇒ 同副本 rc=0（反向转绿·非恒真）；本仓 rc=0 且 violations=0/checked=基线值 逐值硬断言；三类排除形态（重赋值后安全写/同名跨函数/前缀拆分）⇒ rc=0（不假红）；探针鉴别力自证；无「../scripts」⇒ rc=2 且与 rc=1 不混同）\n'
 printf '      TC-64-1~9（Issue #64 判据 1b 两处边沿收窄（变体 (G)）：AC-1 正例（同行**第 2 个** W 词实参含集合内变量）⇒ rc=1+「间接」+指名 / 反例（无 L 变量）⇒ rc=0 且对照片 rc=1；AC-2 正例（行内内联裸声明 `f() { local D; … }`）⇒ rc=0 且对照片 rc=1 / 反例（无内联声明）⇒ rc=1+「间接」+指名；AC-3②（F-2 `echo rm "$D"`）**维持登记**的行为断言 rc=1 且对照片 rc=0；切分守卫（⑥ 引号内 `local D` 文本 + 经 D 真实写）⇒ **仍 rc=1**（未误杀 ⇒ 无新漏检）；(G) 残余 E1/E2 行为断言 rc=0（**已知漏检**）且对照片 rc=1 ⇒ 非恒真；AC-4 反向：本仓 + 本组对照片 rc=0/violations=0/checked=基线值 逐值硬断言）\n'
 printf '      TC-65-1~4（Issue #65 判据 1b 的 kill **序贯语义**：裸声明（local/declare/readonly/export）之后的携带-L 赋值必须**重新入集** ⇒ 各 rc=1 且指名 :3；镜像例（kill 在 add 之后）⇒ rc=0 且对照片 rc=1（⇒ 非恒真、未把镜像例改红）；四种裸声明形态全维回归；性能 lockstep 近线性 ≤5s）\n'
+fi  # ★开源检出守卫 结束
 
 # ════════════════ TC-G-2：Issue #69 AC-2「A 类形态」成对双向负例（逐条）════════════════
 # 分类器 = **仓内** `scripts/gate-judgment-audit.sh --forms` / `--forms-stdin`（TG-2 已把 A/B
@@ -4565,6 +4596,10 @@ fi
 rm -rf "${G2_T}" 2>/dev/null || true
 printf '用例：TC-G-2（Issue #69 AC-2 A 类形态成对双向：分类器=**仓内** --forms-stdin；① 每形态正向 6 行 ⇒ `A A A A B B` ② 每形态反向 8 行 ⇒ 0 判 A/B ③ D-5 成对对照（过宽原判据 ≥2 行 vs 收紧版 0 行）④ **逐条回放**：仓内 A 类清单每一条 原文⇒A、加 `# ` 前缀⇒非 A）\n'
 
+# ★开源检出守卫（open-source guard）
+if [ "${INTERNAL_DOCS_PRESENT}" -eq 0 ]; then
+  na "TC-G-1（审计表 N 一致性：docs/agents/gate-judgment-audit.md）" "内部流程文档缺席（docs/agents/** 不随开源仓库分发）→ 判据不适用"
+else
 # ════════════════ TC-G-1：Issue #69 AC-1「N 一致性 + 四项证据齐 + 限定子空间」════════════════
 # ★把「N/面漂移必须回写」从**人工纪律**变成**机器断言**：审计表记载值 == 脚本实测值。
 #   （此前 N 已漂移 5 次—1066→1177→1201→1210→1251—全靠人记得回写；本组使它一次忘记即红。）
@@ -4634,6 +4669,7 @@ else
 fi
 rm -rf "${G1_T}" 2>/dev/null || true
 printf '用例：TC-G-1（Issue #69 AC-1 逐项一致性：审计表 N/文件数/族合计/§3 逐族 F1–F9/§4① 旧面·定稿面·差 == 脚本实测（★漂移未回写即红）；四项证据 ①②③④ 齐；**--classify 限定子空间 rc=0 且已接入守卫**；抽取器合成对照非恒真）\n'
+fi  # ★开源检出守卫 结束
 
 # ════════════════ TC-G-11：Issue #69 AC-1 证据④「金丝雀反向探针」+ D1/D2/D3 潜在漏面 ════════════
 # D1/D2/D3 = §4.6/§5.6 登记的**潜在漏面**（F5 行首 `test`、F8 `(( ))`、F9 `until`）：
@@ -4662,6 +4698,10 @@ else
 fi
 printf '用例：TC-G-11（Issue #69 AC-1 证据④ 金丝雀反向探针：17/17 命中 + 面外 0（双向）；D1 行首 test / D2 (( )) / D3 until 三个潜在漏面以行首形态命中）\n'
 
+# ★开源检出守卫（open-source guard）
+if [ "${INTERNAL_DOCS_PRESENT}" -eq 0 ]; then
+  na "TC-G-3（C 类计数派生性：docs/agents/**）" "内部流程文档缺席（docs/agents/** 不随开源仓库分发）→ 判据不适用"
+else
 # ════════════════ TC-G-3：Issue #69 AC-3「C 类仓库依赖计数为派生值」════════════════
 CASE="TC-G-3（AC-3：C 类计数**派生**自活的扫描面——无硬编码、增删对象即随动）"
 printf '\n===== %s =====\n' "${CASE}"
@@ -4686,6 +4726,7 @@ else
   ko "${CASE} 失败 → rc=${g3_rc} violations=${g3_viol} checked=${g3_checked}（期望 ${g3_expect}）｜ 初值=${g3_init} 累加=${g3_step} 硬编码=${g3_hard}（期望 1/1/1）｜ 活 find=${g3_face}"
 fi
 printf '用例：TC-G-3（Issue #69 AC-3 C 类计数派生性：checked == 活的扫描面文件数−1（无硬编码、增删随动）+ CHECKED 仅初值常量/累加各 1 处 + 扫描面为活 find）\n'
+fi  # ★开源检出守卫 结束
 
 # ════════════════ TC-G-8：Issue #69 AC-6「覆盖率扫描面 ⊆ 跟踪源码」════════════════
 CASE="TC-G-8（AC-6：扫描面 ⊆ git 跟踪源码 + 排除清单不误伤真实文件）"
@@ -4949,6 +4990,9 @@ if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
 # SUMMARY 必须是**最后一行输出**（AC-17-3 的 `tail -1` 口径）——固定契约，勿在其后追加输出。
+if [ "${NA:-0}" -ne 0 ]; then
+  printf '\nNEGATIVE TESTS NOT-APPLICABLE  count=%s（判据真源为内部流程文档，不随开源仓库分发 ⇒ 不计 passed/failed，不读作通过）\n' "${NA}"
+fi
 printf '\nNEGATIVE TESTS SUMMARY  passed=%s failed=%s skipped=%s\n' "${PASS}" "${FAIL}" "${SKIPPED}"
 if [ "$FAIL" -ne 0 ]; then
   exit 1

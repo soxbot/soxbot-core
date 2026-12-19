@@ -34,8 +34,32 @@ fn tc_ac9_1_coverage_gate_enforces_and_persists() {
 }
 
 /// TC-AC9-2：映射矩阵机械核验——正常跑通（rc=0）+ 负例注入被拦截。
+///
+/// 开源树守卫：映射矩阵本体在 `docs/tasks/issue-3.md`（内部任务台账，不随仓库分发）。
+/// 台账缺席时改验 **fail-closed 契约**：脚本必须非零退出并指名缺失文件——不把「台账
+/// 不存在」读作通过，也不让开源检出因缺台账而转红。
 #[test]
 fn tc_ac9_2_mapping_matrix_machine_checked() {
+    let ledger = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/tasks/issue-3.md");
+    if !ledger.is_file() {
+        let out = Command::new("bash")
+            .arg(MAPPING_SH)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("运行映射核验失败");
+        assert!(
+            !out.status.success(),
+            "台账缺席时必须 fail-closed（非零退出）：{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("找不到映射矩阵行"),
+            "fail-closed 必须指名缺失的映射矩阵：{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        return;
+    }
     // 正常路径：13 个 AC 全部有用例/合规 deferral
     let out = Command::new("bash")
         .arg(MAPPING_SH)
