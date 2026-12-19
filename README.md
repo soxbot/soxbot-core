@@ -31,7 +31,7 @@ model layer.
 ### One-line installer (prebuilt binary)
 
 ```bash
-curl -fsSL https://get.sox.bot | sh
+curl -fsSL https://sox.bot/install.sh | sh
 soxbot --version
 ```
 

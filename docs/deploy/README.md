@@ -2,19 +2,24 @@
 
 存放部署架构、环境说明、运维手册与回滚预案。**待技术栈确定后填充。**
 
-## 一键安装器（get.sox.bot）
+## 一键安装器（sox.bot/install.sh）
 
-落地页承诺 `curl -fsSL https://get.sox.bot | sh`（Linux/macOS）。安装器脚本在
+落地页承诺 `curl -fsSL https://sox.bot/install.sh | sh`（Linux/macOS）。安装器脚本在
 [`web/install/`](../../web/install/)，部署约定：
 
 | 路径 | 内容 | 来源 |
 | ---- | ---- | ---- |
-| `get.sox.bot/`（根） | 默认分发 `install.sh`（内容即 `web/install/install.sh`） | `web/install/install.sh` |
-| `get.sox.bot/install.ps1` | Windows PowerShell 安装器（**暂未启用**：原生 Windows 尚无 release 资产，见下） | `web/install/install.ps1` |
+| `sox.bot/install.sh` | 安装器（随网站一起发布：`website` 仓库的 `public/install.sh`，由 `web/install/install.sh` 同步） | `web/install/install.sh` |
+| `get.sox.bot`（可选别名，**尚未配置 DNS**） | 若日后配置该子域，指向同一份 `install.sh` 即可；文档与页面当前不依赖它 | 同上 |
+
+> **同步纪律**：`web/install/install.sh` 是唯一真源。修改后须同步复制到
+> `website` 仓库的 `public/install.sh`（`cp web/install/install.sh ../www.sox.bot/public/install.sh`），
+> 否则两个地址分发的安装器会不一致。
+
 
 > **原生 Windows 暂不支持**：运行时依赖 Unix domain socket 与 POSIX shell（`sh -c`），
 > 移植是独立工作项。Windows 用户请用 WSL + Linux 安装器。
-> `install.ps1` 已随仓库发布以备后续移植，当前运行会报「no release asset for this platform」。
+> `install.ps1` 已随仓库发布以备后续移植，**当前未启用**（无 Windows release 资产，运行会报「no release asset for this platform」）。
 
 - 安装器**下载 GitHub Release 二进制**（`soxbot-<arch>-<os>.tar.gz`），
   按 `SHA256SUMS.txt` 校验后装入 PATH——不从源码构建、不要求 Rust 工具链。

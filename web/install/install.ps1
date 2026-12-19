@@ -1,7 +1,7 @@
 # ============================================================================
-# soxbot installer — served at https://get.sox.bot/install.ps1
+# soxbot installer (NOT ENABLED YET) — native Windows has no release asset
 #
-#   irm https://get.sox.bot/install.ps1 | iex
+#   see docs/deploy/README.md: Windows is not supported yet; use WSL.
 #
 # Downloads the latest GitHub release binary for Windows x64/ARM64, verifies
 # the SHA-256 checksum, and installs `soxbot.exe` into %LOCALAPPDATA%\soxbot,

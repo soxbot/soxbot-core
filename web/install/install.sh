@@ -1,14 +1,14 @@
 #!/bin/sh
 # ============================================================================
-# soxbot installer — served at https://get.sox.bot/install.sh
+# soxbot installer — served at https://sox.bot/install.sh
 #
-#   curl -fsSL https://get.sox.bot/install.sh | sh
+#   curl -fsSL https://sox.bot/install.sh | sh
 #
 # Downloads the latest GitHub release binary for your OS/arch, verifies the
 # SHA-256 checksum, and installs `soxbot` into your PATH.
 #
 # Supported: Linux (x86_64 / aarch64), macOS (x86_64 / arm64).
-# Windows:   use install.ps1  →  irm https://get.sox.bot/install.ps1 | iex
+# Windows:   not supported yet — use WSL and run this script inside it
 #
 # Env overrides:
 #   SOXBOT_VERSION   install a specific tag (e.g. v0.11.0); default: latest
