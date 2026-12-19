@@ -4613,8 +4613,8 @@ fn session_effective_model(
     let Some(st) = store else {
         return fallback;
     };
-    match st.get(sid) {
-        Ok(view) => match (&view.meta.model_provider, view.meta.model_name.as_deref()) {
+    match st.meta(sid) {
+        Ok(view) => match (&view.model_provider, view.model_name.as_deref()) {
             (Some(p), Some(m)) => format!("{p}/{m}"),
             (None, Some(m)) => format!("{}/{}", config.default_provider, m),
             _ => fallback,
@@ -4641,13 +4641,13 @@ fn session_effective_pair(
 ) -> (String, String) {
     let sid = session_id.filter(|s| !s.is_empty());
     if let (Some(sid), Some(st)) = (sid, store) {
-        if let Ok(view) = st.get(sid) {
+        if let Ok(view) = st.meta(sid) {
             if let (Some(p), Some(m)) =
-                (&view.meta.model_provider, view.meta.model_name.as_deref())
+                (&view.model_provider, view.model_name.as_deref())
             {
                 return (p.clone(), m.to_string());
             }
-            if let Some(m) = view.meta.model_name.as_deref() {
+            if let Some(m) = view.model_name.as_deref() {
                 return (config.default_provider.clone(), m.to_string());
             }
         }
@@ -5544,41 +5544,38 @@ fn validate_model_choice(paths: &RuntimePaths, model: &str, provider: &str) -> R
         .map_err(|e| e.to_string())
 }
 
-/// **ADR-063 §6**：当前会话是否**显式自选**了模型（DB 行 `model_name` 非空）。
-/// 与 runtime 路由豁免（`apply_intent_routing`）同口径：自选 ⇒ 本会话不路由。
-fn session_model_pinned(
-    store: &Option<soxbot_core::session::SessionStore>,
-    session_cell: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
-) -> bool {
-    let sid = session_cell.lock().ok().and_then(|g| g.clone());
-    let (Some(sid), Some(st)) = (sid, store) else {
-        return false;
-    };
-    st.meta(&sid)
-        .map(|m| m.model_name.as_deref().is_some_and(|x| !x.is_empty()))
-        .unwrap_or(false)
+/// 一次会话 meta 点查的结果（**每帧只查一次库**，呈现层两个消费点共用——
+/// 评审 F1：显示与 intent 段不得各自 `meta()`/锁取一次）。
+struct SessionModelView {
+    /// footer 显示的会话实际生效模型（自选优先；无自选/无会话/库不可用 ⇒ 全局默认串）。
+    display: String,
+    /// 会话是否**显式自选**了模型（ADR-063 §6：自选 ⇒ runtime 不路由、intent 段隐藏）。
+    pinned: bool,
 }
-/// **会话模型隔离**：footer/呈现层的**会话实际生效模型**（显示与实跑一致）。
-///
-/// 会话有自选（DB 行 `model_name`）⇒ 显示 `provider/model` 自选值；
-/// 未自选 / 无会话 / 库不可用 ⇒ 回落传入的全局默认串（旧行为逐字节不变）。
-/// 每帧一次点查（SQLite 主键索引，µs 级——与 git 分支探测同款的轻读纪律）。
-fn session_model_display(
+
+/// 每帧一次 `meta()` 点查（SQLite 主键索引，µs 级——与 git 分支探测同款的轻读纪律），
+/// 同时产出 `display` 与 `pinned`：自选 ⇒ `provider/model` 自选值；未自选/无会话/
+/// 库不可用 ⇒ 回落 `fallback`（旧行为逐字节不变）。
+fn session_model_view(
     store: &Option<soxbot_core::session::SessionStore>,
     session_cell: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
     fallback: &str,
-) -> String {
+) -> SessionModelView {
     let sid = session_cell.lock().ok().and_then(|g| g.clone());
     let (Some(sid), Some(st)) = (sid, store) else {
-        return fallback.to_string();
+        return SessionModelView { display: fallback.to_string(), pinned: false };
     };
     match st.meta(&sid) {
-        Ok(m) => match (&m.model_provider, m.model_name.as_deref()) {
-            (Some(p), Some(m)) => format!("{p}/{m}"),
-            (None, Some(m)) => format!("{}/{}", fallback.split('/').next().unwrap_or_default(), m),
-            _ => fallback.to_string(),
-        },
-        Err(_) => fallback.to_string(),
+        Ok(m) => {
+            let pinned = m.model_name.as_deref().is_some_and(|x| !x.is_empty());
+            let display = match (&m.model_provider, m.model_name.as_deref()) {
+                (Some(p), Some(mn)) => format!("{p}/{mn}"),
+                (None, Some(mn)) => format!("{}/{}", fallback.split('/').next().unwrap_or_default(), mn),
+                _ => fallback.to_string(),
+            };
+            SessionModelView { display, pinned }
+        }
+        Err(_) => SessionModelView { display: fallback.to_string(), pinned: false },
     }
 }
 
@@ -6394,10 +6391,12 @@ pub fn run_tui(
     // 路由开关本身不再在这里记——每帧从 `config.decision` 派生（`intent_footer_parts`），
     // `/model auto` / `/model <具体模型>` 热切换后下一帧即生效。
     let mut intent_failed = false;
+    // 评审 F1：每帧一次点查同时供 intent 段与 footer 模型显示（锁取/查询各一次）。
+    let initial_view = session_model_view(&store, &session_cell, &format!("{}/{}", config.default_provider, config.default_model));
     let intent_parts = intent_footer_parts(
         &config,
         intent_failed,
-        session_model_pinned(&store, &session_cell),
+        initial_view.pinned,
     );
     // **backlog-model-auto-toggle S4（D9）**：模型选择动作的统一收尾——配置**真的变了**
     //（`decision.enabled` / `defaultProvider` / `defaultModel` 任一变化）才重置装配失败标记，
@@ -6426,7 +6425,7 @@ pub fn run_tui(
         let pending = crate::tui_style::barify(&pending, backend.size().0.saturating_sub(1));
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         // **会话模型隔离**：footer 显示会话实际生效模型（自选优先——显示与实跑一致）。
-        let model_display = session_model_display(&store, &session_cell, &model_str);
+        let model_display = session_model_view(&store, &session_cell, &model_str).display;
         let ctx = make_ctx(
             &m,
             pending.as_str(),
@@ -12187,13 +12186,15 @@ pub fn run_tui(
         };
         let model_str = format!("{}/{}", config.default_provider, config.default_model);
         // **会话模型隔离**：footer 显示会话实际生效模型（自选优先——显示与实跑一致）。
-        let model_display = session_model_display(&store, &session_cell, &model_str);
+        // 评审 F1：一次 `meta()` 点查同时产出 display 与 pinned（锁取/查询各一次）。
+        let model_view = session_model_view(&store, &session_cell, &model_str);
+        let model_display = model_view.display;
         // **backlog-model-auto-toggle S4**：intent 段每帧派生（路由开关真源 = config，
         // 会话自选 ⇒ 段隐藏——与 runtime 不路由同口径，ADR-063 §6）。
         let intent_parts = intent_footer_parts(
             &config,
             intent_failed,
-            session_model_pinned(&store, &session_cell),
+            model_view.pinned,
         );
         // CPU 优化：5s 内不重读 `.git/HEAD`（磁盘 IO 缓存）。
         if last_git_check.elapsed() >= GIT_BRANCH_TTL {

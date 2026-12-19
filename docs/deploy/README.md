@@ -2,6 +2,24 @@
 
 存放部署架构、环境说明、运维手册与回滚预案。**待技术栈确定后填充。**
 
+## 一键安装器（get.sox.bot）
+
+落地页承诺 `curl -fsSL https://get.sox.bot | sh`（Linux/macOS）与
+`irm https://get.sox.bot/install.ps1 | iex`（Windows）。安装器脚本在
+[`web/install/`](../../web/install/)，部署约定：
+
+| 路径 | 内容 | 来源 |
+| ---- | ---- | ---- |
+| `get.sox.bot/`（根） | 默认分发 `install.sh`（内容即 `web/install/install.sh`） | `web/install/install.sh` |
+| `get.sox.bot/install.ps1` | Windows PowerShell 安装器 | `web/install/install.ps1` |
+
+- 安装器**下载 GitHub Release 二进制**（`soxbot-<arch>-<os>.tar.gz` / `.zip`），
+  按 `SHA256SUMS.txt` 校验后装入 PATH——不从源码构建、不要求 Rust 工具链。
+  （源码构建版安装器是 [`scripts/install.sh`](../../scripts/install.sh)，面向开发者，二者不同。）
+- 发布新版本时：打 tag → GitHub Release 附 `SHA256SUMS.txt`（含每个资产的 SHA-256）
+  → 安装器自动取 `releases/latest`，无需改动。
+- 环境变量：`SOXBOT_VERSION`（锁定版本）、`SOXBOT_INSTALL_DIR`（覆盖安装目录）。
+
 ## 计划内容
 
 | 路径 | 内容 |

@@ -724,6 +724,7 @@ EOF
 # -------------------------------------------------------------------- 调度器
 probe_standard() {
   local map="${STANDARD_MAP:-${ROOT_DIR}/scripts/standard-map.txt}" chk="${ROOT_DIR}/scripts/check-standard-drift.sh" n
+  local src dst total missing
   [ -f "$map" ] || {
     printf '缺少映射表 scripts/standard-map.txt\n'
     return 1
@@ -741,6 +742,20 @@ probe_standard() {
     printf '静态守卫不可执行 scripts/check-no-global-writes.sh（#57 AC-4）\n'
     return 1
   }
+  # ★开源检出守卫：本门禁的判据是「仓库真源 ↔ 全局安装物」同步，真源是内部流程文档
+  #   （docs/agents/**、.pi/agents/*），不随开源仓库分发。真源缺席 ⇒ 判据不满足 ⇒
+  #   not_implemented（三态语义：显式可见、不被读作通过，也不把开源检出判成 failed）。
+  total=0
+  missing=0
+  while IFS=$'\t' read -r src dst; do
+    case "$src" in '' | '#'*) continue ;; esac
+    total=$((total + 1))
+    [ -e "${ROOT_DIR}/${src}" ] || missing=$((missing + 1))
+  done <"$map"
+  if [ "$missing" -gt 0 ]; then
+    printf '映射真源缺失 %s/%s 条（内部流程文档不随开源仓库分发）→ 判据不满足\n' "$missing" "$total"
+    return 1
+  fi
   n="$(grep -cvE '^[[:space:]]*(#|$)' "$map" || true)"
   if [ "${n:-0}" -lt 1 ]; then
     printf '映射表无有效条目 → fail-closed\n'
@@ -791,6 +806,13 @@ probe_mapping() {
   local s="${SCRIPT_DIR}/check-ac-tc-mapping.sh"
   if [ ! -f "$s" ]; then
     printf '门禁脚本缺失：scripts/check-ac-tc-mapping.sh（T11 #84；AC-9-2）\n'
+    return 1
+  fi
+  # ★开源检出守卫：AC↔TC 映射矩阵本体在 docs/tasks/issue-3.md（内部任务台账，不随
+  #   开源仓库分发）。台账缺席 ⇒ 判据不满足 ⇒ not_implemented（三态语义：显式可见，
+  #   不被读作通过，也不把开源检出判成 failed）。
+  if [ ! -f "${ROOT_DIR}/docs/tasks/issue-3.md" ]; then
+    printf '映射矩阵台账缺失：docs/tasks/issue-3.md（内部任务台账不随开源仓库分发）→ 判据不满足\n'
     return 1
   fi
   printf '门禁脚本就绪：scripts/check-ac-tc-mapping.sh（每 AC ≥1 用例 + 负例自检）\n'

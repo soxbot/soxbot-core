@@ -5056,6 +5056,8 @@ catalog! { Key:
     SesOpSyncFork = { zh: "fork 计数同步", en: "sync fork counters", ja: "fork カウンタの同期" },
     /// session op：`重命名会话`。
     SesOpRename = { zh: "重命名会话", en: "rename session", ja: "セッション名の変更" },
+    /// session op：`写入会话模型选择`。
+    SesOpSetModel = { zh: "写入会话模型选择", en: "write session model override", ja: "セッションモデル選択の書き込み" },
     /// session op：`导入计数同步`。
     SesOpSyncImport = { zh: "导入计数同步", en: "sync import counters", ja: "インポートカウンタの同期" },
     /// session op：`查询会话`。

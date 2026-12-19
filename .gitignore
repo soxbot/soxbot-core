@@ -55,3 +55,26 @@ spikes/media-render/assets/
 # 并卡住 negative-tests.sh 的干净树守卫 exit 2）
 *.profraw
 .task/
+
+# ── 开源清理：以下文件已从 git 跟踪移出（本地保留，永不进开源仓库）──
+# 内部流程文档（业主工作流，非产品内容）
+docs/agents/
+# 内部任务台账（Release Note / 评审报告 release-*.md 仍需跟踪，故只忽略台账类）
+docs/tasks/fastlane.md
+docs/tasks/backlog*.md
+docs/tasks/plan-*.md
+docs/tasks/issue-*.md
+docs/tasks/capability-matrix.md
+docs/tasks/owner-walkthrough-*.md
+docs/tasks/evidence-*/
+docs/tasks/release-0.*-review*.md
+docs/tasks/release-0.5.0-review-appendix/
+docs/tasks/_TEMPLATE*.md
+docs/tasks/README.md
+# 历史 Release Note 是开源仓库正当内容（版本演进记录），放行跟踪
+!docs/tasks/release-*.md
+# 一次性验证 spike（不入 workspace，证据按需本地保留）
+spikes/
+# 真云探针（指向私有网关，需供应商凭证，非开源内容）
+crates/core/tests/sp5_cache_probe.rs
+bench/sp5-cache-hit-evidence.md
