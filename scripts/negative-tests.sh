@@ -724,18 +724,32 @@ case " ${m1_out} " in
 *)
   ok "$CASE (ii) crates/** ⇒ gates 不含 negative（实得 [$m1_out]）" ;;
 esac
-# (iii) 反向对照（判据有鉴别力）：纯文档面 ⇒ gates 为空（negative/unit 均不在）
+# (iii) 反向对照（判据有鉴别力）：纯文档面 ⇒ 不含 negative/unit
+#      （2026-12 起文档面会带 doc-flags：文档履约门禁的触发面 = *.md + args.rs，
+#       这是**有意**的触发面，不构成「收窄失效」；故断言改为「不含 negative/unit」）
 m1_out="$(sh -c ". '$gpf_fn'; gates_for_path 'docs/design/README.md'" 2>/dev/null)"
-if [ -z "$m1_out" ]; then
-  ok "$CASE (iii) 纯文档面 ⇒ gates 为空（negative/unit 均不在 ⇒ 判据有鉴别力）"
+case " ${m1_out} " in
+*" negative "* | *" unit "*)
+  ko "$CASE (iii) 纯文档面的 gates 意外含 negative/unit（实得 [$m1_out]）" ;;
+*)
+  ok "$CASE (iii) 纯文档面 ⇒ 不含 negative/unit（实得 [$m1_out]；判据有鉴别力）" ;;
+esac
+# (v) doc-flags 触发面（业主 2026-12）：文档面与解析器面各选中一次，
+#     普通 crate 源码（不碰文档/解析器）不选（触发面不扩大）。
+m1_doc="$(sh -c ". '$gpf_fn'; gates_for_path 'docs/design/README.md'" 2>/dev/null)"
+m1_args="$(sh -c ". '$gpf_fn'; gates_for_path 'crates/cli/src/args.rs'" 2>/dev/null)"
+m1_src="$(sh -c ". '$gpf_fn'; gates_for_path 'crates/core/src/agent/supervisor.rs'" 2>/dev/null)"
+if [ "$m1_doc" = "doc-flags" ] && [ "$m1_args" = "doc-flags" ]; then
+  ok "$CASE (v) doc-flags 触发面：*.md 与 args.rs 各选中（实得 [${m1_doc}] / [${m1_args}]）"
 else
-  case " ${m1_out} " in
-  *" negative "* | *" unit "*)
-    ko "$CASE (iii) 纯文档面的 gates 意外含 negative/unit（实得 [$m1_out]）" ;;
-  *)
-    ko "$CASE (iii) 纯文档面的 gates 异常（实得 [$m1_out]）" ;;
-  esac
+  ko "$CASE (v) doc-flags 触发面异常（文档=[$m1_doc] 解析器=[$m1_args]；期望均为 doc-flags）"
 fi
+case " ${m1_src} " in
+*" doc-flags "*)
+  ko "$CASE (v) 非文档/解析器面竟选中 doc-flags（实得 [$m1_src]；触发面扩大）" ;;
+*)
+  ok "$CASE (v) 非文档/解析器面不选 doc-flags（实得 [$m1_src]）" ;;
+esac
 # (iv) 变异验证（TC-M1-3）：摘除「scripts ⇒ negative」分支 ⇒ (i) 的红必须出现
 sed 's|scripts/\*) acc="${acc} locale-robust negative" ;;|scripts/*) acc="${acc} locale-robust" ;;|' \
   "$gpf_fn" >"${gpf_fn}.mut"
