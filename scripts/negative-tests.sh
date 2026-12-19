@@ -92,8 +92,13 @@ na() { # $1=用例组说明 $2=原因
   printf '        · %s 不适用（%s）\n' "$1" "$2"
 }
 
+# ★判据必须看 **HEAD**（不是磁盘）：本脚本的全部用例都跑在 `git worktree add --detach HEAD`
+#   出来的临时树里，那棵树只含 HEAD 的内容。本地磁盘即使留着未跟踪的 docs/agents/**，
+#   worktree 里也没有 ⇒ 按磁盘判定会让开源检出照样跑出一堆与真源缺席相关的红。
 INTERNAL_DOCS_PRESENT=0
-if [ -f "${ROOT_DIR}/docs/agents/AGENTS.global.md" ]; then INTERNAL_DOCS_PRESENT=1; fi
+if git -C "${ROOT_DIR}" cat-file -e "HEAD:docs/agents/AGENTS.global.md" 2>/dev/null; then
+  INTERNAL_DOCS_PRESENT=1
+fi
 
 assert_eq() { # $1=期望 $2=实际 $3=用例说明
   if [ "$1" = "$2" ]; then
