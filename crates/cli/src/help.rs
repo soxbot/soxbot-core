@@ -149,6 +149,11 @@ pub const SUBCOMMANDS: &[SubcommandHelp] = &[
         usage: "--init [--force]",
         desc: Text::key(Key::HelpSubInitDesc),
     },
+    SubcommandHelp {
+        name: "onboard",
+        usage: "onboard",
+        desc: Text::key(Key::HelpSubOnboardDesc),
+    },
 ];
 
 /// 选项分组表（帮助的**唯一**真源）。

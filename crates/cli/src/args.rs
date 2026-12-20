@@ -114,6 +114,8 @@ pub struct FirstArgs {
 pub enum Command {
     /// `--init [--force]`：生成/覆写配置（幂等基线不变）。
     Init { force: bool },
+    /// `onboard`：首次引导（选供应商 → 填 key/登录 → 选默认模型 → 写 models.json / config.json）。
+    Onboard,
     /// `doctor [--export]`：环境自检 + 诊断包（#107-T4）。
     Doctor { export: bool },
     /// `--print-config-schema`：导出 config.json 全量 schema（#101-T4 AC-3）。
@@ -1362,6 +1364,7 @@ where
             Some("config") => Some("config"),
             Some("install") => Some("install"),
             Some("update") => Some("update"),
+            Some("onboard") => Some("onboard"),
             Some("--init") => Some("init"),
             _ => None,
         };
@@ -1490,6 +1493,12 @@ where
                 }
             }
             Ok(Command::Init { force })
+        }
+        "onboard" => {
+            if let Some(extra) = it.next() {
+                return Err(ArgsError::UnknownFlag(extra.clone()));
+            }
+            Ok(Command::Onboard)
         }
         "doctor" => {
             let mut export = false;
@@ -2151,6 +2160,11 @@ mod tests {
         assert_eq!(
             parse_args(["doctor"]),
             Ok(Command::Doctor { export: false })
+        );
+        assert_eq!(parse_args(["onboard"]), Ok(Command::Onboard));
+        assert_eq!(
+            parse_args(["onboard", "--wat"]),
+            Err(ArgsError::UnknownFlag("--wat".into()))
         );
         assert_eq!(
             parse_args(["doctor", "--export"]),

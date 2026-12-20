@@ -218,7 +218,7 @@ fn models_json() -> String {
   "providers": {
     "openai": {
       "api": "openai-completions",
-      "baseUrl": "https://api.openai.com/v1",
+      "baseUrl": "https://api.openai.com",
       "apiKey": "$OPENAI_API_KEY",
       "models": {
         "gpt-4o": {
@@ -406,7 +406,7 @@ mod tests {
         let v: Value = serde_json::from_str(&models_text).expect("合法 JSON");
         let provider = &v["providers"]["openai"];
         assert_eq!(provider["api"], "openai-completions");
-        assert_eq!(provider["baseUrl"], "https://api.openai.com/v1");
+        assert_eq!(provider["baseUrl"], "https://api.openai.com");
         let key = provider["apiKey"].as_str().expect("apiKey");
         assert!(key.starts_with('$'), "R13：必须是 $ENV_VAR 引用：{key}");
         let model = &provider["models"]["gpt-4o"];

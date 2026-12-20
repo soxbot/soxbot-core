@@ -15,6 +15,7 @@ soxbot 0.5.0 —— 常驻 Runtime + 多 Shell 的 AI agent
   models sync [--url <u>] [--out <file>]       从聚合平台拉模型目录，生成 models.json 候选片段（人工审阅合并；无网络 fail-closed）
   update <--all|--skills|--models|--self>      更新已安装技能 / 回显模型清单 / 打印升级指引（零下载、零执行）
   --init [--force]                             幂等生成 ~/.soxbot 骨架（已存在则跳过，不覆盖）
+  onboard                                      首次引导：选供应商 → 登录或填 API key → 选默认模型（写入 models.json / config.json）
 
 选项：
 

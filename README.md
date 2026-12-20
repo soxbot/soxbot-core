@@ -65,9 +65,15 @@ cargo install --path crates/cli   # installs to ~/.cargo/bin/soxbot
 export OPENAI_API_KEY=<your key>   # or your provider's env var
 cd <your project>                  # the workspace is the process cwd (sandbox boundary)
 
+soxbot onboard                     # first run: pick a provider, paste a key, pick a model
 soxbot                             # start the TUI
 soxbot -p "count TODOs under src/ and write docs/todos.md"   # one-shot, non-interactive
 ```
+
+`soxbot onboard` is a three-step guide (pick a provider → paste the API key → pick the
+default model) that writes `~/.soxbot/models.json` and `config.json`. The key itself goes
+into the macOS keychain (never into `models.json`, which only stores the `$ENV` reference);
+on other platforms the guide tells you which environment variable to export.
 
 On the first interactive run, if `~/.soxbot/config.json` or `models.json` is missing,
 soxbot asks `[y/N]` and creates the default files when you answer `y`. Non-interactive

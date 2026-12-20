@@ -402,6 +402,84 @@ catalog! { Key:
         en: "Idempotently generate the ~/.soxbot skeleton (skip if present, never overwrite)",
         ja: "~/.soxbot の骨組みを冪等生成（存在すればスキップ、上書きしない）"
     },
+    /// 子命令 `onboard`：首次引导（选供应商 → 填 key / 登录 → 选默认模型 → 写 models.json / config.json）。
+    HelpSubOnboardDesc = {
+        zh: "首次引导：选供应商 → 登录或填 API key → 选默认模型（写入 models.json / config.json）",
+        en: "First-run guide: pick a provider → sign in or paste an API key → pick the default model (writes models.json / config.json)",
+        ja: "初回ガイド：プロバイダーを選ぶ → ログインまたは API キー入力 → 既定モデルを選ぶ（models.json / config.json に書き込み）"
+    },
+    /// `onboard`：非交互终端（stdin/stdout 非 TTY）拒绝，不写盘。
+    OnboardNoTty = {
+        zh: "onboard 需要交互终端（stdin 与 stdout 均为 TTY）；非交互环境请改用 `soxbot --init`",
+        en: "onboard needs an interactive terminal (stdin and stdout must both be TTYs); in non-interactive environments use `soxbot --init` instead",
+        ja: "onboard には対話端末が必要です（stdin と stdout が共に TTY）；非対話環境では `soxbot --init` を使ってください"
+    },
+    /// `onboard` 标题行。
+    OnboardTitle = {
+        zh: "soxbot 首次引导",
+        en: "soxbot first-run guide",
+        ja: "soxbot 初回ガイド"
+    },
+    /// `onboard` 第一步：选供应商（序号，回车取消）。
+    OnboardPickProvider = {
+        zh: "选择供应商（序号；回车取消）：",
+        en: "Pick a provider (number; Enter to cancel):",
+        ja: "プロバイダーを選択（番号；Enter でキャンセル）:"
+    },
+    /// `onboard` 第二步：填 API key 提示（`{}` = 环境变量名）。
+    OnboardAskKey = {
+        zh: "粘贴 {} 的 API key（回车取消）：",
+        en: "Paste the {} API key (Enter to cancel):",
+        ja: "{} の API キーを貼り付け（Enter でキャンセル）:"
+    },
+    /// `onboard` 第二步：未输入 key ⇒ 取消。
+    OnboardKeyEmpty = {
+        zh: "未输入 key：已取消，未写入任何文件。",
+        en: "no key entered: cancelled, nothing was written.",
+        ja: "キーが未入力のためキャンセルしました。ファイルは書き込まれていません。"
+    },
+    /// `onboard` 第三步：选默认模型（序号；回车用默认）。
+    OnboardPickModel = {
+        zh: "选择默认模型（序号；回车用 {}）：",
+        en: "Pick the default model (number; Enter for {}):",
+        ja: "既定モデルを選択（番号；Enter で {}）:"
+    },
+    /// `onboard`：输入序号非法。
+    OnboardBadPick = {
+        zh: "无效的序号：{}",
+        en: "invalid choice: {}",
+        ja: "無効な番号です: {}"
+    },
+    /// `onboard` 完成：写入两个文件（`{}` = provider/model，`{}` = 文件路径）。
+    OnboardWritten = {
+        zh: "已写入 {}：默认模型 {}（{}）",
+        en: "wrote {}: default model {} ({})",
+        ja: "{} に書き込みました：既定モデル {}（{}）"
+    },
+    /// `onboard`：完成后的下一步提示。
+    OnboardNextHint = {
+        zh: "完成。运行 `soxbot` 开始。",
+        en: "Done. Run `soxbot` to start.",
+        ja: "完了。`soxbot` を実行して開始してください。"
+    },
+    /// `onboard`：凭据已存 keychain（`{}` = 条目名）。
+    OnboardKeyStored = {
+        zh: "凭据已存入 keychain（条目 {}）",
+        en: "credential stored in the keychain (entry {})",
+        ja: "認証情報を keychain に保存しました（エントリー {}）"
+    },
+    /// `onboard`：keychain 写入失败（`{}` = 原因，`{}` = 环境变量名）。
+    OnboardKeyStoreFailed = {
+        zh: "凭据写入 keychain 失败：{}（可改为设置环境变量 {}）",
+        en: "failed to store the credential in the keychain: {} (you can export {} instead)",
+        ja: "keychain への保存に失敗：{}（環境変数 {} を設定する方法もあります）"
+    },
+    /// `onboard`：本平台没有 keychain（`{}` = 环境变量名）。
+    OnboardNoKeychain = {
+        zh: "此平台没有 keychain：请在外壳里 export {}（本向导不保存明文 key）",
+        en: "no keychain on this platform: export {} in your shell (this guide never stores a plaintext key)",
+        ja: "このプラットフォームには keychain がありません：シェルで {} を export してください（本ガイドは平文キーを保存しません）"
+    },
 
     // 分组标题。
     /// 分组标题「运行与输出」。

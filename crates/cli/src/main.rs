@@ -35,6 +35,7 @@ fn main() {
         Command::RenderGallery { color } => cmd_render_gallery(color),
         Command::Help { topic } => cmd_help(topic),
         Command::Init { force } => cmd_init(force),
+        Command::Onboard => cmd_onboard(),
         Command::Doctor { export } => cmd_doctor(export),
         Command::PrintConfigSchema => cmd_print_config_schema(),
         Command::RunPrint {
@@ -398,6 +399,77 @@ fn cmd_init(force: bool) {
         Ok(report) => print_report(&report),
         Err(e) => {
             eprintln!("soxbot init: {}", e.message(lang));
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `onboard` 的终端 IO：`say` 写 stdout；`read_line(echo)` 从 stdin 读一行
+/// （`echo=false` 时经 `EchoGuard` 关回显，读完恢复）。
+struct TermIo;
+
+impl soxbot_cli::OnboardIo for TermIo {
+    fn say(&mut self, line: &str) {
+        println!("{line}");
+    }
+    fn read_line(&mut self, echo: bool) -> Option<String> {
+        use std::io::{BufRead as _, Write as _};
+        let mut line = String::new();
+        if !echo {
+            // 掩码输入：关回显（非 tty ⇒ Err ⇒ 退回普通读取，不硬错）。
+            let _guard = soxbot_shell_tui::secret::EchoGuard::new().ok();
+            let _ = std::io::stdout().flush();
+            let n = std::io::stdin().lock().read_line(&mut line).ok()?;
+            if n == 0 {
+                return None;
+            }
+            println!();
+            return Some(line);
+        }
+        let _ = std::io::stdout().flush();
+        let n = std::io::stdin().lock().read_line(&mut line).ok()?;
+        if n == 0 { None } else { Some(line) }
+    }
+}
+
+/// 交互环境下的凭据存储：macOS 用 keychain；其它平台 None（不落明文）。
+fn onboard_credential_store() -> Option<Box<dyn soxbot_core::provider::keychain::CredentialStore>> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(Box::new(soxbot_core::provider::keychain::MacKeychain))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// `soxbot onboard`：首次引导（行式 CLI）。
+///
+/// 非交互终端（stdin 或 stdout 非 TTY）⇒ 报错退出 1，**不写盘**。
+fn cmd_onboard() {
+    use std::io::IsTerminal as _;
+    let lang = soxbot_core::i18n::resolve_lang(None).lang;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        eprintln!("soxbot onboard: {}", Key::OnboardNoTty.get(lang));
+        std::process::exit(1);
+    }
+    let paths = match RuntimePaths::resolve() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("soxbot onboard: {e}");
+            std::process::exit(1);
+        }
+    };
+    let store = onboard_credential_store();
+    let mut io = TermIo;
+    match soxbot_cli::run_onboard(&paths, lang, &mut io, store.as_deref()) {
+        Ok(Some(_)) => {
+            println!("{}", Key::OnboardNextHint.get(lang).to_string());
+        }
+        Ok(None) => std::process::exit(1),
+        Err(e) => {
+            eprintln!("soxbot onboard: {e}");
             std::process::exit(1);
         }
     }

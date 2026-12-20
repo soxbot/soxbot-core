@@ -195,9 +195,11 @@ cmp_set() {
 
 # --- 期望值表（源自 Issue #32 §2.3 值表，逐条写死）---------------------------
 
-EXP_SEC5_ROWS=10
+# 2026-12：`onboard`（plan-onboard-provider-login S1）进 §5 表（期次 M1c）⇒ 行数 10→11，
+# M1c 分布 4→5。有意识的表面扩张，与 §6 的 #132/#124 登记同款。
+EXP_SEC5_ROWS=11
 EXP_SEC5_M1A=5 # soxbot / -p / --init / runtime / version
-EXP_SEC5_M1C=4 # config / install / update / doctor
+EXP_SEC5_M1C=5 # config / install / update / doctor / onboard
 EXP_SEC5_M2P=1 # gui
 
 EXP_CMD_TOTAL=28

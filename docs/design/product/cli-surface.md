@@ -102,6 +102,7 @@
 | `soxbot` / `soxbot "<prompt>"` | 启动 TUI（自动拉起 Runtime）；带 prompt 作为首条输入 | M1a |
 | `soxbot -p "<goal>"` | 一次性执行并打印结果后退出（对齐 pi 的 `-p`） | M1a |
 | `soxbot --init` | 初始化向导（见 §4） | M1a（同格注明：`--force` → M1c） |
+| `soxbot onboard` | 首次引导：选供应商 → 填 key/登录 → 选默认模型（写 models.json / config.json） | M1c |
 | `soxbot config <get\|set\|edit\|path\|list>` | 配置读写（对齐 pi 的 `pi config`） | M1c |
 | `soxbot install <source>` | 安装技能/扩展包（对齐 pi 的 `pi install`；支持 npm/git/path） | M1c |
 | `soxbot update [--all\|--skills\|--models\|--self]` | 更新（对齐 pi 的 `pi update`） | M1c |

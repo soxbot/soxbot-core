@@ -29,6 +29,8 @@ self_check() {
   grep -q 'canned' "${CASES_DIR}/mock-provider.py" 2>/dev/null || { printf 'e2e: mock-provider.py 缺 canned 场景\n'; fails=1; }
   # 渲染画廊（业主 2026-10-28：每种段落真实渲染一遍供人眼验证 + 机械锚点防退化）
   [ -f "${CASES_DIR}/case-render-gallery.sh" ] || { printf 'e2e: 缺渲染画廊用例（--render-gallery）\n'; fails=1; }
+  # onboard 向导（plan-onboard-provider-login S1）：PTY 三步 + 非交互拒绝
+  [ -f "${CASES_DIR}/case-onboard-pty.sh" ] || { printf 'e2e: 缺 onboard 向导用例（case-onboard-pty.sh）\n'; fails=1; }
   # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
   if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
     printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'
@@ -91,6 +93,12 @@ gallery_run() {
   bash "${CASES_DIR}/case-render-gallery.sh"
 }
 
+# onboard 向导：PTY 三步走完 + 非交互拒绝（本地可跑，不需凭证）。
+onboard_run() {
+  printf '[e2e] case-onboard-pty.sh（onboard 向导：PTY 三步 + 非交互拒绝）\n'
+  bash "${CASES_DIR}/case-onboard-pty.sh"
+}
+
 case "${1:-}" in
   ""|--self-check) self_check ;;
   --real) real_run ;;
@@ -99,5 +107,6 @@ case "${1:-}" in
   --tc5) tc5_run ;;
   --vt100) vt100_run ;;
   --gallery) gallery_run ;;
-  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030|--tc5|--vt100|--gallery]\n' >&2; exit 2 ;;
+  --onboard) onboard_run ;;
+  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030|--tc5|--vt100|--gallery|--onboard]\n' >&2; exit 2 ;;
 esac

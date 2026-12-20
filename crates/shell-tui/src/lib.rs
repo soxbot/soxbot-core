@@ -28,6 +28,8 @@ pub mod screen;
 pub mod scroll;
 /// 转录内搜索（backlog#2，backlog 语义照 pi `alt-screen-search.js`）。
 pub mod search;
+/// 掩码输入（onboard 向导用）：关终端回显 + RAII 恢复。
+pub mod secret;
 pub mod slash;
 // ADR-033 D1 呈现面：subagent / 后台任务的树形状态区（纯逻辑，可单测）。
 pub mod status_area;

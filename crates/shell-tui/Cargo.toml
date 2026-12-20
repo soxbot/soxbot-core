@@ -16,7 +16,7 @@ soxbot-protocol = { path = "../protocol" }
 # T7（Issue #79）：终端事件/AlternateScreen/resize；unicode-width 处理 CJK 宽度（§4.12 风险表）
 crossterm = "=0.29.0"
 # #112-P5c：OSC 配色查询非阻塞读（安全封装；workspace forbid unsafe）
-rustix = { version = "=1.1.5", features = ["std"] }
+rustix = { version = "=1.1.5", features = ["std", "termios"] }
 unicode-width = "=0.2.2"
 # backlog#8/#9：UAX#29 词边界（pi Intl.Segmenter 等价；ASCII 面实测等价，D-57 变更）
 unicode-segmentation = "=1.13.3"
