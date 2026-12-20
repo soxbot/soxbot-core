@@ -33,6 +33,8 @@ self_check() {
   [ -f "${CASES_DIR}/case-onboard-pty.sh" ] || { printf 'e2e: 缺 onboard 向导用例（case-onboard-pty.sh）\n'; fails=1; }
   # 首跑引导（S6）：裸 soxbot 自动进向导 → 直接进 TUI；取消不闪屏不写盘
   [ -f "${CASES_DIR}/case-s6-first-run-onboard.sh" ] || { printf 'e2e: 缺首跑引导用例（case-s6-first-run-onboard.sh）\n'; fails=1; }
+  # 审批面板（业主 2026-12）：输入框上方横排三按钮（vt100 回放断言）
+  [ -f "${CASES_DIR}/case-approval-panel-vt100.sh" ] || { printf 'e2e: 缺审批面板用例（case-approval-panel-vt100.sh）\n'; fails=1; }
   # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
   if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
     printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'
@@ -107,6 +109,11 @@ s6_run() {
   bash "${CASES_DIR}/case-s6-first-run-onboard.sh"
 }
 
+approval_run() {
+  printf '[e2e] case-approval-panel-vt100.sh（审批面板：输入框上方横排三按钮）\n'
+  bash "${CASES_DIR}/case-approval-panel-vt100.sh"
+}
+
 case "${1:-}" in
   ""|--self-check) self_check ;;
   --real) real_run ;;
@@ -117,5 +124,6 @@ case "${1:-}" in
   --gallery) gallery_run ;;
   --onboard) onboard_run ;;
   --s6) s6_run ;;
-  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030|--tc5|--vt100|--gallery|--onboard|--s6]\n' >&2; exit 2 ;;
+  --approval-panel) approval_run ;;
+  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030|--tc5|--vt100|--gallery|--onboard|--s6|--approval-panel]\n' >&2; exit 2 ;;
 esac

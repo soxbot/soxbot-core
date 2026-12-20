@@ -709,8 +709,66 @@ pub struct FrameCtx<'a> {
     /// 与 `activity_hint` 同纪律：**只渲活动区，不入 `sb`**（不进 transcript）。
     /// 每项 = (SGR 参数串, 文本)；SGR 为空 ⇒ 裸文本。空切片 ⇒ 不占行。
     pub events: &'a [(String, String)],
+    /// **审批面板**（`None` = 无待批请求 ⇒ 不占行）。
+    ///
+    /// 业主 2026-12 需求：「当执行命令需要用户审批的时候，回显不明显……需要在输入框
+    /// 上方显示审批的几个选项，横排」。改造前的唯一呈现是 `sb.push` 进 transcript 的
+    /// 两行文本——它随内容增长被顶走，且与普通输出无视觉区隔，用户会漏看。
+    ///
+    /// 本面板**只渲活动区**（每帧重画、钉在输入框上方、**不入 `sb`**），与
+    /// `activity_hint` / `status_area` 同纪律。位置：状态区树之后、补全菜单之前
+    ///（紧邻输入框 ⇒ 眼睛不用跑）。
+    pub approval: Option<&'a ApprovalPanel<'a>>,
     pub width: usize,
     pub height: usize,
+}
+
+/// 审批面板的呈现态（输入框上方的常驻选择块）。
+///
+/// 由 cli 侧从 `ApprovalRequest`（core）派生——本 crate 不依赖 core，故在此定义
+/// 同构的呈现结构（判例同 [`crate::approval::PromptAnswer3`]）。
+#[derive(Debug, Clone, Copy)]
+pub struct ApprovalPanel<'a> {
+    /// 已截断的题面命令文本（渲染层不再截断，由调用方给短形态）。
+    pub command: &'a str,
+    /// 附加提示（`ApprovalRequest::note`；None = 不画该行）。
+    pub note: Option<&'a str>,
+    /// 标题行（**按操作类型出词**——本通道也收 fs 写/网络外发，不能固定写 bash）。
+    ///
+    /// 由 cli 按 `ApprovalKind` 选用 [`crate::strs`] 里的四条标题之一。
+    pub title: &'static str,
+    /// 面板三色（缺省降级裸文本）。
+    pub colors: ApprovalColors<'a>,
+}
+
+/// 审批面板用色：标题警示 / 命令 dim / 按钮高亮边框。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ApprovalColors<'a> {
+    /// 标题（警示色，`Str::warn` 同源 token）。
+    pub warn: Option<&'a str>,
+    /// 命令文本（muted）。
+    pub dim: Option<&'a str>,
+    /// 按钮外框（`Str::border` 同源）。
+    pub border: Option<&'a str>,
+    /// 第一个按钮的高亮（告诉用户「按 y 是最常见的选择」）。
+    pub accent: Option<&'a str>,
+}
+
+/// 审批面板的实际占行数（无 note = 3 行基；按钮行按宽度可能折行）。
+///
+/// 供 [`crate::layout::FrameBudget`] 的 reserved 预算用（唯一真源在此——渲染段与
+/// 预算段必须同源，否则面板会盖掉正文或留下空行）。
+#[must_use]
+pub fn approval_panel_lines(panel: Option<&ApprovalPanel<'_>>, width: usize) -> usize {
+    match panel {
+        None => 0,
+        Some(p) => {
+            let btn_rows = crate::approval::approval_buttons_rows(width.saturating_sub(1)).len();
+            let note = if p.note.is_some() { 1 } else { 0 };
+            // 标题 + 命令 + (note) + 按钮行
+            2 + note + btn_rows
+        }
+    }
 }
 
 /// 状态区 4 色（#112-P6d）：SGR 参数串直通（None=裸文本降级）。
@@ -896,6 +954,16 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         ctx.activity_hint
     };
     let hint_reserved = if hint_line.is_some() { 1 } else { 0 };
+    // **审批面板（业主 2026-12）**：输入框上方的常驻选择块。
+    //
+    // 改造前审批提示只有 `sb.push` 进 transcript 的两行文本——它会随内容增长被顶走、
+    // 且与普通输出无区隔。本面板钉在输入框上方、每帧重画、**不入 `sb`**。
+    // 预算走 `bg` 槽位（TUI-layout M2 起恒 0 的保留槽——语义同为「输入框上方的
+    // 常驻块」，复用可维持七项预算面稳定、不动既有钉死测试）。
+    // 小屏（< SMALL_SCREEN_MIN）时让位：正文与输入是底线功能（M4 口径），且审批
+    // 态下键位不看面板也能作答。
+    let approval_panel = if small_screen { None } else { ctx.approval };
+    let approval_reserved = approval_panel_lines(approval_panel, width);
     // current events 行（最多 3 行；在输入框下方，紧随下边框之后）。
     let mut events_lines: &[(String, String)] = if small_screen { &[] } else { ctx.events };
     let mut events_reserved = events_lines.len();
@@ -908,7 +976,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             base: reserved,
             completions: completions.len(),
             spacer,
-            bg: 0,
+            bg: approval_reserved,
             tree: tree_reserved,
             hint: hint_reserved,
             events: events_reserved,
@@ -922,6 +990,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
                 reserved
                     + completions.len()
                     + spacer
+                    + approval_reserved
                     + tree_reserved
                     + hint_reserved
                     + events_reserved,
@@ -931,7 +1000,12 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             events_lines = &[];
             events_reserved = 0;
             body = height.saturating_sub(
-                reserved + completions.len() + spacer + tree_reserved + hint_reserved,
+                reserved
+                    + completions.len()
+                    + spacer
+                    + approval_reserved
+                    + tree_reserved
+                    + hint_reserved,
             );
         }
         let _ = body; // 最终 body_lines 由下方 budget 统一算
@@ -941,7 +1015,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         base: reserved,
         completions: completions.len(),
         spacer,
-        bg: 0,
+        bg: approval_reserved,
         tree: tree_reserved,
         hint: hint_reserved,
         events: events_reserved,
@@ -1061,6 +1135,45 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // 位于树与上边框之间；未打开时树的下沿就是上边框）。
     for row in &tree_lines {
         lines.push(pad_to_width(row, width.saturating_sub(1)));
+    }
+    // ── 审批面板：**钉在输入框上方**（业主 2026-12：「在输入框上方，显示审批的
+    // 几个选项，横排……一定要明确显示出来让用户选」）──
+    //
+    // 顺序：正文 → 阶段提示 → spacer → 状态区树 → **审批面板** → 补全菜单 →
+    // 上边框 → 输入 → 下边框 → events → 统计行 → footer。
+    //
+    // 为什么放在补全菜单**之前**：菜单是「用户正在打字的辅助」，审批是「用户必须
+    // 先处理的阻塞」——阻塞项要紧贴输入框、在辅助之下更靠近眼睛。
+    if let Some(p) = approval_panel {
+        let row_w = width.saturating_sub(1);
+        let paint = |sgr: Option<&str>, text: &str| -> String {
+            match sgr {
+                Some(s) if !s.is_empty() => format!("\u{1b}[{s}m{text}\u{1b}[0m"),
+                _ => text.to_string(),
+            }
+        };
+        let ac = p.colors;
+        // 1) 标题行（警示色；按操作类型出词，由调用方选）
+        lines.push(pad_to_width(&paint(ac.warn, p.title), row_w));
+        // 2) 命令行（dim；已由调用方预截断，这里再兜一层防溢出）
+        let cmd_line = crate::strs::APPROVAL_PANEL_COMMAND
+            .current()
+            .replace("{c}", &crate::approval::truncate_to_cols(p.command, row_w));
+        lines.push(pad_to_width(&paint(ac.dim, &cmd_line), row_w));
+        // 3) 附加提示行（Lane C 替换体等；无则整行省略）
+        if let Some(note) = p.note.map(str::trim).filter(|n| !n.is_empty()) {
+            let note_line = crate::strs::APPROVAL_PANEL_NOTE
+                .current()
+                .replace("{n}", &crate::approval::truncate_to_cols(note, row_w));
+            lines.push(pad_to_width(&paint(ac.warn, &note_line), row_w));
+        }
+        // 4) 横排三按钮（窄屏按按钮边界折行，不劈按钮）
+        let btn_rows = crate::approval::approval_buttons_rows(row_w);
+        for (i, b) in btn_rows.iter().enumerate() {
+            // 第一行按钮用 accent（最常见的 y 最显眼）；其余用 border 降级。
+            let sgr = if i == 0 { ac.accent } else { ac.border };
+            lines.push(pad_to_width(&paint(sgr, b), row_w));
+        }
     }
     // #112-P4d/#112-P6d/#136 TUI-3：状态段（转轮 + 7 态标签 + 当前工具 + nodes + skill）
     // 从独立行搬进**输入框上边框**（pi `embedWorkingStatus`）。pi 只在「运行中」挂
@@ -2045,6 +2158,7 @@ mod frame_tests {
             colors: Default::default(),
             status_area: None,
             activity_hint: None,
+            approval: None,
             events: &[],
             width,
             height,
@@ -2503,6 +2617,7 @@ mod footer_tests {
             colors: Default::default(),
             status_area: None,
             activity_hint: None,
+            approval: None,
             events: &[],
             width,
             height,
@@ -3348,6 +3463,142 @@ mod tui3_border_tests {
         assert!(
             rows.iter().any(|r| r.starts_with("  九")),
             "续行含第 19 字：{rows:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod approval_panel_tests {
+    use super::*;
+
+    fn panel_ctx<'a>(p: &'a ApprovalPanel<'a>, width: usize, height: usize) -> FrameCtx<'a> {
+        FrameCtx {
+            text: "some transcript",
+            state: TuiState::Tool,
+            line: "",
+            queued: None,
+            usage: None,
+            usage_tokens: (0, 0),
+            usage_cache_tokens: (0, 0),
+            usage_cost: None,
+            home: None,
+            git_branch: None,
+            session_name: None,
+            thinking: None,
+            current_tool: Some("bash"),
+            skill_count: 0,
+            nodes_progress: None,
+            cwd: "~/w",
+            provider_model: "p/m",
+            intent_model: None,
+            spinner_tick: 0,
+            cursor_pos: None,
+            completion: CompletionView::default(),
+            colors: StatusColors::default(),
+            status_area: None,
+            activity_hint: None,
+            approval: Some(p),
+            events: &[],
+            width,
+            height,
+        }
+    }
+
+    /// 业主需求（2026-12）：审批面板必须画在**输入框上方**。
+    ///
+    /// 判据：面板的按钮行出现在输入框上边框（`────`）**之前**（行号更小）。
+    #[test]
+    fn approval_panel_renders_above_the_input_box() {
+        let p = ApprovalPanel {
+            command: "rm -rf /tmp/x",
+            note: None,
+            title: "⚠ this bash command needs your approval",
+            colors: ApprovalColors::default(),
+        };
+        let frame = build_frame(&panel_ctx(&p, 100, 30));
+        let rows: Vec<&str> = frame.split("\r\n").collect();
+        let btn = rows
+            .iter()
+            .position(|r| r.contains("[ y ]"))
+            .expect("面板按钮行应出现在帧里");
+        // 输入框上边框 = 第一行只由 ─ 组成（且够长）的行。
+        let border = rows
+            .iter()
+            .position(|r| {
+                let t = r.trim_end();
+                t.len() > 10 && t.chars().all(|c| c == '─')
+            })
+            .expect("应有输入框横线");
+        assert!(btn < border, "按钮行({btn})必须在上边框({border})之前");
+        assert!(frame.contains("rm -rf /tmp/x"), "命令原文应在面板里");
+    }
+
+    /// 有 note 时多占一行，且 note 也在上边框之上。
+    #[test]
+    fn approval_panel_note_adds_a_row_above_border() {
+        let p = ApprovalPanel {
+            command: "echo $(rm -rf /)",
+            note: Some("命令替换体内含难逆操作"),
+            title: "⚠ this bash command needs your approval",
+            colors: ApprovalColors::default(),
+        };
+        let frame = build_frame(&panel_ctx(&p, 100, 30));
+        let rows: Vec<&str> = frame.split("\r\n").collect();
+        let note_row = rows
+            .iter()
+            .position(|r| r.contains("命令替换体内含难逆操作"))
+            .expect("note 行应出现");
+        let border = rows
+            .iter()
+            .position(|r| {
+                let t = r.trim_end();
+                t.len() > 10 && t.chars().all(|c| c == '─')
+            })
+            .expect("应有输入框横线");
+        assert!(
+            note_row < border,
+            "note({note_row})须在上边框({border})之前"
+        );
+        assert_eq!(
+            approval_panel_lines(Some(&p), 100),
+            2 + 1 + 1,
+            "标题 + 命令 + note + 1 行按钮"
+        );
+    }
+
+    /// 没有审批请求 ⇒ 面板不占行（帧与旧行为一致，不凭空多出空行）。
+    #[test]
+    fn no_approval_panel_means_no_extra_rows() {
+        let p = ApprovalPanel {
+            command: "ls",
+            note: None,
+            title: "⚠ this bash command needs your approval",
+            colors: ApprovalColors::default(),
+        };
+        let with = build_frame(&panel_ctx(&p, 100, 30)).split("\r\n").count();
+        let mut c = panel_ctx(&p, 100, 30);
+        c.approval = None;
+        let without = build_frame(&c).split("\r\n").count();
+        assert!(
+            with > without,
+            "有面板({with} 行)应比无面板({without} 行)多出面板行"
+        );
+        assert_eq!(approval_panel_lines(None, 100), 0);
+    }
+
+    /// 小屏（< SMALL_SCREEN_MIN）时面板让位（正文与输入是底线功能）。
+    #[test]
+    fn approval_panel_yields_on_small_screen() {
+        let p = ApprovalPanel {
+            command: "ls",
+            note: None,
+            title: "⚠ this bash command needs your approval",
+            colors: ApprovalColors::default(),
+        };
+        let frame = build_frame(&panel_ctx(&p, 100, 13)); // < 14
+        assert!(
+            !frame.contains("[ y ]"),
+            "小屏不应画面板（M4 让位口径）: {frame}"
         );
     }
 }

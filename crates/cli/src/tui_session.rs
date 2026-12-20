@@ -1240,24 +1240,29 @@ pub struct ApprovalAsk {
     pub text: String,
     /// 附加提示行（`None` = 无）。
     pub note: Option<String>,
+    /// 操作类型（bash / fs_read / fs_write / net）——面板标题据此出词，
+    /// 不得固定写「bash」（本通道 fs 写与网络外发走同一入口）。
+    pub kind: soxbot_core::tools::approval::ApprovalKind,
 }
 
 impl ApprovalAsk {
-    /// 仅文本（无提示行）。
+    /// 仅文本（无提示行；默认按 bash——既有调用点语义不变）。
     #[must_use]
     pub fn text_only(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             note: None,
+            kind: soxbot_core::tools::approval::ApprovalKind::Bash,
         }
     }
 
-    /// 从 core 的类型化请求构造（`note` 原样透传）。
+    /// 从 core 的类型化请求构造（`note` 与 `kind` 原样透传）。
     #[must_use]
     pub fn from_request(req: &soxbot_core::tools::approval::ApprovalRequest) -> Self {
         Self {
             text: req.text.clone(),
             note: req.note.clone(),
+            kind: req.kind,
         }
     }
 }
@@ -6438,6 +6443,9 @@ pub fn run_tui(
         activity_hint: Option<&'a str>,
         // **业主需求（2026-11-04）**：current events 行（输入框下方彩色瞬时事件）。
         events: &'a [(String, String)],
+        // **业主需求（2026-12）**：审批面板（None = 无待批请求 ⇒ 不占行）。
+        // 钉在输入框上方横排三按钮，替代「只往 transcript 払两行文本」的旧呈现。
+        approval: Option<&'a soxbot_shell_tui::render::ApprovalPanel<'a>>,
         // **#198 T4**：footer 成本段（cli 侧按后台价格缓存计价并格式化；None = 无价/无用量）。
         usage_cost: Option<&'a str>,
         // **#218**：intent 裁断模型（路由生效时 Some；None = 未启用 / 装配已失败）。
@@ -6500,6 +6508,7 @@ pub fn run_tui(
             status_area,
             activity_hint,
             events,
+            approval,
             width: size.0,
             height: size.1,
         }
@@ -6565,6 +6574,7 @@ pub fn run_tui(
             Some(&status_area),                                  // status_area：初始空树（不占行）
             None,                                                // activity_hint：初始无提示
             &[],                                                 // events：初始无事件
+            None,                                                // approval：初始无待批请求
             None, // usage_cost：初始无价（后台尚未拉到）
             // **backlog-model-auto-toggle S4**：裁断模型与执行目标每帧从 `config.decision` 派生
             //（`/model auto` / `/model <具体模型>` 热切换后下一帧即生效，无需重启）。
@@ -6696,6 +6706,15 @@ pub fn run_tui(
     let mut approval_wait: Option<
         std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
     > = None;
+    // **业主需求（2026-12）**：审批面板的题面（待批请求到达时赋值，作答后清空）。
+    // 只活在活动区（每帧重画、**不入 `sb`**）：旧呈现只有 `sb.push` 进 transcript 的
+    // 两行文本，随内容增长被顶走、且与普通输出无区隔。
+    // (题面命令文本, 附加提示, 操作类型) —— 渲染时拼成 `ApprovalPanel`。
+    let mut approval_panel_text: Option<(
+        String,
+        Option<String>,
+        soxbot_core::tools::approval::ApprovalKind,
+    )> = None;
     let mut pending_ack: Option<std::time::Instant> = None;
     let mut awaiting_contract = false;
     // #152 T4-A3：取消后为在途契约开的宽限起点（见 [`cancel_running`]）。
@@ -7689,6 +7708,9 @@ pub fn run_tui(
                 &q.text,
                 q.note.as_deref(),
             ));
+            // **业主需求（2026-12）**：同时置活动区面板（钉在输入框上方、横排三按钮）。
+            // transcript 那一行保留（是历史记录），面板才是「当前必须作答」的醒目标识。
+            approval_panel_text = Some((q.text.clone(), q.note.clone(), q.kind));
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalRequired);
             approval_wait = Some(ans_tx.clone());
             // **#215**：提问入流即通知后端——Mock 据此把答案门的武装线推进到
@@ -8776,6 +8798,8 @@ pub fn run_tui(
                 } else if approval_wait.take().is_some() {
                     let _ = ans_tx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
                     let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
+                    approval_panel_text = None;
+                    frame_dirty = true;
                 } else if compact_running.is_some() {
                     // #166-async-compact：取消后台压缩——置旗标 + detach 线程（与
                     // cancel_running 同口径）。compact_now 内部在 provider 读上阻塞时，
@@ -11904,11 +11928,15 @@ pub fn run_tui(
                         'y' | 'Y' => {
                             let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::AllowOnce);
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
+                            approval_panel_text = None;
+                            frame_dirty = true;
                         }
                         'a' | 'A' => {
                             let _ =
                                 atx.send(soxbot_core::tools::approval::PromptAnswer::AlwaysAllow);
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
+                            approval_panel_text = None;
+                            frame_dirty = true;
                             // 业主实测回流：按 `a` 后必须**说清后果**，否则用户仍以为「每条都要审」。
                             // 置位在 `ApprovalBridge`（进程级）⇒ 本会话后续 bash / net 不再提问。
                             // **#221 收口（8B/11B）**：文案必须如实说明 Lane C 例外——
@@ -11925,6 +11953,8 @@ pub fn run_tui(
                         'n' | 'N' => {
                             let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalDenied);
+                            approval_panel_text = None;
+                            frame_dirty = true;
                         }
                         _ => approval_wait = Some(atx), // 非 y/a/n 不消费
                     }
@@ -12445,6 +12475,10 @@ pub fn run_tui(
         // **业主实测**：选中条底色（pi `selectedBg`）——`FrameCtx` 借串，先落局部。
         let sel_sgr = crate::tui_theme::selected_sgr();
         let desc_sgr = crate::tui_theme::token_sgr("muted");
+        // 审批面板三色（与状态区/边框同源 token，主题热切随帧生效）。
+        let warn_sgr = crate::tui_theme::token_sgr("warning");
+        let border_sgr = crate::tui_theme::token_sgr("muted");
+        let user_sgr = crate::tui_theme::token_sgr("user");
         // **#198 T4**：footer 成本段——从后台价格缓存只读查价（零阻塞），
         // 四分项 token 计价、目标币种换算（裁定 A 静态表）、格式化；查不到 ⇒ None 不显示。
         let cost_line = if m.usage_tokens != (0, 0) || m.usage_cache_tokens != (0, 0) {
@@ -12465,6 +12499,28 @@ pub fn run_tui(
             .iter()
             .map(|(_, sgr, text)| (sgr.clone(), text.clone()))
             .collect();
+        // **业主需求（2026-12）**：审批面板（钉在输入框上方横排三按钮）。
+        // 色用主题 token：标题警示 / 命令 muted / 按钮高亮用 `user`（与运行态同源）。
+        let approval_panel = approval_panel_text.as_ref().map(|(cmd, note, kind)| {
+            use soxbot_core::tools::approval::ApprovalKind as K;
+            let title = match kind {
+                K::Bash => soxbot_shell_tui::strs::APPROVAL_PANEL_TITLE_BASH.current(),
+                K::FsWrite => soxbot_shell_tui::strs::APPROVAL_PANEL_TITLE_FS_WRITE.current(),
+                K::FsRead => soxbot_shell_tui::strs::APPROVAL_PANEL_TITLE_FS_READ.current(),
+                K::Net => soxbot_shell_tui::strs::APPROVAL_PANEL_TITLE_NET.current(),
+            };
+            soxbot_shell_tui::render::ApprovalPanel {
+                command: cmd.as_str(),
+                note: note.as_deref(),
+                title,
+                colors: soxbot_shell_tui::render::ApprovalColors {
+                    warn: Some(warn_sgr.as_str()),
+                    dim: Some(desc_sgr.as_str()),
+                    border: Some(border_sgr.as_str()),
+                    accent: Some(user_sgr.as_str()),
+                },
+            }
+        });
         let ctx = make_ctx(
             &m,
             body.as_str(),
@@ -12505,6 +12561,8 @@ pub fn run_tui(
             Some(&status_area),
             activity_hint.as_deref(),
             &events_view,
+            // **业主需求（2026-12）**：审批面板（钉在输入框上方横排三按钮）。
+            approval_panel.as_ref(),
             cost_line.as_deref(),
             // **backlog-model-auto-toggle S4**：裁断模型与执行目标每帧从 `config.decision` 派生。
             intent_parts.as_ref().map(|(j, _)| j.as_str()),
@@ -13099,6 +13157,7 @@ mod tests {
             colors: soxbot_shell_tui::render::StatusColors::default(),
             status_area: Some(&status),
             activity_hint: None,
+            approval: None,
             events: &[],
             width: 80,
             height: 24,
@@ -28152,6 +28211,7 @@ mod tc_obs_hint_tests {
             colors: soxbot_shell_tui::render::StatusColors::default(),
             status_area: None,
             activity_hint: Some("⏳ 工具执行中 · bash · 已运行 12s"),
+            approval: None,
             width: 80,
             height: 24,
         };
@@ -29592,5 +29652,62 @@ mod ice_s2_tests {
             backend.frames_contain("⟳ 模型：jingyuan/glm-4.7"),
             "取消终态也须回显生效模型（AC-4 三终态各恰一行）"
         );
+    }
+}
+
+#[cfg(test)]
+mod s5_approval_panel_tests {
+    use super::*;
+
+    /// `ApprovalAsk` 必须携带 **kind**（操作类型）——面板标题据此出词。
+    ///
+    /// 本通道同时收 fs 写 / 网络外发 / fs 读（`ApprovalKind` 四态），若丢了 `kind`，
+    /// 面板只能固定写「bash 命令」⇒ 用户会看到一条写着 bash 的 fs 写确认（不诚实）。
+    #[test]
+    fn approval_ask_carries_operation_kind() {
+        use soxbot_core::tools::approval::{ApprovalKind, ApprovalRequest};
+        // (1) from_request 必须原样透传 kind（四种全测）。
+        for kind in [
+            ApprovalKind::Bash,
+            ApprovalKind::FsWrite,
+            ApprovalKind::FsRead,
+            ApprovalKind::Net,
+        ] {
+            let req = ApprovalRequest::new(kind, "probe");
+            let ask = ApprovalAsk::from_request(&req);
+            assert_eq!(ask.kind, kind, "from_request 丢了 kind: {kind:?}");
+            assert_eq!(ask.text, "probe");
+        }
+        // (2) text_only 默认 bash（既有调用点语义不变）。
+        assert_eq!(
+            ApprovalAsk::text_only("ls").kind,
+            ApprovalKind::Bash,
+            "text_only 的缺省 kind 应保持 Bash"
+        );
+    }
+
+    /// 面板标题按**操作类型**出词：fs 写不能写出「bash」。
+    #[test]
+    fn panel_title_follows_operation_kind() {
+        // 用显式 `get(lang)`（不读全局态）⇒ 无需持锁，并行测试互不影响。
+        let zh = soxbot_protocol::lang::Lang::Zh;
+        let bash = soxbot_shell_tui::strs::APPROVAL_PANEL_TITLE_BASH.get(zh);
+        let fsw = soxbot_shell_tui::strs::APPROVAL_PANEL_TITLE_FS_WRITE.get(zh);
+        let fsr = soxbot_shell_tui::strs::APPROVAL_PANEL_TITLE_FS_READ.get(zh);
+        let net = soxbot_shell_tui::strs::APPROVAL_PANEL_TITLE_NET.get(zh);
+        assert!(bash.contains("bash"), "bash 标题应含 bash: {bash}");
+        assert!(
+            !fsw.contains("bash"),
+            "fs 写标题不得写 bash（用户会以为在批准 shell）: {fsw}"
+        );
+        assert!(!fsr.contains("bash"), "fs 读标题不得写 bash: {fsr}");
+        assert!(!net.contains("bash"), "网络标题不得写 bash: {net}");
+        // 四条互不相同（否则分派等于没做）。
+        let all = [bash, fsw, fsr, net];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert_ne!(all[i], all[j], "标题 {i} 与 {j} 重复");
+            }
+        }
     }
 }

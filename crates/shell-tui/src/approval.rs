@@ -52,6 +52,74 @@ pub fn answer_from_key(key: char) -> Option<PromptAnswer3> {
     }
 }
 
+/// 把题面命令裁成能放下的短形态（超宽加 `…`）。
+///
+/// 判据用**显示列**（CJK 占 2 列，逐字符预算）——按字节截会把多字节字符劈开。
+#[must_use]
+pub fn truncate_to_cols(text: &str, max_cols: usize) -> String {
+    if max_cols == 0 {
+        return String::new();
+    }
+    // 控制字符先压成空格（`\n` / `\r` / 制表）——否则题面会被撑成多行，
+    // 面板的固定行数预算立刻算错。**必须在短文本快速返回之前做**。
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if crate::render::visible_cols(&flat) <= max_cols {
+        return flat;
+    }
+    let budget = max_cols.saturating_sub(1); // 留 1 列给省略号
+    let mut out = String::new();
+    let mut cols = 0usize;
+    for ch in flat.chars() {
+        let w = crate::render::visible_cols(&ch.to_string());
+        if cols + w > budget {
+            break;
+        }
+        out.push(ch);
+        cols += w;
+    }
+    out.push('…');
+    out
+}
+
+/// 审批面板的**横排三按钮行**（业主 2026-12 需求：横排显示几个选项）。
+///
+/// 返回若干行：一行放得下就是 1 行；终端太窄时按按钮边界折成多行（绝不把一个
+/// 按钮劈两半——用户会读不清按什么键）。每行前缀 2 空格缩进。
+#[must_use]
+pub fn approval_buttons_rows(max_cols: usize) -> Vec<String> {
+    use crate::strs::{APPROVAL_BTN_DENY, APPROVAL_BTN_ONCE, APPROVAL_BTN_SESSION};
+    let buttons = [
+        APPROVAL_BTN_ONCE.current(),
+        APPROVAL_BTN_SESSION.current(),
+        APPROVAL_BTN_DENY.current(),
+    ];
+    let total: usize = buttons.iter().map(|b| crate::render::visible_cols(b)).sum();
+    if total <= max_cols {
+        return vec![format!("  {}", buttons.concat())];
+    }
+    // 太窄：逐按钮装行（保持按钮完整）。
+    let mut rows: Vec<String> = Vec::new();
+    let mut cur = String::from("  ");
+    let mut cur_cols = 2usize;
+    for b in buttons {
+        let w = crate::render::visible_cols(b);
+        if cur_cols > 2 && cur_cols + w > max_cols {
+            rows.push(cur.clone());
+            cur = String::from("  ");
+            cur_cols = 2;
+        }
+        cur.push_str(b);
+        cur_cols += w;
+    }
+    if cur_cols > 2 {
+        rows.push(cur);
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +199,64 @@ mod t_f2_note_line {
             approval_prompt_line_with_note("ls", Some("   ")),
             approval_prompt_line("ls")
         );
+    }
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+
+    /// 横排三按钮：足够宽的终端下必须**一行**放下（业主需求「横排」）。
+    #[test]
+    fn buttons_are_horizontal_on_normal_terminal() {
+        let _lock = crate::strs::test_lock_lang();
+        let rows = approval_buttons_rows(120);
+        assert_eq!(rows.len(), 1, "正常宽度下三按钮应横排一行: {rows:?}");
+        let row = &rows[0];
+        assert!(row.contains("[ y ]"), "缺 y 按钮: {row}");
+        assert!(row.contains("[ a ]"), "缺 a 按钮: {row}");
+        assert!(row.contains("[ n ]"), "缺 n 按钮: {row}");
+        // 顺序必须是 y → a → n（与 PromptAnswer 的自然顺序一致）。
+        let (iy, ia, iny) = (
+            row.find("[ y ]").unwrap(),
+            row.find("[ a ]").unwrap(),
+            row.find("[ n ]").unwrap(),
+        );
+        assert!(iy < ia && ia < iny, "按钮顺序应为 y、a、n: {row}");
+    }
+
+    /// 窄终端：按**按钮边界**折行，绝不把一个按钮劈成两半。
+    #[test]
+    fn buttons_wrap_on_boundaries_when_narrow() {
+        let _lock = crate::strs::test_lock_lang();
+        let rows = approval_buttons_rows(40);
+        assert!(rows.len() >= 2, "窄屏应折行: {rows:?}");
+        // 每个按钮的 `[` 与 `]` 必须落在同一行（未被劈开）。
+        for b in ["[ y ]", "[ a ]", "[ n ]"] {
+            assert!(
+                rows.iter().any(|r| r.contains(b)),
+                "按钮 {b} 被劈开或是消失了: {rows:?}"
+            );
+        }
+    }
+
+    /// 截断按**显示列**（CJK 占 2 列）：不能超出预算，且必须带省略号。
+    #[test]
+    fn truncate_respects_display_columns() {
+        let s = "甲".repeat(50); // 100 列
+        let out = truncate_to_cols(&s, 20);
+        assert!(
+            crate::render::visible_cols(&out) <= 20,
+            "截断后超宽: {} 列 {out}",
+            crate::render::visible_cols(&out)
+        );
+        assert!(out.ends_with('…'), "应有省略号: {out}");
+        // 短文本原样返回（不加省略号）。
+        assert_eq!(truncate_to_cols("ls -la", 40), "ls -la");
+        // 控制字符被压平（不能把面板撑成多行）。
+        let with_nl = truncate_to_cols("a\nb", 40);
+        assert!(!with_nl.contains('\n'), "换行须被压平: {with_nl:?}");
+        // 预算 0 ⇒ 空（不 panic）。
+        assert_eq!(truncate_to_cols("abc", 0), "");
     }
 }

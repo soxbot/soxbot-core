@@ -393,6 +393,79 @@ pub const APPROVAL_OPTIONS: Str = Str {
     ja: "  y=1 回許可  a=このセッションで許可  n=拒否（Esc≡n）",
 };
 
+// ── 审批面板（输入框上方的常驻选择块） ─────────────────────────────────────
+
+/// 审批面板标题行，`{c}` = 命令原文（**截断后**的短形态）。
+///
+/// 与 [`APPROVAL_TITLE`] 的分工：本行是**常驻面板**的题头（每次重画、钉在输入框
+/// 上方，不进 transcript）；`APPROVAL_TITLE` 是历史流里的那一行记录。
+///
+/// 注意：**本通道也接收 fs 写与网络外发**（`ApprovalKind` 四种）——标题必须按操作
+/// 类型出词，不得固定写「bash」（否则用户会看到一条写着 bash 的 fs 写确认）。
+pub const APPROVAL_PANEL_TITLE_BASH: Str = Str {
+    zh: "⚠ 需要你批准这条 bash 命令",
+    en: "⚠ this bash command needs your approval",
+    ja: "⚠ この bash コマンドの承認が必要です",
+};
+
+/// 审批面板标题：文件写入。
+pub const APPROVAL_PANEL_TITLE_FS_WRITE: Str = Str {
+    zh: "⚠ 需要你批准写入这个文件",
+    en: "⚠ writing this file needs your approval",
+    ja: "⚠ このファイルへの書き込みに承認が必要です",
+};
+
+/// 审批面板标题：文件读取。
+pub const APPROVAL_PANEL_TITLE_FS_READ: Str = Str {
+    zh: "⚠ 需要你批准读取这个文件",
+    en: "⚠ reading this file needs your approval",
+    ja: "⚠ このファイルの読み取りに承認が必要です",
+};
+
+/// 审批面板标题：网络外发。
+pub const APPROVAL_PANEL_TITLE_NET: Str = Str {
+    zh: "⚠ 需要你批准这次网络访问",
+    en: "⚠ this network request needs your approval",
+    ja: "⚠ このネットワーク請求の承認が必要です",
+};
+
+/// 审批面板的命令行（原样回显，长命令由渲染层截断加省略号）。
+pub const APPROVAL_PANEL_COMMAND: Str = Str {
+    zh: "  命令：{c}",
+    en: "  command: {c}",
+    ja: "  コマンド: {c}",
+};
+
+/// 审批面板的三按钮（横排）。**按键字母写进按钮本身**，用户一眼看到按什么。
+///
+/// 排列顺序 = `PromptAnswer` 的自然顺序：允许一次 / 本会话允许 / 拒绝。
+pub const APPROVAL_BTN_ONCE: Str = Str {
+    zh: "  [ y ] 批准这一次  ",
+    en: "  [ y ] approve once  ",
+    ja: "  [ y ] 今回のみ承認  ",
+};
+
+/// 审批面板按钮：本会话允许（后续同类不再提问）。
+pub const APPROVAL_BTN_SESSION: Str = Str {
+    zh: "  [ a ] 本会话都批准  ",
+    en: "  [ a ] approve all this session  ",
+    ja: "  [ a ] このセッション中すべて承認  ",
+};
+
+/// 审批面板按钮：拒绝（agent 必须换方案或上报）。
+pub const APPROVAL_BTN_DENY: Str = Str {
+    zh: "  [ n ] 拒绝（Esc 同）  ",
+    en: "  [ n ] deny (Esc same)  ",
+    ja: "  [ n ] 拒否（Esc 同じ）  ",
+};
+
+/// 审批面板的附加提示行（`ApprovalRequest::note`，无则整行省略）。
+pub const APPROVAL_PANEL_NOTE: Str = Str {
+    zh: "  ⚠ {n}",
+    en: "  ⚠ {n}",
+    ja: "  ⚠ {n}",
+};
+
 // ── 斜杠命令描述表（`slash::command_desc`） ────────────────────────────────
 
 /// 斜杠命令的三语描述（名 → 描述）。**名是唯一键**（`slash::COMMANDS` 持有同一份名字，
