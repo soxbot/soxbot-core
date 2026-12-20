@@ -414,6 +414,12 @@ catalog! { Key:
         en: "onboard needs an interactive terminal (stdin and stdout must both be TTYs); in non-interactive environments use `soxbot --init` instead",
         ja: "onboard には対話端末が必要です（stdin と stdout が共に TTY）；非対話環境では `soxbot --init` を使ってください"
     },
+    /// `onboard`：目录里没有任何可进向导的供应商（fail-closed）。
+    OnboardNoProvider = {
+        zh: "没有可用的供应商目录条目（provider-catalog.json 为空或全部不可选）",
+        en: "no selectable provider in the catalog (provider-catalog.json is empty or none is usable)",
+        ja: "選択可能なプロバイダーがカタログにありません（provider-catalog.json が空か、使えるものがありません）"
+    },
     /// `onboard` 标题行。
     OnboardTitle = {
         zh: "soxbot 首次引导",

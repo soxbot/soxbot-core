@@ -1,0 +1,305 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-20",
+  "providers": [
+    {
+      "id": "openrouter",
+      "label": "OpenRouter",
+      "auth": "api_key",
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api",
+      "envVar": "OPENROUTER_API_KEY",
+      "source": "GET https://openrouter.ai/api/v1/models 2026-12-20 (context_length + top_provider.max_completion_tokens + supported_parameters)",
+      "models": [
+        {
+          "id": "anthropic/claude-sonnet-4.6",
+          "name": "Claude Sonnet 4.6",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        },
+        {
+          "id": "openai/gpt-6.3-astra",
+          "name": "GPT-6.3 Astra",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        },
+        {
+          "id": "google/gemini-4-neon",
+          "name": "Gemini 4 Neon",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 943718,
+          "supportsTools": true
+        },
+        {
+          "id": "x-ai/grok-4.7",
+          "name": "Grok 4.7",
+          "reasoning": true,
+          "contextWindow": 500000,
+          "maxTokens": 450000,
+          "supportsTools": true
+        },
+        {
+          "id": "qwen/qwen4-35b-a3b",
+          "name": "Qwen4 35B",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 65536,
+          "supportsTools": true
+        }
+      ]
+    },
+    {
+      "id": "claude",
+      "label": "Claude (Anthropic)",
+      "auth": "api_key",
+      "api": "anthropic-messages",
+      "baseUrl": "https://api.anthropic.com",
+      "envVar": "ANTHROPIC_API_KEY",
+      "source": "docs.anthropic.com models overview 2026-12-20 (context 1M / max output 128K for all four)",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "name": "Claude Opus 5.5",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "name": "Claude Sonnet 5.5",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Claude Haiku 5.5",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        },
+        {
+          "id": "claude-fable-5-2",
+          "name": "Claude Fable 5.2",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        }
+      ]
+    },
+    {
+      "id": "openai",
+      "label": "ChatGPT (OpenAI)",
+      "auth": "api_key",
+      "api": "openai-completions",
+      "baseUrl": "https://api.openai.com",
+      "envVar": "OPENAI_API_KEY",
+      "source": "platform.openai.com/docs/models 2026-12-20 (context 1.05M / max output 128K)",
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "name": "GPT-6.3 Astra",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "name": "GPT-6.2 Sol",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        },
+        {
+          "id": "gpt-6-luna",
+          "name": "GPT-6 Luna",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "label": "Google Gemini",
+      "auth": "api_key",
+      "api": "openai-completions",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "envVar": "GEMINI_API_KEY",
+      "source": "ai.google.dev/gemini-api/docs/models 2026-12-20 (ids); context 1M documented, max output 64K assumed",
+      "models": [
+        {
+          "id": "gemini-3.1-pro-preview",
+          "name": "Gemini 3.1 Pro",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 65536,
+          "supportsTools": true
+        },
+        {
+          "id": "gemini-3-flash-preview",
+          "name": "Gemini 3 Flash",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 65536,
+          "supportsTools": true
+        },
+        {
+          "id": "gemini-2.5-pro",
+          "name": "Gemini 2.5 Pro",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 65536,
+          "supportsTools": true
+        }
+      ]
+    },
+    {
+      "id": "xai",
+      "label": "xAI Grok",
+      "auth": "api_key",
+      "api": "openai-completions",
+      "baseUrl": "https://api.x.ai",
+      "envVar": "XAI_API_KEY",
+      "source": "docs.grok.com/developers/models 2026-12-20 (grok-4.7 context 500k); max output 450k from openrouter model record",
+      "models": [
+        {
+          "id": "grok-4.7",
+          "name": "Grok 4.7",
+          "reasoning": true,
+          "contextWindow": 500000,
+          "maxTokens": 450000,
+          "supportsTools": true
+        },
+        {
+          "id": "grok-4.6",
+          "name": "Grok 4.6",
+          "reasoning": true,
+          "contextWindow": 500000,
+          "maxTokens": 450000,
+          "supportsTools": true
+        }
+      ]
+    },
+    {
+      "id": "qwen",
+      "label": "Qwen Coder",
+      "auth": "api_key",
+      "api": "openai-completions",
+      "baseUrl": "https://api.qwen.ai/compatible-mode",
+      "envVar": "QWEN_API_KEY",
+      "source": "GET https://api.qwen.ai/compatible-mode/v1/models 2026-12-20 (context_window_tokens); max output from openrouter qwen/qwen4-max record, 64K assumed for the rest",
+      "models": [
+        {
+          "id": "qwen4-max",
+          "name": "Qwen4-Max",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 131072,
+          "supportsTools": true
+        },
+        {
+          "id": "qwen3.8-max",
+          "name": "Qwen3.8-Max",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 65536,
+          "supportsTools": true
+        },
+        {
+          "id": "qwen3.8-flash",
+          "name": "Qwen3.8-Flash",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 65536,
+          "supportsTools": true
+        }
+      ]
+    },
+    {
+      "id": "ollama",
+      "label": "Ollama Cloud",
+      "auth": "api_key",
+      "api": "openai-completions",
+      "baseUrl": "https://ollama.com",
+      "envVar": "OLLAMA_API_KEY",
+      "source": "GET https://ollama.com/v1/models 2026-12-20 (ids only); capabilities assumed (128k context / 8k output)",
+      "models": [
+        {
+          "id": "glm-5.3",
+          "name": "GLM 5.3",
+          "reasoning": true,
+          "contextWindow": 131072,
+          "maxTokens": 8192,
+          "supportsTools": true
+        },
+        {
+          "id": "glm-5.4",
+          "name": "GLM 5.4",
+          "reasoning": true,
+          "contextWindow": 131072,
+          "maxTokens": 8192,
+          "supportsTools": true
+        },
+        {
+          "id": "kimi-k2.7-code",
+          "name": "Kimi K2.7 Code",
+          "reasoning": true,
+          "contextWindow": 131072,
+          "maxTokens": 8192,
+          "supportsTools": true
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "reasoning": true,
+          "contextWindow": 131072,
+          "maxTokens": 8192,
+          "supportsTools": true
+        }
+      ]
+    },
+    {
+      "id": "soxai",
+      "label": "soxai.io",
+      "auth": "api_key",
+      "api": "openai-completions",
+      "baseUrl": "https://soxai.io/api",
+      "envVar": "SOXAI_API_KEY",
+      "source": "gateway: model list comes from the live /v1/models endpoint (requires a key); catalog carries no models yet",
+      "models": []
+    },
+    {
+      "id": "opencode",
+      "label": "opencode",
+      "auth": "unknown",
+      "api": "openai-completions",
+      "baseUrl": "https://opencode.ai/inference/openai",
+      "envVar": "OPENCODE_API_KEY",
+      "source": "auth mechanism not established (no OIDC discovery); excluded from the wizard until confirmed",
+      "models": []
+    },
+    {
+      "id": "workbuddy",
+      "label": "workbuddy",
+      "auth": "unknown",
+      "api": "",
+      "baseUrl": "",
+      "envVar": "",
+      "source": "workbuddy.ai redirects to www.codebuddy.ai (Tencent CodeBuddy CLI); credential type not confirmed, excluded from the wizard until confirmed",
+      "models": []
+    }
+  ]
+}

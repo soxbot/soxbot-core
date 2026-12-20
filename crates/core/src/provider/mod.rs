@@ -7,6 +7,7 @@
 //! - e2e（真云/真 llama.cpp）属 T13；本模块由本地 mock 全链路测试覆盖（两种 api）。
 
 pub mod capability;
+pub mod catalog;
 pub mod client;
 pub mod config;
 pub mod error;
@@ -20,6 +21,10 @@ pub mod sync;
 pub mod thinking;
 
 pub use capability::{Notice, Plan, RequestNeed, estimate_tokens, plan_request};
+pub use catalog::{
+    CATALOG_URL, CatalogAuth, CatalogError, CatalogModel, CatalogProvider, ProviderCatalog,
+    load_with,
+};
 pub use client::{
     AnthropicMessages, AzureOpenai, ChatMessage, ChatRequest, ChatStream, ChatTransport,
     OpenAiCompletions, StreamEvent, TimeoutBudget,

@@ -113,8 +113,8 @@ if grep -q '"defaultProvider": "openrouter"' "${CFG}" 2>/dev/null; then
 else
   fail "A3 config.json defaultProvider 未改"
 fi
-if grep -q '"defaultModel": "openai/gpt-5.6-luna"' "${CFG}" 2>/dev/null; then
-  ok "A3b config.json defaultModel=openai/gpt-5.6-luna（第 2 项）"
+if grep -q '"defaultModel": "openai/gpt-6.3-astra"' "${CFG}" 2>/dev/null; then
+  ok "A3b config.json defaultModel=openai/gpt-6.3-astra（第 2 项，catalog 数据）"
 else
   fail "A3b config.json defaultModel 未改"; cat "${CFG}" 2>/dev/null || true
 fi

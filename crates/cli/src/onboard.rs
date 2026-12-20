@@ -12,107 +12,77 @@
 //! - **纯逻辑可测**：预设表、序号解析、models 段生成都是纯函数；IO 经参数注入。
 
 use soxbot_core::i18n::{Key, Lang};
+use soxbot_core::provider::ProviderCatalog;
 use soxbot_core::provider::keychain::{CredentialStore, SERVICE_DEFAULT};
 use soxbot_runtime::paths::RuntimePaths;
 
-/// 一个预设模型。
+/// 一个可选的模型（由 catalog 生成）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetModel {
     /// 模型 id（写进 models.json 的键）。
-    pub id: &'static str,
+    pub id: String,
     /// 展示名。
-    pub label: &'static str,
+    pub label: String,
     pub reasoning: bool,
     pub context_window: u64,
     pub max_tokens: u64,
+    pub supports_tools: bool,
 }
 
-/// 一个预设供应商（S1 内置 2 家：OpenRouter、Claude）。
+/// 一家可选的供应商（由 catalog 生成；S3 起不再硬编码）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderPreset {
     /// models.json 里的 provider 名。
-    pub id: &'static str,
+    pub id: String,
     /// 展示名。
-    pub label: &'static str,
+    pub label: String,
     /// `openai-completions` | `anthropic-messages`。
-    pub api: &'static str,
+    pub api: String,
     /// `baseUrl`（**不带尾 `/v1`**——见模块头注）。
-    pub base_url: &'static str,
+    pub base_url: String,
     /// `models.json` 里的 `apiKey` 引用（`$ENV` 形态）。
-    pub api_key_ref: &'static str,
+    pub api_key_ref: String,
     /// keychain 条目名（= 环境变量名，无 `$`）。
-    pub env_var: &'static str,
+    pub env_var: String,
     /// 可选模型（第 0 项 = 默认推荐）。
-    pub models: &'static [PresetModel],
+    pub models: Vec<PresetModel>,
 }
 
-/// S1 内置预设（2 家）。
+/// 从 catalog 生成本次向导可选的供应商表（`is_selectable` 过滤，保持目录顺序）。
 ///
-/// 数值来源（2026-12 实查）：OpenRouter `/api/v1/models` 的 `context_length` 与
-/// `top_provider.max_completion_tokens`；Anthropic 官方 Models overview 的 Context window /
-/// Max output 两列。
-pub const PRESETS: &[ProviderPreset] = &[
-    ProviderPreset {
-        id: "openrouter",
-        label: "OpenRouter",
-        api: "openai-completions",
-        base_url: "https://openrouter.ai/api",
-        api_key_ref: "$OPENROUTER_API_KEY",
-        env_var: "OPENROUTER_API_KEY",
-        models: &[
-            PresetModel {
-                id: "anthropic/claude-sonnet-4.6",
-                label: "Claude Sonnet 4.6",
-                reasoning: true,
-                context_window: 1_000_000,
-                max_tokens: 128_000,
-            },
-            PresetModel {
-                id: "openai/gpt-5.6-luna",
-                label: "GPT-5.6 Luna",
-                reasoning: true,
-                context_window: 1_050_000,
-                max_tokens: 128_000,
-            },
-            PresetModel {
-                id: "google/gemini-2.5-pro-preview",
-                label: "Gemini 2.5 Pro",
-                reasoning: true,
-                context_window: 1_048_576,
-                max_tokens: 65_536,
-            },
-        ],
-    },
-    ProviderPreset {
-        id: "claude",
-        label: "Claude (Anthropic)",
-        api: "anthropic-messages",
-        base_url: "https://api.anthropic.com",
-        api_key_ref: "$ANTHROPIC_API_KEY",
-        env_var: "ANTHROPIC_API_KEY",
-        models: &[
-            PresetModel {
-                id: "claude-opus-4-8",
-                label: "Claude Opus 4.8",
-                reasoning: true,
-                context_window: 1_000_000,
-                max_tokens: 128_000,
-            },
-            PresetModel {
-                id: "claude-sonnet-4-6",
-                label: "Claude Sonnet 4.6",
-                reasoning: true,
-                context_window: 1_000_000,
-                max_tokens: 128_000,
-            },
-            PresetModel {
-                id: "claude-haiku-4-5",
-                label: "Claude Haiku 4.5",
-                reasoning: true,
-                context_window: 200_000,
-                max_tokens: 64_000,
-            },
-        ],
-    },
-];
+/// **数据驱动**（D2）：新供应商只改 `provider-catalog.json`，不改代码。
+/// `auth: unknown` 与无模型者（opencode / workbuddy / soxai）不在此列。
+#[must_use]
+pub fn presets_from_catalog(catalog: &ProviderCatalog) -> Vec<ProviderPreset> {
+    catalog
+        .selectable()
+        .into_iter()
+        .map(|p| ProviderPreset {
+            id: p.id.clone(),
+            label: p.label.clone(),
+            api: p.api.clone(),
+            base_url: p.base_url.clone(),
+            api_key_ref: format!("${}", p.env_var),
+            env_var: p.env_var.clone(),
+            models: p
+                .models
+                .iter()
+                .map(|m| PresetModel {
+                    id: m.id.clone(),
+                    label: if m.name.is_empty() {
+                        m.id.clone()
+                    } else {
+                        m.name.clone()
+                    },
+                    reasoning: m.reasoning,
+                    context_window: m.context_window,
+                    max_tokens: m.max_tokens,
+                    supports_tools: m.supports_tools,
+                })
+                .collect(),
+        })
+        .collect()
+}
 
 /// 解析「序号」输入（1 基；未给序号 / 非数字 / 越界 ⇒ None）。
 #[must_use]
@@ -133,7 +103,7 @@ pub fn parse_pick(input: &str, count: usize) -> Option<usize> {
 #[must_use]
 pub fn provider_json(preset: &ProviderPreset) -> serde_json::Value {
     let mut models = serde_json::Map::new();
-    for m in preset.models {
+    for m in &preset.models {
         models.insert(
             m.id.to_string(),
             serde_json::json!({
@@ -176,7 +146,7 @@ pub fn merge_models_json(
     let prov_obj = providers
         .as_object_mut()
         .ok_or_else(|| "models.json providers is not an object".to_string())?;
-    prov_obj.insert(preset.id.to_string(), provider_json(preset));
+    prov_obj.insert(preset.id.clone(), provider_json(preset));
     let mut text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     text.push('\n');
     Ok(text)
@@ -250,26 +220,31 @@ pub fn run_onboard(
     lang: Lang,
     io: &mut dyn OnboardIo,
     store: Option<&dyn CredentialStore>,
+    catalog: &ProviderCatalog,
 ) -> Result<Option<OnboardOutcome>, String> {
+    let presets = presets_from_catalog(catalog);
+    if presets.is_empty() {
+        return Err(Key::OnboardNoProvider.get(lang).to_string());
+    }
     io.say(Key::OnboardTitle.get(lang));
     // ① 选供应商
     io.say(Key::OnboardPickProvider.get(lang));
-    for (i, p) in PRESETS.iter().enumerate() {
+    for (i, p) in presets.iter().enumerate() {
         io.say(&format!("  {}) {} — {}", i + 1, p.label, p.base_url));
     }
     let Some(line) = io.read_line(true) else {
         return Ok(None);
     };
-    let Some(pi) = parse_pick(&line, PRESETS.len()) else {
+    let Some(pi) = parse_pick(&line, presets.len()) else {
         if !line.trim().is_empty() {
             io.say(&Key::OnboardBadPick.render(lang, &[line.trim()]));
         }
         return Ok(None);
     };
-    let preset = &PRESETS[pi];
+    let preset = &presets[pi];
 
     // ② 填 key
-    io.say(&Key::OnboardAskKey.render(lang, &[preset.env_var]));
+    io.say(&Key::OnboardAskKey.render(lang, &[&preset.env_var]));
     let Some(key) = io.read_line(false).map(|s| s.trim().to_string()) else {
         return Ok(None);
     };
@@ -279,22 +254,22 @@ pub fn run_onboard(
     }
     let mut key_stored = false;
     match store {
-        Some(kc) => match store_key(kc, preset.env_var, &key) {
+        Some(kc) => match store_key(kc, &preset.env_var, &key) {
             Ok(()) => {
-                io.say(&Key::OnboardKeyStored.render(lang, &[preset.env_var]));
+                io.say(&Key::OnboardKeyStored.render(lang, &[&preset.env_var]));
                 key_stored = true;
             }
             Err(why) => {
-                io.say(&Key::OnboardKeyStoreFailed.render(lang, &[&why, preset.env_var]));
+                io.say(&Key::OnboardKeyStoreFailed.render(lang, &[&why, &preset.env_var]));
             }
         },
         None => {
-            io.say(&Key::OnboardNoKeychain.render(lang, &[preset.env_var]));
+            io.say(&Key::OnboardNoKeychain.render(lang, &[&preset.env_var]));
         }
     }
 
     // ③ 选默认模型（回车 = 第一项）
-    io.say(&Key::OnboardPickModel.render(lang, &[preset.models[0].id]));
+    io.say(&Key::OnboardPickModel.render(lang, &[&preset.models[0].id]));
     for (i, m) in preset.models.iter().enumerate() {
         io.say(&format!("  {}) {} — {}", i + 1, m.label, m.id));
     }
@@ -328,15 +303,15 @@ pub fn run_onboard(
     };
     let new_models = merge_models_json(existing_models.as_deref(), preset)?;
     std::fs::write(&models_path, new_models).map_err(|e| e.to_string())?;
-    let new_cfg = patch_config_json(&cfg_text, preset.id, model.id)?;
+    let new_cfg = patch_config_json(&cfg_text, &preset.id, &model.id)?;
     std::fs::write(&cfg_path, new_cfg).map_err(|e| e.to_string())?;
     io.say(&Key::OnboardWritten.render(
         lang,
-        &[preset.id, model.id, &paths.root().display().to_string()],
+        &[&preset.id, &model.id, &paths.root().display().to_string()],
     ));
     Ok(Some(OnboardOutcome {
-        provider: preset.id.to_string(),
-        model: model.id.to_string(),
+        provider: preset.id.clone(),
+        model: model.id.clone(),
         key_stored,
         config_written: true,
     }))
@@ -358,13 +333,19 @@ mod tests {
         assert_eq!(parse_pick("x", 3), None);
     }
 
+    /// builtin catalog → 向导可选表（S3 起数据驱动）。
+    fn builtin_presets() -> Vec<ProviderPreset> {
+        presets_from_catalog(&ProviderCatalog::builtin())
+    }
+
     /// 预设表：id 唯一、baseUrl 不带尾 `/v1`、apiKey 为 `$VAR`（R13）、至少 1 个模型。
     #[test]
     fn presets_are_well_formed() {
-        assert!(PRESETS.len() >= 2);
+        let presets = builtin_presets();
+        assert!(presets.len() >= 2, "至少两家可选：{}", presets.len());
         let mut seen = std::collections::BTreeSet::new();
-        for p in PRESETS {
-            assert!(seen.insert(p.id), "preset id 重复：{}", p.id);
+        for p in &presets {
+            assert!(seen.insert(p.id.clone()), "preset id 重复：{}", p.id);
             assert!(
                 !p.base_url.trim_end_matches('/').ends_with("/v1"),
                 "baseUrl 不得带尾 /v1（客户端再拼 /v1/…）：{}",
@@ -381,16 +362,63 @@ mod tests {
         }
     }
 
+    /// **S3 数据驱动**：向导的预设表来自 catalog（不再硬编码）；改 JSON 即改向导。
+    #[test]
+    fn presets_come_from_catalog_not_hardcoded() {
+        // 构建一份「只有一家」的目录 ⇒ 向导只能看到这一家（且它的模型字段逐值透传）。
+        let raw = r#"{"schemaVersion":1,"updatedAt":"2026-12-21","providers":[
+            {"id":"solo","label":"Solo","auth":"api_key","api":"openai-completions",
+             "baseUrl":"https://solo.example","envVar":"SOLO_KEY","source":"test",
+             "models":[{"id":"m1","name":"M1","reasoning":true,"contextWindow":1234,"maxTokens":99,"supportsTools":false}]},
+            {"id":"hidden","label":"Hidden","auth":"unknown","api":"openai-completions",
+             "baseUrl":"https://h.example","envVar":"H_KEY","source":"test",
+             "models":[{"id":"x","contextWindow":1,"maxTokens":1}]}]}"#;
+        let cat = ProviderCatalog::parse(raw).expect("parse");
+        let presets = presets_from_catalog(&cat);
+        assert_eq!(presets.len(), 1, "只有 auth 已知且可用的进向导");
+        let p = &presets[0];
+        assert_eq!(p.id, "solo");
+        assert_eq!(
+            p.api_key_ref, "$SOLO_KEY",
+            "apiKey 引用由 envVar 生成（R13）"
+        );
+        assert_eq!(p.models.len(), 1);
+        let m = &p.models[0];
+        assert_eq!((m.id.as_str(), m.label.as_str()), ("m1", "M1"));
+        assert_eq!((m.context_window, m.max_tokens), (1234, 99));
+        assert!(m.reasoning);
+        assert!(!m.supports_tools, "supportsTools 透传，不默认写成 true");
+
+        // 模型缺 name ⇒ 展示名回落 id（不出现空白行）。
+        let raw2 = raw.replace(r#""name":"M1","#, "");
+        let cat2 = ProviderCatalog::parse(&raw2).expect("parse");
+        assert_eq!(presets_from_catalog(&cat2)[0].models[0].label, "m1");
+    }
+
+    /// 目录空 / 全不可选 ⇒ 向导 fail-closed（不写盘、给出明确错误）。
+    #[test]
+    fn run_onboard_fails_closed_when_catalog_has_no_usable_provider() {
+        let raw = r#"{"schemaVersion":1,"providers":[
+            {"id":"hidden","label":"H","auth":"unknown","api":"openai-completions","baseUrl":"https://h","envVar":"H"}]}"#;
+        let cat = ProviderCatalog::parse(raw).expect("parse");
+        let (_d, paths) = tmp_paths2();
+        let mut io = ScriptIo2::new(vec![Some("1")]);
+        let err = run_onboard(&paths, Lang::En, &mut io, None, &cat).unwrap_err();
+        assert!(err.contains("catalog"), "错误应说明是目录问题：{err}");
+        assert!(!paths.root().join("models.json").exists());
+    }
+
     /// models 段生成 + merge：新建 / 保留既有 provider。
     #[test]
     fn merge_models_json_creates_and_preserves() {
-        let p = &PRESETS[0];
+        let presets = builtin_presets();
+        let p = &presets[0];
         let fresh = merge_models_json(None, p).expect("新建");
         let v: serde_json::Value = serde_json::from_str(&fresh).expect("json");
-        assert_eq!(v["providers"][p.id]["api"], p.api);
-        assert_eq!(v["providers"][p.id]["baseUrl"], p.base_url);
-        assert_eq!(v["providers"][p.id]["apiKey"], p.api_key_ref);
-        assert!(v["providers"][p.id]["models"].is_object());
+        assert_eq!(v["providers"][&p.id]["api"], p.api);
+        assert_eq!(v["providers"][&p.id]["baseUrl"], p.base_url);
+        assert_eq!(v["providers"][&p.id]["apiKey"], p.api_key_ref);
+        assert!(v["providers"][&p.id]["models"].is_object());
 
         let other = r#"{"providers":{"keep":{"api":"openai-completions","baseUrl":"http://x","models":{"m":{"contextWindow":1,"maxTokens":1}}}}}"#;
         let merged = merge_models_json(Some(other), p).expect("merge");
@@ -399,7 +427,7 @@ mod tests {
             vm["providers"]["keep"].is_object(),
             "既有 provider 必须保留"
         );
-        assert!(vm["providers"][p.id].is_object(), "新 provider 必须写入");
+        assert!(vm["providers"][&p.id].is_object(), "新 provider 必须写入");
     }
 
     /// config 补丁：改 defaultProvider/defaultModel 且过 runtime 复验。
@@ -445,11 +473,17 @@ mod tests {
             answers: vec!["1".into(), "sk-secret-xyz".into(), "2".into()],
             said: Vec::new(),
         };
-        let out = run_onboard(&paths, Lang::En, &mut io, Some(&kc))
-            .expect("onboard")
-            .expect("not cancelled");
+        let out = run_onboard(
+            &paths,
+            Lang::En,
+            &mut io,
+            Some(&kc),
+            &ProviderCatalog::builtin(),
+        )
+        .expect("onboard")
+        .expect("not cancelled");
         assert_eq!(out.provider, "openrouter");
-        assert_eq!(out.model, "openai/gpt-5.6-luna");
+        assert_eq!(out.model, "openai/gpt-6.3-astra", "catalog 第 2 项");
         assert!(out.key_stored);
         // 明文 key 绝不落盘
         let models = std::fs::read_to_string(paths.root().join("models.json")).expect("models");
@@ -482,7 +516,14 @@ mod tests {
         }
         let dir = tempfile::tempdir().expect("tmpdir");
         let paths = RuntimePaths::from_root(dir.path());
-        let out = run_onboard(&paths, Lang::En, &mut EmptyIo, None).expect("ok");
+        let out = run_onboard(
+            &paths,
+            Lang::En,
+            &mut EmptyIo,
+            None,
+            &ProviderCatalog::builtin(),
+        )
+        .expect("ok");
         assert!(out.is_none(), "空序号 = 取消");
         assert!(!paths.root().join("models.json").exists());
         assert!(!paths.root().join("config.json").exists());
@@ -528,7 +569,8 @@ mod tests {
     fn run_onboard_eof_at_provider_cancels() {
         let (_d, paths) = tmp_paths2();
         let mut io = ScriptIo2::new(vec![None]);
-        let out = run_onboard(&paths, Lang::En, &mut io, None).expect("ok");
+        let out =
+            run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).expect("ok");
         assert!(out.is_none());
         assert!(!paths.root().join("models.json").exists());
     }
@@ -538,7 +580,8 @@ mod tests {
     fn run_onboard_invalid_provider_index_cancels_with_message() {
         let (_d, paths) = tmp_paths2();
         let mut io = ScriptIo2::new(vec![Some("99")]);
-        let out = run_onboard(&paths, Lang::En, &mut io, None).expect("ok");
+        let out =
+            run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).expect("ok");
         assert!(out.is_none());
         assert!(
             io.said.iter().any(|s| s.contains("invalid choice")),
@@ -553,7 +596,8 @@ mod tests {
     fn run_onboard_empty_key_cancels_before_writing() {
         let (_d, paths) = tmp_paths2();
         let mut io = ScriptIo2::new(vec![Some("1"), Some("   ")]);
-        let out = run_onboard(&paths, Lang::En, &mut io, None).expect("ok");
+        let out =
+            run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).expect("ok");
         assert!(out.is_none());
         assert!(
             io.said.iter().any(|s| s.contains("no key entered")),
@@ -568,7 +612,8 @@ mod tests {
     fn run_onboard_eof_at_key_cancels() {
         let (_d, paths) = tmp_paths2();
         let mut io = ScriptIo2::new(vec![Some("1"), None]);
-        let out = run_onboard(&paths, Lang::En, &mut io, None).expect("ok");
+        let out =
+            run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).expect("ok");
         assert!(out.is_none());
     }
 
@@ -577,11 +622,11 @@ mod tests {
     fn run_onboard_enter_picks_first_model_and_reports_no_keychain() {
         let (_d, paths) = tmp_paths2();
         let mut io = ScriptIo2::new(vec![Some("2"), Some("sk-x"), Some("")]);
-        let out = run_onboard(&paths, Lang::En, &mut io, None)
+        let out = run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin())
             .expect("ok")
             .expect("completed");
         assert_eq!(out.provider, "claude");
-        assert_eq!(out.model, "claude-opus-4-8", "回车应取第一项");
+        assert_eq!(out.model, "claude-opus-5-5", "回车应取第一项");
         assert!(!out.key_stored, "无 store ⇒ key_stored=false");
         assert!(
             io.said.iter().any(|s| s.contains("export")),
@@ -595,7 +640,8 @@ mod tests {
     fn run_onboard_invalid_model_index_cancels() {
         let (_d, paths) = tmp_paths2();
         let mut io = ScriptIo2::new(vec![Some("1"), Some("sk-x"), Some("9")]);
-        let out = run_onboard(&paths, Lang::En, &mut io, None).expect("ok");
+        let out =
+            run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).expect("ok");
         assert!(out.is_none());
         assert!(!paths.root().join("models.json").exists());
     }
@@ -605,7 +651,8 @@ mod tests {
     fn run_onboard_eof_at_model_cancels() {
         let (_d, paths) = tmp_paths2();
         let mut io = ScriptIo2::new(vec![Some("1"), Some("sk-x"), None]);
-        let out = run_onboard(&paths, Lang::En, &mut io, None).expect("ok");
+        let out =
+            run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).expect("ok");
         assert!(out.is_none());
     }
 
@@ -629,9 +676,15 @@ mod tests {
         let (_d, paths) = tmp_paths2();
         let kc = FailingKc;
         let mut io = ScriptIo2::new(vec![Some("1"), Some("sk-x"), Some("1")]);
-        let out = run_onboard(&paths, Lang::En, &mut io, Some(&kc))
-            .expect("ok")
-            .expect("completed");
+        let out = run_onboard(
+            &paths,
+            Lang::En,
+            &mut io,
+            Some(&kc),
+            &ProviderCatalog::builtin(),
+        )
+        .expect("ok")
+        .expect("completed");
         assert!(!out.key_stored, "store 失败 ⇒ key_stored=false");
         assert!(
             io.said.iter().any(|s| s.contains("failed to store")),
@@ -651,7 +704,7 @@ mod tests {
         let models0 = r#"{"providers":{"keep":{"api":"openai-completions","baseUrl":"http://x","models":{"km":{"contextWindow":1000,"maxTokens":100}}}}}"#;
         std::fs::write(paths.root().join("models.json"), models0).unwrap();
         let mut io = ScriptIo2::new(vec![Some("1"), Some("sk-y"), Some("1")]);
-        let out = run_onboard(&paths, Lang::En, &mut io, None)
+        let out = run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin())
             .unwrap()
             .unwrap();
         let models = std::fs::read_to_string(paths.root().join("models.json")).unwrap();
@@ -669,7 +722,8 @@ mod tests {
         std::fs::create_dir_all(paths.root()).unwrap();
         std::fs::write(paths.root().join("models.json"), "not json").unwrap();
         let mut io = ScriptIo2::new(vec![Some("1"), Some("sk-y"), Some("1")]);
-        let err = run_onboard(&paths, Lang::En, &mut io, None).unwrap_err();
+        let err =
+            run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).unwrap_err();
         assert!(!err.is_empty());
         assert_eq!(
             std::fs::read_to_string(paths.root().join("models.json")).unwrap(),

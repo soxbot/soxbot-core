@@ -38,7 +38,10 @@ pub enum Api {
 }
 
 impl Api {
-    fn parse(s: &str) -> Option<Api> {
+    /// 解析 wire 名（`models.json` 的 `api` 字段；未知值 ⇒ None 由加载层 fail-loud）。
+    ///
+    /// `pub(crate)`：`provider::catalog` 要用它判断目录里的 `api` 是否可用。
+    pub(crate) fn parse(s: &str) -> Option<Api> {
         match s {
             "openai-completions" => Some(Api::OpenAiCompletions),
             "anthropic-messages" => Some(Api::AnthropicMessages),

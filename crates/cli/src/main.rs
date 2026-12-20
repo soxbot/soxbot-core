@@ -457,8 +457,9 @@ fn cmd_onboard() {
         }
     };
     let store = onboard_credential_store(&paths);
+    let catalog = soxbot_core::provider::ProviderCatalog::builtin();
     let mut io = TermIo;
-    match soxbot_cli::run_onboard(&paths, lang, &mut io, Some(&store)) {
+    match soxbot_cli::run_onboard(&paths, lang, &mut io, Some(&store), &catalog) {
         Ok(Some(_)) => {
             println!("{}", Key::OnboardNextHint.get(lang).to_string());
         }
