@@ -86,6 +86,7 @@ pub fn signature(
     models: &ModelsConfig,
     env: &dyn Fn(&str) -> Option<String>,
     use_keychain: bool,
+    soxbot_root: &std::path::Path,
 ) -> String {
     let mut v = serde_json::json!({
         "decision": {
@@ -120,7 +121,7 @@ pub fn signature(
                 let from_env = env(var).filter(|s| !s.is_empty()).is_some();
                 let from_kc = if use_keychain {
                     use soxbot_core::provider::keychain::CredentialStore as _;
-                    soxbot_core::provider::keychain::MacKeychain
+                    soxbot_core::provider::keychain::default_store(soxbot_root)
                         .get(soxbot_core::provider::keychain::SERVICE_DEFAULT, var)
                         .ok()
                         .flatten()
@@ -283,18 +284,18 @@ mod tests {
         let cfg = Config::from_json_validated(&cfg_json("mock", "m1")).expect("cfg");
         let dec = cfg.decision.clone().expect("decision 段");
         let no_key = ModelsConfig::default();
-        let sig_a = signature(&cfg, &dec, &no_key, &|_| None, false);
+        let sig_a = signature(&cfg, &dec, &no_key, &|_| None, false, std::path::Path::new("/tmp/soxbot-test"));
         // 主力模型变化 ⇒ 签名变化（AC-2）。
         let cfg2 = Config::from_json_validated(&cfg_json("mock", "m2")).expect("cfg2");
-        let sig_b = signature(&cfg2, &dec, &no_key, &|_| None, false);
+        let sig_b = signature(&cfg2, &dec, &no_key, &|_| None, false, std::path::Path::new("/tmp/soxbot-test"));
         assert_ne!(sig_a, sig_b, "主力模型变化 ⇒ 重判");
         // decision 字段变化 ⇒ 签名变化。
         let mut dec2 = dec.clone();
         dec2.threshold = 0.9;
-        let sig_c = signature(&cfg, &dec2, &no_key, &|_| None, false);
+        let sig_c = signature(&cfg, &dec2, &no_key, &|_| None, false, std::path::Path::new("/tmp/soxbot-test"));
         assert_ne!(sig_a, sig_c, "阈值变化 ⇒ 重判");
         // 同输入 ⇒ 同签名（缓存可命中）。
-        assert_eq!(sig_a, signature(&cfg, &dec, &no_key, &|_| None, false));
+        assert_eq!(sig_a, signature(&cfg, &dec, &no_key, &|_| None, false, std::path::Path::new("/tmp/soxbot-test")));
     }
 
     #[test]
@@ -320,6 +321,7 @@ mod tests {
                 base_url: "http://127.0.0.1:9".to_string(),
                 api_key_ref: Some("$DECIDER_KEY".to_string()),
                 api_version: None,
+                auth: None,
                 models: [(
                     "jev-latest".to_string(),
                     soxbot_core::provider::config::ModelDef {
@@ -338,13 +340,14 @@ mod tests {
                 .collect(),
             },
         );
-        let sig_no_key = signature(&cfg, &dec, &models, &|_| None, false);
+        let sig_no_key = signature(&cfg, &dec, &models, &|_| None, false, std::path::Path::new("/tmp/soxbot-test"));
         let sig_key = signature(
             &cfg,
             &dec,
             &models,
             &|v| (v == "DECIDER_KEY").then(|| "super-secret".to_string()),
             false,
+            std::path::Path::new("/tmp/soxbot-test"),
         );
         assert_ne!(sig_no_key, sig_key, "key 存在性变化 ⇒ 重判");
         assert!(

@@ -71,9 +71,10 @@ soxbot -p "count TODOs under src/ and write docs/todos.md"   # one-shot, non-int
 ```
 
 `soxbot onboard` is a three-step guide (pick a provider → paste the API key → pick the
-default model) that writes `~/.soxbot/models.json` and `config.json`. The key itself goes
-into the macOS keychain (never into `models.json`, which only stores the `$ENV` reference);
-on other platforms the guide tells you which environment variable to export.
+default model) that writes `~/.soxbot/models.json` and `config.json`, and turns on
+`useKeychain` so the credential is actually read back. The key itself never lands in
+`models.json` (which only stores the `$ENV` reference): on macOS it goes into the system
+keychain, elsewhere into `~/.soxbot/auth.json` with mode `0600`.
 
 On the first interactive run, if `~/.soxbot/config.json` or `models.json` is missing,
 soxbot asks `[y/N]` and creates the default files when you answer `y`. Non-interactive

@@ -91,6 +91,7 @@ impl ModelRouter {
         models: &soxbot_core::provider::config::ModelsConfig,
         env: &dyn Fn(&str) -> Option<String>,
         use_keychain: bool,
+        soxbot_root: &std::path::Path,
     ) -> Result<Option<Self>, String> {
         if !dec.enabled {
             return Ok(None);
@@ -104,7 +105,7 @@ impl ModelRouter {
                 }
             };
             let out = if use_keychain {
-                let kc = soxbot_core::provider::keychain::MacKeychain;
+                let kc = soxbot_core::provider::keychain::default_store(soxbot_root);
                 models.select_with_store(prov, mdl, env, Some(&kc))
             } else {
                 models.select(prov, mdl, env)
@@ -440,7 +441,7 @@ mod tests {
         let mut d = dec();
         d.enabled = false;
         assert!(
-            ModelRouter::assemble(&d, &m, &env, false)
+            ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test"))
                 .expect("ok")
                 .is_none()
         );
@@ -453,7 +454,7 @@ mod tests {
         let env = env_of(&[("TEST_KEY", "v")]);
         let mut d = dec();
         d.model = Some("jingyuan/haiku-class".into());
-        let err = ModelRouter::assemble(&d, &m, &env, false).expect_err("role 未标必须拒绝");
+        let err = ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test")).expect_err("role 未标必须拒绝");
         assert!(err.contains("decision"), "{err}");
     }
 
@@ -464,7 +465,7 @@ mod tests {
         let env = env_of(&[("TEST_KEY", "v")]);
         let mut d = dec();
         d.model = Some("jingyuan/no-such".into());
-        assert!(ModelRouter::assemble(&d, &m, &env, false).is_err());
+        assert!(ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test")).is_err());
     }
 
     /// #197 R2：low 无工具能力 ⇒ Err（不许静默降级）。
@@ -474,7 +475,7 @@ mod tests {
         let env = env_of(&[("TEST_KEY", "v")]);
         let mut d = dec();
         d.low = Some("jingyuan/no-tools".into());
-        let err = ModelRouter::assemble(&d, &m, &env, false).expect_err("无工具模型必须拒绝");
+        let err = ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test")).expect_err("无工具模型必须拒绝");
         assert!(err.contains("supports_tools=false"), "{err}");
     }
 
@@ -485,7 +486,7 @@ mod tests {
         let env = env_of(&[("TEST_KEY", "v")]);
         let mut d = dec();
         d.low = Some("haiku-class".into());
-        assert!(ModelRouter::assemble(&d, &m, &env, false).is_err());
+        assert!(ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test")).is_err());
     }
 
     /// D4：旧 jev 段映射——cheapModel→low、旋钮平移、apiKeyRef 弃用。
@@ -529,7 +530,7 @@ mod tests {
             std::path::Path::new("models.json"),
         )
         .expect("parse stub models");
-        let router = ModelRouter::assemble(&dec(), &m, &env, false)
+        let router = ModelRouter::assemble(&dec(), &m, &env, false, std::path::Path::new("/tmp/soxbot-test"))
             .expect("ok")
             .expect("enabled");
         let picked = router.decide("这个函数什么意思？");
@@ -554,7 +555,7 @@ mod tests {
             std::path::Path::new("models.json"),
         )
         .expect("parse");
-        let router = ModelRouter::assemble(&d, &m, &env, false)
+        let router = ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test"))
             .expect("ok")
             .expect("enabled");
         assert!(
@@ -578,7 +579,7 @@ mod tests {
             std::path::Path::new("models.json"),
         )
         .expect("parse");
-        let router = ModelRouter::assemble(&dec(), &m, &env, false)
+        let router = ModelRouter::assemble(&dec(), &m, &env, false, std::path::Path::new("/tmp/soxbot-test"))
             .expect("ok")
             .expect("enabled");
         assert!(
@@ -599,7 +600,7 @@ mod tests {
             std::path::Path::new("models.json"),
         )
         .expect("parse");
-        let router = ModelRouter::assemble(&dec(), &m, &env, false)
+        let router = ModelRouter::assemble(&dec(), &m, &env, false, std::path::Path::new("/tmp/soxbot-test"))
             .expect("ok")
             .expect("enabled");
         let picked = router.decide("q?");
@@ -625,7 +626,7 @@ mod tests {
             std::path::Path::new("models.json"),
         )
         .expect("parse");
-        let router = ModelRouter::assemble(&d, &m, &env, false)
+        let router = ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test"))
             .expect("ok")
             .expect("enabled");
         let tier = router.decide("给这个函数加一行日志");
@@ -651,7 +652,7 @@ mod tests {
             std::path::Path::new("models.json"),
         )
         .expect("parse");
-        let router = ModelRouter::assemble(&d, &m, &env, false)
+        let router = ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test"))
             .expect("ok")
             .expect("enabled");
         assert!(
@@ -676,7 +677,7 @@ mod tests {
             std::path::Path::new("models.json"),
         )
         .expect("parse");
-        let router = ModelRouter::assemble(&dec(), &m, &env, false)
+        let router = ModelRouter::assemble(&dec(), &m, &env, false, std::path::Path::new("/tmp/soxbot-test"))
             .expect("ok")
             .expect("enabled");
         assert!(
@@ -693,7 +694,7 @@ mod tests {
         let env = env_of(&[("TEST_KEY", "v")]);
         let mut d = dec();
         d.mid = Some("jingyuan/no-tools".into());
-        let err = ModelRouter::assemble(&d, &m, &env, false).expect_err("mid 无工具必须拒绝");
+        let err = ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test")).expect_err("mid 无工具必须拒绝");
         assert!(err.contains("supports_tools=false"), "{err}");
     }
 
@@ -705,7 +706,7 @@ mod tests {
         let env = env_of(&[("TEST_KEY", "v")]);
         let mut d = dec();
         d.high = Some("jingyuan/haiku-class".into());
-        let router = ModelRouter::assemble(&d, &m, &env, false)
+        let router = ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test"))
             .expect("ok")
             .expect("enabled");
         let sel = models()
@@ -722,7 +723,13 @@ mod tests {
         // 未配 high：primary() = sel 逐字段不变。
         let mut d2 = dec();
         d2.high = None;
-        let r2 = ModelRouter::assemble(&d2, &m, &env, false)
+        let r2 = ModelRouter::assemble(
+            &d2,
+            &m,
+            &env,
+            false,
+            std::path::Path::new("/tmp/soxbot-test"),
+        )
             .expect("ok")
             .expect("enabled");
         let p2 = r2.primary(&sel);
@@ -737,7 +744,7 @@ mod tests {
         let env = env_of(&[("TEST_KEY", "v")]);
         let mut d = dec();
         d.high = Some("jingyuan/no-tools".into());
-        let err = ModelRouter::assemble(&d, &m, &env, false).expect_err("high 无工具必须拒绝");
+        let err = ModelRouter::assemble(&d, &m, &env, false, std::path::Path::new("/tmp/soxbot-test")).expect_err("high 无工具必须拒绝");
         assert!(err.contains("supports_tools=false"), "{err}");
     }
 
@@ -757,7 +764,7 @@ mod tests {
             std::path::Path::new("models.json"),
         )
         .expect("parse");
-        let router = ModelRouter::assemble(&dec(), &m, &env, false)
+        let router = ModelRouter::assemble(&dec(), &m, &env, false, std::path::Path::new("/tmp/soxbot-test"))
             .expect("ok")
             .expect("enabled");
         let v = router.verdict("你好");

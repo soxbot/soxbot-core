@@ -40,7 +40,7 @@ pub fn render(lines: &[CheckLine]) -> String {
 
 /// 凭据链只读探测：`$VAR` 形 → ENV 非空命中？→ keychain 回退（macOS；account=$VAR）。
 /// 非 `$` 形 = R13 违规（✘）。**任何路径都不输出密钥值。**
-fn probe_credential(api_key: &str, provider: &str) -> CheckLine {
+fn probe_credential(api_key: &str, provider: &str, soxbot_root: &Path) -> CheckLine {
     use soxbot_core::i18n::Key;
     let name = || doc(Key::DocCredName, &[provider]);
     let Some(var) = api_key.strip_prefix('$') else {
@@ -65,12 +65,11 @@ fn probe_credential(api_key: &str, provider: &str) -> CheckLine {
             detail: doc(Key::DocCredEnvHit, &[var]),
         };
     }
-    // keychain 回退探测（macOS 生产装配同源；其余平台登记跳过）。
-    #[cfg(target_os = "macos")]
+    // 凭据存储回退探测（S2：与生产装配同源——macOS 系统 keychain；其余平台 auth.json）。
     {
-        use soxbot_core::provider::keychain::CredentialStore;
-        let kc = soxbot_core::provider::keychain::MacKeychain;
-        match kc.get(soxbot_core::provider::keychain::SERVICE_DEFAULT, var) {
+        use soxbot_core::provider::keychain::{CredentialStore, SERVICE_DEFAULT, default_store};
+        let store = default_store(soxbot_root);
+        match store.get(SERVICE_DEFAULT, var) {
             Ok(Some(_)) => CheckLine {
                 ok: true,
                 name: name(),
@@ -86,15 +85,6 @@ fn probe_credential(api_key: &str, provider: &str) -> CheckLine {
                 name: name(),
                 detail: doc(Key::DocCredKeychainErr, &[var, &e.to_string()]),
             },
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = provider;
-        CheckLine {
-            ok: true,
-            name: name(),
-            detail: doc(Key::DocCredNonMacos, &[var]),
         }
     }
 }
@@ -178,7 +168,16 @@ pub fn run(paths: &RuntimePaths, version: &str, cwd: &Path) -> Vec<CheckLine> {
                 });
                 for (name, p) in providers {
                     let key = p["apiKey"].as_str().unwrap_or("");
-                    lines.push(probe_credential(key, name));
+                    if !key.is_empty() {
+                        lines.push(probe_credential(key, name, paths.root()));
+                    } else if let Some(acct) = p["auth"]["account"].as_str() {
+                        // S2（D8）：oauth 认证——凭据条目名即 account。
+                        lines.push(probe_credential(
+                            &format!("${acct}"),
+                            name,
+                            paths.root(),
+                        ));
+                    }
                 }
             }
             Some(_) => lines.push(CheckLine {

@@ -456,6 +456,8 @@
 ```
 
 **凭据**：存储引导优先 OS Keychain；**解析顺序 ENV > keychain**（M1b 业主裁定 2026-09-24，C-1：M1a `$ENV_VAR` 语义不回退）；`models.json` 的 `apiKey` 只允许写 **`$ENV_VAR` 引用**或 keychain 键名（`keychain://<service>/<account>`，M1b 值域文法见 #101），**禁止明文**（红线 R13）。
+**跨平台凭据存储（S2 / plan-onboard-provider-login D4）**：macOS = 系统 keychain；其余平台 = `~/.soxbot/auth.json`（**0600**，原子写）。单一真源 `keychain::default_store(root)`——生产装配不再各处硬编码 `MacKeychain`。
+**`auth` 字段（S2 / D8）**：`models.json` 的 provider 可写 `"auth": {"kind":"oauth","account":"<凭据条目名>"}`（token 本体**不进** models.json，只在凭据存储；与 `apiKey` **互斥**，同时给 ⇒ 加载期拒绝；未知 `kind` 容忍前向兼容；oauth 缺 `account` ⇒ fail-loud）。
 
 **语言配置（#173 / [ADR-035](decisions/adr-035-multilingual-locale-and-prompt-english.md)）**：`config.json` 的 `lang`（可 `config set lang <zh|en|ja>`）——
 判定链 `config.lang` > `LC_ALL` > `LC_MESSAGES` > `LANG` > 平台探测（macOS `AppleLocale` / Windows 用户默认 locale）> `en`；

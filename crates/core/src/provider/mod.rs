@@ -25,7 +25,8 @@ pub use client::{
     OpenAiCompletions, StreamEvent, TimeoutBudget,
 };
 pub use config::{
-    Api, ModelDef, ModelRole, ModelsConfig, Provider, SelectedModel, default_models_path,
+    Api, AuthKind, ModelDef, ModelRole, ModelsConfig, Provider, SelectedModel,
+    default_models_path,
 };
 pub use error::{
     CapabilityErrorKind, ConfigErrorKind, ConfigPath, KeychainContext, NetworkDetail,

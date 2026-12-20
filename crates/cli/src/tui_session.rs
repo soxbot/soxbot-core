@@ -3206,44 +3206,27 @@ impl CredState {
 ///
 /// ENV 命中优先（C-1）；keychain 查询失败 fail-loud 报 Missing（与
 /// `soxbot auth check` 的诚实口径一致——不静默判死也不假装健康）。
-#[cfg(target_os = "macos")]
-fn probe_cred_state(api_key_ref: Option<&str>) -> CredState {
-    use soxbot_core::provider::keychain::{CredentialStore, MacKeychain, SERVICE_DEFAULT};
+/// S2：跨平台凭据状态实查（macOS keychain；其余平台 `auth.json`——单一真源 `default_store`）。
+///
+/// - `$ENV` 引用：ENV 命中优先（C-1），否则查凭据存储（`SERVICE_DEFAULT`/var）。
+/// - `auth: {kind:"oauth", account}`：从凭据存储读 `account`（S2 / D8）。
+fn probe_cred_state(api_key_ref: Option<&str>, soxbot_root: &std::path::Path) -> CredState {
+    use soxbot_core::provider::keychain::{CredentialStore, SERVICE_DEFAULT, default_store};
     match api_key_ref {
         None => CredState::NoAuth,
         Some(r) if r.starts_with("keychain://") => CredState::KeychainRef,
-        Some(r) if r.starts_with("oauth:") => CredState::OAuth,
         Some(var) if var.len() > 1 => {
             let v = &var[1..];
             if std::env::var(v).ok().is_some_and(|s| !s.is_empty()) {
                 return CredState::EnvHit;
             }
-            let kc = MacKeychain;
-            match kc.get(SERVICE_DEFAULT, v) {
+            let store = default_store(soxbot_root);
+            match store.get(SERVICE_DEFAULT, v) {
                 Ok(Some(_)) => CredState::Stored,
                 _ => CredState::Missing,
             }
         }
         Some(_) => CredState::Missing, // R13 空引用（load 阶段已拒，防御兜底）
-    }
-}
-
-/// 非 macOS：无 keychain 门店 ⇒ 只有 ENV 面可用（诚实降级，同 `TuiNoKeychain` 口径）。
-#[cfg(not(target_os = "macos"))]
-fn probe_cred_state(api_key_ref: Option<&str>) -> CredState {
-    match api_key_ref {
-        None => CredState::NoAuth,
-        Some(r) if r.starts_with("keychain://") => CredState::KeychainRef,
-        Some(r) if r.starts_with("oauth:") => CredState::OAuth,
-        Some(var) if var.len() > 1 => {
-            let v = &var[1..];
-            if std::env::var(v).ok().is_some_and(|s| !s.is_empty()) {
-                CredState::EnvHit
-            } else {
-                CredState::Missing
-            }
-        }
-        Some(_) => CredState::Missing,
     }
 }
 
@@ -3258,7 +3241,7 @@ fn login_provider_rows(paths: &RuntimePaths) -> Result<Vec<(String, String, Cred
             (
                 name.clone(),
                 p.api_key_ref.clone().unwrap_or_default(),
-                probe_cred_state(p.api_key_ref.as_deref()),
+                probe_cred_state(p.api_key_ref.as_deref(), paths.root()),
             )
         })
         .collect())
@@ -3299,6 +3282,17 @@ fn login_wizard_write(
     } else {
         echo
     }
+}
+
+/// **S2（D4）**：凭据写进存储的**同一动作**打开 `useKeychain`——否则运行时不查存储
+/// （默认 `false` ⇒ 凭据写了没人读，等于白存）。
+///
+/// 静默：已是 `true` 直接返回；写盘失败也不打断（凭据本体已在存储里，回显由调用方给）。
+fn ensure_use_keychain(paths: &RuntimePaths, config: &mut Arc<Config>) {
+    if config.use_keychain {
+        return;
+    }
+    let _ = config_set_key(paths, "useKeychain", "true", config);
 }
 
 /// `/login` 向导第二步：**掩码输入态**。
@@ -7956,21 +7950,15 @@ pub fn run_tui(
                                         .get(crate::tui_style::lang()),
                                 );
                             } else {
-                                #[cfg(target_os = "macos")]
-                                {
-                                    let kc = soxbot_core::provider::keychain::MacKeychain;
-                                    sb.push(&login_wizard_write(
-                                        &kc, &var_name, &secret, &provider,
-                                    ));
+                                // S2：跨平台凭据存储（macOS keychain；其余 auth.json）。
+                                let kc =
+                                    soxbot_core::provider::keychain::default_store(paths.root());
+                                let echo =
+                                    login_wizard_write(&kc, &var_name, &secret, &provider);
+                                if echo.starts_with('✔') {
+                                    ensure_use_keychain(&paths, &mut config);
                                 }
-                                #[cfg(not(target_os = "macos"))]
-                                {
-                                    let _ = (&var_name, &secret, &provider);
-                                    sb.push(
-                                        soxbot_core::i18n::Key::TuiNoKeychain
-                                            .get(crate::tui_style::lang()),
-                                    );
-                                }
+                                sb.push(&echo);
                             }
                         }
                         frame_dirty = true;
@@ -10357,13 +10345,16 @@ pub fn run_tui(
                                 // #107-T6：keychain set（F4 预检 + C-1 终局回显）——macOS 门店。
                                 // **2026-11 向导化**：裸 `/login` ⇒ 交互向导（A1+A2+B1）；
                                 // `<account> <key>` 两参用法保留（C 裁定）。
-                                #[cfg(target_os = "macos")]
                                 {
                                     let parts: Vec<&str> = args.split_whitespace().collect();
                                     match parts.as_slice() {
                                         [account, key] => {
-                                            let kc = soxbot_core::provider::keychain::MacKeychain;
-                                            sb.push(&login_to(&kc, account, key));
+                                            let kc = soxbot_core::provider::keychain::default_store(paths.root());
+                                            let echo = login_to(&kc, account, key);
+                                            if echo.starts_with('✔') {
+                                                ensure_use_keychain(&paths, &mut config);
+                                            }
+                                            sb.push(&echo);
                                         }
                                         [] => match login_provider_rows(&paths) {
                                             Ok(rows) => {
@@ -10398,36 +10389,17 @@ pub fn run_tui(
                                         ),
                                     }
                                 }
-                                #[cfg(not(target_os = "macos"))]
-                                {
-                                    let _ = args;
-                                    sb.push(
-                                        soxbot_core::i18n::Key::TuiNoKeychain
-                                            .get(crate::tui_style::lang()),
-                                    );
-                                }
                             }
                             SA::Logout => {
-                                // #107-T6：delete；NotFound 诚实回显——macOS 门店。
-                                #[cfg(target_os = "macos")]
-                                {
-                                    if args.is_empty() {
-                                        sb.push(
-                                            soxbot_core::i18n::Key::TuiLogoutUsage
-                                                .get(crate::tui_style::lang()),
-                                        );
-                                    } else {
-                                        let kc = soxbot_core::provider::keychain::MacKeychain;
-                                        sb.push(&logout_from(&kc, args.trim()));
-                                    }
-                                }
-                                #[cfg(not(target_os = "macos"))]
-                                {
-                                    let _ = args;
+                                // #107-T6：delete；NotFound 诚实回显——S2 跨平台凭据存储。
+                                if args.is_empty() {
                                     sb.push(
-                                        soxbot_core::i18n::Key::TuiNoKeychain
+                                        soxbot_core::i18n::Key::TuiLogoutUsage
                                             .get(crate::tui_style::lang()),
                                     );
+                                } else {
+                                    let kc = soxbot_core::provider::keychain::default_store(paths.root());
+                                    sb.push(&logout_from(&kc, args.trim()));
                                 }
                             }
                             SA::Runs => {
@@ -21667,6 +21639,32 @@ mod tests {
         assert!(lines[1].contains('…'), "超长应截断加省略号：{lines:?}");
         assert_eq!(lines.len(), 2);
         assert!(queue_preview_lines(&std::collections::VecDeque::new()).is_empty());
+    }
+
+    /// **S2（D4）**：`ensure_use_keychain` 把 config.json 的 `useKeychain` 打开。
+    #[test]
+    fn s2_ensure_use_keychain_flips_flag() {
+        use soxbot_runtime::config_ops;
+        let d = tempfile::tempdir().expect("tmp");
+        let paths = RuntimePaths::from_root(d.path().to_path_buf());
+        let cfg_json = format!(
+            r#"{{"schema_version":1,"defaultProvider":"openrouter","defaultModel":"m","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}},"useKeychain":false}}"#,
+            d.path().join("sessions").display(),
+            d.path().join("logs").display()
+        );
+        std::fs::create_dir_all(d.path()).expect("root");
+        std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
+        let mut c = std::sync::Arc::new(Config::from_json_validated(&cfg_json).expect("cfg"));
+        assert!(!c.use_keychain, "起步必须 false");
+        ensure_use_keychain(&paths, &mut c);
+        assert!(c.use_keychain, "内存 Arc 必须已翻 true");
+        // 盘上真源也必须已翻 true（不是只改内存）。
+        let on_disk =
+            Config::load(&config_ops::config_path(&paths)).expect("读回");
+        assert!(on_disk.use_keychain, "盘上 config.json 必须 useKeychain=true");
+        // 已是 true ⇒ no-op（幂等）。
+        ensure_use_keychain(&paths, &mut c);
+        assert!(c.use_keychain);
     }
 
     /// #111-D1 config_set_key + settings_summary：真临时根（写配置→set→读回）。

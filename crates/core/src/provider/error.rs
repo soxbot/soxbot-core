@@ -148,6 +148,10 @@ pub enum ConfigErrorKind {
         model: String,
         available: Vec<String>,
     },
+    /// **S2（D8）**：`auth` 是 oauth 但缺 `account`（fail-loud）。
+    AuthMissingAccount { provider: String },
+    /// **S2（D8）**：`apiKey` 与 `auth` 同时声明（互斥，fail-loud）。
+    AuthConflict { provider: String },
 }
 
 /// 能力校验失败的 3 类语义（旧 `detail: String` 被调用点预拼中文）。
@@ -289,6 +293,12 @@ impl ProviderError {
                     } => {
                         let list = Self::join_names(available, lang);
                         Key::ProvErrConfigUnknownModel.render(lang, &[&p, provider, model, &list])
+                    }
+                    ConfigErrorKind::AuthMissingAccount { provider } => {
+                        Key::ProvErrConfigAuthMissingAccount.render(lang, &[&p, provider])
+                    }
+                    ConfigErrorKind::AuthConflict { provider } => {
+                        Key::ProvErrConfigAuthConflict.render(lang, &[&p, provider])
                     }
                 }
             }

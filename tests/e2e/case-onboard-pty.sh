@@ -123,6 +123,12 @@ if ! grep -rq "sk-onboard-e2e-fake" "${HOME_OB}" 2>/dev/null; then
 else
   fail "A4 明文 key 泄漏到磁盘文件"
 fi
+# A6（S2 / D4）：凭据写进存储的同一动作把 useKeychain 打开（否则写了没人读）。
+if grep -q '"useKeychain": true' "${CFG}" 2>/dev/null; then
+  ok "A6 config.json useKeychain=true（凭据会被真正读取）"
+else
+  fail "A6 config.json 缺 useKeychain=true"; cat "${CFG}" 2>/dev/null || true
+fi
 
 # A5 非交互拒绝 + 不写盘
 HOME_NI="${TMPDIR_OB}/home-ni"
@@ -136,7 +142,7 @@ else
 fi
 
 if [ "${PASS}" = 1 ]; then
-  printf 'PASS: onboard 向导 e2e 断言 8/8\n'
+  printf 'PASS: onboard 向导 e2e 断言 9/9\n'
   exit 0
 fi
 printf '\n--- pty output ---\n'

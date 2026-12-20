@@ -146,7 +146,32 @@ pub struct Provider {
     pub api_key_ref: Option<String>,
     /// Azure OpenAI 专有：API 版本（`api-version` 查询参数；仅 `azure-openai` 使用）。
     pub api_version: Option<String>,
+    /// **S2（plan-onboard D8）**：非 `$ENV` 的认证方式（目前只有 OAuth）。
+    ///
+    /// token 本体**不进 models.json**（R13）：这里只放「去哪找」——`account` 是凭据存储里的
+    /// 条目名（service = [`SERVICE_DEFAULT`]）。与 `api_key_ref` 互斥（同时给 ⇒ 加载期报错）。
+    pub auth: Option<AuthKind>,
     pub models: BTreeMap<String, ModelDef>,
+}
+
+/// provider 的认证方式（`models.json` 的 `auth` 字段；D8）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthKind {
+    /// OAuth：token 存凭据存储（`service = soxbot`, `account = <account>`）。
+    ///
+    /// 该条目里存的是「可直接作 Bearer 用的 access token」——刷新由写入方负责
+    /// （S4 的 OAuth 引擎）；运行期只读一次，不做刷新。
+    OAuth { account: String },
+}
+
+impl AuthKind {
+    /// 凭据存储里的条目名（account）。
+    #[must_use]
+    pub fn account(&self) -> &str {
+        match self {
+            AuthKind::OAuth { account } => account,
+        }
+    }
 }
 
 /// models.json 根。
@@ -168,8 +193,19 @@ struct ProviderDe {
     /// Azure OpenAI 专有（`api-version` 查询参数；其他 api 携带 ⇒ 容忍，忽略）。
     #[serde(default)]
     api_version: Option<String>,
+    /// **S2（D8）**：非 `$ENV` 的认证方式；未知 `kind` ⇒ 忽略（前向兼容）。
+    #[serde(default)]
+    auth: Option<AuthDe>,
     #[serde(default)]
     models: BTreeMap<String, ModelDe>,
+}
+
+/// `auth` 字段的 serde 形状（`kind` 为字符串，未知 kind 容忍 ⇒ 前向兼容）。
+#[derive(Deserialize)]
+struct AuthDe {
+    kind: String,
+    #[serde(default)]
+    account: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -286,6 +322,37 @@ impl ModelsConfig {
                     });
                 }
             };
+            // **S2（D8）**：`auth` 字段——目前只有 `kind: "oauth"`（account 必填）。
+            // 未知 kind 容忍（前向兼容）；oauth 缺 account ⇒ fail-loud。
+            // 与 `apiKey` 互斥：同时给会「两套凭据谁生效」说不清 ⇒ 加载期拒绝。
+            let auth = match &p.auth {
+                None => None,
+                Some(a) if a.kind == "oauth" => {
+                    let account = a
+                        .account
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| ProviderError::Config {
+                            kind: ConfigErrorKind::AuthMissingAccount {
+                                provider: name.clone(),
+                            },
+                            path: ConfigPath::File(path.to_path_buf()),
+                        })?;
+                    if api_key_ref.is_some() {
+                        return Err(ProviderError::Config {
+                            kind: ConfigErrorKind::AuthConflict {
+                                provider: name.clone(),
+                            },
+                            path: ConfigPath::File(path.to_path_buf()),
+                        });
+                    }
+                    Some(AuthKind::OAuth {
+                        account: account.to_string(),
+                    })
+                }
+                Some(_) => None, // 未知 kind：前向兼容，忽略
+            };
             if p.models.is_empty() {
                 return Err(ProviderError::Config {
                     kind: ConfigErrorKind::NoModels {
@@ -300,6 +367,7 @@ impl ModelsConfig {
                     api,
                     base_url: p.base_url,
                     api_key_ref,
+                    auth,
                     // #176 T3：apiVersion 仅 azure-openai 语义生效；其他 api 携带 ⇒ 忽略
                     // （前向兼容，与未知键容忍同风格）。评审 m-A4：值先 trim 再判空。
                     api_version: if api == Api::AzureOpenai {
@@ -416,7 +484,38 @@ impl ModelsConfig {
             path: ConfigPath::InMemory,
         })?;
         let api_key = match &p.api_key_ref {
-            None => None,
+            None => match &p.auth {
+                // **S2（D8）**：`auth: {kind:"oauth", account}` ⇒ 从凭据存储读（service = soxbot）。
+                // 无 store ⇒ fail-loud（不能假装无鉴权）；条目缺失 ⇒ EnvVarMissing 同款错误。
+                Some(auth) => {
+                    let account = auth.account();
+                    let Some(kc) = store else {
+                        return Err(ProviderError::EnvVarMissing {
+                            var: account.to_string(),
+                            provider: provider.to_string(),
+                        });
+                    };
+                    match kc.get(crate::provider::keychain::SERVICE_DEFAULT, account) {
+                        Ok(Some(v)) if !v.is_empty() => Some(v),
+                        Ok(_) => {
+                            return Err(ProviderError::EnvVarMissing {
+                                var: account.to_string(),
+                                provider: provider.to_string(),
+                            });
+                        }
+                        Err(e) => {
+                            return Err(ProviderError::Keychain {
+                                context: super::error::KeychainContext::Lookup {
+                                    var: account.to_string(),
+                                    provider: provider.to_string(),
+                                    reason: Box::new(e),
+                                },
+                            });
+                        }
+                    }
+                }
+                None => None,
+            },
             Some(r) => {
                 let var = r.trim_start_matches('$');
                 // C-1：ENV 非空命中即用（M1a 语义）；空值/缺失 ⇒ keychain 回退（有 store 时）。
@@ -850,4 +949,114 @@ mod tests {
             );
         }
     }
+
+    /// **S2（D8）**：`auth: {kind:"oauth", account}` 解析往返 + 凭据经 store 解析。
+    #[test]
+    fn auth_oauth_parses_and_resolves_from_store() {
+        use crate::provider::keychain::MemoryKeychain;
+        let raw = r#"{
+            "providers": { "p": {
+                "api": "openai-completions",
+                "baseUrl": "https://api.example.com",
+                "auth": { "kind": "oauth", "account": "workbuddy-oauth" },
+                "models": { "m": { "reasoning": false, "contextWindow": 1000, "maxTokens": 100 } }
+            } }
+        }"#;
+        let cfg = ModelsConfig::parse(raw, Path::new("t.json")).expect("解析");
+        let p = &cfg.providers["p"];
+        assert_eq!(p.api_key_ref, None, "auth 与 apiKey 互斥 ⇒ apiKey 为空");
+        assert_eq!(
+            p.auth,
+            Some(AuthKind::OAuth {
+                account: "workbuddy-oauth".into()
+            })
+        );
+
+        // 无 store ⇒ fail-loud（不能假装无鉴权）。
+        let err = cfg
+            .select("p", "m", &env_of(&[]))
+            .expect_err("无 store 必须报错");
+        assert!(
+            matches!(err, ProviderError::EnvVarMissing { ref var, .. } if var == "workbuddy-oauth"),
+            "{err:?}"
+        );
+
+        // 有 store 且条目存在 ⇒ api_key 取到 token。
+        let kc = MemoryKeychain::new();
+        kc.set(crate::provider::keychain::SERVICE_DEFAULT, "workbuddy-oauth", "tok-123")
+            .unwrap();
+        let sel = cfg
+            .select_with_store("p", "m", &env_of(&[]), Some(&kc))
+            .expect("有 store 应解析成功");
+        assert_eq!(sel.api_key.as_deref(), Some("tok-123"));
+
+        // 有 store 但条目缺失 ⇒ EnvVarMissing（同款缺失语义）。
+        let kc_empty = MemoryKeychain::new();
+        let err = cfg
+            .select_with_store("p", "m", &env_of(&[]), Some(&kc_empty))
+            .expect_err("条目缺失必须报错");
+        assert!(
+            matches!(err, ProviderError::EnvVarMissing { .. }),
+            "{err:?}"
+        );
+    }
+
+    /// **S2（D8）**：auth 与 apiKey 同时声明 ⇒ 加载期拒绝（互斥）。
+    #[test]
+    fn auth_and_api_key_are_mutually_exclusive() {
+        let raw = r#"{
+            "providers": { "p": {
+                "api": "openai-completions",
+                "baseUrl": "https://api.example.com",
+                "apiKey": "$K",
+                "auth": { "kind": "oauth", "account": "a" },
+                "models": { "m": { "reasoning": false, "contextWindow": 1, "maxTokens": 1 } }
+            } }
+        }"#;
+        let err = ModelsConfig::parse(raw, Path::new("t.json")).expect_err("互斥必须拒绝");
+        assert!(
+            matches!(
+                err,
+                ProviderError::Config {
+                    kind: ConfigErrorKind::AuthConflict { .. },
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// **S2（D8）**：auth 缺 account ⇒ fail-loud；未知 kind 容忍（前向兼容）。
+    #[test]
+    fn auth_missing_account_fails_and_unknown_kind_is_tolerated() {
+        let missing = r#"{
+            "providers": { "p": {
+                "api": "openai-completions", "baseUrl": "https://x",
+                "auth": { "kind": "oauth" },
+                "models": { "m": { "contextWindow": 1, "maxTokens": 1 } }
+            } }
+        }"#;
+        let err = ModelsConfig::parse(missing, Path::new("t.json")).expect_err("缺 account");
+        assert!(
+            matches!(
+                err,
+                ProviderError::Config {
+                    kind: ConfigErrorKind::AuthMissingAccount { .. },
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+
+        let unknown = r#"{
+            "providers": { "p": {
+                "api": "openai-completions", "baseUrl": "https://x",
+                "auth": { "kind": "future-thing" },
+                "models": { "m": { "contextWindow": 1, "maxTokens": 1 } }
+            } }
+        }"#;
+        let cfg = ModelsConfig::parse(unknown, Path::new("t.json")).expect("未知 kind 容忍");
+        assert_eq!(cfg.providers["p"].auth, None);
+    }
+
 }

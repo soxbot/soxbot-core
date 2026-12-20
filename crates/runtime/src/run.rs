@@ -1586,10 +1586,9 @@ pub fn run_council_manual(
         .map_err(|e| rtzh(Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
     let env = |name: &str| std::env::var(name).ok();
     // 主模型（rank 校验基 + footer 一致性；不发起请求）。
-    let kc_main = config.use_keychain.then(|| {
-        let kc = soxbot_core::provider::keychain::MacKeychain;
-        kc
-    });
+    let kc_main = config
+        .use_keychain
+        .then(|| soxbot_core::provider::keychain::default_store(paths.root()));
     let main = if let Some(kc) = kc_main {
         models
             .select_with_store(
@@ -1605,7 +1604,7 @@ pub fn run_council_manual(
             .map_err(|e| rtzh(Key::RtRunModelSelectFailed, &[&e.to_string()]))?
     };
     // 门控②：advisor 解析 + rank（与工具面挂载点同判——手动面不放宽）。
-    let advisor = resolve_advisor(config, &models, &RunOverrides::default())
+    let advisor = resolve_advisor(config, &models, &RunOverrides::default(), paths.root())
         .ok_or_else(|| rtzh(soxbot_core::i18n::Key::RtCouncilNoAdvisor, &[]))?;
     if let Err(reason) = check_advisor_rank(&main, &advisor) {
         return Err(rtzh(
@@ -1684,7 +1683,7 @@ pub fn run_intercom_ask(
         .map_err(|e| rtzh(Key::RtRunModelsLoadFailed, &[&e.to_string()]))?;
     let env = |name: &str| std::env::var(name).ok();
     let main = if config.use_keychain {
-        let kc = soxbot_core::provider::keychain::MacKeychain;
+        let kc = soxbot_core::provider::keychain::default_store(paths.root());
         models
             .select_with_store(
                 &config.default_provider,
@@ -2816,7 +2815,7 @@ pub fn validate_spawn_model(
     };
     let env = |name: &str| std::env::var(name).ok();
     let r = if config.use_keychain {
-        let kc = soxbot_core::provider::keychain::MacKeychain;
+        let kc = soxbot_core::provider::keychain::default_store(paths.root());
         models.select_with_store(&prov, &mdl, &env, Some(&kc))
     } else {
         models.select(&prov, &mdl, &env)
@@ -2874,6 +2873,7 @@ fn resolve_advisor(
     config: &Config,
     models: &soxbot_core::provider::config::ModelsConfig,
     overrides: &RunOverrides,
+    soxbot_root: &Path,
 ) -> Option<SelectedModel> {
     // #169 T5-C：本函数诊断文案的语种来源（与 `run_once_with_prompt` 同一 `resolve_lang` 链）。
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
@@ -2891,7 +2891,7 @@ fn resolve_advisor(
         None => (config.default_provider.clone(), spec.to_string()),
     };
     let r = if config.use_keychain {
-        let kc = soxbot_core::provider::keychain::MacKeychain;
+        let kc = soxbot_core::provider::keychain::default_store(soxbot_root);
         models.select_with_store(&prov, &mdl, &env, Some(&kc))
     } else {
         models.select(&prov, &mdl, &env)
@@ -2915,6 +2915,7 @@ fn resolve_advisor(
 fn resolve_classifier(
     config: &Config,
     models: &soxbot_core::provider::config::ModelsConfig,
+    soxbot_root: &Path,
 ) -> Option<SelectedModel> {
     let lang = soxbot_core::i18n::resolve_lang(config.lang.as_deref()).lang;
     let env = |name: &str| std::env::var(name).ok();
@@ -2927,7 +2928,7 @@ fn resolve_classifier(
         None => (config.default_provider.clone(), spec.to_string()),
     };
     let r = if config.use_keychain {
-        let kc = soxbot_core::provider::keychain::MacKeychain;
+        let kc = soxbot_core::provider::keychain::default_store(soxbot_root);
         models.select_with_store(&prov, &mdl, &env, Some(&kc))
     } else {
         models.select(&prov, &mdl, &env)
@@ -3005,6 +3006,7 @@ fn apply_intent_routing(
     config: &Config,
     models: &soxbot_core::provider::config::ModelsConfig,
     overrides: &RunOverrides,
+    soxbot_root: &Path,
     sel: SelectedModel,
     goal: &str,
     on_event: &mut dyn FnMut(&RunEvent),
@@ -3034,8 +3036,13 @@ fn apply_intent_routing(
         None => std::env::var(name).ok(),
     };
     // S3 fail-open：装配失败 = 路由不可用（warning 一次），主干会话照跑。
-    let router = match crate::router::ModelRouter::assemble(dec, models, &env, config.use_keychain)
-    {
+    let router = match crate::router::ModelRouter::assemble(
+        dec,
+        models,
+        &env,
+        config.use_keychain,
+        soxbot_root,
+    ) {
         Ok(Some(router)) => router,
         Ok(None) => return Ok((sel, None, None)),
         Err(e) => {
@@ -3131,6 +3138,7 @@ fn route_cache_sig(
     config: &Config,
     models: &soxbot_core::provider::config::ModelsConfig,
     overrides: &RunOverrides,
+    soxbot_root: &Path,
 ) -> Option<String> {
     if !route_cache_eligible(config, overrides) {
         return None;
@@ -3146,6 +3154,7 @@ fn route_cache_sig(
         models,
         &env,
         config.use_keychain,
+        soxbot_root,
     ))
 }
 
@@ -3229,8 +3238,9 @@ fn try_cached_intent_route(
     sessions_dir: &Path,
     session_id: &str,
     on_event: &mut dyn FnMut(&RunEvent),
+    soxbot_root: &Path,
 ) -> Option<IntentRouteTrace> {
-    let sig = route_cache_sig(config, models, overrides)?;
+    let sig = route_cache_sig(config, models, overrides, soxbot_root)?;
     let path = session_journal_path(sessions_dir, session_id);
     let cached = crate::route_cache::lookup(&path, &sig)?;
     let show_in_tui = config.decision.as_ref().is_some_and(|d| d.show_in_tui);
@@ -3244,6 +3254,7 @@ fn apply_cached_route_sel(
     models: &soxbot_core::provider::config::ModelsConfig,
     overrides: &RunOverrides,
     use_keychain: bool,
+    soxbot_root: &Path,
     sel: SelectedModel,
     effective_model: &str,
 ) -> SelectedModel {
@@ -3255,12 +3266,8 @@ fn apply_cached_route_sel(
         None => std::env::var(name).ok(),
     };
     let out = if use_keychain {
-        models.select_with_store(
-            p,
-            m,
-            &env,
-            Some(&soxbot_core::provider::keychain::MacKeychain),
-        )
+        let kc = soxbot_core::provider::keychain::default_store(soxbot_root);
+        models.select_with_store(p, m, &env, Some(&kc))
     } else {
         models.select(p, m, &env)
     };
@@ -3572,7 +3579,7 @@ pub fn run_once(
     // 归一见 [`resolve_model_spec`]（两处内联块的单一真源）。
     let (sel_provider, sel_model) = resolve_model_spec(config, overrides);
     let sel = if config.use_keychain {
-        let kc = soxbot_core::provider::keychain::MacKeychain;
+        let kc = soxbot_core::provider::keychain::default_store(paths.root());
         models
             .select_with_store(&sel_provider, &sel_model, &env, Some(&kc))
             .map_err(|e| {
@@ -3602,7 +3609,15 @@ pub fn run_once(
     let primary_spec = format!("{}/{}", sel.provider, sel.model);
     let (sel, mut route_trace, approval_router) = {
         // `on_event` 是 `&mut dyn FnMut`——闭包借用来派发 IntentRouted（AC-9 闸门内）。
-        let (m, t, r) = apply_intent_routing(config, &models, overrides, sel, goal, on_event)
+        let (m, t, r) = apply_intent_routing(
+            config,
+            &models,
+            overrides,
+            paths.root(),
+            sel,
+            goal,
+            on_event,
+        )
             .map_err(|e| {
                 rtzh(
                     soxbot_core::i18n::Key::RtRunIntentRouteAssembleFailed,
@@ -3615,7 +3630,7 @@ pub fn run_once(
     // 空串（sig 不落键）+ `cached=false`（不落键）。**判定轮即写缓存**——
     // fresh 轮会话在判定后才创建，但留痕写点在会话建立后（下方），签名在此先备好。
     if let Some(tr) = route_trace.as_mut() {
-        tr.sig = route_cache_sig(config, &models, overrides).unwrap_or_default();
+        tr.sig = route_cache_sig(config, &models, overrides, paths.root()).unwrap_or_default();
     }
     // `intent-cache-echo` S1：本轮生效模型（S2 回显面消费）。
     // S2 兜底（D4=A，S1 留的「回显面另行兜底」注释在此落地）：路由有结论 ⇒ 判定结论
@@ -3654,7 +3669,7 @@ pub fn run_once(
     };
     // #151：顾问模型选择（overrides.advisor > config.advisor_model；"provider/model" 或短名）。
     let advisor: Option<SelectedModel> =
-        resolve_advisor(config, &models, overrides).and_then(|a| {
+        resolve_advisor(config, &models, overrides, paths.root()).and_then(|a| {
             match check_advisor_rank(&sel, &a) {
                 Ok(()) => Some(a),
                 Err(msg) => {
@@ -4161,7 +4176,7 @@ pub fn run_once_in_session(
     };
     let (sel_provider, sel_model) = resolve_model_spec(config, &overrides);
     let sel = if config.use_keychain {
-        let kc = soxbot_core::provider::keychain::MacKeychain;
+        let kc = soxbot_core::provider::keychain::default_store(paths.root());
         models
             .select_with_store(&sel_provider, &sel_model, &env, Some(&kc))
             .map_err(|e| {
@@ -4203,9 +4218,17 @@ pub fn run_once_in_session(
             &sessions_dir,
             session_id,
             on_event,
+            paths.root(),
         ) {
             // 命中：sel 按上一轮生效模型重选（fail-open：重选失败保留原 sel）。
-            sel = apply_cached_route_sel(&models, overrides, config.use_keychain, sel, &t.to);
+            sel = apply_cached_route_sel(
+                &models,
+                overrides,
+                config.use_keychain,
+                paths.root(),
+                sel,
+                &t.to,
+            );
             // 缓存面同样供出审批辅助路由器（#211 A3 复用同一 transport——
             // 判定轮有、缓存轮不得静默消失）。
             approval_router = crate::router::ModelRouter::assemble(
@@ -4216,13 +4239,20 @@ pub fn run_once_in_session(
                     None => std::env::var(name).ok(),
                 },
                 config.use_keychain,
+                paths.root(),
             )
             .ok()
             .flatten();
             route_trace = Some(t);
         } else {
             let (m, mut t, r) = apply_intent_routing(
-                config, &models, overrides, sel, goal, on_event,
+                config,
+                &models,
+                overrides,
+                paths.root(),
+                sel,
+                goal,
+                on_event,
             )
             .map_err(|e| {
                 rtzh(
@@ -4233,7 +4263,7 @@ pub fn run_once_in_session(
             sel = m;
             // 真实判定轮：补签名（缓存失效判据，D2=A）；不适用缓存面 ⇒ 空串。
             if let Some(tr) = t.as_mut() {
-                tr.sig = route_cache_sig(config, &models, overrides).unwrap_or_default();
+                tr.sig = route_cache_sig(config, &models, overrides, paths.root()).unwrap_or_default();
             }
             approval_router = r;
             route_trace = t;
@@ -4281,7 +4311,7 @@ pub fn run_once_in_session(
     };
     // #151：顾问模型选择（同 run_once；overrides.advisor > config.advisor_model）。
     let advisor: Option<SelectedModel> =
-        resolve_advisor(config, &models, overrides).and_then(|a| {
+        resolve_advisor(config, &models, overrides, paths.root()).and_then(|a| {
             match check_advisor_rank(&sel, &a) {
                 Ok(()) => Some(a),
                 Err(msg) => {
@@ -4667,7 +4697,7 @@ pub fn select_and_transport(
     })?;
     let env = |name: &str| std::env::var(name).ok();
     let sel = if config.use_keychain {
-        let kc = soxbot_core::provider::keychain::MacKeychain;
+        let kc = soxbot_core::provider::keychain::default_store(paths.root());
         models
             .select_with_store(
                 &config.default_provider,
@@ -5021,7 +5051,7 @@ pub fn context_snapshot(
     })?;
     let env = |name: &str| std::env::var(name).ok();
     let sel = if config.use_keychain {
-        let kc = soxbot_core::provider::keychain::MacKeychain;
+        let kc = soxbot_core::provider::keychain::default_store(paths.root());
         models
             .select_with_store(
                 &config.default_provider,
@@ -5291,7 +5321,7 @@ pub fn advisor_for_view(
     };
     let env = |name: &str| std::env::var(name).ok();
     let r = if config.use_keychain {
-        let kc = soxbot_core::provider::keychain::MacKeychain;
+        let kc = soxbot_core::provider::keychain::default_store(paths.root());
         models.select_with_store(&prov, &mdl, &env, Some(&kc))
     } else {
         models.select(&prov, &mdl, &env)
@@ -6049,7 +6079,7 @@ pub fn run_once_with_prompt(
     // models.json 独立加载（config 未配置 ⇒ 跳过加载零开销；加载失败 ⇒ None + 告警，
     // 不炸会话——分类器是增强面不是主干）。
     let classifier = if config.classifier_model.is_some() {
-        resolve_classifier(config, &load_models_for_classifier(soxbot_home))
+        resolve_classifier(config, &load_models_for_classifier(soxbot_home), soxbot_home)
     } else {
         None
     };
@@ -8238,17 +8268,17 @@ data: [DONE]\n\n";
         let models = soxbot_core::provider::config::ModelsConfig::load(&root.join("models.json"))
             .expect("加载");
         cfg.classifier_model = Some("m1".into());
-        let sel = resolve_classifier(&cfg, &models).expect("短名 resolve");
+        let sel = resolve_classifier(&cfg, &models, &root).expect("短名 resolve");
         assert_eq!(sel.provider, "mock");
         assert_eq!(sel.model, "m1");
         // c) 未知 provider ⇒ None（不 panic；告警面走 stderr——结构断言 None）。
         cfg.classifier_model = Some("no-such/m".into());
-        assert!(resolve_classifier(&cfg, &models).is_none());
+        assert!(resolve_classifier(&cfg, &models, &root).is_none());
         // d) 空/None ⇒ None（未配置 = 现状零行为）。
         cfg.classifier_model = None;
-        assert!(resolve_classifier(&cfg, &models).is_none());
+        assert!(resolve_classifier(&cfg, &models, &root).is_none());
         cfg.classifier_model = Some(String::new());
-        assert!(resolve_classifier(&cfg, &models).is_none());
+        assert!(resolve_classifier(&cfg, &models, &root).is_none());
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -382,6 +382,7 @@ mod tests {
                 base_url: "https://x".into(),
                 api_key_ref: None,
                 api_version: None,
+                auth: None,
                 models: [(
                     "m1".to_string(),
                     ModelDef {

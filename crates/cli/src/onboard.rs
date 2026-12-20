@@ -201,6 +201,9 @@ pub fn patch_config_json(existing: &str, provider: &str, model: &str) -> Result<
         "defaultModel".to_string(),
         serde_json::Value::String(model.to_string()),
     );
+    // **S2（D4）**：凭据写进存储的同一动作打开 `useKeychain`——否则「写了没人读」
+    // （默认 false 时运行时不查存储，凭据白存）。
+    obj.insert("useKeychain".to_string(), serde_json::Value::Bool(true));
     let mut text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
     text.push('\n');
     soxbot_runtime::config::Config::from_json_validated(&text).map_err(|e| e.to_string())?;
@@ -408,7 +411,11 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&out).expect("json");
         assert_eq!(v["defaultProvider"], "openrouter");
         assert_eq!(v["defaultModel"], "anthropic/claude-sonnet-4.6");
+        // **S2（D4）**：凭据写进存储的同一动作把 useKeychain 打开——否则凭据写了没人读。
+        assert_eq!(v["useKeychain"], true, "onboard 必须打开 useKeychain");
         soxbot_runtime::config::Config::from_json_validated(&out).expect("复验");
+        let cfg = soxbot_runtime::config::Config::from_json_validated(&out).expect("parse");
+        assert!(cfg.use_keychain, "反序列化后 use_keychain 必须为 true");
     }
 
     /// 引导主流程（注入 IO + MemoryKeychain）：走完三步写盘，明文 key 不进 models.json。

@@ -1872,6 +1872,18 @@ catalog! { Key:
         en: "transport for provider \"{}\" api=\"{}\" is not implemented yet (bedrock/vertex are a later batch, see Issue #176)",
         ja: "provider「{}」の api=\"{}\" のトランスポートは未実装です（bedrock/vertex は後続バッチ、Issue #176 参照）"
     },
+    /// models.json：`auth` 是 oauth 但缺 `account`（S2 / D8）。
+    ProvErrConfigAuthMissingAccount = {
+        zh: "模型配置无效（{}）：provider「{}」的 auth.kind=\"oauth\" 必须给出 account（凭据条目名）",
+        en: "invalid model config ({}): provider \"{}\" has auth.kind=\"oauth\" but no account (the credential entry name)",
+        ja: "モデル設定が無効（{}）：provider「{}」の auth.kind=\"oauth\" には account（認証情報の項目名）が必要です"
+    },
+    /// models.json：`apiKey` 与 `auth` 同时声明（互斥，S2 / D8）。
+    ProvErrConfigAuthConflict = {
+        zh: "模型配置无效（{}）：provider「{}」同时声明了 apiKey 与 auth（二者互斥，只能选一个）",
+        en: "invalid model config ({}): provider \"{}\" declares both apiKey and auth (they are mutually exclusive; pick one)",
+        ja: "モデル設定が無効（{}）：provider「{}」は apiKey と auth を同時に宣言しています（排他・どちらか一方）"
+    },
     /// models.json：provider 缺 `baseUrl`。
     ProvErrConfigMissingBaseUrl = {
         zh: "模型配置无效（{}）：provider「{}」缺 baseUrl",

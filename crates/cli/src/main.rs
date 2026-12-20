@@ -432,16 +432,11 @@ impl soxbot_cli::OnboardIo for TermIo {
     }
 }
 
-/// 交互环境下的凭据存储：macOS 用 keychain；其它平台 None（不落明文）。
-fn onboard_credential_store() -> Option<Box<dyn soxbot_core::provider::keychain::CredentialStore>> {
-    #[cfg(target_os = "macos")]
-    {
-        Some(Box::new(soxbot_core::provider::keychain::MacKeychain))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
-    }
+/// 交互环境下的凭据存储：跨平台单一真源（macOS 系统 keychain；其余平台 auth.json 0600）。
+fn onboard_credential_store(
+    paths: &RuntimePaths,
+) -> Box<dyn soxbot_core::provider::keychain::CredentialStore> {
+    soxbot_core::provider::keychain::default_store(paths.root())
 }
 
 /// `soxbot onboard`：首次引导（行式 CLI）。
@@ -461,9 +456,9 @@ fn cmd_onboard() {
             std::process::exit(1);
         }
     };
-    let store = onboard_credential_store();
+    let store = onboard_credential_store(&paths);
     let mut io = TermIo;
-    match soxbot_cli::run_onboard(&paths, lang, &mut io, store.as_deref()) {
+    match soxbot_cli::run_onboard(&paths, lang, &mut io, Some(&store)) {
         Ok(Some(_)) => {
             println!("{}", Key::OnboardNextHint.get(lang).to_string());
         }
@@ -1521,28 +1516,22 @@ fn cmd_auth(sub: AuthSub) {
                         if env_hit {
                             ("ok", doc(Key::DocCredEnvHit, &[v]))
                         } else {
-                            #[cfg(target_os = "macos")]
-                            {
-                                use soxbot_core::provider::keychain::CredentialStore;
-                                let kc = soxbot_core::provider::keychain::MacKeychain;
-                                match kc.get(soxbot_core::provider::keychain::SERVICE_DEFAULT, v) {
-                                    Ok(Some(_)) => ("ok", doc(Key::DocCredKeychainHit, &[v])),
-                                    Ok(None) => {
-                                        missing += 1;
-                                        ("missing", doc(Key::DocCredBothMiss, &[v]))
-                                    }
-                                    Err(e) => {
-                                        // fail-loud 面不静默判死：报告为 missing（脚本可判）。
-                                        missing += 1;
-                                        let reason = e.to_string();
-                                        ("missing", doc(Key::DocCredKeychainErr, &[v, &reason]))
-                                    }
+                            // S2：跨平台凭据存储（macOS keychain；其余 auth.json）——单一真源。
+                            use soxbot_core::provider::keychain::CredentialStore;
+                            let store =
+                                soxbot_core::provider::keychain::default_store(paths.root());
+                            match store.get(soxbot_core::provider::keychain::SERVICE_DEFAULT, v) {
+                                Ok(Some(_)) => ("ok", doc(Key::DocCredKeychainHit, &[v])),
+                                Ok(None) => {
+                                    missing += 1;
+                                    ("missing", doc(Key::DocCredBothMiss, &[v]))
                                 }
-                            }
-                            #[cfg(not(target_os = "macos"))]
-                            {
-                                missing += 1;
-                                ("missing", doc(Key::DocCredNonMacos, &[v]))
+                                Err(e) => {
+                                    // fail-loud 面不静默判死：报告为 missing（脚本可判）。
+                                    missing += 1;
+                                    let reason = e.to_string();
+                                    ("missing", doc(Key::DocCredKeychainErr, &[v, &reason]))
+                                }
                             }
                         }
                     }
