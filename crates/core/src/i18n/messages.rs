@@ -1469,17 +1469,38 @@ catalog! { Key:
         en: "{} not found — create the default configuration now? [y/N] ",
         ja: "{} が見つかりません——今すぐデフォルト設定を作成しますか？[y/N] "
     },
-    /// 首次运行询问：用户拒绝（或 EOF）⇒ 退出，提示之后可显式 `--init`。
+    /// 首次运行向导：用户取消（或 EOF）⇒ 退出，提示之后可显式 `onboard` / `--init`。
     AutoInitDeclined = {
-        zh: "未初始化：已退出。之后可运行 `soxbot --init` 创建默认配置。",
-        en: "not initialized: exiting. Run `soxbot --init` later to create the default configuration.",
-        ja: "未初期化：終了します。後で `soxbot --init` を実行してデフォルト設定を作成できます。"
+        zh: "未初始化：已退出。之后可运行 `soxbot onboard` 完成引导，或 `soxbot --init` 创建默认配置。",
+        en: "not initialized: exiting. Run `soxbot onboard` later to finish setup, or `soxbot --init` for the default files.",
+        ja: "未初期化：終了します。後で `soxbot onboard` でセットアップを完了するか、`soxbot --init` でデフォルト設定を作成できます。"
     },
-    /// 首次运行询问：用户同意并创建成功（单行摘要；详细报告随后打印）。
+    /// 首次运行向导未完成（TUI 面）：**不启 runtime、不进备用屏**，直接一行退出。
+    AutoInitAbortedTui = {
+        zh: "soxbot: 引导未完成，未启动（之后可运行 `soxbot onboard` 或 `soxbot --init`）。",
+        en: "soxbot: setup was not completed, so nothing was started (run `soxbot onboard` or `soxbot --init` later).",
+        ja: "soxbot: セットアップが完了していないため起動しません（後で `soxbot onboard` または `soxbot --init` を実行してください）。"
+    },
+    /// 首次运行（TUI / `-p`）：`config.json` 或 `models.json` 缺失时，**交互终端**直接进入
+    /// onboard 向导（不再是 `[y/N]` 询问是否创建默认模板）。提示与向导输出一律走 stderr，
+    /// 不占用 `-p` 的 stdout（机器可读面）。
+    AutoInitEnterOnboard = {
+        zh: "未找到 {} —— 先完成引导（选供应商 → 登录 → 默认模型）。",
+        en: "{} not found — let's finish setup first (provider → sign in → default model).",
+        ja: "{} が見つかりません——まずセットアップを完了しましょう（プロバイダー → ログイン → 既定モデル）。"
+    },
+    /// 首次运行：onboard 向导写盘成功后的一行提示（`{}` = 配置根目录）。
     AutoInitCreated = {
-        zh: "已创建默认配置：{}",
-        en: "created default configuration: {}",
-        ja: "デフォルト設定を作成しました：{}"
+        zh: "引导完成：{}。正在进入 soxbot…",
+        en: "setup complete: {}. starting soxbot…",
+        ja: "セットアップ完了：{}。soxbot を起動しています…"
+    },
+    /// 首次运行：检测到配置文件存在但**没有可用 provider**（默认模型选不出来/
+    /// 凭据解析不了）⇒ 提示进入向导重选。`{}` = 失败原因（与运行时同源报文）。
+    AutoInitProviderUnusable = {
+        zh: "当前默认配置不可用（{}）——重新引导选择可用的供应商？[Y/n] ",
+        en: "the current default configuration is unusable ({}) — run setup again to pick a working provider? [Y/n] ",
+        ja: "現在のデフォルト設定は利用できません（{}）——セットアップをやり直して利用可能なプロバイダーを選びますか？[Y/n] "
     },
     /// `--init`：roles 示例 sidecar 的**说明行**（示例文件本身是纯注释英文，见
     /// `init::ROLE_EXAMPLE_TOML`；此处只解释「它不是角色，要改名才生效」）。

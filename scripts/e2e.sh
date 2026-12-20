@@ -31,6 +31,8 @@ self_check() {
   [ -f "${CASES_DIR}/case-render-gallery.sh" ] || { printf 'e2e: 缺渲染画廊用例（--render-gallery）\n'; fails=1; }
   # onboard 向导（plan-onboard-provider-login S1）：PTY 三步 + 非交互拒绝
   [ -f "${CASES_DIR}/case-onboard-pty.sh" ] || { printf 'e2e: 缺 onboard 向导用例（case-onboard-pty.sh）\n'; fails=1; }
+  # 首跑引导（S6）：裸 soxbot 自动进向导 → 直接进 TUI；取消不闪屏不写盘
+  [ -f "${CASES_DIR}/case-s6-first-run-onboard.sh" ] || { printf 'e2e: 缺首跑引导用例（case-s6-first-run-onboard.sh）\n'; fails=1; }
   # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
   if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
     printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'
@@ -99,6 +101,12 @@ onboard_run() {
   bash "${CASES_DIR}/case-onboard-pty.sh"
 }
 
+# 首跑引导（S6）：裸 `soxbot` 自动进向导，完成即进 TUI；取消分支不闪屏不写盘。
+s6_run() {
+  printf '[e2e] case-s6-first-run-onboard.sh（首跑向导 → 直接进 TUI；取消不闪屏）\n'
+  bash "${CASES_DIR}/case-s6-first-run-onboard.sh"
+}
+
 case "${1:-}" in
   ""|--self-check) self_check ;;
   --real) real_run ;;
@@ -108,5 +116,6 @@ case "${1:-}" in
   --vt100) vt100_run ;;
   --gallery) gallery_run ;;
   --onboard) onboard_run ;;
-  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030|--tc5|--vt100|--gallery|--onboard]\n' >&2; exit 2 ;;
+  --s6) s6_run ;;
+  *) printf '用法：e2e.sh [--self-check|--real|--mock-hang|--adr030|--tc5|--vt100|--gallery|--onboard|--s6]\n' >&2; exit 2 ;;
 esac

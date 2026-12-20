@@ -80,63 +80,159 @@ fn main() {
     }
 }
 
-/// 首次运行自检：`~/.soxbot/` 缺 `config.json` 或 `models.json` 时，**交互终端**下询问
-/// 是否创建默认配置（`run_init_with` 同一模板，幂等）；用户同意才写盘。
+/// [`ensure_initialized`] 的结果——**三态**，不是 bool。
 ///
-/// 非交互环境（stdin 或 stderr 不是 TTY）**不询问、不写盘**——保持既有 fail-loud 语义
+/// 为什么必须区分 `Skipped` 与 `Cancelled`：非交互环境（无 tty）是**既有契约**的一部分
+/// ——空目录跑裸 `soxbot` 必须仍然报「终端初始化失败（非交互环境请用 -p）」（`cli_entry`
+/// 的 `tui_without_tty_fails_closed` 等 6 条测试钉着它），未知角色的 `exit 2` 也必须先
+/// 于一切终端动作。若在非交互时也早退，就把这些既有契约抢掉了。
+///
+/// 只有**用户明确交互取消**（在向导里按回车/答 n）才早退——那种情况下继续走下去会先
+/// 进备用屏再失败，用户会看到一次 TUI 闪退。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InitOutcome {
+    /// 配置齐且可用（或本次引导成功）⇒ 继续原启动路径。
+    Ready,
+    /// 非交互环境：不引导、不写盘，**继续**走既有 fail-loud 路径（契约不变）。
+    Skipped,
+    /// 交互中用户取消，或向导失败 ⇒ 调用方早退，不进备用屏。
+    Cancelled,
+}
+
+/// 首次运行自检：`~/.soxbot/` 缺 `config.json` 或 `models.json` 时，**交互终端**下
+/// 直接进入 onboard 引导向导（选供应商 → 登录/填 key → 默认模型），不再问 `[y/N]`。
+///
+/// 非交互环境（stdin 或 stderr 不是 TTY）**不引导、不写盘**——保持既有 fail-loud 语义
 /// （`Config::load` 报错并提示 `soxbot --init`）。
 ///
-/// **本函数不 `exit`**：同意且创建成功 ⇒ 继续启动；拒绝或创建失败 ⇒ 打印一行后**返回**，
-/// 由后续既有的 `Config::load` 失败路径收尾（`-p` 面仍产出失败契约，TUI 面仍走
-/// `CliConfigLoadFailedTui`）。报告与提示一律写 **stderr**——`-p` 的 stdout 是机器可读面
-/// （json 事件流 / rpc 帧），不得混入人类可读文本。
-fn ensure_initialized(paths: &RuntimePaths) {
+/// **本函数不 `exit`**，但**返回值区分「已完成引导」与「没有」**：调用方据此决定是否
+/// 继续启动（TUI 面拿到 `false` ⇒ 直接 fail-loud 退出，**不进备用屏**，避免用户取消后
+/// 看到一次 TUI 闪退）。
+///
+/// 引导成功写盘 ⇒ [`InitOutcome::Ready`]，由调用方走原启动路径（配置已齐 ⇒
+/// `Config::load` 通过 ⇒ TUI 面直接进 TUI，`-p` 面直接跑）；非交互 ⇒
+/// [`InitOutcome::Skipped`]（**继续**走既有 fail-loud 路径，保住无 tty / 未知角色等
+/// 既有契约）；交互中取消或向导失败 ⇒ [`InitOutcome::Cancelled`]（调用方早退）。
+///
+/// 触发面有两类：
+/// 1. `config.json` / `models.json` **缺失**（首次运行）；
+/// 2. 两文件都在、但**默认 provider/model 选不出凭据**（用户改坏了 `apiKey` 的 `$ENV`、
+///    或换机器后 ENV 没带过来）——旧行为是启动后一发请求就失败，对首次用户极不友好，
+///    故也引导一次。判据与运行时同源（[`soxbot_cli::init::default_config_unusable`]）；
+///    有显式 `--provider` / `--model` / `--api-key` 覆写时**不判定**（用户已自己指定）。
+///
+/// 所有人类可读输出一律写 **stderr**——`-p` 的 stdout 是机器可读面（json 事件流 /
+/// rpc 帧），不得混入（`StderrIo` 即为此）。
+fn ensure_initialized(paths: &RuntimePaths, has_explicit_override: bool) -> InitOutcome {
     let missing = soxbot_cli::init::missing_defaults(paths);
-    if missing.is_empty() {
-        return;
-    }
+    // 触发面：文件缺失（reason = None），或文件齐但默认配置不可用（reason = Some(报文)）。
+    let reason: Option<Option<String>> = if !missing.is_empty() {
+        Some(None)
+    } else {
+        soxbot_cli::init::default_config_unusable(paths, has_explicit_override).map(Some)
+    };
+    let Some(reason) = reason else {
+        // 无需引导（文件齐且可用，或有显式覆写）：就绪。
+        return InitOutcome::Ready;
+    };
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-        return;
+        // 非交互：不引导、不写盘。**继续**走既有 fail-loud 路径——无 tty 的 TUI 报
+        // 「终端初始化失败」、未知角色报 exit 2 等既有契约都排在它后面，不得抢掉。
+        return InitOutcome::Skipped;
     }
     let lang = config_lang_probe();
-    let list = missing
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    eprint!("{}", Key::AutoInitPrompt.render(lang, &[&list]));
-    let mut line = String::new();
-    let accepted = std::io::stdin()
-        .read_line(&mut line)
-        .map(|_| soxbot_cli::init::prompt_accepts(&line))
-        .unwrap_or(false);
-    if !accepted {
-        // 拒绝（含 EOF/空行）：**不写盘**，并把控制权交回既有 fail-loud 路径
-        // （`Config::load` 报错 + `-p` 面照旧产出失败契约）——不得在此提前 `exit(1)`，
-        // 否则 `-p` 的「失败也要交付」契约与 `emit_warnings` 都会被绕过。
-        eprintln!("{}", Key::AutoInitDeclined.get(lang));
-        return;
+    if let Some(cause) = &reason {
+        // 「配置在但不可用」：先问一句（`[Y/n]`，缺省同意——用户的目标就是能用起来）。
+        // 明确拒答 ⇒ 不写盘、回落 fail-loud，让用户自己修配置。
+        eprint!(
+            "{}",
+            Key::AutoInitProviderUnusable.render(lang, &[cause.as_str()])
+        );
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_ok()
+            && matches!(line.trim().to_ascii_lowercase().as_str(), "n" | "no")
+        {
+            eprintln!("{}", Key::AutoInitDeclined.get(lang));
+            return InitOutcome::Cancelled;
+        }
+    } else {
+        eprintln!(
+            "{}",
+            Key::AutoInitEnterOnboard.render(lang, &[&missing_names(paths)])
+        );
     }
-    match run_init_with(paths, false) {
-        Ok(report) => {
-            // 报告只走 stderr：`-p` 的 stdout 是机器可读面（json 事件流 / rpc 帧），
-            // 不得混入人类可读的初始化摘要（与 `emit_warnings` 同口径）。
+    let store = onboard_credential_store(paths);
+    let catalog = soxbot_core::provider::ProviderCatalog::builtin();
+    let mut io = StderrIo;
+    match soxbot_cli::onboard::run_onboard_with_live(
+        paths,
+        lang,
+        &mut io,
+        Some(&store),
+        &catalog,
+        &soxbot_cli::onboard::RealOAuth,
+        Some(&soxbot_cli::onboard::RealLiveModels),
+    ) {
+        Ok(Some(_)) => {
+            // 写盘成功 ⇒ true，让原启动路径继续（TUI 直接进 TUI）；报告走 stderr。
             eprintln!(
                 "{}",
                 Key::AutoInitCreated.render(lang, &[&paths.root().display().to_string()])
             );
-            for o in &report.outcomes {
-                eprintln!("  {:<36} {}", o.verb(lang), o.path().display());
-            }
-            if let Some(ex) = &report.role_example {
-                eprintln!("  {:<36} {}", ex.verb(lang), ex.path().display());
-            }
+            InitOutcome::Ready
+        }
+        Ok(None) => {
+            // 用户取消：**不写盘**，调用方早退（不进备用屏，避免闪一次 TUI）。
+            eprintln!("{}", Key::AutoInitDeclined.get(lang));
+            InitOutcome::Cancelled
         }
         Err(e) => {
-            // 创建失败同样回落既有 fail-loud 路径（配置仍缺失 ⇒ `Config::load` 报错）。
-            eprintln!("soxbot init: {}", e.message(lang));
+            // 向导失败（catalog 为空 / 写盘失败）同上早退。
+            eprintln!("soxbot onboard: {e}");
+            InitOutcome::Cancelled
         }
+    }
+}
+
+/// 缺失文件的名字串（提示文案用；与 [`soxbot_cli::init::missing_defaults`] 同序）。
+fn missing_names(paths: &RuntimePaths) -> String {
+    soxbot_cli::init::missing_defaults(paths)
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `onboard` 的 **stderr 版** IO：`say` 写 stderr，读行同 [`TermIo`]。
+///
+/// 用于首次运行自动引导——`-p` 面的 stdout 是机器可读面（json 事件流 / rpc 帧），
+/// 向导的人类可读提示不得混入。
+struct StderrIo;
+
+impl soxbot_cli::OnboardIo for StderrIo {
+    fn say(&mut self, line: &str) {
+        eprintln!("{line}");
+    }
+    fn read_line(&mut self, echo: bool) -> Option<String> {
+        use std::io::{BufRead as _, Write as _};
+        let mut line = String::new();
+        if !echo {
+            let _guard = soxbot_shell_tui::secret::EchoGuard::new().ok();
+            let _ = std::io::stderr().flush();
+            let n = std::io::stdin().lock().read_line(&mut line).ok()?;
+            if n == 0 {
+                return None;
+            }
+            eprintln!();
+            return Some(line);
+        }
+        let _ = std::io::stderr().flush();
+        let n = std::io::stdin().lock().read_line(&mut line).ok()?;
+        if n == 0 { None } else { Some(line) }
+    }
+    fn open_browser(&mut self, url: &str) -> bool {
+        TermIo.open_browser(url)
     }
 }
 
@@ -820,8 +916,13 @@ fn cmd_run_print(
     };
     // #194 CLI-8 T2：`--runtime` 分派（AC-1 旗面语义）。attach ⇒ 全链路走 daemon；
     // local（auto 且 socket 不可达）⇒ 原有本地路径零变化（AC-4）。
-    // 首次运行：缺 config.json / models.json ⇒ 交互终端下询问（非交互保持 fail-loud）。
-    ensure_initialized(&paths);
+    // 首次运行：缺 config.json / models.json（或默认配置不可用）⇒ 交互终端下进
+    // onboard 向导（非交互保持 fail-loud）。`-p` 面忽略返回值：引导未完成时由下面
+    // 既有的失败契约自然收尾（不需要也不会提前 exit）。
+    let explicit_override =
+        models.provider.is_some() || models.model.is_some() || models.api_key.is_some();
+    // `-p` 面**忽略结果**：引导未完成时由下面既有的失败契约自然收尾（不提前 exit）。
+    let _ = ensure_initialized(&paths, explicit_override);
     match soxbot_cli::attach::decide(
         paths.socket().exists(),
         runtime.mode,
@@ -1903,9 +2004,21 @@ fn cmd_tui(
         }
     };
     let action = tui_bootstrap(lifecycle::probe_socket(&paths.socket()));
-    // 首次运行：缺 config.json / models.json ⇒ 交互终端下询问是否创建默认配置。
-    // 置于终端初始化之前（不进备用屏，提示与行为都在主屏可见可读）。
-    ensure_initialized(&paths);
+    // 首次运行：缺 config.json / models.json（或默认配置不可用）⇒ 交互终端下进
+    // onboard 向导。置于终端初始化之前（不进备用屏，提示与行为都在主屏可见可读）。
+    // 拿到 `false`（用户取消 / 向导失败 / 非交互）⇒ **直接 fail-loud 退出**，不进
+    // 备用屏——避免先拉起 daemon、进全屏、再退出的闪烁。
+    let explicit_override =
+        models.provider.is_some() || models.model.is_some() || models.api_key.is_some();
+    // 只有**交互中取消**才早退；非交互（Skipped）继续往下，让「无 tty」「未知角色
+    // exit 2」等既有 fail-loud 契约照旧生效（`cli_entry` 多测试钉着它们）。
+    if ensure_initialized(&paths, explicit_override) == InitOutcome::Cancelled {
+        let boot_lang =
+            soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths.root()).as_deref())
+                .lang;
+        eprintln!("{}", Key::AutoInitAbortedTui.get(boot_lang));
+        std::process::exit(1);
+    }
     // #169 T3：config 尚未加载（它在终端之后）⇒ 与 `--init`/`--help` 同口径：轻量窥视
     // `config.lang`，读不到则回落 locale 判定链。这几行都是「启动前的诚实提示」，
     // 必须在同一时刻可打印。

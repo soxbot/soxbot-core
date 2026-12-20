@@ -329,6 +329,54 @@ pub fn missing_defaults(paths: &RuntimePaths) -> Vec<PathBuf> {
         .collect()
 }
 
+/// S6：判断**已存在**的默认配置能否真正拿来跑（配置在、但选不出默认 provider/model 的凭据）。
+///
+/// 返回 `Some(原因)` = 不可用；`None` = 可用（或判断本身不适用，见下）。
+///
+/// 判据与运行时**同源**：`config.json` 能加载 + `models.json` 能加载 +
+/// `ModelsConfig::select_with_store`（`config.useKeychain` 决定带不带 store）能解析出
+/// 默认 provider/model 的凭据。运行时发请求走的就是这条链，两处不会各说各话。
+///
+/// **只在「无显式模型覆写」时调用**：用户给了 `--provider` / `--model` / `--api-key`
+/// 就是自己绕开默认配置，这是合法用法，不该被判成「不可用」而拉去重引导。
+///
+/// 注意 `select_with_store` 的既有语义：provider 段**完全没有鉴权**（既无 `apiKey`
+/// 也无 `auth`）⇒ `Ok`（本地 mock / 无需鉴权的端点合法）；`apiKey` 存在但解析不出
+/// 值 ⇒ `Err`。所以本判据不会误伤无鉴权的 mock 用例。
+#[must_use]
+pub fn default_config_unusable(
+    paths: &RuntimePaths,
+    has_explicit_override: bool,
+) -> Option<String> {
+    if has_explicit_override {
+        return None;
+    }
+    let config = match Config::load(&paths.root().join("config.json")) {
+        Ok(c) => c,
+        // 配置本身坏了/读不了：那是另一类故障，交给既有 `Config::load` fail-loud 报出，
+        // 不要在这里判成「重新引导」——重引导会掩盖真正的错误。
+        Err(_) => return None,
+    };
+    let models = match soxbot_core::provider::ModelsConfig::load(&paths.root().join("models.json"))
+    {
+        Ok(m) => m,
+        Err(_) => return None,
+    };
+    let env = |name: &str| std::env::var(name).ok();
+    let result = if config.use_keychain {
+        let store = soxbot_core::provider::keychain::default_store(paths.root());
+        models.select_with_store(
+            &config.default_provider,
+            &config.default_model,
+            &env,
+            Some(&store),
+        )
+    } else {
+        models.select(&config.default_provider, &config.default_model, &env)
+    };
+    result.err().map(|e| e.to_string())
+}
+
 /// 解析首次运行询问的回答：仅 `y` / `yes`（忽略大小写与首尾空白）视为同意。
 ///
 /// 缺省（空行、EOF、任何其它输入）一律**不同意**——默认安全，不静默写盘。
@@ -384,6 +432,84 @@ mod tests {
         for no in ["", "\n", "n", "N", "no", "maybe", "yep", "1", "\u{4e00}"] {
             assert!(!prompt_accepts(no), "{no:?} 不得视为同意");
         }
+    }
+
+    /// `default_config_unusable`（S6）：三种判据状态 + 显式覆写跳过。
+    ///
+    /// 这条断的是「**与运行时同源**」这个契约——它调的就是运行时发请求用的
+    /// `ModelsConfig::select*`。若两处口径将来分叉，本测试会先红。
+    #[test]
+    fn default_config_unusable_matches_runtime_selection() {
+        let (_d, paths) = tmp_paths();
+        // 手写一对配置（不用 run_init 的模板，才能精确控制 apiKey 形态）。
+        let cfg = |provider: &str, model: &str| {
+            serde_json::json!({
+                "schema_version": 1,
+                "defaultProvider": provider,
+                "defaultModel": model,
+                "defaultThinkingLevel": "off",
+                "sessionDir": paths.root().join("sessions").display().to_string(),
+                "approval": {"mode": "ask"},
+                "concurrency": {"max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo"},
+                "logging": {"level": "info", "dir": paths.root().join("logs").display().to_string()}
+            })
+        };
+        let write_models = |body: serde_json::Value| {
+            std::fs::write(
+                paths.root().join("models.json"),
+                serde_json::to_string(&body).expect("序列化"),
+            )
+            .expect("写 models.json");
+        };
+
+        // ① apiKey 引用一个**不存在**的 ENV ⇒ 不可用，原因点名该变量。
+        std::fs::write(
+            paths.root().join("config.json"),
+            serde_json::to_string(&cfg("p", "m")).expect("序列化"),
+        )
+        .expect("写 config.json");
+        write_models(serde_json::json!({"providers": {"p": {
+            "api": "openai-completions",
+            "baseUrl": "http://127.0.0.1:1",
+            "apiKey": "$SOXBOT_S6_UNSET_ENV_FOR_TEST",
+            "models": {"m": {"contextWindow": 1000, "maxTokens": 100}}
+        }}}));
+        let why = default_config_unusable(&paths, false).expect("应判为不可用");
+        assert!(
+            why.contains("SOXBOT_S6_UNSET_ENV_FOR_TEST"),
+            "原因应点名缺失的 ENV：{why}"
+        );
+
+        // ② 显式覆写（`--provider`/`--model`/`--api-key`）⇒ **不判定**（用户已自己指定）。
+        assert_eq!(
+            default_config_unusable(&paths, true),
+            None,
+            "有显式覆写时不得判为不可用"
+        );
+
+        // ③ provider 段**完全没有鉴权**（无 apiKey / 无 auth）⇒ 可用。
+        //    这正是既有 mock e2e（baseUrl 指本地端口、不写 apiKey）的形态——不得误伤。
+        write_models(serde_json::json!({"providers": {"p": {
+            "api": "openai-completions",
+            "baseUrl": "http://127.0.0.1:1",
+            "models": {"m": {"contextWindow": 1000, "maxTokens": 100}}
+        }}}));
+        assert_eq!(
+            default_config_unusable(&paths, false),
+            None,
+            "无鉴权 provider 是合法形态（本地 mock），不得判为不可用"
+        );
+
+        // ④ provider / model 名对不上 ⇒ 不可用。
+        std::fs::write(
+            paths.root().join("config.json"),
+            serde_json::to_string(&cfg("nosuch", "m")).expect("序列化"),
+        )
+        .expect("写 config.json");
+        assert!(
+            default_config_unusable(&paths, false).is_some(),
+            "未知 provider 名应判为不可用"
+        );
     }
 
     /// TC-AC7-1（第一次）：created×2 + config 过 runtime 校验 + models 结构键 + R13。

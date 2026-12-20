@@ -80,9 +80,13 @@ keychain, elsewhere into `~/.soxbot/auth.json` with mode `0600`. OAuth tokens ar
 the same way, referenced from `models.json` by `"auth": {"kind":"oauth","account":"…"}`.
 
 On the first interactive run, if `~/.soxbot/config.json` or `models.json` is missing,
-soxbot asks `[y/N]` and creates the default files when you answer `y`. Non-interactive
-runs stay fail-loud, so scripts should call `soxbot --init` (same files, idempotent) or
-install through the one-line installer, which does it for you.
+soxbot **runs the same guide automatically** and drops you straight into the TUI when it
+finishes — you don't have to run `soxbot onboard` first. It does the same when both files
+exist but the default provider/model can't resolve a credential (for example the `$ENV`
+behind `apiKey` isn't exported on this machine), and asks before re-running setup:
+`[Y/n]`, default yes. Non-interactive runs stay fail-loud, so scripts should call
+`soxbot --init` (same files, idempotent) or install through the one-line installer, which
+does it for you.
 
 Edit `~/.soxbot/models.json` to point at your own gateway or local model server; the
 default template targets the OpenAI-compatible API and is a placeholder, not a
