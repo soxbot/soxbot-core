@@ -258,6 +258,13 @@ impl SessionStore {
             )
         })?;
         let db_path = Self::db_path(&sessions_dir);
+        // 首开建库串行化：库文件尚不存在 ⇒ 拿进程间互斥，避免两个进程同时抢
+        // WAL/journal_mode（SQLite 不为该 PRAGMA 走 busy_timeout 重试）。
+        let _first_open_lock = if db_path.exists() {
+            None
+        } else {
+            Self::lock_first_open(&db_path)
+        };
         let conn = Connection::open(&db_path)
             .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpOpenDb), e))?;
         Self::configure(&conn, &db_path)?;
@@ -281,6 +288,30 @@ impl SessionStore {
         sessions_dir.join("index.db")
     }
 
+    /// 首开建库的互斥（**只在库文件尚不存在时用**）。
+    ///
+    /// 为什么需要：`PRAGMA journal_mode=WAL` 改的是库级状态，SQLite **不会**为它走
+    /// `busy_timeout` 重试——两个进程同时首开同一个全新 `index.db` 时，后到者直接拿到
+    /// `database is locked`（2026-12-20 在 worktree 并行门禁下实测；同一竞态还会先一步
+    /// 表现为 `table meta already exists`）。所以首开必须串行化。
+    ///
+    /// 稳态（库已存在）**不进这个分支**，因此不给日常路径增加任何锁开销。
+    fn lock_first_open(db_path: &Path) -> Option<std::fs::File> {
+        let lock_path = db_path.with_extension("db.init.lock");
+        // 拿不到锁文件本身（权限等）就退回无锁——不能因为「想加锁」而让建库更糟。
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(lock_path)
+            .ok()?;
+        // 阻塞式独占（工作区 `unsafe_code = "forbid"` ⇒ 走 rustix 而非 libc）。
+        // 只在首开路径使用，且临界区很短（建表 + 写 schema_version），可接受阻塞。
+        rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive).ok()?;
+        Some(f)
+    }
+
     /// 会话文件路径（`<sessions_dir>/<id>.jsonl`）。
     #[must_use]
     pub fn journal_path(&self, session_id: &str) -> PathBuf {
@@ -295,6 +326,11 @@ impl SessionStore {
 
     /// 连接参数：WAL + NORMAL 同步 + 外键（并**断言** WAL 生效，静默降级 = 假持久化）。
     fn configure(conn: &Connection, db_path: &Path) -> Result<(), SessionError> {
+        // 先给 busy_timeout：并发首开同一新库时，`PRAGMA journal_mode=WAL` 会拿到
+        // `database is locked`（2026-12-20 与 `table meta already exists` 同一竞态下实测）。
+        // SQLite 的标准做法就是这个顺序——没有预算就抢写锁，等于把并发交给运气。
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSetWal), e))?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpSetWal), e))?;
         let mode: String = conn
@@ -338,10 +374,15 @@ impl SessionStore {
                 SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpProbeMeta), e)
             })?;
         if !has_meta {
+            // 并发建库竞态（既有缺陷，2026-12-20 在 worktree 并行门禁下实测触发）：
+            // 两个进程同时看到「meta 不存在」，后到的那个拿到 `table meta already exists`。
+            // 端口用 `IF NOT EXISTS` 消掉；`INSERT OR IGNORE` 让后来的那次不覆盖已有版本行
+            // （先建者已写入 schema_version，后来者读到的是既成事实）。整段仍在同一事务里，
+            // 因此不会出现「表建了、版本没写」的中间态可见给别的连接。
             conn.execute_batch(
                 "BEGIN;
-                 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                 CREATE TABLE sessions(
+                 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS sessions(
                    id TEXT PRIMARY KEY,
                    title TEXT NOT NULL DEFAULT '',
                    status TEXT NOT NULL DEFAULT 'active',
@@ -353,15 +394,15 @@ impl SessionStore {
                    model_provider TEXT,
                    model_name TEXT
                  );
-                 CREATE TABLE runs(
+                 CREATE TABLE IF NOT EXISTS runs(
                    id TEXT PRIMARY KEY,
                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
                    state TEXT NOT NULL,
                    created_at_ms INTEGER NOT NULL,
                    updated_at_ms INTEGER NOT NULL
                  );
-                 CREATE INDEX idx_runs_session ON runs(session_id);
-                 INSERT INTO meta(key, value) VALUES ('schema_version', 3);
+                 CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id);
+                 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', 3);
                  COMMIT;",
             )
             .map_err(|e| {
@@ -1445,6 +1486,45 @@ fn copy_journal_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 并发建库不得因 `table meta already exists` 失败（既有缺陷回归锁）。
+    ///
+    /// 2026-12-20 在 worktree 并行门禁下实测触发：`ensure_schema` 原来先 `SELECT COUNT(*)`
+    /// 再看 `meta` 是否存在，然后无条件 `CREATE TABLE meta`——两个进程同时首开同一个
+    /// 全新 `sessions/` 目录时，后到的那个拿到 `table meta already exists`。
+    /// 修法是把该事务里的建表/索引/版本行全部改成幂等（`IF NOT EXISTS` /
+    /// `INSERT OR IGNORE`）。本测试用两个线程同时首开同一目录来钉住它。
+    ///
+    /// 注意：这条**不是**恒真——把事务里任一处 `IF NOT EXISTS` 去掉，两个线程几乎总会
+    /// 有一个失败（本机实测复现率极高）。
+    #[test]
+    fn concurrent_first_open_of_the_same_new_dir_does_not_race() {
+        use std::sync::{Arc, Barrier};
+
+        // 多轮以放大竞态窗口（每轮用新目录，互不干扰）。
+        for round in 0..8 {
+            let dir = tempfile::tempdir().expect("tmpdir");
+            let sessions = Arc::new(dir.path().join(format!("sessions-{round}")));
+            let barrier = Arc::new(Barrier::new(2));
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let sessions = Arc::clone(&sessions);
+                let barrier = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    SessionStore::open(sessions.as_ref(), None).map(|_| ())
+                }));
+            }
+            for h in handles {
+                let res = h.join().expect("线程不应 panic");
+                assert!(
+                    res.is_ok(),
+                    "并发首开同一新目录不得失败（round {round}）：{res:?}"
+                );
+            }
+        }
+    }
+
     use crate::session::model::run_state_names;
 
     fn tmp() -> tempfile::TempDir {
@@ -1886,9 +1966,7 @@ mod tests {
         assert_eq!(m.model_provider, g.meta.model_provider);
         assert_eq!(m.id, s.id);
         // 未自选 ⇒ None（回落全局语义）。
-        store
-            .set_model_override(&s.id, None, None)
-            .expect("清除");
+        store.set_model_override(&s.id, None, None).expect("清除");
         assert_eq!(store.meta(&s.id).expect("点查2").model_name, None);
         // 未知 id ⇒ NotFound（fail-closed，与 get 同口径）。
         let e = store.meta("no-such-id").expect_err("未知 id");

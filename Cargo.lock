@@ -1223,6 +1223,7 @@ dependencies = [
  "regex",
  "rquickjs",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "soxbot-host",

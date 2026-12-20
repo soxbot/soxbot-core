@@ -27,6 +27,9 @@ toml = { version = "=1.1.6", default-features = false, features = ["parse", "ser
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # #192 codemode（ADR-045）：QuickJS 沙箱（纯 Rust 绑定 rquickjs；同步 Runtime，无 tokio）。
 rquickjs = { version = "=0.14.0", default-features = false, features = ["std"] }
+# 2026-12-20：首开建库串行化（`session/store.rs::lock_first_open`）。工作区
+# `unsafe_code = "forbid"` ⇒ 不得直接调 `libc::flock`，与 runtime 同款走 rustix 的 fs。
+rustix = { version = "=1.1.5", features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
