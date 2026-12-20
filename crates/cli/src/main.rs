@@ -475,7 +475,16 @@ fn cmd_onboard() {
     let store = onboard_credential_store(&paths);
     let catalog = soxbot_core::provider::ProviderCatalog::builtin();
     let mut io = TermIo;
-    match soxbot_cli::run_onboard(&paths, lang, &mut io, Some(&store), &catalog) {
+    // **S5**：生产入口显式注入 live `/v1/models` 拉取（库的默认入口不联网）。
+    match soxbot_cli::onboard::run_onboard_with_live(
+        &paths,
+        lang,
+        &mut io,
+        Some(&store),
+        &catalog,
+        &soxbot_cli::onboard::RealOAuth,
+        Some(&soxbot_cli::onboard::RealLiveModels),
+    ) {
         Ok(Some(_)) => {
             println!("{}", Key::OnboardNextHint.get(lang).to_string());
         }

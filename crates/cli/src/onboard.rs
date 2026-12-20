@@ -390,7 +390,10 @@ impl LiveModelsFetcher for RealLiveModels {
     }
 }
 
-/// 引导主流程（交互，生产入口：真 OAuth + 真 live 列表）。
+/// 引导主流程（库的便捷入口：真 OAuth，**不拉 live 列表**）。
+///
+/// live 列表要联网 ⇒ **绝不放在库的默认入口里**（单测用它会碰到真实网络）。
+/// 生产 CLI（`cmd_onboard`）显式调 [`run_onboard_with_live`] 并注入 [`RealLiveModels`]。
 ///
 /// # Errors
 /// 非 TTY / 写盘失败 / 用户取消（返回 `None` 表示用户取消，不写盘）。
@@ -401,15 +404,7 @@ pub fn run_onboard(
     store: Option<&dyn CredentialStore>,
     catalog: &ProviderCatalog,
 ) -> Result<Option<OnboardOutcome>, String> {
-    run_onboard_with_live(
-        paths,
-        lang,
-        io,
-        store,
-        catalog,
-        &RealOAuth,
-        Some(&RealLiveModels),
-    )
+    run_onboard_with_live(paths, lang, io, store, catalog, &RealOAuth, None)
 }
 
 /// 引导主流程（OAuth 执行器可注入；**不拉 live 列表** ⇒ 模型表纯目录，单测确定性）。
