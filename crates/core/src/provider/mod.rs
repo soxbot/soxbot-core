@@ -23,16 +23,16 @@ pub mod thinking;
 
 pub use capability::{Notice, Plan, RequestNeed, estimate_tokens, plan_request};
 pub use catalog::{
-    CATALOG_URL, CatalogAuth, CatalogError, CatalogModel, CatalogProvider, OAuthConfig, OAuthKind,
-    ProviderCatalog, load_with,
+    ASSUMED_CONTEXT_WINDOW, ASSUMED_MAX_TOKENS, CATALOG_URL, CapsSource, CatalogAuth, CatalogError,
+    CatalogModel, CatalogProvider, MergedModel, OAuthConfig, OAuthKind, ProviderCatalog,
+    fetch_live_models, load_with, merge_models,
 };
 pub use client::{
     AnthropicMessages, AzureOpenai, ChatMessage, ChatRequest, ChatStream, ChatTransport,
     OpenAiCompletions, StreamEvent, TimeoutBudget,
 };
 pub use config::{
-    Api, AuthKind, ModelDef, ModelRole, ModelsConfig, Provider, SelectedModel,
-    default_models_path,
+    Api, AuthKind, ModelDef, ModelRole, ModelsConfig, Provider, SelectedModel, default_models_path,
 };
 pub use error::{
     CapabilityErrorKind, ConfigErrorKind, ConfigPath, KeychainContext, NetworkDetail,

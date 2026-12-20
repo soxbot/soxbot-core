@@ -16,7 +16,7 @@ use soxbot_core::provider::ProviderCatalog;
 use soxbot_core::provider::keychain::{CredentialStore, SERVICE_DEFAULT};
 use soxbot_runtime::paths::RuntimePaths;
 
-/// 一个可选的模型（由 catalog 生成）。
+/// 一个可选的模型（由 catalog 生成，或 live `/v1/models` 补进来）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetModel {
     /// 模型 id（写进 models.json 的键）。
@@ -27,6 +27,8 @@ pub struct PresetModel {
     pub context_window: u64,
     pub max_tokens: u64,
     pub supports_tools: bool,
+    /// **S5（D5）**：能力字段来源——目录里的（`Catalog`）还是 live 新出现者的保守缺省（`Assumed`）。
+    pub caps_source: soxbot_core::provider::CapsSource,
 }
 
 /// 一家可选的供应商（由 catalog 生成；S3 起不再硬编码）。
@@ -80,6 +82,7 @@ pub fn presets_from_catalog(catalog: &ProviderCatalog) -> Vec<ProviderPreset> {
                     context_window: m.context_window,
                     max_tokens: m.max_tokens,
                     supports_tools: m.supports_tools,
+                    caps_source: soxbot_core::provider::CapsSource::Catalog,
                 })
                 .collect(),
             oauth: p.oauth.clone(),
@@ -107,16 +110,25 @@ pub fn parse_pick(input: &str, count: usize) -> Option<usize> {
 pub fn provider_json(preset: &ProviderPreset) -> serde_json::Value {
     let mut models = serde_json::Map::new();
     for m in &preset.models {
-        models.insert(
-            m.id.to_string(),
-            serde_json::json!({
-                "name": m.label,
-                "reasoning": m.reasoning,
-                "contextWindow": m.context_window,
-                "maxTokens": m.max_tokens,
-                "supportsTools": true,
-            }),
-        );
+        let mut entry = serde_json::json!({
+            "name": m.label,
+            "reasoning": m.reasoning,
+            "contextWindow": m.context_window,
+            "maxTokens": m.max_tokens,
+            "supportsTools": m.supports_tools,
+        });
+        // **S5（D5）**：能力字段来源写进 models.json（`capsSource`）——live 新出现者
+        // 是保守假设，用户/排障一眼可辨。目录命中的模型也写 `catalog`（同一字段两值）。
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert(
+                "capsSource".to_string(),
+                serde_json::Value::String(match m.caps_source {
+                    soxbot_core::provider::CapsSource::Catalog => "catalog".to_string(),
+                    soxbot_core::provider::CapsSource::Assumed => "assumed".to_string(),
+                }),
+            );
+        }
+        models.insert(m.id.to_string(), entry);
     }
     // **S4（D8）**：OAuth 类供应商写 `auth: {kind:"oauth", account}`（token 只在凭据存储），
     // API key 类写 `apiKey: $ENV`（R13）。**两者互斥**（S2 加载期会拒同时给）。
@@ -338,7 +350,47 @@ pub struct OnboardOutcome {
     pub config_written: bool,
 }
 
-/// 引导主流程（交互）。
+/// live 模型列表拉取的**注入面**（S5）：生产用 [`RealLiveModels`]（真网络），
+/// 单测喂脚本化结果（离线、确定性）。
+///
+/// 返回 `Ok(ids)` = 拉到了；`Err` = 拉不到（调用方**回落目录**，不视为错误）。
+pub trait LiveModelsFetcher {
+    /// `GET <base_url>/v1/models`（按 `api` 选鉴权头；`api_key` 可能为 `None`）。
+    ///
+    /// # Errors
+    /// 传输/HTTP/解析失败（原因串；调用方据此回落目录）。
+    fn fetch(
+        &self,
+        base_url: &str,
+        api: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<String>, String>;
+}
+
+/// 生产 live 拉取：真网络（`ureq`，30s/8MiB，非 2xx 失败）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RealLiveModels;
+
+impl LiveModelsFetcher for RealLiveModels {
+    fn fetch(
+        &self,
+        base_url: &str,
+        api: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        // 离线/确定性开关：`SOXBOT_NO_LIVE_MODELS=1` ⇒ 不连网，直接回落目录。
+        // （端到端用例与无网环境用；值语义沿用 `SOXBOT_NET_ENABLED` 的 0/1 习惯。）
+        if matches!(
+            std::env::var("SOXBOT_NO_LIVE_MODELS").as_deref(),
+            Ok("1") | Ok("true") | Ok("on")
+        ) {
+            return Err("live model list disabled (SOXBOT_NO_LIVE_MODELS)".to_string());
+        }
+        soxbot_core::provider::catalog::fetch_live_models(base_url, api, api_key)
+    }
+}
+
+/// 引导主流程（交互，生产入口：真 OAuth + 真 live 列表）。
 ///
 /// # Errors
 /// 非 TTY / 写盘失败 / 用户取消（返回 `None` 表示用户取消，不写盘）。
@@ -349,10 +401,18 @@ pub fn run_onboard(
     store: Option<&dyn CredentialStore>,
     catalog: &ProviderCatalog,
 ) -> Result<Option<OnboardOutcome>, String> {
-    run_onboard_with(paths, lang, io, store, catalog, &RealOAuth)
+    run_onboard_with_live(
+        paths,
+        lang,
+        io,
+        store,
+        catalog,
+        &RealOAuth,
+        Some(&RealLiveModels),
+    )
 }
 
-/// 引导主流程（OAuth 执行器可注入——单测用脚本化 HTTP）。
+/// 引导主流程（OAuth 执行器可注入；**不拉 live 列表** ⇒ 模型表纯目录，单测确定性）。
 ///
 /// # Errors
 /// 同上。
@@ -363,6 +423,22 @@ pub fn run_onboard_with(
     store: Option<&dyn CredentialStore>,
     catalog: &ProviderCatalog,
     oauth_runner: &dyn OnboardOAuth,
+) -> Result<Option<OnboardOutcome>, String> {
+    run_onboard_with_live(paths, lang, io, store, catalog, oauth_runner, None)
+}
+
+/// 引导主流程全注入面（OAuth + live 模型列表）。
+///
+/// # Errors
+/// 同上。
+pub fn run_onboard_with_live(
+    paths: &RuntimePaths,
+    lang: Lang,
+    io: &mut dyn OnboardIo,
+    store: Option<&dyn CredentialStore>,
+    catalog: &ProviderCatalog,
+    oauth_runner: &dyn OnboardOAuth,
+    live_fetch: Option<&dyn LiveModelsFetcher>,
 ) -> Result<Option<OnboardOutcome>, String> {
     let presets = presets_from_catalog(catalog);
     if presets.is_empty() {
@@ -399,12 +475,16 @@ pub fn run_onboard_with(
 
     // ② 认证：OAuth 类走流（S4），否则贴 API key。
     let mut key_stored = false;
+    // S5：live `/v1/models` 要用的凭据（API key 或 OAuth access token）。
+    let mut typed_key: Option<String> = None;
+    let mut oauth_used = false;
     let oauth_account = preset
         .oauth
         .as_ref()
         .filter(|o| o.is_complete())
         .map(|o| (o.account.clone(), o.clone()));
     if let Some((account, oauth)) = oauth_account {
+        oauth_used = true;
         match oauth_runner.run(&oauth, io, lang) {
             Ok(token_json) => match store {
                 Some(kc) => match kc.set(SERVICE_DEFAULT, &account, &token_json) {
@@ -438,6 +518,7 @@ pub fn run_onboard_with(
             io.say(Key::OnboardKeyEmpty.get(lang));
             return Ok(None);
         }
+        typed_key = Some(key.clone());
         match store {
             Some(kc) => match store_key(kc, &preset.env_var, &key) {
                 Ok(()) => {
@@ -454,16 +535,86 @@ pub fn run_onboard_with(
         }
     }
 
+    // ②b **S5**：模型表 = 目录（策展顺序）+ live `/v1/models` 的增补（能力给保守缺省）。
+    //
+    // live 是增补不是必需：拉不到（无网络/401/无端点）⇒ **回落目录**，向导照走。
+    // 凭据来源：OAuth 存的 token JSON（取 access_token）或用户刚贴的 API key。
+    let live_ids: Vec<String> = match live_fetch {
+        Some(f) => {
+            let key = if oauth_used {
+                store
+                    .and_then(|kc| preset.oauth.as_ref().map(|o| (kc, o.account.clone())))
+                    .and_then(|(kc, acct)| kc.get(SERVICE_DEFAULT, &acct).ok().flatten())
+                    .map(|raw| {
+                        soxbot_core::provider::oauth::StoredOAuthToken::decode(&raw).access_token
+                    })
+            } else {
+                typed_key.clone()
+            };
+            f.fetch(&preset.base_url, &preset.api, key.as_deref())
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    let catalog_models: Vec<soxbot_core::provider::CatalogModel> = preset
+        .models
+        .iter()
+        .map(|m| soxbot_core::provider::CatalogModel {
+            id: m.id.clone(),
+            name: m.label.clone(),
+            reasoning: m.reasoning,
+            context_window: m.context_window,
+            max_tokens: m.max_tokens,
+            supports_tools: m.supports_tools,
+        })
+        .collect();
+    let merged = soxbot_core::provider::catalog::merge_models(&catalog_models, &live_ids);
+    let models: Vec<PresetModel> = merged
+        .into_iter()
+        .map(|mm| PresetModel {
+            id: mm.model.id.clone(),
+            label: if mm.model.name.is_empty() {
+                mm.model.id.clone()
+            } else {
+                mm.model.name.clone()
+            },
+            reasoning: mm.model.reasoning,
+            context_window: mm.model.context_window,
+            max_tokens: mm.model.max_tokens,
+            supports_tools: mm.model.supports_tools,
+            caps_source: mm.caps_source,
+        })
+        .collect();
+    // 目录为空且 live 也空 ⇒ 无模型可选（fail-closed，不写半个 provider 段）。
+    if models.is_empty() {
+        io.say(&Key::OnboardNoProvider.get(lang));
+        return Ok(None);
+    }
+    // 有 live 增补（catalog 外的模型）时，如实提示一行「这些能力是假设的」。
+    if models
+        .iter()
+        .any(|m| m.caps_source == soxbot_core::provider::CapsSource::Assumed)
+    {
+        io.say(&Key::OnboardAssumedCaps.render(lang, &[]));
+    }
+
+    // 下游（写 models.json）用**合并后**的模型表（含 live 增补与 capsSource）。
+    let chosen_preset = ProviderPreset {
+        models: models.clone(),
+        ..preset.clone()
+    };
+    let preset = &chosen_preset;
+
     // ③ 选默认模型（回车 = 第一项）
-    io.say(&Key::OnboardPickModel.render(lang, &[&preset.models[0].id]));
-    for (i, m) in preset.models.iter().enumerate() {
+    io.say(&Key::OnboardPickModel.render(lang, &[&models[0].id]));
+    for (i, m) in models.iter().enumerate() {
         io.say(&format!("  {}) {} — {}", i + 1, m.label, m.id));
     }
     let model = match io.read_line(true) {
         None => return Ok(None),
-        Some(l) if l.trim().is_empty() => &preset.models[0],
-        Some(l) => match parse_pick(&l, preset.models.len()) {
-            Some(mi) => &preset.models[mi],
+        Some(l) if l.trim().is_empty() => models[0].clone(),
+        Some(l) => match parse_pick(&l, models.len()) {
+            Some(mi) => models[mi].clone(),
             None => {
                 io.say(&Key::OnboardBadPick.render(lang, &[l.trim()]));
                 return Ok(None);
@@ -750,6 +901,21 @@ mod tests {
         }
         fn read_line(&mut self, _echo: bool) -> Option<String> {
             self.next()
+        }
+    }
+
+    /// 测试用 OAuth 桩：成功返回一次性 token JSON（S4 形态），记录被调的 account。
+    struct StubOAuth;
+    impl OnboardOAuth for StubOAuth {
+        fn run(
+            &self,
+            oauth: &soxbot_core::provider::OAuthConfig,
+            _io: &mut dyn OnboardIo,
+            _lang: Lang,
+        ) -> Result<String, String> {
+            assert_eq!(oauth.account, "OPENROUTER_OAUTH");
+            assert_eq!(oauth.kind(), soxbot_core::provider::OAuthKind::Pkce);
+            Ok(r#"{"access_token":"sk-or-v1-oauth"}"#.to_string())
         }
     }
 
@@ -1401,5 +1567,147 @@ mod tests {
         .unwrap();
         assert!(v["providers"]["mine"].is_object(), "已有 provider 必须保留");
         assert!(v["providers"]["claude"].is_object(), "新 provider 必须加入");
+    }
+
+    // ---------- S5：live `/v1/models` 合并 + capsSource ----------
+
+    /// 脚本化 live 拉取（记录入参，返回预设结果或错误）。
+    struct StubLive {
+        reply: Result<Vec<String>, String>,
+        seen: std::cell::RefCell<Vec<(String, String, Option<String>)>>,
+    }
+    impl LiveModelsFetcher for StubLive {
+        fn fetch(
+            &self,
+            base_url: &str,
+            api: &str,
+            api_key: Option<&str>,
+        ) -> Result<Vec<String>, String> {
+            self.seen.borrow_mut().push((
+                base_url.to_string(),
+                api.to_string(),
+                api_key.map(str::to_string),
+            ));
+            self.reply.clone()
+        }
+    }
+
+    /// live 成功：目录外模型被追加，写入 `capsSource: assumed` 与保守能力值。
+    #[test]
+    fn run_onboard_live_models_merge_into_models_json_with_caps_source() {
+        use soxbot_core::provider::keychain::MemoryKeychain;
+        let (_d, paths) = tmp_paths2();
+        let kc = MemoryKeychain::new();
+        let live = StubLive {
+            reply: Ok(vec![
+                "anthropic/claude-sonnet-4.6".to_string(), // 目录已有 ⇒ 不重复
+                "brand-new/model-x".to_string(),           // 目录外 ⇒ assumed
+            ]),
+            seen: std::cell::RefCell::new(Vec::new()),
+        };
+        // 1 = OpenRouter（OAuth 桩），然后回车选第 1 个模型（目录首项）。
+        let mut io = ScriptIo2::new(vec![Some("1"), Some("")]);
+        let out = run_onboard_with_live(
+            &paths,
+            Lang::En,
+            &mut io,
+            Some(&kc),
+            &ProviderCatalog::builtin(),
+            &StubOAuth,
+            Some(&live),
+        )
+        .expect("ok")
+        .expect("completed");
+        assert_eq!(out.provider, "openrouter");
+
+        // live 用了 OAuth token（不是 apiKey），且 baseUrl/api 透传
+        let seen = live.seen.borrow();
+        assert_eq!(seen.len(), 1, "应恰好拉一次 live 列表");
+        assert_eq!(seen[0].0, "https://openrouter.ai/api");
+        assert_eq!(seen[0].1, "openai-completions");
+        assert_eq!(
+            seen[0].2.as_deref(),
+            Some("sk-or-v1-oauth"),
+            "用 OAuth access_token"
+        );
+
+        let models = std::fs::read_to_string(paths.root().join("models.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&models).unwrap();
+        let m = &v["providers"]["openrouter"]["models"];
+        let new = &m["brand-new/model-x"];
+        assert_eq!(new["capsSource"], "assumed", "live 新出现 ⇒ assumed");
+        assert_eq!(new["contextWindow"], 128_000, "保守上下文（D5）");
+        assert_eq!(new["maxTokens"], 8_192, "保守输出（D5）");
+        assert_eq!(new["supportsTools"], true, "D5：assumed 默认支持工具");
+        // 目录命中的模型写 catalog 来源，能力不被 live 覆盖
+        assert_eq!(m["anthropic/claude-sonnet-4.6"]["capsSource"], "catalog");
+        // 目录外模型不是第 0 项 ⇒ 默认模型仍是目录首项（策展顺序为主）
+        assert_eq!(out.model, "anthropic/claude-sonnet-4.6");
+    }
+
+    /// live 失败（401 / 无网络）⇒ 回落目录：向导照常完成，不写 assumed 模型。
+    #[test]
+    fn run_onboard_live_failure_falls_back_to_catalog() {
+        use soxbot_core::provider::keychain::MemoryKeychain;
+        let (_d, paths) = tmp_paths2();
+        let kc = MemoryKeychain::new();
+        let live = StubLive {
+            reply: Err("HTTP 401".to_string()),
+            seen: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut io = ScriptIo2::new(vec![Some("1"), Some("")]);
+        let out = run_onboard_with_live(
+            &paths,
+            Lang::En,
+            &mut io,
+            Some(&kc),
+            &ProviderCatalog::builtin(),
+            &StubOAuth,
+            Some(&live),
+        )
+        .expect("ok")
+        .expect("live 失败也必须完成向导");
+        assert_eq!(out.provider, "openrouter");
+        let models = std::fs::read_to_string(paths.root().join("models.json")).unwrap();
+        assert!(
+            !models.contains("assumed"),
+            "回落目录时不得写入假定模型：{models}"
+        );
+        // 只有目录里的模型
+        let v: serde_json::Value = serde_json::from_str(&models).unwrap();
+        assert_eq!(
+            v["providers"]["openrouter"]["models"]
+                .as_object()
+                .unwrap()
+                .len(),
+            5,
+            "目录 5 个模型"
+        );
+    }
+
+    /// 无 live 注入（`run_onboard_with`）⇒ 行为与 S4 完全一致（模型表纯目录）。
+    #[test]
+    fn run_onboard_without_live_injection_uses_catalog_only() {
+        let (_d, paths) = tmp_paths2();
+        let mut io = ScriptIo2::new(vec![Some("2"), Some("sk-z"), Some("")]);
+        let out = run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin())
+            .expect("ok")
+            .expect("completed");
+        assert_eq!(out.provider, "claude");
+        let models = std::fs::read_to_string(paths.root().join("models.json")).unwrap();
+        assert!(!models.contains("assumed"));
+        let v: serde_json::Value = serde_json::from_str(&models).unwrap();
+        assert_eq!(
+            v["providers"]["claude"]["models"]
+                .as_object()
+                .unwrap()
+                .len(),
+            4
+        );
+        // 目录模型的 capsSource 也写（同字段两值）
+        assert_eq!(
+            v["providers"]["claude"]["models"]["claude-sonnet-5-5"]["capsSource"],
+            "catalog"
+        );
     }
 }

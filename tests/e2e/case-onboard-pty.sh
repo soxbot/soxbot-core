@@ -41,7 +41,8 @@ cat > "${TMPDIR_OB}/driver.py" <<'DRIVER'
 import os, pty, select, subprocess, sys, time
 
 BIN, HOME, RAW = sys.argv[1], sys.argv[2], sys.argv[3]
-env = dict(os.environ, SOXBOT_HOME=HOME, LC_ALL="C.UTF-8", TERM="xterm-256color")
+env = dict(os.environ, SOXBOT_HOME=HOME, LC_ALL="C.UTF-8", TERM="xterm-256color",
+           SOXBOT_NO_LIVE_MODELS="1")  # 不连网（live 列表回落目录，结果确定）
 master, slave = pty.openpty()
 proc = subprocess.Popen([BIN, "onboard"], stdin=slave, stdout=slave, stderr=slave,
                         env=env, cwd="/tmp", preexec_fn=os.setsid)
@@ -130,6 +131,13 @@ else
   fail "A6 config.json 缺 useKeychain=true"; cat "${CFG}" 2>/dev/null || true
 fi
 
+# A7（S5）：目录命中的模型写 `capsSource: catalog`（live 新出现者才写 assumed）。
+if grep -q '"capsSource": "catalog"' "${MODELS}" 2>/dev/null && ! grep -q '"capsSource": "assumed"' "${MODELS}" 2>/dev/null; then
+  ok "A7 capsSource=catalog（未连网 ⇒ 无 assumed 模型）"
+else
+  fail "A7 capsSource 标注异常"; cat "${MODELS}" 2>/dev/null || true
+fi
+
 # A5 非交互拒绝 + 不写盘
 HOME_NI="${TMPDIR_OB}/home-ni"
 mkdir -p "${HOME_NI}"
@@ -142,7 +150,7 @@ else
 fi
 
 if [ "${PASS}" = 1 ]; then
-  printf 'PASS: onboard 向导 e2e 断言 9/9\n'
+  printf 'PASS: onboard 向导 e2e 断言 10/10\n'
   exit 0
 fi
 printf '\n--- pty output ---\n'

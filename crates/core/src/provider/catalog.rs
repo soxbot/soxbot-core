@@ -247,6 +247,86 @@ impl CatalogProvider {
     }
 }
 
+/// 能力字段的来源（S5 / D5）：目录里写的（可信）还是 live 列表新出现、由本仓保守假设的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapsSource {
+    /// 来自 catalog（人工策展，可复核）。
+    Catalog,
+    /// live `/v1/models` 出现而 catalog 没有 ⇒ 保守缺省（D5：128k / 8k / supportsTools=true）。
+    Assumed,
+}
+
+/// `capsSource: assumed` 时用的保守上下文窗口（D5 裁定；GENERIC）。
+pub const ASSUMED_CONTEXT_WINDOW: u64 = 128_000;
+/// `capsSource: assumed` 时用的保守最大输出（D5 裁定；GENERIC）。
+pub const ASSUMED_MAX_TOKENS: u64 = 8_192;
+
+/// 合并后的一条模型（模型本体 + 能力来源）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedModel {
+    /// 模型（能力字段已定：catalog 命中 ⇒ 目录值；否则保守缺省）。
+    pub model: CatalogModel,
+    /// 能力字段来源（写 `models.json` 的 `capsSource` 标注用）。
+    pub caps_source: CapsSource,
+}
+
+/// 合并「目录模型表」与「live `/v1/models` 的 id 列表」（S5 / AC-3 / D5）。
+///
+/// 语义（确定性、可单测）：
+/// 1. **目录顺序为主**：catalog 里的每个模型都在结果里（保留目录能力字段，`caps_source=Catalog`）
+///    ——目录是策展顺序（第 0 项 = 默认推荐），且 live 列表可能缺项（例：ollama 只回已拉取者）。
+/// 2. **live 新出现的**按 live 顺序追加在后，能力给保守缺省（D5）+ `caps_source=Assumed`。
+/// 3. live 为空 ⇒ 等价于只看目录（回落，不是错误）。
+/// 4. 同一 id 只出现一次（目录已含者不再追加）。
+#[must_use]
+pub fn merge_models(catalog: &[CatalogModel], live: &[String]) -> Vec<MergedModel> {
+    let mut out: Vec<MergedModel> = Vec::with_capacity(catalog.len() + live.len());
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for m in catalog {
+        if seen.insert(m.id.clone()) {
+            out.push(MergedModel {
+                model: m.clone(),
+                caps_source: CapsSource::Catalog,
+            });
+        }
+    }
+    for id in live {
+        let id = id.trim();
+        if id.is_empty() || !seen.insert(id.to_string()) {
+            continue;
+        }
+        out.push(MergedModel {
+            model: CatalogModel {
+                id: id.to_string(),
+                name: String::new(),
+                reasoning: false,
+                context_window: ASSUMED_CONTEXT_WINDOW,
+                max_tokens: ASSUMED_MAX_TOKENS,
+                supports_tools: true,
+            },
+            caps_source: CapsSource::Assumed,
+        });
+    }
+    out
+}
+
+/// live `/v1/models` 拉取（S5）：`GET <baseUrl>/v1/models`，按 `api` 选鉴权头。
+///
+/// **不 fail-closed**：live 是增补，失败由调用方回落目录（`merge_models` 传空 live）。
+///
+/// # Errors
+/// 传输失败 / 非 2xx / 坏 JSON / 空列表（原因串供调用方记录或忽略）。
+pub fn fetch_live_models(
+    base_url: &str,
+    api: &str,
+    api_key: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let parsed = super::config::Api::parse(api).ok_or_else(|| format!("unknown api `{api}`"))?;
+    let url = super::sync::catalog_url(base_url);
+    let body = super::sync::http_fetch_models(&url, parsed, api_key)?;
+    super::sync::parse_model_ids(&body).map_err(|e| e.to_string())
+}
+
 /// 整份目录。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderCatalog {
@@ -575,5 +655,135 @@ mod tests {
         assert!(!mk("openai-completions", "", "X"), "缺 baseUrl");
         assert!(!mk("openai-completions", "https://x", ""), "缺 envVar");
         assert!(!mk("carrier-pigeon", "https://x", "X"), "未知 api");
+    }
+    /// **S5**：合并语义——目录顺序为主、live 新出现的追加在后并标 `Assumed`。
+    #[test]
+    fn merge_models_puts_catalog_first_then_live_extras_as_assumed() {
+        let cat = vec![CatalogModel {
+            id: "m1".into(),
+            name: "M1".into(),
+            reasoning: true,
+            context_window: 200_000,
+            max_tokens: 16_000,
+            supports_tools: true,
+        }];
+        let merged = merge_models(&cat, &["m2".to_string(), "m1".to_string(), "m3".into()]);
+        let ids: Vec<&str> = merged.iter().map(|m| m.model.id.as_str()).collect();
+        assert_eq!(ids, vec!["m1", "m2", "m3"], "目录顺序在前，live 去重后追加");
+        assert_eq!(merged[0].caps_source, CapsSource::Catalog, "目录命中");
+        assert_eq!(merged[0].model.context_window, 200_000, "目录能力不被覆盖");
+        assert_eq!(merged[1].caps_source, CapsSource::Assumed, "live 新出现");
+        assert_eq!(merged[1].model.context_window, ASSUMED_CONTEXT_WINDOW);
+        assert_eq!(merged[1].model.max_tokens, ASSUMED_MAX_TOKENS);
+        assert!(merged[1].model.supports_tools, "D5：assumed 默认支持工具");
+    }
+
+    /// live 为空（回落）⇒ 等价于只看目录；空 id / 空列表不制造假模型。
+    #[test]
+    fn merge_models_with_empty_live_is_catalog_only() {
+        let cat = vec![CatalogModel {
+            id: "m1".into(),
+            name: "".into(),
+            reasoning: false,
+            context_window: 1,
+            max_tokens: 1,
+            supports_tools: true,
+        }];
+        let merged = merge_models(&cat, &[]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].caps_source, CapsSource::Catalog);
+        // 空/空白 id 被忽略（不写进 models.json）
+        let merged2 = merge_models(&cat, &["".to_string(), "  ".to_string()]);
+        assert_eq!(merged2.len(), 1);
+        // 目录为空 + live 有 ⇒ 也能得到模型（soxai 网关型供应商）
+        let merged3 = merge_models(&[], &["gpt-x".into()]);
+        assert_eq!(merged3.len(), 1);
+        assert_eq!(merged3[0].caps_source, CapsSource::Assumed);
+    }
+
+    /// **S5**：`parse_model_ids` 是 `/v1/models` 的唯一解析点（去重、保序、fail-closed）。
+    #[test]
+    fn parse_model_ids_dedups_preserves_order_and_fails_closed() {
+        let ids =
+            super::super::sync::parse_model_ids(r#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"}]}"#)
+                .expect("ok");
+        assert_eq!(ids, vec!["b", "a"], "保序 + 去重");
+        assert!(matches!(
+            super::super::sync::parse_model_ids(r#"{"data":[]}"#),
+            Err(super::super::sync::SyncError::EmptyCatalog) | Err(_)
+        ));
+        assert!(super::super::sync::parse_model_ids("not json").is_err());
+        assert!(super::super::sync::parse_model_ids(r#"{"data":[{"no_id":1}]}"#).is_err());
+    }
+
+    /// **S5**：`http_fetch_models` 的鉴权头按 api 分类（本地 stub，不打真网络）。
+    #[test]
+    fn http_fetch_models_sends_the_right_auth_header_per_api() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        fn serve_and_capture() -> (String, Arc<Mutex<String>>, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let seen = Arc::new(Mutex::new(String::new()));
+            let seen2 = Arc::clone(&seen);
+            let h = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    *seen2.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let body = r#"{"data":[{"id":"z"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            });
+            (format!("http://{addr}"), seen, h)
+        }
+
+        // openai 系 ⇒ Authorization: Bearer
+        let (base, seen, h) = serve_and_capture();
+        let out = super::super::sync::http_fetch_models(
+            &format!("{base}/v1/models"),
+            super::super::config::Api::OpenAiCompletions,
+            Some("sk-test"),
+        )
+        .expect("200");
+        assert!(out.contains("z"));
+        h.join().unwrap();
+        let req = seen.lock().unwrap().clone();
+        assert!(
+            req.to_lowercase().contains("authorization: bearer sk-test"),
+            "{req}"
+        );
+
+        // anthropic 系 ⇒ x-api-key + anthropic-version
+        let (base, seen, h) = serve_and_capture();
+        let _ = super::super::sync::http_fetch_models(
+            &format!("{base}/v1/models"),
+            super::super::config::Api::AnthropicMessages,
+            Some("ak-test"),
+        )
+        .expect("200");
+        h.join().unwrap();
+        let req = seen.lock().unwrap().clone();
+        assert!(req.to_lowercase().contains("x-api-key: ak-test"), "{req}");
+        assert!(req.to_lowercase().contains("anthropic-version:"), "{req}");
+        assert!(!req.to_lowercase().contains("authorization:"), "{req}");
+
+        // 无 key（ollama 等公开列表）⇒ 不发鉴权头
+        let (base, seen, h) = serve_and_capture();
+        let _ = super::super::sync::http_fetch_models(
+            &format!("{base}/v1/models"),
+            super::super::config::Api::OpenAiCompletions,
+            None,
+        )
+        .expect("200");
+        h.join().unwrap();
+        let req = seen.lock().unwrap().clone();
+        assert!(!req.to_lowercase().contains("authorization:"), "{req}");
     }
 }

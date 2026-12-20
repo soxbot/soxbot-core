@@ -510,6 +510,12 @@ catalog! { Key:
         en: "OAuth authorization failed: {}",
         ja: "OAuth 認証に失敗しました：{}"
     },
+    /// `onboard`（S5）：live `/v1/models` 里出现了目录没有的模型 ⇒ 其能力字段是保守假设。
+    OnboardAssumedCaps = {
+        zh: "部分模型不在目录里（来自 live 列表）：其能力按保守缺省填入，可在 models.json 中修改",
+        en: "some models are not in the catalog (they come from the live list): their capabilities use conservative defaults and can be edited in models.json",
+        ja: "一部のモデルはカタログにありません（live リスト由来）：能力は保守的な既定値で埋めています。models.json で変更できます"
+    },
     /// `onboard`：本平台没有 keychain（`{}` = 环境变量名）。
     OnboardNoKeychain = {
         zh: "此平台没有 keychain：请在外壳里 export {}（本向导不保存明文 key）",

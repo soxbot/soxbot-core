@@ -68,15 +68,21 @@ pub fn catalog_url(base_url: &str) -> String {
     format!("{base}/v1/models")
 }
 
-/// 真实网络 fetch（CLI 用；30s 超时 + 8 MiB 限长；非 2xx 视为失败）。
-/// 传输层细节归 core（cli 不新增依赖）。
-pub fn http_fetch_catalog(url: &str) -> Result<String, String> {
+/// 真实网络 GET（30s 超时 + 8 MiB 限长；非 2xx 视为失败）。
+///
+/// **唯一传输点**：`http_fetch_catalog`（无鉴权）与 `http_fetch_models`（带鉴权头）
+/// 都走这里——避免两处各写一遍 ureq 配置（「同一事实两个算点」纪律）。
+fn http_get(url: &str, headers: &[(&str, String)], timeout_secs: u64) -> Result<String, String> {
     let config = ureq::config::Config::builder()
         .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
         .build();
     let agent = config.new_agent();
-    let resp = agent.get(url).call().map_err(|e| format!("{e}"))?;
+    let mut req = agent.get(url).header("Accept", "application/json");
+    for (name, value) in headers {
+        req = req.header(*name, value);
+    }
+    let resp = req.call().map_err(|e| format!("{e}"))?;
     if !(200..300).contains(&resp.status().as_u16()) {
         return Err(format!("HTTP {}", resp.status()));
     }
@@ -90,6 +96,70 @@ pub fn http_fetch_catalog(url: &str) -> Result<String, String> {
     Ok(body)
 }
 
+/// 真实网络 fetch（CLI 用；无鉴权）。
+/// 传输层细节归 core（cli 不新增依赖）。
+pub fn http_fetch_catalog(url: &str) -> Result<String, String> {
+    http_get(url, &[], 30)
+}
+
+/// live `/v1/models` 的超时（秒）：向导里等它，**不拖着用户**（失败即回落目录）。
+pub const LIVE_MODELS_TIMEOUT_SECS: u64 = 8;
+
+/// 带鉴权头的 `GET <base>/v1/models`（S5 live 列表）。
+///
+/// 鉴权头按 `api` 分类（与 `provider/client.rs` 的取法同源）：
+/// - `anthropic-messages`：`x-api-key` + `anthropic-version`；
+/// - 其它（`openai-completions` 等）：`Authorization: Bearer`。
+///
+/// 无 key（`None`）也发请求——有些供应商的列表是公开的（如 ollama / opencode）。
+/// 非 2xx / 传输失败 ⇒ `Err`（调用方据此**回落 catalog**，不是终态失败）。
+pub fn http_fetch_models(
+    url: &str,
+    api: crate::provider::config::Api,
+    api_key: Option<&str>,
+) -> Result<String, String> {
+    let mut headers: Vec<(&str, String)> = Vec::new();
+    match api {
+        crate::provider::config::Api::AnthropicMessages => {
+            headers.push(("anthropic-version", "2023-06-01".to_string()));
+            if let Some(k) = api_key {
+                headers.push(("x-api-key", k.to_string()));
+            }
+        }
+        _ => {
+            if let Some(k) = api_key {
+                headers.push(("Authorization", format!("Bearer {k}")));
+            }
+        }
+    }
+    http_get(url, &headers, LIVE_MODELS_TIMEOUT_SECS)
+}
+
+/// `/v1/models` 响应体 → 模型 id 列表（**唯一解析点**）。
+///
+/// 保持响应顺序、去重；缺 `data` / 条目缺 `id` / 空列表 ⇒ `Err`（fail-closed）。
+///
+/// # Errors
+/// [`SyncError::BadJson`] / [`SyncError::BadShape`] / [`SyncError::EmptyCatalog`]。
+pub fn parse_model_ids(body: &str) -> Result<Vec<String>, SyncError> {
+    let cat: CatalogDe =
+        serde_json::from_str(body).map_err(|e| SyncError::BadJson(e.to_string()))?;
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in cat.data {
+        let Some(id) = entry.id.filter(|s| !s.trim().is_empty()) else {
+            return Err(SyncError::BadShape("entry missing `id`".into()));
+        };
+        if seen.insert(id.clone()) {
+            out.push(id);
+        }
+    }
+    if out.is_empty() {
+        return Err(SyncError::EmptyCatalog);
+    }
+    Ok(out)
+}
+
 /// 拉目录 + 生成候选片段。
 ///
 /// `fetch` 是网络边界：core 层不知道 HTTP 细节；测试注入假 fetch，CLI 注入真 ureq。
@@ -101,13 +171,9 @@ where
 {
     // 目录 URL 由调用方传（fetch 闭包已绑定 url）；这里直接消费一次。
     let body = fetch("").map_err(SyncError::Network)?;
-    let cat: CatalogDe =
-        serde_json::from_str(&body).map_err(|e| SyncError::BadJson(e.to_string()))?;
+    let parsed = parse_model_ids(&body)?;
     let mut ids = BTreeMap::new();
-    for entry in cat.data {
-        let Some(id) = entry.id.filter(|s| !s.trim().is_empty()) else {
-            return Err(SyncError::BadShape("entry missing `id`".into()));
-        };
+    for id in parsed {
         // 保守缺省：能力未知 ⇒ 全 false + 保守窗口；**人工审阅时改**——sync 不猜。
         ids.insert(
             id,
@@ -117,9 +183,6 @@ where
                 "maxTokens": 0,
             }),
         );
-    }
-    if ids.is_empty() {
-        return Err(SyncError::EmptyCatalog);
     }
     // serde_json::Map 默认按 key 排序（preserve_order feature 未启用）⇒ 确定性输出。
     let models = serde_json::Value::Object(ids.into_iter().collect());
