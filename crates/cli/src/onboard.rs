@@ -46,6 +46,8 @@ pub struct ProviderPreset {
     pub env_var: String,
     /// 可选模型（第 0 项 = 默认推荐）。
     pub models: Vec<PresetModel>,
+    /// **S4**：OAuth 参数（`auth` 为 `oauth_pkce` / `oauth_device` 时才有）。
+    pub oauth: Option<soxbot_core::provider::OAuthConfig>,
 }
 
 /// 从 catalog 生成本次向导可选的供应商表（`is_selectable` 过滤，保持目录顺序）。
@@ -80,6 +82,7 @@ pub fn presets_from_catalog(catalog: &ProviderCatalog) -> Vec<ProviderPreset> {
                     supports_tools: m.supports_tools,
                 })
                 .collect(),
+            oauth: p.oauth.clone(),
         })
         .collect()
 }
@@ -115,12 +118,27 @@ pub fn provider_json(preset: &ProviderPreset) -> serde_json::Value {
             }),
         );
     }
-    serde_json::json!({
-        "api": preset.api,
-        "baseUrl": preset.base_url,
-        "apiKey": preset.api_key_ref,
-        "models": serde_json::Value::Object(models),
-    })
+    // **S4（D8）**：OAuth 类供应商写 `auth: {kind:"oauth", account}`（token 只在凭据存储），
+    // API key 类写 `apiKey: $ENV`（R13）。**两者互斥**（S2 加载期会拒同时给）。
+    let oauth_account = preset
+        .oauth
+        .as_ref()
+        .filter(|o| !o.account.is_empty())
+        .map(|o| o.account.clone());
+    match oauth_account {
+        Some(account) => serde_json::json!({
+            "api": preset.api,
+            "baseUrl": preset.base_url,
+            "auth": { "kind": "oauth", "account": account },
+            "models": serde_json::Value::Object(models),
+        }),
+        None => serde_json::json!({
+            "api": preset.api,
+            "baseUrl": preset.base_url,
+            "apiKey": preset.api_key_ref,
+            "models": serde_json::Value::Object(models),
+        }),
+    }
 }
 
 /// 把 provider 段 merge 进 `models.json`（存在则保留其它 provider，不存在则新建）。
@@ -196,6 +214,115 @@ pub trait OnboardIo {
     fn say(&mut self, line: &str);
     /// 读一行输入（回显可选）；EOF ⇒ `None`。
     fn read_line(&mut self, echo: bool) -> Option<String>;
+    /// 用系统浏览器打开 URL（默认：不打开 —— 生产实现见 `main.rs` 的 `TermIo`）。
+    ///
+    /// 返回 `true` 表示「已尝试打开」（不是「成功」）；无浏览器环境返回 `false` 时
+    /// 调用方会打印 URL 让用户手动打开。
+    fn open_browser(&mut self, _url: &str) -> bool {
+        false
+    }
+    /// 等用户按回车（用于「浏览器授权完回来」/设备码经浏览器授权后确认）。EOF ⇒ `false`。
+    fn wait_enter(&mut self) -> bool {
+        self.read_line(true).is_some()
+    }
+}
+
+/// OAuth 流程的**执行器注入面**（S4）：生产用 [`soxbot_core::provider::oauth::UreqExchange`]，
+/// 单测喂脚本化 HTTP（离线、确定性）。
+///
+/// `run` 的语义 = 「给定供应商的 OAuth 配置，跑完授权，返回要存进凭据存储的 token JSON 串」。
+/// 返回 `Err` 是给用户看的原因串（**不含凭据**）。
+pub trait OnboardOAuth {
+    /// 跑一次授权（`oauth` 是 catalog 里的参数；`io` 用来打印 URL/设备码并等输入）。
+    ///
+    /// # Errors
+    /// 用户取消 / 网络失败 / 被拒 / 超时（原因串供三语文案拼接）。
+    fn run(
+        &self,
+        oauth: &soxbot_core::provider::OAuthConfig,
+        io: &mut dyn OnboardIo,
+        lang: Lang,
+    ) -> Result<String, String>;
+}
+
+/// 生产 OAuth 执行器：`ureq` HTTP + 回环 `TcpListener` + 真时钟（S4）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RealOAuth;
+
+impl OnboardOAuth for RealOAuth {
+    fn run(
+        &self,
+        oauth: &soxbot_core::provider::OAuthConfig,
+        io: &mut dyn OnboardIo,
+        lang: Lang,
+    ) -> Result<String, String> {
+        use soxbot_core::provider::OAuthKind;
+        use soxbot_core::provider::oauth::{self as o};
+        let http = o::UreqExchange;
+        match oauth.kind() {
+            OAuthKind::Pkce => {
+                let pair = o::pkce_pair();
+                let state = o::fresh_verifier();
+                let srv = o::LoopbackServer::bind().map_err(|e| e.detail())?;
+                let url = o::pkce_authorize_url(
+                    &oauth.authorize_url,
+                    &srv.callback_url(),
+                    &pair.challenge,
+                    &state,
+                );
+                io.say(&Key::OnboardOAuthStart.render(lang, &[&oauth.account]));
+                if !io.open_browser(&url) {
+                    io.say(&Key::OnboardOAuthOpenUrl.render(lang, &[&url]));
+                }
+                let query = srv
+                    .wait_for_callback(std::time::Duration::from_secs(300))
+                    .map_err(|e| e.detail())?;
+                let key =
+                    o::complete_pkce(&http, &oauth.exchange_url, &pair.verifier, &state, &query)
+                        .map_err(|e| e.detail())?;
+                // OpenRouter PKCE 换到的是**一次性 API key**（不过期、无 refresh）⇒ 存裸串。
+                let tok = o::StoredOAuthToken {
+                    access_token: key,
+                    refresh_token: None,
+                    expires_at: None,
+                };
+                tok.encode().map_err(|e| e)
+            }
+            OAuthKind::Device => {
+                let pair = o::pkce_pair();
+                let dc = o::request_device_code(
+                    &http,
+                    &oauth.device_code_url,
+                    &oauth.client_id,
+                    &oauth.scope,
+                    &pair.challenge,
+                )
+                .map_err(|e| e.detail())?;
+                io.say(&Key::OnboardOAuthStart.render(lang, &[&oauth.account]));
+                io.say(&Key::OnboardOAuthDeviceCode.render(lang, &[dc.best_url(), &dc.user_code]));
+                let _ = io.open_browser(dc.best_url());
+                let mut clock = o::RealClock;
+                let tok = o::poll_device_token(
+                    &http,
+                    &mut clock,
+                    &oauth.token_url,
+                    &oauth.client_id,
+                    &dc,
+                    &pair.verifier,
+                    900,
+                )
+                .map_err(|e| e.detail())?;
+                let now = o::StoredOAuthToken::now_unix();
+                let stored = o::StoredOAuthToken {
+                    access_token: tok.access_token,
+                    refresh_token: tok.refresh_token,
+                    expires_at: tok.expires_in.map(|s| now + s),
+                };
+                stored.encode()
+            }
+            OAuthKind::Unknown => Err("unsupported oauth kind".to_string()),
+        }
+    }
 }
 
 /// 一次完整引导的结果（写盘摘要）。
@@ -222,6 +349,21 @@ pub fn run_onboard(
     store: Option<&dyn CredentialStore>,
     catalog: &ProviderCatalog,
 ) -> Result<Option<OnboardOutcome>, String> {
+    run_onboard_with(paths, lang, io, store, catalog, &RealOAuth)
+}
+
+/// 引导主流程（OAuth 执行器可注入——单测用脚本化 HTTP）。
+///
+/// # Errors
+/// 同上。
+pub fn run_onboard_with(
+    paths: &RuntimePaths,
+    lang: Lang,
+    io: &mut dyn OnboardIo,
+    store: Option<&dyn CredentialStore>,
+    catalog: &ProviderCatalog,
+    oauth_runner: &dyn OnboardOAuth,
+) -> Result<Option<OnboardOutcome>, String> {
     let presets = presets_from_catalog(catalog);
     if presets.is_empty() {
         return Err(Key::OnboardNoProvider.get(lang).to_string());
@@ -230,7 +372,19 @@ pub fn run_onboard(
     // ① 选供应商
     io.say(Key::OnboardPickProvider.get(lang));
     for (i, p) in presets.iter().enumerate() {
-        io.say(&format!("  {}) {} — {}", i + 1, p.label, p.base_url));
+        // 认证方式进标签：OAuth 类标 "[sign in]"，API key 类标 "[API key]"。
+        let auth = match p.oauth.as_ref().map(|o| o.kind()) {
+            Some(soxbot_core::provider::OAuthKind::Pkce)
+            | Some(soxbot_core::provider::OAuthKind::Device) => "sign in",
+            _ => "API key",
+        };
+        io.say(&format!(
+            "  {}) {} [{}] — {}",
+            i + 1,
+            p.label,
+            auth,
+            p.base_url
+        ));
     }
     let Some(line) = io.read_line(true) else {
         return Ok(None);
@@ -243,28 +397,60 @@ pub fn run_onboard(
     };
     let preset = &presets[pi];
 
-    // ② 填 key
-    io.say(&Key::OnboardAskKey.render(lang, &[&preset.env_var]));
-    let Some(key) = io.read_line(false).map(|s| s.trim().to_string()) else {
-        return Ok(None);
-    };
-    if key.is_empty() {
-        io.say(Key::OnboardKeyEmpty.get(lang));
-        return Ok(None);
-    }
+    // ② 认证：OAuth 类走流（S4），否则贴 API key。
     let mut key_stored = false;
-    match store {
-        Some(kc) => match store_key(kc, &preset.env_var, &key) {
-            Ok(()) => {
-                io.say(&Key::OnboardKeyStored.render(lang, &[&preset.env_var]));
-                key_stored = true;
-            }
+    let oauth_account = preset
+        .oauth
+        .as_ref()
+        .filter(|o| o.is_complete())
+        .map(|o| (o.account.clone(), o.clone()));
+    if let Some((account, oauth)) = oauth_account {
+        match oauth_runner.run(&oauth, io, lang) {
+            Ok(token_json) => match store {
+                Some(kc) => match kc.set(SERVICE_DEFAULT, &account, &token_json) {
+                    Ok(()) => {
+                        io.say(&Key::OnboardOAuthDone.render(lang, &[&account]));
+                        key_stored = true;
+                    }
+                    Err(e) => {
+                        io.say(
+                            &Key::OnboardKeyStoreFailed.render(lang, &[&e.message(lang), &account]),
+                        );
+                        return Ok(None);
+                    }
+                },
+                None => {
+                    io.say(&Key::OnboardNoKeychain.render(lang, &[&account]));
+                    return Ok(None);
+                }
+            },
             Err(why) => {
-                io.say(&Key::OnboardKeyStoreFailed.render(lang, &[&why, &preset.env_var]));
+                io.say(&Key::OnboardOAuthFailed.render(lang, &[&why]));
+                return Ok(None);
             }
-        },
-        None => {
-            io.say(&Key::OnboardNoKeychain.render(lang, &[&preset.env_var]));
+        }
+    } else {
+        io.say(&Key::OnboardAskKey.render(lang, &[&preset.env_var]));
+        let Some(key) = io.read_line(false).map(|s| s.trim().to_string()) else {
+            return Ok(None);
+        };
+        if key.is_empty() {
+            io.say(Key::OnboardKeyEmpty.get(lang));
+            return Ok(None);
+        }
+        match store {
+            Some(kc) => match store_key(kc, &preset.env_var, &key) {
+                Ok(()) => {
+                    io.say(&Key::OnboardKeyStored.render(lang, &[&preset.env_var]));
+                    key_stored = true;
+                }
+                Err(why) => {
+                    io.say(&Key::OnboardKeyStoreFailed.render(lang, &[&why, &preset.env_var]));
+                }
+            },
+            None => {
+                io.say(&Key::OnboardNoKeychain.render(lang, &[&preset.env_var]));
+            }
         }
     }
 
@@ -412,7 +598,12 @@ mod tests {
     #[test]
     fn merge_models_json_creates_and_preserves() {
         let presets = builtin_presets();
-        let p = &presets[0];
+        // S4：presets[0]（OpenRouter）现在是 OAuth 类，models.json 写 `auth` 而非 `apiKey`。
+        // 这条断言针对 API key 形态，所以取一家 API key 供应商（Claude）。
+        let p = presets
+            .iter()
+            .find(|p| p.oauth.is_none())
+            .expect("an api-key preset");
         let fresh = merge_models_json(None, p).expect("新建");
         let v: serde_json::Value = serde_json::from_str(&fresh).expect("json");
         assert_eq!(v["providers"][&p.id]["api"], p.api);
@@ -470,7 +661,8 @@ mod tests {
         let paths = RuntimePaths::from_root(dir.path());
         let kc = MemoryKeychain::new();
         let mut io = ScriptIo {
-            answers: vec!["1".into(), "sk-secret-xyz".into(), "2".into()],
+            // S4：序号 2 = Claude（API key 类）；序号 1 现在是 OAuth 流。
+            answers: vec!["2".into(), "sk-secret-xyz".into(), "2".into()],
             said: Vec::new(),
         };
         let out = run_onboard(
@@ -482,8 +674,8 @@ mod tests {
         )
         .expect("onboard")
         .expect("not cancelled");
-        assert_eq!(out.provider, "openrouter");
-        assert_eq!(out.model, "openai/gpt-6.3-astra", "catalog 第 2 项");
+        assert_eq!(out.provider, "claude");
+        assert_eq!(out.model, "claude-sonnet-5-5", "catalog 第 2 项");
         assert!(out.key_stored);
         // 明文 key 绝不落盘
         let models = std::fs::read_to_string(paths.root().join("models.json")).expect("models");
@@ -491,13 +683,16 @@ mod tests {
             !models.contains("sk-secret-xyz"),
             "明文 key 不得进 models.json"
         );
-        assert!(models.contains("$OPENROUTER_API_KEY"));
+        assert!(
+            models.contains("$ANTHROPIC_API_KEY"),
+            "Claude 的 apiKey 引用"
+        );
         let cfg = std::fs::read_to_string(paths.root().join("config.json")).expect("config");
-        assert!(cfg.contains("\"defaultProvider\": \"openrouter\""));
+        assert!(cfg.contains("\"defaultProvider\": \"claude\""));
         assert!(cfg.contains(&format!("\"defaultModel\": \"{}\"", out.model)));
         // 凭据进了存储（条目 = 环境变量名）
         assert_eq!(
-            kc.get(SERVICE_DEFAULT, "OPENROUTER_API_KEY")
+            kc.get(SERVICE_DEFAULT, "ANTHROPIC_API_KEY")
                 .unwrap()
                 .as_deref(),
             Some("sk-secret-xyz")
@@ -595,7 +790,7 @@ mod tests {
     #[test]
     fn run_onboard_empty_key_cancels_before_writing() {
         let (_d, paths) = tmp_paths2();
-        let mut io = ScriptIo2::new(vec![Some("1"), Some("   ")]);
+        let mut io = ScriptIo2::new(vec![Some("2"), Some("   ")]);
         let out =
             run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).expect("ok");
         assert!(out.is_none());
@@ -611,7 +806,7 @@ mod tests {
     #[test]
     fn run_onboard_eof_at_key_cancels() {
         let (_d, paths) = tmp_paths2();
-        let mut io = ScriptIo2::new(vec![Some("1"), None]);
+        let mut io = ScriptIo2::new(vec![Some("2"), None]);
         let out =
             run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).expect("ok");
         assert!(out.is_none());
@@ -639,7 +834,7 @@ mod tests {
     #[test]
     fn run_onboard_invalid_model_index_cancels() {
         let (_d, paths) = tmp_paths2();
-        let mut io = ScriptIo2::new(vec![Some("1"), Some("sk-x"), Some("9")]);
+        let mut io = ScriptIo2::new(vec![Some("2"), Some("sk-x"), Some("9")]);
         let out =
             run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).expect("ok");
         assert!(out.is_none());
@@ -650,7 +845,7 @@ mod tests {
     #[test]
     fn run_onboard_eof_at_model_cancels() {
         let (_d, paths) = tmp_paths2();
-        let mut io = ScriptIo2::new(vec![Some("1"), Some("sk-x"), None]);
+        let mut io = ScriptIo2::new(vec![Some("2"), Some("sk-x"), None]);
         let out =
             run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).expect("ok");
         assert!(out.is_none());
@@ -675,7 +870,7 @@ mod tests {
         let _ = MemoryKeychain::new();
         let (_d, paths) = tmp_paths2();
         let kc = FailingKc;
-        let mut io = ScriptIo2::new(vec![Some("1"), Some("sk-x"), Some("1")]);
+        let mut io = ScriptIo2::new(vec![Some("2"), Some("sk-x"), Some("2")]);
         let out = run_onboard(
             &paths,
             Lang::En,
@@ -703,16 +898,352 @@ mod tests {
         std::fs::write(paths.root().join("config.json"), cfg0).unwrap();
         let models0 = r#"{"providers":{"keep":{"api":"openai-completions","baseUrl":"http://x","models":{"km":{"contextWindow":1000,"maxTokens":100}}}}}"#;
         std::fs::write(paths.root().join("models.json"), models0).unwrap();
-        let mut io = ScriptIo2::new(vec![Some("1"), Some("sk-y"), Some("1")]);
+        let mut io = ScriptIo2::new(vec![Some("2"), Some("sk-y"), Some("2")]);
         let out = run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin())
             .unwrap()
             .unwrap();
         let models = std::fs::read_to_string(paths.root().join("models.json")).unwrap();
         assert!(models.contains("\"keep\""), "既有 provider 必须保留");
-        assert!(models.contains("\"openrouter\""), "新 provider 必须写入");
+        assert!(models.contains("\"claude\""), "新 provider 必须写入");
         let cfg = std::fs::read_to_string(paths.root().join("config.json")).unwrap();
         assert!(cfg.contains("\"useKeychain\": true"), "其余配置键不得丢");
         assert!(cfg.contains(&format!("\"defaultProvider\": \"{}\"", out.provider)));
+    }
+
+    /// S4：OAuth 类供应商（序号 1 = OpenRouter）走 OAuth 流，不走「贴 key」。
+    ///
+    /// 断言：models.json 写 `auth: {kind:"oauth", account:"OPENROUTER_OAUTH"}`（**无 apiKey**），
+    /// 凭据存储条目 = account，内容为 OAuth token JSON。
+    #[test]
+    fn run_onboard_oauth_provider_writes_auth_field_and_stores_token() {
+        use soxbot_core::provider::keychain::MemoryKeychain;
+        struct StubOAuth;
+        impl OnboardOAuth for StubOAuth {
+            fn run(
+                &self,
+                oauth: &soxbot_core::provider::OAuthConfig,
+                _io: &mut dyn OnboardIo,
+                _lang: Lang,
+            ) -> Result<String, String> {
+                assert_eq!(oauth.account, "OPENROUTER_OAUTH");
+                assert_eq!(oauth.kind(), soxbot_core::provider::OAuthKind::Pkce);
+                Ok(r#"{"access_token":"sk-or-v1-oauth"}"#.to_string())
+            }
+        }
+        let (_d, paths) = tmp_paths2();
+        let kc = MemoryKeychain::new();
+        let mut io = ScriptIo2::new(vec![Some("1"), Some("1")]);
+        let out = run_onboard_with(
+            &paths,
+            Lang::En,
+            &mut io,
+            Some(&kc),
+            &ProviderCatalog::builtin(),
+            &StubOAuth,
+        )
+        .expect("onboard")
+        .expect("completed");
+        assert_eq!(out.provider, "openrouter");
+        assert!(out.key_stored, "OAuth token 应写入凭据存储");
+        // 模型选择：用户在第 2 个输入填了 "1"（OAuth 不再问 key，所以是第 2 个输入）
+        let models = std::fs::read_to_string(paths.root().join("models.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&models).unwrap();
+        let or = &v["providers"]["openrouter"];
+        assert_eq!(or["auth"]["kind"], "oauth", "{or}");
+        assert_eq!(or["auth"]["account"], "OPENROUTER_OAUTH", "{or}");
+        assert!(
+            or.get("apiKey").is_none(),
+            "OAuth 类不得同时写 apiKey（S2 互斥）"
+        );
+        // 凭据条目 = account；内容是 token JSON（含 access_token）
+        let stored = kc
+            .get(SERVICE_DEFAULT, "OPENROUTER_OAUTH")
+            .unwrap()
+            .expect("token stored");
+        assert!(stored.contains("sk-or-v1-oauth"), "{stored}");
+        let tok = soxbot_core::provider::oauth::StoredOAuthToken::decode(&stored);
+        assert_eq!(tok.access_token, "sk-or-v1-oauth");
+        // 明文 token 不进 models.json
+        assert!(!models.contains("sk-or-v1-oauth"));
+    }
+
+    /// S4：OAuth 失败 ⇒ 不写盘（不落半个 provider 段）。
+    #[test]
+    fn run_onboard_oauth_failure_writes_nothing() {
+        use soxbot_core::provider::keychain::MemoryKeychain;
+        struct FailOAuth;
+        impl OnboardOAuth for FailOAuth {
+            fn run(
+                &self,
+                _oauth: &soxbot_core::provider::OAuthConfig,
+                _io: &mut dyn OnboardIo,
+                _lang: Lang,
+            ) -> Result<String, String> {
+                Err("HTTP 403: access_denied".to_string())
+            }
+        }
+        let (_d, paths) = tmp_paths2();
+        let kc = MemoryKeychain::new();
+        let mut io = ScriptIo2::new(vec![Some("1")]);
+        let out = run_onboard_with(
+            &paths,
+            Lang::En,
+            &mut io,
+            Some(&kc),
+            &ProviderCatalog::builtin(),
+            &FailOAuth,
+        )
+        .expect("ok");
+        assert!(out.is_none(), "OAuth 失败 ⇒ 取消（不写盘）");
+        assert!(!paths.root().join("models.json").exists());
+        assert!(!paths.root().join("config.json").exists());
+        assert!(
+            io.said
+                .iter()
+                .any(|s| s.contains("OAuth authorization failed")),
+            "{:?}",
+            io.said
+        );
+    }
+
+    /// S4：设备码类（序号 6 = Qwen Coder）也走 OAuth 流，account = QWEN_OAUTH。
+    #[test]
+    fn run_onboard_device_provider_uses_oauth_and_stores_token() {
+        use soxbot_core::provider::keychain::MemoryKeychain;
+        struct StubDevice;
+        impl OnboardOAuth for StubDevice {
+            fn run(
+                &self,
+                oauth: &soxbot_core::provider::OAuthConfig,
+                _io: &mut dyn OnboardIo,
+                _lang: Lang,
+            ) -> Result<String, String> {
+                assert_eq!(oauth.account, "QWEN_OAUTH");
+                assert_eq!(oauth.kind(), soxbot_core::provider::OAuthKind::Device);
+                Ok(r#"{"access_token":"qwen-at","refresh_token":"qwen-rt","expires_at":9999999999}"#.to_string())
+            }
+        }
+        let (_d, paths) = tmp_paths2();
+        let kc = MemoryKeychain::new();
+        let mut io = ScriptIo2::new(vec![Some("6"), Some("1")]);
+        let out = run_onboard_with(
+            &paths,
+            Lang::En,
+            &mut io,
+            Some(&kc),
+            &ProviderCatalog::builtin(),
+            &StubDevice,
+        )
+        .expect("onboard")
+        .expect("completed");
+        assert_eq!(out.provider, "qwen");
+        let models = std::fs::read_to_string(paths.root().join("models.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&models).unwrap();
+        assert_eq!(v["providers"]["qwen"]["auth"]["kind"], "oauth");
+        assert_eq!(v["providers"]["qwen"]["auth"]["account"], "QWEN_OAUTH");
+        let stored = kc
+            .get(SERVICE_DEFAULT, "QWEN_OAUTH")
+            .unwrap()
+            .expect("token");
+        assert!(stored.contains("qwen-rt"), "{stored}");
+    }
+
+    /// 极简本地 HTTP 服务：按脚本回复（每次 accept 一条），用于打真 `UreqExchange` 的路径。
+    ///
+    /// 只支持 `POST`（读掉请求体后回预设响应）；请求记录在返回的 Vec 里（`(path, body)`）。
+    fn spawn_http_stub(replies: Vec<(u16, String)>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in replies {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(x) => x,
+                    Err(_) => break,
+                };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                // 读到 \r\n\r\n（头）+ 按 Content-Length 读体。
+                loop {
+                    match stream.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                                let cl = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        l.to_ascii_lowercase()
+                                            .strip_prefix("content-length:")
+                                            .and_then(|v| v.trim().parse::<usize>().ok())
+                                    })
+                                    .unwrap_or(0);
+                                if buf.len() >= pos + 4 + cl {
+                                    seen.push(String::from_utf8_lossy(&buf).to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                let reason = if status == 200 { "OK" } else { "ERR" };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+            seen
+        });
+        (port, handle)
+    }
+
+    /// `RealOAuth`（生产执行器）的 PKCE 路径：本地 stub 换 key + 自打回环回调。
+    #[test]
+    fn real_oauth_pkce_flow_against_local_stub() {
+        // stub = 兑换端点（POST /auth/keys）
+        let (port, stub) = spawn_http_stub(vec![(200, r#"{"key":"sk-or-v1-from-stub"}"#.into())]);
+        let oauth = soxbot_core::provider::OAuthConfig {
+            kind: "pkce".into(),
+            authorize_url: "http://127.0.0.1:1/auth".into(), // 不会被真正访问（浏览器由 io 模拟）
+            exchange_url: format!("http://127.0.0.1:{port}/auth/keys"),
+            account: "OPENROUTER_OAUTH".into(),
+            ..Default::default()
+        };
+        struct BrowserIo {
+            said: Vec<String>,
+        }
+        impl OnboardIo for BrowserIo {
+            fn say(&mut self, line: &str) {
+                self.said.push(line.to_string());
+            }
+            fn read_line(&mut self, _: bool) -> Option<String> {
+                Some(String::new())
+            }
+            fn open_browser(&mut self, url: &str) -> bool {
+                // 从授权 URL 里抠出 callback_url 与真实 state，然后像浏览器一样带 code 回调。
+                let param = |name: &str| -> String {
+                    url.split(&format!("{name}="))
+                        .nth(1)
+                        .and_then(|rest| rest.split('&').next())
+                        .unwrap_or_default()
+                        .replace("%3A", ":")
+                        .replace("%2F", "/")
+                        .replace("%2f", "/")
+                };
+                let cb = param("callback_url");
+                let state = param("state");
+                assert!(cb.starts_with("http://127.0.0.1:"), "callback_url={cb}");
+                assert!(!state.is_empty(), "state must be present: {url}");
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let host_port = cb.trim_start_matches("http://").split('/').next().unwrap();
+                    let mut parts = host_port.split(':');
+                    let host = parts.next().unwrap_or("127.0.0.1");
+                    let p: u16 = parts.next().unwrap().parse().unwrap();
+                    let _ = std::net::TcpStream::connect((host, p)).and_then(|mut s| {
+                        use std::io::Write;
+                        write!(
+                            s,
+                            "GET /callback?code=stub-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                        )?;
+                        s.flush()
+                    });
+                });
+                true
+            }
+        }
+        let mut io = BrowserIo { said: Vec::new() };
+        let out = RealOAuth
+            .run(&oauth, &mut io, Lang::En)
+            .expect("PKCE flow must succeed");
+        let saved = stub.join().expect("stub thread");
+        assert_eq!(
+            saved.len(),
+            1,
+            "exchange endpoint must be called once: {saved:?}"
+        );
+        assert!(
+            saved[0].contains("stub-code"),
+            "code must reach exchange: {}",
+            saved[0]
+        );
+        let token: serde_json::Value = serde_json::from_str(&out).expect("stored token JSON");
+        assert_eq!(token["access_token"], "sk-or-v1-from-stub");
+        assert!(
+            token["refresh_token"].is_null(),
+            "one-shot key has no refresh: {out}"
+        );
+        assert!(
+            io.said.iter().any(|s| s.contains("OPENROUTER_OAUTH")),
+            "start message must name the account: {:?}",
+            io.said
+        );
+    }
+
+    /// `RealOAuth` 设备码路径：本地 stub 出 device_code + 一次 token 成功。
+    #[test]
+    fn real_oauth_device_flow_against_local_stub() {
+        let device_body = r#"{"device_code":"dc","user_code":"UC","verification_uri":"http://127.0.0.1:1/authorize","expires_in":60,"interval":1}"#;
+        let token_body =
+            r#"{"access_token":"qwen-at","refresh_token":"qwen-rt","expires_in":3600}"#;
+        let (port, stub) =
+            spawn_http_stub(vec![(200, device_body.into()), (200, token_body.into())]);
+        let oauth = soxbot_core::provider::OAuthConfig {
+            kind: "device".into(),
+            client_id: "cid".into(),
+            device_code_url: format!("http://127.0.0.1:{port}/device/code"),
+            token_url: format!("http://127.0.0.1:{port}/token"),
+            scope: "openid model.completion".into(),
+            account: "QWEN_OAUTH".into(),
+            ..Default::default()
+        };
+        struct QuietIo;
+        impl OnboardIo for QuietIo {
+            fn say(&mut self, _: &str) {}
+            fn read_line(&mut self, _: bool) -> Option<String> {
+                Some(String::new())
+            }
+            fn open_browser(&mut self, _url: &str) -> bool {
+                true
+            }
+        }
+        let mut io = QuietIo;
+        let out = RealOAuth
+            .run(&oauth, &mut io, Lang::En)
+            .expect("device flow");
+        let tok = soxbot_core::provider::oauth::StoredOAuthToken::decode(&out);
+        assert_eq!(tok.access_token, "qwen-at");
+        assert_eq!(tok.refresh_token.as_deref(), Some("qwen-rt"));
+        assert!(tok.expires_at.is_some(), "expires_in 要换算成 expires_at");
+        let seen = stub.join().expect("stub thread");
+        assert_eq!(seen.len(), 2, "一次 device/code + 一次 token 轮询");
+        assert!(seen[0].contains("code_challenge"), "{}", seen[0]);
+        assert!(seen[1].contains("device_code"), "{}", seen[1]);
+    }
+
+    /// `RealOAuth` 未知 kind ⇒ 明确报错（不静默）。
+    #[test]
+    fn real_oauth_unknown_kind_fails_closed() {
+        let oauth = soxbot_core::provider::OAuthConfig {
+            kind: "magic".into(),
+            account: "X".into(),
+            ..Default::default()
+        };
+        struct QuietIo;
+        impl OnboardIo for QuietIo {
+            fn say(&mut self, _: &str) {}
+            fn read_line(&mut self, _: bool) -> Option<String> {
+                None
+            }
+        }
+        let err = RealOAuth.run(&oauth, &mut QuietIo, Lang::En).unwrap_err();
+        assert!(err.contains("unsupported oauth kind"), "{err}");
     }
 
     /// 坏 models.json（非 JSON）⇒ 返回 Err（fail-closed，不覆盖）。
@@ -721,7 +1252,7 @@ mod tests {
         let (_d, paths) = tmp_paths2();
         std::fs::create_dir_all(paths.root()).unwrap();
         std::fs::write(paths.root().join("models.json"), "not json").unwrap();
-        let mut io = ScriptIo2::new(vec![Some("1"), Some("sk-y"), Some("1")]);
+        let mut io = ScriptIo2::new(vec![Some("2"), Some("sk-y"), Some("2")]);
         let err =
             run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin()).unwrap_err();
         assert!(!err.is_empty());
@@ -730,5 +1261,145 @@ mod tests {
             "not json",
             "失败不得改原文件"
         );
+    }
+
+    /// OAuth 提供方 + 凭据存储失败 ⇒ 提示失败、不写盘、不静默当成功。
+    #[test]
+    fn run_onboard_oauth_store_failure_reports_and_writes_nothing() {
+        use soxbot_core::provider::keychain::{CredentialStore, KeychainError};
+        struct FailingKc;
+        impl CredentialStore for FailingKc {
+            fn get(&self, _: &str, _: &str) -> Result<Option<String>, KeychainError> {
+                Ok(None)
+            }
+            fn set(&self, _: &str, _: &str, _: &str) -> Result<(), KeychainError> {
+                Err(KeychainError::NotFound)
+            }
+            fn delete(&self, _: &str, _: &str) -> Result<(), KeychainError> {
+                Ok(())
+            }
+        }
+        struct StubOAuth;
+        impl OnboardOAuth for StubOAuth {
+            fn run(
+                &self,
+                _oauth: &soxbot_core::provider::OAuthConfig,
+                _io: &mut dyn OnboardIo,
+                _lang: Lang,
+            ) -> Result<String, String> {
+                Ok(r#"{"access_token":"sk-or-v1-oauth"}"#.to_string())
+            }
+        }
+        let (_d, paths) = tmp_paths2();
+        let kc = FailingKc;
+        let mut io = ScriptIo2::new(vec![Some("1")]);
+        let out = run_onboard_with(
+            &paths,
+            Lang::En,
+            &mut io,
+            Some(&kc),
+            &ProviderCatalog::builtin(),
+            &StubOAuth,
+        )
+        .expect("no hard error");
+        assert!(
+            out.is_none(),
+            "store 失败 ⇒ 引导返回 None（未完成，但不崩）"
+        );
+        assert!(!io.said.is_empty());
+        assert!(
+            io.said.iter().any(|s| s.contains("failed to store")),
+            "{:?}",
+            io.said
+        );
+        assert!(
+            !paths.root().join("models.json").exists(),
+            "store 失败不得写 models.json"
+        );
+    }
+
+    /// 无凭据存储（Linux 无 keychain / 未注入）时 OAuth 也要 fail-closed 而不是 panic。
+    #[test]
+    fn run_onboard_oauth_without_store_reports_and_writes_nothing() {
+        struct StubOAuth;
+        impl OnboardOAuth for StubOAuth {
+            fn run(
+                &self,
+                _oauth: &soxbot_core::provider::OAuthConfig,
+                _io: &mut dyn OnboardIo,
+                _lang: Lang,
+            ) -> Result<String, String> {
+                Ok(r#"{"access_token":"sk-or-v1-oauth"}"#.to_string())
+            }
+        }
+        let (_d, paths) = tmp_paths2();
+        let mut io = ScriptIo2::new(vec![Some("1")]);
+        let out = run_onboard_with(
+            &paths,
+            Lang::En,
+            &mut io,
+            None,
+            &ProviderCatalog::builtin(),
+            &StubOAuth,
+        )
+        .expect("no hard error");
+        assert!(out.is_none(), "无存储 ⇒ 返回 None（不静默当成功）");
+        assert!(
+            io.said
+                .iter()
+                .any(|s| s.contains("no credential store") || s.contains("keychain")),
+            "{:?}",
+            io.said
+        );
+        assert!(
+            !paths.root().join("models.json").exists(),
+            "无存储不得写 models.json"
+        );
+    }
+
+    /// `OnboardIo` 的默认方法：不打开浏览器（返回 false）且 `wait_enter` 走 read_line。
+    #[test]
+    fn onboard_io_default_methods_are_honest() {
+        struct BareIo {
+            lines: Vec<String>,
+        }
+        impl OnboardIo for BareIo {
+            fn say(&mut self, _: &str) {}
+            fn read_line(&mut self, _: bool) -> Option<String> {
+                self.lines.pop()
+            }
+        }
+        let mut io = BareIo {
+            lines: vec!["x".into()],
+        };
+        assert!(
+            !io.open_browser("https://example.invalid"),
+            "default must not claim to open"
+        );
+        assert!(io.wait_enter(), "default wait_enter consumes a line");
+        assert!(!io.wait_enter(), "EOF ⇒ false");
+    }
+
+    /// 已有 `models.json` 时，models 路径被读取并参与 merge（不是无视旧文件）。
+    #[test]
+    fn run_onboard_reads_existing_models_json() {
+        let (_d, paths) = tmp_paths2();
+        std::fs::create_dir_all(paths.root()).unwrap();
+        std::fs::write(
+            paths.root().join("models.json"),
+            r#"{"providers":{"mine":{"api":"openai-completions","baseUrl":"http://x","apiKey":"$MY_KEY","models":[]}}}"#,
+        )
+        .unwrap();
+        let mut io = ScriptIo2::new(vec![Some("2"), Some("sk-z"), Some("1")]);
+        let out = run_onboard(&paths, Lang::En, &mut io, None, &ProviderCatalog::builtin())
+            .expect("ok")
+            .expect("completed");
+        assert_eq!(out.provider, "claude");
+        let v: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(paths.root().join("models.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(v["providers"]["mine"].is_object(), "已有 provider 必须保留");
+        assert!(v["providers"]["claude"].is_object(), "新 provider 必须加入");
     }
 }

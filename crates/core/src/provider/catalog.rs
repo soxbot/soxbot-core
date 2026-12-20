@@ -111,6 +111,81 @@ fn default_true() -> bool {
     true
 }
 
+/// 目录里一家供应商的 OAuth 参数（S4）。
+///
+/// `kind` 决定走哪条流：
+/// - `"pkce"`：回环回调 PKCE（OpenRouter）——只需 `authorizeUrl` + `exchangeUrl`（**无 client_id**）。
+/// - `"device"`：设备码（RFC 8628，Qwen Coder）——`clientId` + `deviceCodeUrl` + `tokenUrl` + `scope`。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthConfig {
+    /// `"pkce"` | `"device"`（原样字符串，由 `kind()` 归类）。
+    #[serde(default)]
+    pub kind: String,
+    /// PKCE：授权页 URL。
+    #[serde(default)]
+    pub authorize_url: String,
+    /// PKCE：用 code 换 API key 的端点。
+    #[serde(default)]
+    pub exchange_url: String,
+    /// device：client_id（公开常量）。
+    #[serde(default)]
+    pub client_id: String,
+    /// device：设备码申请端点。
+    #[serde(default)]
+    pub device_code_url: String,
+    /// device：token 端点（轮询 + 刷新）。
+    #[serde(default)]
+    pub token_url: String,
+    /// device：scope 串。
+    #[serde(default)]
+    pub scope: String,
+    /// 凭据存储里的条目名（`auth.account`）。
+    #[serde(default)]
+    pub account: String,
+}
+
+/// 归类的 OAuth 流类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuthKind {
+    /// 回环 PKCE。
+    Pkce,
+    /// 设备码。
+    Device,
+    /// 未知/不可用。
+    Unknown,
+}
+
+impl OAuthConfig {
+    /// 归类的流类型。
+    #[must_use]
+    pub fn kind(&self) -> OAuthKind {
+        match self.kind.trim() {
+            "pkce" => OAuthKind::Pkce,
+            "device" => OAuthKind::Device,
+            _ => OAuthKind::Unknown,
+        }
+    }
+
+    /// 参数是否齐备（缺一不可 —— fail-closed 的进向导条件）。
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        let account_ok = !self.account.is_empty();
+        match self.kind() {
+            OAuthKind::Pkce => {
+                account_ok && !self.authorize_url.is_empty() && !self.exchange_url.is_empty()
+            }
+            OAuthKind::Device => {
+                account_ok
+                    && !self.client_id.is_empty()
+                    && !self.device_code_url.is_empty()
+                    && !self.token_url.is_empty()
+            }
+            OAuthKind::Unknown => false,
+        }
+    }
+}
+
 /// 目录里的一家供应商。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,6 +210,9 @@ pub struct CatalogProvider {
     /// 数据来源说明（人工可复核）。
     #[serde(default)]
     pub source: String,
+    /// **S4**：OAuth 参数（`auth` 为 `oauth_pkce` / `oauth_device` 时才有）。
+    #[serde(default)]
+    pub oauth: Option<OAuthConfig>,
     /// 模型表（可能为空：目录未收录，靠 live 列表补）。
     #[serde(default)]
     pub models: Vec<CatalogModel>,
@@ -153,7 +231,14 @@ impl CatalogProvider {
     /// 模型表为空（soxai 网关，模型靠 live 列表）暂不进（S5 接 live 后再开）。
     #[must_use]
     pub fn is_selectable(&self) -> bool {
-        self.auth_kind().is_selectable()
+        let auth_ok = match self.auth_kind() {
+            // OAuth 流要靠 oauth 参数跑起来；参数不全 ⇒ 不进向导（fail-closed）。
+            CatalogAuth::OAuthPkce | CatalogAuth::OAuthDevice => {
+                self.oauth.as_ref().is_some_and(OAuthConfig::is_complete)
+            }
+            _ => self.auth_kind().is_selectable(),
+        };
+        auth_ok
             && !self.models.is_empty()
             && !self.api.is_empty()
             && !self.base_url.is_empty()

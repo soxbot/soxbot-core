@@ -70,11 +70,14 @@ soxbot                             # start the TUI
 soxbot -p "count TODOs under src/ and write docs/todos.md"   # one-shot, non-interactive
 ```
 
-`soxbot onboard` is a three-step guide (pick a provider → paste the API key → pick the
-default model) that writes `~/.soxbot/models.json` and `config.json`, and turns on
-`useKeychain` so the credential is actually read back. The key itself never lands in
+`soxbot onboard` is a three-step guide (pick a provider → sign in or paste the API key →
+pick the default model) that writes `~/.soxbot/models.json` and `config.json`, and turns
+on `useKeychain` so the credential is actually read back. Providers that support OAuth
+sign you in from the browser instead of asking for a key: **OpenRouter** via PKCE loopback
+and **Qwen Coder** via a device code. For API-key providers the key itself never lands in
 `models.json` (which only stores the `$ENV` reference): on macOS it goes into the system
-keychain, elsewhere into `~/.soxbot/auth.json` with mode `0600`.
+keychain, elsewhere into `~/.soxbot/auth.json` with mode `0600`. OAuth tokens are stored
+the same way, referenced from `models.json` by `"auth": {"kind":"oauth","account":"…"}`.
 
 On the first interactive run, if `~/.soxbot/config.json` or `models.json` is missing,
 soxbot asks `[y/N]` and creates the default files when you answer `y`. Non-interactive

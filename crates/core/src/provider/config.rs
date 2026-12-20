@@ -499,7 +499,16 @@ impl ModelsConfig {
                         });
                     };
                     match kc.get(crate::provider::keychain::SERVICE_DEFAULT, account) {
-                        Ok(Some(v)) if !v.is_empty() => Some(v),
+                        // **S4（D8）**：凭据存储里存的是 `StoredOAuthToken` JSON（access + refresh + exp）
+                        // 或裸 token 串；这里只取 `access_token` 作 Bearer。
+                        Ok(Some(v)) if !v.is_empty() => {
+                            let tok = super::oauth::StoredOAuthToken::decode(&v);
+                            if tok.access_token.is_empty() {
+                                None
+                            } else {
+                                Some(tok.access_token)
+                            }
+                        }
                         Ok(_) => {
                             return Err(ProviderError::EnvVarMissing {
                                 var: account.to_string(),
@@ -528,7 +537,10 @@ impl ModelsConfig {
                     None => match store {
                         None => None,
                         Some(kc) => match kc.get(crate::provider::keychain::SERVICE_DEFAULT, var) {
-                            Ok(found) => found,
+                            // 同一存储可能被 OAuth 流程写过 `StoredOAuthToken` JSON ⇒ 取 access_token。
+                            Ok(found) => found
+                                .map(|v| super::oauth::StoredOAuthToken::decode(&v).access_token)
+                                .filter(|v| !v.is_empty()),
                             Err(e) => {
                                 return Err(ProviderError::Keychain {
                                     context: super::error::KeychainContext::Lookup {
@@ -986,8 +998,12 @@ mod tests {
 
         // 有 store 且条目存在 ⇒ api_key 取到 token。
         let kc = MemoryKeychain::new();
-        kc.set(crate::provider::keychain::SERVICE_DEFAULT, "workbuddy-oauth", "tok-123")
-            .unwrap();
+        kc.set(
+            crate::provider::keychain::SERVICE_DEFAULT,
+            "workbuddy-oauth",
+            "tok-123",
+        )
+        .unwrap();
         let sel = cfg
             .select_with_store("p", "m", &env_of(&[]), Some(&kc))
             .expect("有 store 应解析成功");
@@ -1061,5 +1077,4 @@ mod tests {
         let cfg = ModelsConfig::parse(unknown, Path::new("t.json")).expect("未知 kind 容忍");
         assert_eq!(cfg.providers["p"].auth, None);
     }
-
 }

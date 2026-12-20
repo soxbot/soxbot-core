@@ -14,6 +14,7 @@ pub mod error;
 pub mod fixed_idle;
 pub mod jev;
 pub mod keychain;
+pub mod oauth;
 pub mod profile;
 pub mod retry;
 pub mod stream_contract;
@@ -22,8 +23,8 @@ pub mod thinking;
 
 pub use capability::{Notice, Plan, RequestNeed, estimate_tokens, plan_request};
 pub use catalog::{
-    CATALOG_URL, CatalogAuth, CatalogError, CatalogModel, CatalogProvider, ProviderCatalog,
-    load_with,
+    CATALOG_URL, CatalogAuth, CatalogError, CatalogModel, CatalogProvider, OAuthConfig, OAuthKind,
+    ProviderCatalog, load_with,
 };
 pub use client::{
     AnthropicMessages, AzureOpenai, ChatMessage, ChatRequest, ChatStream, ChatTransport,

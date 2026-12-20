@@ -85,9 +85,12 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// SHA-256（FIPS 180-4）⇒ 小写十六进制（64 字符）。
+/// SHA-256 原始 32 字节（FIPS 180-4）。
+///
+/// 与 [`sha256_hex`] 同源：十六进制是它的编码。OAuth PKCE 的 `code_challenge`
+/// = `base64url(sha256(code_verifier))`，需要的是**原始摘要字节**，不是十六进制串。
 #[must_use]
-pub fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
         0x6a09_e667,
         0xbb67_ae85,
@@ -151,12 +154,35 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
             *hi = hi.wrapping_add(v);
         }
     }
-    let mut out = String::with_capacity(64);
-    for x in h {
-        out.push_str(&format!("{x:08x}"));
+    let mut out = [0u8; 32];
+    for (i, x) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes());
     }
     out
 }
+
+/// SHA-256（FIPS 180-4）⇒ 小写十六进制（64 字符）。
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(64);
+    for b in sha256_bytes(bytes) {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+/// base64url（RFC 4648 §5：字母表 `-_`，**无 `=` padding**）编码。
+///
+/// PKCE `code_challenge` 与 `code_verifier` 都要求这个编码（`base64url_no_pad`）。
+#[must_use]
+pub fn base64url_encode_nopad(bytes: &[u8]) -> String {
+    base64_encode(bytes)
+        .trim_end_matches('=')
+        .replace('+', "-")
+        .replace('/', "_")
+}
+
+/// SHA-256 轮常数（FIPS 180-4 §4.2.2）。
 
 /// SHA-256 轮常数（FIPS 180-4 §4.2.2）。
 #[rustfmt::skip]
@@ -231,6 +257,20 @@ mod tests {
             sha256_hex(&[0xABu8; 64]),
             "ec65c8798ecf95902413c40f7b9e6d4b0068885f5f324aba1f9ba1c8e14aea61"
         );
+    }
+
+    /// RFC 7636 附录 B 的公开 PKCE 向量：`code_verifier` → `code_challenge`。
+    #[test]
+    fn pkce_challenge_matches_rfc7636_vector() {
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let want = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        assert_eq!(
+            base64url_encode_nopad(&sha256_bytes(verifier.as_bytes())),
+            want
+        );
+        // base64url 无 padding：不得出现 `=` / `+` / `/`。
+        assert!(!base64url_encode_nopad(&[0xFB, 0xFF]).contains('='));
+        assert_eq!(base64url_encode_nopad(&[0xFB, 0xFF]), "-_8");
     }
 
     /// 往返：随机化字节面（含二进制全值）逐字节等价。

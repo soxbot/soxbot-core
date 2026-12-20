@@ -430,6 +430,22 @@ impl soxbot_cli::OnboardIo for TermIo {
         let n = std::io::stdin().lock().read_line(&mut line).ok()?;
         if n == 0 { None } else { Some(line) }
     }
+    /// 用系统默认浏览器打开 URL（macOS `open` / Linux `xdg-open`）。
+    ///
+    /// 返回 `true` 表示「已派发」（不是「成功」）；无命令可用 ⇒ `false`（调用方打印 URL）。
+    fn open_browser(&mut self, url: &str) -> bool {
+        let cmd = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        std::process::Command::new(cmd)
+            .arg(url)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    }
 }
 
 /// 交互环境下的凭据存储：跨平台单一真源（macOS 系统 keychain；其余平台 auth.json 0600）。

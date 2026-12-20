@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-20",
+  "updatedAt": "2026-12-21",
   "providers": [
     {
       "id": "openrouter",
       "label": "OpenRouter",
-      "auth": "api_key",
+      "auth": "oauth_pkce",
       "api": "openai-completions",
       "baseUrl": "https://openrouter.ai/api",
       "envVar": "OPENROUTER_API_KEY",
@@ -51,7 +51,13 @@
           "maxTokens": 65536,
           "supportsTools": true
         }
-      ]
+      ],
+      "oauth": {
+        "kind": "pkce",
+        "authorizeUrl": "https://openrouter.ai/auth",
+        "exchangeUrl": "https://openrouter.ai/api/v1/auth/keys",
+        "account": "OPENROUTER_OAUTH"
+      }
     },
     {
       "id": "claude",
@@ -196,7 +202,7 @@
     {
       "id": "qwen",
       "label": "Qwen Coder",
-      "auth": "api_key",
+      "auth": "oauth_device",
       "api": "openai-completions",
       "baseUrl": "https://api.qwen.ai/compatible-mode",
       "envVar": "QWEN_API_KEY",
@@ -226,7 +232,15 @@
           "maxTokens": 65536,
           "supportsTools": true
         }
-      ]
+      ],
+      "oauth": {
+        "kind": "device",
+        "clientId": "f0304373b74a44d2b584a3fb70ca9e56",
+        "deviceCodeUrl": "https://chat.qwen.ai/api/v1/oauth2/device/code",
+        "tokenUrl": "https://chat.qwen.ai/api/v1/oauth2/token",
+        "scope": "openid profile email model.completion",
+        "account": "QWEN_OAUTH"
+      }
     },
     {
       "id": "ollama",

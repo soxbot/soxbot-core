@@ -13,12 +13,12 @@ TIMEOUT="${ROOT_DIR}/scripts/run-with-timeout.sh"
 
 TMPDIR_OB="$(mktemp -d /tmp/soxbot-onboard-XXXX)"
 cleanup() {
-  # 回滚测试对真实 keychain 的改动（e2e 会写 service=soxbot / account=OPENROUTER_API_KEY）。
+  # 回滚测试对真实 keychain 的改动（e2e 会写 service=soxbot / account=ANTHROPIC_API_KEY）。
   if [ -f "${TMPDIR_OB}/kc.bak" ]; then
-    security add-generic-password -U -s soxbot -a OPENROUTER_API_KEY \
+    security add-generic-password -U -s soxbot -a ANTHROPIC_API_KEY \
       -w "$(cat "${TMPDIR_OB}/kc.bak")" >/dev/null 2>&1 || true
   elif [ -f "${TMPDIR_OB}/kc.had" ]; then
-    security delete-generic-password -s soxbot -a OPENROUTER_API_KEY >/dev/null 2>&1 || true
+    security delete-generic-password -s soxbot -a ANTHROPIC_API_KEY >/dev/null 2>&1 || true
   fi
   rm -rf "${TMPDIR_OB}"
 }
@@ -26,7 +26,7 @@ trap cleanup EXIT
 
 # 测试前：记录真实条目是否存在（存在则 0600 暂存以便恢复；不存在则占位标记）。
 umask 077
-if security find-generic-password -s soxbot -a OPENROUTER_API_KEY -w \
+if security find-generic-password -s soxbot -a ANTHROPIC_API_KEY -w \
   > "${TMPDIR_OB}/kc.bak" 2>/dev/null; then
   : # 原有条目存在：cleanup 会写回
 else
@@ -48,7 +48,7 @@ proc = subprocess.Popen([BIN, "onboard"], stdin=slave, stdout=slave, stderr=slav
 os.close(slave)
 
 buf = bytearray()
-answers = [b"1\r", b"sk-onboard-e2e-fake\r", b"2\r"]
+answers = [b"2\r", b"sk-onboard-e2e-fake\r", b"2\r"]
 idx = 0
 start = time.time()
 while time.time() - start < 40:
@@ -93,28 +93,28 @@ ok() { printf '  ✓ %s\n' "$1"; }
 
 MODELS="${HOME_OB}/models.json"
 CFG="${HOME_OB}/config.json"
-if [ -f "${MODELS}" ] && grep -q '"openrouter"' "${MODELS}"; then
-  ok "A2 models.json 含 openrouter 段"
+if [ -f "${MODELS}" ] && grep -q '"claude"' "${MODELS}"; then
+  ok "A2 models.json 含 claude 段"
 else
-  fail "A2 models.json 缺 openrouter 段"; cat "${MODELS}" 2>/dev/null || true
+  fail "A2 models.json 缺 claude 段"; cat "${MODELS}" 2>/dev/null || true
 fi
-if grep -q '"apiKey": "\$OPENROUTER_API_KEY"' "${MODELS}" 2>/dev/null; then
+if grep -q '"apiKey": "\$ANTHROPIC_API_KEY"' "${MODELS}" 2>/dev/null; then
   ok "A2b apiKey 为 \$ENV 引用（R13）"
 else
   fail "A2b apiKey 不是 \$ENV 引用"
 fi
-if grep -q '"baseUrl": "https://openrouter.ai/api"' "${MODELS}" 2>/dev/null; then
+if grep -q '"baseUrl": "https://api.anthropic.com"' "${MODELS}" 2>/dev/null; then
   ok "A2c baseUrl 不带尾 /v1"
 else
   fail "A2c baseUrl 不符合约定"
 fi
-if grep -q '"defaultProvider": "openrouter"' "${CFG}" 2>/dev/null; then
-  ok "A3 config.json defaultProvider=openrouter"
+if grep -q '"defaultProvider": "claude"' "${CFG}" 2>/dev/null; then
+  ok "A3 config.json defaultProvider=claude"
 else
   fail "A3 config.json defaultProvider 未改"
 fi
-if grep -q '"defaultModel": "openai/gpt-6.3-astra"' "${CFG}" 2>/dev/null; then
-  ok "A3b config.json defaultModel=openai/gpt-6.3-astra（第 2 项，catalog 数据）"
+if grep -q '"defaultModel": "claude-sonnet-5-5"' "${CFG}" 2>/dev/null; then
+  ok "A3b config.json defaultModel=claude-sonnet-5-5（第 2 项，catalog 数据）"
 else
   fail "A3b config.json defaultModel 未改"; cat "${CFG}" 2>/dev/null || true
 fi

@@ -480,6 +480,36 @@ catalog! { Key:
         en: "failed to store the credential in the keychain: {} (you can export {} instead)",
         ja: "keychain への保存に失敗：{}（環境変数 {} を設定する方法もあります）"
     },
+    /// `onboard`（S4）：OAuth 流程开始（`{}` = 供应商名）。
+    OnboardOAuthStart = {
+        zh: "{}：请在浏览器中完成授权…",
+        en: "{}: complete authorization in your browser…",
+        ja: "{}：ブラウザで認証を完了してください…"
+    },
+    /// `onboard`（S4）：PKCE 授权 URL（手册打开）。
+    OnboardOAuthOpenUrl = {
+        zh: "如果浏览器没有自动打开，请手动访问：{}",
+        en: "if the browser did not open, visit: {}",
+        ja: "ブラウザが開かない場合は次を開いてください：{}"
+    },
+    /// `onboard`（S4）：设备码（`{}` = 短码，`{}` = URL）。
+    OnboardOAuthDeviceCode = {
+        zh: "在 {} 输入设备码：{}（等待授权…）",
+        en: "open {} and enter code: {} (waiting for approval…)",
+        ja: "{} を開いてコード {} を入力してください（承認待ち…）"
+    },
+    /// `onboard`（S4）：OAuth 成功（`{}` = 账户/条目名）。
+    OnboardOAuthDone = {
+        zh: "OAuth 授权完成（凭据已存入：{}）",
+        en: "OAuth authorization complete (credential stored: {})",
+        ja: "OAuth 認証が完了しました（認証情報の保存先：{}）"
+    },
+    /// `onboard`（S4）：OAuth 失败（`{}` = 原因）。
+    OnboardOAuthFailed = {
+        zh: "OAuth 授权失败：{}",
+        en: "OAuth authorization failed: {}",
+        ja: "OAuth 認証に失敗しました：{}"
+    },
     /// `onboard`：本平台没有 keychain（`{}` = 环境变量名）。
     OnboardNoKeychain = {
         zh: "此平台没有 keychain：请在外壳里 export {}（本向导不保存明文 key）",
