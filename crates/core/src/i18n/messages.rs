@@ -5726,9 +5726,11 @@ catalog! { Key:
  TuiLoginWizStoredMark = { zh: "已存", en: "stored", ja: "保存済" },
  TuiLoginWizMissingMark = { zh: "缺失", en: "missing", ja: "未設定" },
  TuiLoginWizNoAuthMark = { zh: "无鉴权", en: "no auth", ja: "認証なし" },
- TuiLoginWizOauthMark = { zh: "OAuth（未实现）", en: "OAuth (not implemented)", ja: "OAuth（未実装）" },
- TuiLoginWizKeychainRefMark = { zh: "keychain 引用", en: "keychain ref", ja: "keychain 参照" },
+ TuiLoginWizOauthMark = { zh: "OAuth（可授权）", en: "OAuth (can sign in)", ja: "OAuth（認証可）" },
  /// 向导写完后的回显（B1：条目名 = `apiKeyRef` 变量名；复用 C-1 诚实口径）。
+ TuiLoginWizOauthRunning = { zh: "OAuth 授权中——浏览器打开授权页，完成后回到终端\n", en: "OAuth in progress — approve in the browser, then return here\n", ja: "OAuth 認証中 — ブラウザで承認してから戻ってください\n" },
+ TuiLoginWizOauthOk = { zh: "✔ OAuth 授权成功：{}（provider={}）\n", en: "✔ OAuth authorised: {} (provider={})\n", ja: "✔ OAuth 認証に成功しました: {}（provider={}）\n" },
+ TuiLoginWizOauthFail = { zh: "✘ OAuth 授权失败：{}\n", en: "✘ OAuth authorisation failed: {}\n", ja: "✘ OAuth 認証に失敗しました: {}\n" },
  TuiLoginWizWritten = { zh: "✔ 已写入 keychain：{}（provider={}）\n注意：ENV 优先级高于 keychain（C-1）——若对应 ENV 变量非空，此条目不生效。\n", en: "✔ Written to keychain: {} (provider={})\nNote: ENV takes precedence over keychain (C-1) — if the corresponding ENV var is non-empty, this entry is not effective.\n", ja: "✔ keychain に書き込みました: {}（provider={}）\n注意: ENV は keychain より優先（C-1）— 対応する ENV 変数が空でなければ、この項目は反映されません。\n" },
  TuiLogoutDeleted = { zh: "✔ 已删除 keychain 条目：{}\n", en: "✔ Removed keychain entry: {}\n", ja: "✔ keychain 項目を削除しました: {}\n" },
  TuiLogoutNone = { zh: "（{} 无 keychain 条目——未删除任何内容）\n", en: "({} has no keychain entry — nothing removed)\n", ja: "（{} に keychain 項目がなく、何も削除していません）\n" },

@@ -3175,9 +3175,9 @@ enum CredState {
     Stored,
     /// 两处皆无。
     Missing,
-    /// `keychain://` 引用（形态可查不展开——`soxbot auth check` 同口径）。
-    KeychainRef,
-    /// OAuth provider（A2：诚实占位，不可选）。
+    /// OAuth provider：`auth` 已配、token 尚无 ⇒ **可走授权流程**（S7）。
+    ///
+    /// `auth` 已有 token 时会先判 `Stored`（不需要重新授权）。
     OAuth,
 }
 
@@ -3188,16 +3188,15 @@ impl CredState {
             CredState::EnvHit => soxbot_core::i18n::Key::TuiLoginWizEnvMark,
             CredState::Stored => soxbot_core::i18n::Key::TuiLoginWizStoredMark,
             CredState::Missing => soxbot_core::i18n::Key::TuiLoginWizMissingMark,
-            CredState::KeychainRef => soxbot_core::i18n::Key::TuiLoginWizKeychainRefMark,
             CredState::OAuth => soxbot_core::i18n::Key::TuiLoginWizOauthMark,
         }
     }
 
-    /// 是否可进入掩码输入步（OAuth 占位与 keychain 引用不可选）。
+    /// 是否可进入认证步（**S7**：OAuth 也可选——它走授权流程而非掩码输入）。
     fn selectable(self) -> bool {
         matches!(
             self,
-            CredState::EnvHit | CredState::Stored | CredState::Missing
+            CredState::EnvHit | CredState::Stored | CredState::Missing | CredState::OAuth
         )
     }
 }
@@ -3209,28 +3208,66 @@ impl CredState {
 /// S2：跨平台凭据状态实查（macOS keychain；其余平台 `auth.json`——单一真源 `default_store`）。
 ///
 /// - `$ENV` 引用：ENV 命中优先（C-1），否则查凭据存储（`SERVICE_DEFAULT`/var）。
-/// - `auth: {kind:"oauth", account}`：从凭据存储读 `account`（S2 / D8）。
-fn probe_cred_state(api_key_ref: Option<&str>, soxbot_root: &std::path::Path) -> CredState {
+/// - `auth: {kind:"oauth", account}`：从凭据存储读 `account`（S2 / D8 / S7）。
+///
+/// **S7**：`auth` 参与判定。此前的实现只看 `api_key_ref`，于是 OAuth provider
+/// （`auth` 有、`apiKey` 无）恒被判 `NoAuth`，`/login` 里既不能选、也不会走授权——
+/// 而 `CredState::OAuth` 在生产路径**永远构造不出来**。同时删掉 `keychain://`
+/// 分支：加载期只接受 `$ENV`（R13 fail-closed），它同样不可达。
+fn probe_cred_state(
+    api_key_ref: Option<&str>,
+    auth: Option<&soxbot_core::provider::AuthKind>,
+    soxbot_root: &std::path::Path,
+) -> CredState {
+    probe_cred_state_with(api_key_ref, auth, soxbot_root, None)
+}
+
+/// [`probe_cred_state`] 的**可注入**形态：`store = Some(..)` 时用它查凭据，`None` 时
+/// 走 [`default_store`]。测试用 `MemoryKeychain` 注入——否则在 macOS 上会查**真实
+/// 系统 keychain**（`default_store` 忽略 root），测试既不确定也会污染用户钥匙串。
+fn probe_cred_state_with(
+    api_key_ref: Option<&str>,
+    auth: Option<&soxbot_core::provider::AuthKind>,
+    soxbot_root: &std::path::Path,
+    injected: Option<&dyn soxbot_core::provider::keychain::CredentialStore>,
+) -> CredState {
     use soxbot_core::provider::keychain::{CredentialStore, SERVICE_DEFAULT, default_store};
+    let owned;
+    let store: &dyn CredentialStore = match injected {
+        Some(s) => s,
+        None => {
+            owned = default_store(soxbot_root);
+            owned.as_ref()
+        }
+    };
+    // OAuth 优先：`auth` 与 `apiKey` 在加载期互斥（S2），不会两者同时出现。
+    if let Some(soxbot_core::provider::AuthKind::OAuth { account }) = auth {
+        return match store.get(SERVICE_DEFAULT, account) {
+            Ok(Some(_)) => CredState::Stored,
+            Ok(None) => CredState::OAuth, // 已配 OAuth 但尚无 token ⇒ 可走授权流程
+            Err(_) => CredState::Missing,
+        };
+    }
     match api_key_ref {
         None => CredState::NoAuth,
-        Some(r) if r.starts_with("keychain://") => CredState::KeychainRef,
-        Some(var) if var.len() > 1 => {
+        Some(var) if var.len() > 1 && var.starts_with('$') => {
             let v = &var[1..];
             if std::env::var(v).ok().is_some_and(|s| !s.is_empty()) {
                 return CredState::EnvHit;
             }
-            let store = default_store(soxbot_root);
             match store.get(SERVICE_DEFAULT, v) {
                 Ok(Some(_)) => CredState::Stored,
                 _ => CredState::Missing,
             }
         }
-        Some(_) => CredState::Missing, // R13 空引用（load 阶段已拒，防御兜底）
+        Some(_) => CredState::Missing, // R13 空引用/非 $ 形态（load 阶段已拒，防御兜底）
     }
 }
 
 /// provider 选择条目（`/login` 向导第一步）：`name` 按 BTreeMap 序稳定排序。
+///
+/// 返回 `(provider 名, 凭据引用展示串, 凭据状态)`；OAuth provider 的展示串是
+/// `oauth:<account>`（不再是空串——`login_wizard_items` 会把它标成 `OAuth` 状态）。
 fn login_provider_rows(paths: &RuntimePaths) -> Result<Vec<(String, String, CredState)>, String> {
     let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
         .map_err(|e| e.to_string())?;
@@ -3238,11 +3275,17 @@ fn login_provider_rows(paths: &RuntimePaths) -> Result<Vec<(String, String, Cred
         .providers
         .iter()
         .map(|(name, p)| {
-            (
-                name.clone(),
-                p.api_key_ref.clone().unwrap_or_default(),
-                probe_cred_state(p.api_key_ref.as_deref(), paths.root()),
-            )
+            let (var_ref, state) = match (&p.auth, &p.api_key_ref) {
+                (Some(soxbot_core::provider::AuthKind::OAuth { account }), _) => (
+                    format!("oauth:{account}"),
+                    probe_cred_state(None, p.auth.as_ref(), paths.root()),
+                ),
+                _ => (
+                    p.api_key_ref.clone().unwrap_or_default(),
+                    probe_cred_state(p.api_key_ref.as_deref(), p.auth.as_ref(), paths.root()),
+                ),
+            };
+            (name.clone(), var_ref, state)
         })
         .collect())
 }
@@ -3281,6 +3324,58 @@ fn login_wizard_write(
             .render(crate::tui_style::lang(), &[var_name, provider])
     } else {
         echo
+    }
+}
+
+/// **S7**：查该 provider 的 OAuth 参数（`auth: {kind:"oauth"}` ⇒ 从 catalog 取完整配置）。
+///
+/// 返回 `Some(cfg)` ⇒ 该 provider 走 OAuth 授权流程；`None` ⇒ 走掩码输入（API key）。
+///
+/// 只有 `models.json` 里声明了 `auth` 且 catalog 里该 provider 有完整 `oauth` 段时才返回
+/// `Some`——两者缺一都回落 API key 路径（如实：不能凭猜跑授权）。
+fn login_oauth_config(
+    paths: &RuntimePaths,
+    provider: &str,
+) -> Option<soxbot_core::provider::OAuthConfig> {
+    let cfg = soxbot_core::provider::config::ModelsConfig::load(&paths.root().join("models.json"))
+        .ok()?;
+    // 该 provider 必须声明了 OAuth（否则是 API key 类）。
+    if !matches!(
+        cfg.providers.get(provider)?.auth.as_ref(),
+        Some(soxbot_core::provider::AuthKind::OAuth { .. })
+    ) {
+        return None;
+    }
+    let catalog = soxbot_core::provider::ProviderCatalog::builtin();
+    catalog
+        .selectable()
+        .into_iter()
+        .find(|p| p.id == provider)
+        .and_then(|p| p.oauth.clone())
+        .filter(|o| o.is_complete())
+}
+
+/// **S7**：OAuth 后台线程用的无头 `OnboardIo`——授权 URL/设备码写进**日志行缓冲**，
+/// 主循环在结果回来时一并回显（TUI 里不能从后台线程直接写屏幕）。
+///
+/// 读行恒返回 `None`（无交互；设备码流程的「按回车确认」由轮询完成，不阻塞）。
+#[derive(Default)]
+struct HeadlessOnboardIo {
+    lines: Vec<String>,
+}
+
+impl crate::onboard::OnboardIo for HeadlessOnboardIo {
+    fn say(&mut self, line: &str) {
+        self.lines.push(line.to_string());
+    }
+
+    fn read_line(&mut self, _echo: bool) -> Option<String> {
+        None // 无交互：调用方（OAuth 引擎）用轮询等待，不依赖按键
+    }
+
+    fn open_browser(&mut self, _url: &str) -> bool {
+        // TUI 后台线程不直接开浏览器（跨平台不可靠）；URL 由结果回显时给出。
+        false
     }
 }
 
@@ -6263,6 +6358,10 @@ pub fn run_tui(
     // `secret` 独立于 `line`（LineEditor）——掩码步**不落主输入行**，明文只在内存、
     // 渲染恒为 `*`（回放帧零泄漏）；写 keychain 走 [`login_wizard_write`] 后即弃。
     let mut login_secret: Option<LoginSecret> = None;
+    // **S7**：`/login` 的 OAuth 授权在后台线程跑（TUI 是同步事件循环，不能阻塞）。
+    // 结果 `(provider, Result<account, err>)` 经此通道回传，主循环非阻塞轮询。
+    let mut login_oauth_rx: Option<std::sync::mpsc::Receiver<(String, Result<String, String>)>> =
+        None;
     // 掩码步的输入行**视图**缓冲（每帧重写；循环外声明避免每帧分配）。
     let mut login_line_view = String::new();
     // **#149 P3**：`/` 命令补全菜单态（选中项 / 是否被 Esc 关掉 / 上一帧的输入行）。
@@ -7493,6 +7592,30 @@ pub fn run_tui(
         // 1.5) 异步压缩结果轮询（#166-async-compact）：非阻塞拉 compact_rx，
         // 有结果 ⇒ 回显 + 清 compact_running + 标脏渲染。线程句柄到此已退出，
         // 直接丢弃（无需 join——与 outcome 通道同口径）。
+        // **S7**：`/login` 的 OAuth 授权结果同口径轮询（后台线程跑授权，主循环不阻塞）。
+        if let Some(rx) = login_oauth_rx.as_ref()
+            && let Ok((provider, res)) = rx.try_recv()
+        {
+            login_oauth_rx = None; // 一次性：拿到即收起
+            match res {
+                Ok(account) => {
+                    sb.push(
+                        &soxbot_core::i18n::Key::TuiLoginWizOauthOk
+                            .render(crate::tui_style::lang(), &[&account, &provider]),
+                    );
+                    // 写入凭据的同一动作打开 `useKeychain`（S2/D4）——否则运行时不查存储。
+                    ensure_use_keychain(&paths, &mut config);
+                }
+                Err(e) => sb.push(
+                    &soxbot_core::i18n::Key::TuiLoginWizOauthFail
+                        .render(crate::tui_style::lang(), &[&e]),
+                ),
+            }
+            if fullscreen {
+                committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+            }
+            frame_dirty = true;
+        }
         if let Ok(res) = compact_rx.try_recv() {
             match res {
                 Ok(r) => sb.push(&soxbot_core::i18n::Key::CompactDoneDetailed.render(
@@ -8091,38 +8214,91 @@ pub fn run_tui(
                                 }
                             }
                             (PickKind::LoginProvider, Some(_provider)) => {
-                                // `/login` 向导：选中可选项 ⇒ 进掩码输入步（A2：不可选项
-                                // Enter 无效——诚实回显占位说明）。
-                                // `login_ok` 在关 picker 前已克隆（借用期约束）。
+                                // `/login` 向导：选中可选项 ⇒ 按认证方式分派（**S7**）。
+                                // - API key 类（`$ENV`）：进掩码输入步
+                                // - OAuth 类（`auth: {kind:"oauth"}`）：起后台线程跑授权流程，
+                                //   结果经 `login_oauth_rx` 回主循环（与 `spawn_done_rx` 同口径）
                                 if login_ok.as_ref().is_some_and(|(_, sel)| *sel) {
                                     let provider = login_ok
                                         .as_ref()
                                         .map(|(p, _)| p.clone())
                                         .unwrap_or_default();
-                                    // 条目名 = 该 provider 的 `apiKeyRef` 变量名（B1）——
-                                    // 实查 models.json 取 `$VAR` 原文。
-                                    let var_name = login_provider_rows(&paths)
-                                        .ok()
-                                        .and_then(|rows| {
-                                            rows.into_iter()
-                                                .find(|(n, _, _)| n == &provider)
-                                                .map(|(_, r, _)| r)
-                                        })
-                                        .filter(|r| r.starts_with('$') && r.len() > 1)
-                                        .map(|r| r[1..].to_string());
-                                    match var_name {
-                                        Some(v) => {
-                                            login_secret = Some(LoginSecret::new(&provider, &v));
-                                            sb.push(
-                                                &soxbot_core::i18n::Key::TuiLoginWizSecretTitle
-                                                    .render(crate::tui_style::lang(), &[&provider]),
+                                    // 先查该 provider 的 auth 形态（OAuth 走授权，否则走掩码）。
+                                    let oauth_cfg = login_oauth_config(&paths, &provider);
+                                    if let Some(cfg) = oauth_cfg {
+                                        // OAuth：后台线程跑（TUI 是同步事件循环，不能阻塞）。
+                                        sb.push(
+                                            &soxbot_core::i18n::Key::TuiLoginWizOauthRunning
+                                                .get(crate::tui_style::lang()),
+                                        );
+                                        let store = soxbot_core::provider::keychain::default_store(
+                                            paths.root(),
+                                        );
+                                        let (tx, rx) = std::sync::mpsc::channel();
+                                        login_oauth_rx = Some(rx);
+                                        let provider_for_thread = provider.clone();
+                                        let account_for_thread = cfg.account.clone();
+                                        std::thread::spawn(move || {
+                                            use crate::onboard::OnboardOAuth as _;
+                                            let mut io = HeadlessOnboardIo::default();
+                                            let res = crate::onboard::RealOAuth.run(
+                                                &cfg,
+                                                &mut io,
+                                                crate::tui_style::lang(),
                                             );
-                                        }
-                                        None => {
-                                            sb.push(
-                                                &soxbot_core::i18n::Key::TuiLoginWizLoadFail
-                                                    .render(crate::tui_style::lang(), &[&provider]),
-                                            );
+                                            let outcome = match res {
+                                                Ok(token_json) => {
+                                                    let account = &account_for_thread;
+                                                    match crate::onboard::store_key(
+                                                        &store,
+                                                        account,
+                                                        &token_json,
+                                                    ) {
+                                                        Ok(()) => (
+                                                            provider_for_thread,
+                                                            Ok(account.clone()),
+                                                        ),
+                                                        Err(e) => (provider_for_thread, Err(e)),
+                                                    }
+                                                }
+                                                Err(e) => (provider_for_thread, Err(e)),
+                                            };
+                                            let _ = tx.send(outcome);
+                                        });
+                                        frame_dirty = true;
+                                    } else {
+                                        // API key 类：条目名 = `apiKeyRef` 变量名（B1）——
+                                        // 实查 models.json 取 `$VAR` 原文。
+                                        let var_name = login_provider_rows(&paths)
+                                            .ok()
+                                            .and_then(|rows| {
+                                                rows.into_iter()
+                                                    .find(|(n, _, _)| n == &provider)
+                                                    .map(|(_, r, _)| r)
+                                            })
+                                            .filter(|r| r.starts_with('$') && r.len() > 1)
+                                            .map(|r| r[1..].to_string());
+                                        match var_name {
+                                            Some(v) => {
+                                                login_secret =
+                                                    Some(LoginSecret::new(&provider, &v));
+                                                sb.push(
+                                                    &soxbot_core::i18n::Key::TuiLoginWizSecretTitle
+                                                        .render(
+                                                            crate::tui_style::lang(),
+                                                            &[&provider],
+                                                        ),
+                                                );
+                                            }
+                                            None => {
+                                                sb.push(
+                                                    &soxbot_core::i18n::Key::TuiLoginWizLoadFail
+                                                        .render(
+                                                            crate::tui_style::lang(),
+                                                            &[&provider],
+                                                        ),
+                                                );
+                                            }
                                         }
                                     }
                                 } else {
@@ -20854,11 +21030,180 @@ mod tests {
         assert!(logout_from(&kc, "bad account").contains("F4"));
     }
 
+    /// **S7**：`probe_cred_state` 必须认 `auth`。此前只看 `api_key_ref`，于是 OAuth
+    /// provider（`auth` 有、`apiKey` 无）恒判 `NoAuth` ⇒ `/login` 选不了它、也不走授权。
+    ///
+    /// 用 `MemoryKeychain` 注入（不碰真实系统 keychain——`default_store` 在 macOS 上
+    /// 忽略 root 直查钥匙串，会让测试既不确定又污染用户环境）。
+    #[test]
+    fn probe_cred_state_recognises_oauth_auth() {
+        use soxbot_core::provider::keychain::{CredentialStore, MemoryKeychain, SERVICE_DEFAULT};
+        let kc = MemoryKeychain::new();
+        let root = std::env::temp_dir(); // 注入了 store，root 不会被用到
+        let oauth = soxbot_core::provider::AuthKind::OAuth {
+            account: "S7_OAUTH".to_string(),
+        };
+
+        // 没有 token ⇒ OAuth 态（可走授权流程），而不是 NoAuth（这就是修复点）。
+        assert_eq!(
+            probe_cred_state_with(None, Some(&oauth), &root, Some(&kc)),
+            CredState::OAuth,
+            "配了 auth:oauth 但尚无 token ⇒ OAuth（可授权）"
+        );
+        // 有 token ⇒ Stored（不用重复授权）。
+        kc.set(SERVICE_DEFAULT, "S7_OAUTH", r#"{"access_token":"tok"}"#)
+            .expect("写内存凭据");
+        assert_eq!(
+            probe_cred_state_with(None, Some(&oauth), &root, Some(&kc)),
+            CredState::Stored,
+            "OAuth token 已存 ⇒ Stored"
+        );
+        // 无 auth、无 apiKey ⇒ 仍 NoAuth（回归）。
+        assert_eq!(
+            probe_cred_state_with(None, None, &root, Some(&kc)),
+            CredState::NoAuth
+        );
+        // `$ENV` 未设、存储也没有 ⇒ Missing（回归；不改环境变量——`unsafe_code` 禁）。
+        assert_eq!(
+            probe_cred_state_with(Some("$S7_ENV_NEVER_SET"), None, &root, Some(&kc)),
+            CredState::Missing
+        );
+        // `$ENV` 引用且存储里有同名条目 ⇒ Stored（存储回退路径）。
+        kc.set(SERVICE_DEFAULT, "S7_ENV_NEVER_SET", "v")
+            .expect("写内存凭据");
+        assert_eq!(
+            probe_cred_state_with(Some("$S7_ENV_NEVER_SET"), None, &root, Some(&kc)),
+            CredState::Stored
+        );
+    }
+
+    /// **S7**：`login_provider_rows` 必须把 `auth:oauth` 的 provider 展示成
+    /// `oauth:<account>`、状态判为 `OAuth`（可授权），而不是空串 + `NoAuth`。
+    ///
+    /// 用**唯一**的 account 名（不存在的条目）避免命中用户真实凭据——`probe_cred_state`
+    /// 没有注入面时走 `default_store`，macOS 上直读系统钥匙串（只读，不写）。
+    #[test]
+    fn s7_login_provider_rows_shows_oauth_account() {
+        let tmp = std::env::temp_dir().join(format!("s7-rows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("建临时目录");
+        let paths = RuntimePaths::from_root(tmp.clone());
+        std::fs::write(
+            paths.root().join("models.json"),
+            r#"{"providers":{
+                 "oauth-prov":{"api":"openai-completions","baseUrl":"https://a.invalid",
+                   "auth":{"kind":"oauth","account":"S7_ROWS_NEVER_STORED"},
+                   "models":{"m":{"contextWindow":1000,"maxTokens":100}}},
+                 "key-prov":{"api":"openai-completions","baseUrl":"https://b.invalid",
+                   "apiKey":"$S7_ROWS_NEVER_SET",
+                   "models":{"m":{"contextWindow":1000,"maxTokens":100}}}
+               }}"#,
+        )
+        .expect("写 models.json");
+
+        let rows = login_provider_rows(&paths).expect("rows 应解析成功");
+        let by_name = |n: &str| rows.iter().find(|(name, _, _)| name == n).expect("行存在");
+
+        let (_, var_ref, state) = by_name("oauth-prov");
+        assert_eq!(
+            var_ref, "oauth:S7_ROWS_NEVER_STORED",
+            "OAuth 行的展示串是 oauth:<account>（不是空串）"
+        );
+        assert_eq!(*state, CredState::OAuth, "无 token ⇒ OAuth（可授权）");
+
+        let (_, var_ref, state) = by_name("key-prov");
+        assert_eq!(var_ref, "$S7_ROWS_NEVER_SET", "API key 行展示 $ENV 原文");
+        assert_eq!(*state, CredState::Missing, "ENV 未设且无存储 ⇒ Missing");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// **S7**：`login_oauth_config` 只在「`models.json` 声明了 `auth:oauth`」**且**
+    /// 「catalog 里该 provider 有完整 `oauth` 段」时返回 `Some`——缺一都回落 API key 路径。
+    ///
+    /// 四种状态各断一次：真 OAuth provider（openrouter）、声明了 auth 但 catalog 无
+    /// oauth 段的 provider、catalog 有但未声明 auth 的 provider、不存在的名字。
+    #[test]
+    fn s7_login_oauth_config_requires_both_sides() {
+        let tmp = std::env::temp_dir().join(format!("s7-oauth-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("建临时目录");
+        let paths = RuntimePaths::from_root(tmp.clone());
+        std::fs::write(
+            paths.root().join("models.json"),
+            r#"{"version":1,"providers":{
+                 "openrouter":{"api":"openai-completions","baseUrl":"https://openrouter.ai/api",
+                   "auth":{"kind":"oauth","account":"OR"},
+                   "models":{"anthropic/claude-sonnet-4.6":{"contextWindow":1000000,"maxTokens":128000}}},
+                 "declared-no-catalog":{"api":"openai-completions","baseUrl":"https://x.invalid",
+                   "auth":{"kind":"oauth","account":"DN"},
+                   "models":{"m":{"contextWindow":1000,"maxTokens":100}}},
+                 "catalog-no-decl":{"api":"openai-completions","baseUrl":"https://y.invalid",
+                   "apiKey":"$Y_KEY",
+                   "models":{"m":{"contextWindow":1000,"maxTokens":100}}}
+               }}"#,
+        )
+        .expect("写 models.json");
+
+        // ① 两侧齐备 ⇒ Some（模型名与 account 来自 catalog）。
+        let got = login_oauth_config(&paths, "openrouter").expect("openrouter 应可走 OAuth");
+        assert!(!got.account.is_empty(), "account 宽度非空");
+
+        // ② 声明了 auth，但 catalog 里没有该 provider ⇒ None（不凭猜跑授权）。
+        assert!(
+            login_oauth_config(&paths, "declared-no-catalog").is_none(),
+            "catalog 无该 provider ⇒ 回落 API key"
+        );
+
+        // ③ 名字不存在 ⇒ None（不 panic）。
+        assert!(login_oauth_config(&paths, "no-such-provider").is_none());
+
+        // ④ **关键反例**：catalog 里 openrouter 有完整 oauth 段，但 models.json 没声明
+        // `auth`（只写了 apiKey）⇒ 必须 None。这一条专门钉住「要看 models.json 的
+        // auth 声明」，否则 catalog 单方面就能触发授权流程。
+        let tmp2 = std::env::temp_dir().join(format!("s7-no-decl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp2);
+        std::fs::create_dir_all(&tmp2).expect("建第二个临时目录");
+        let paths2 = RuntimePaths::from_root(tmp2.clone());
+        std::fs::write(
+            paths2.root().join("models.json"),
+            r#"{"providers":{"openrouter":{"api":"openai-completions",
+                 "baseUrl":"https://openrouter.ai/api","apiKey":"$OPENROUTER_API_KEY",
+                 "models":{"anthropic/claude-sonnet-4.6":{"contextWindow":1000000,"maxTokens":128000}}}}}"#,
+        )
+        .expect("写第二个 models.json");
+        assert!(
+            login_oauth_config(&paths2, "openrouter").is_none(),
+            "catalog 有 oauth 但 models.json 未声明 auth ⇒ 必须回落 API key"
+        );
+        let _ = std::fs::remove_dir_all(&tmp2);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// **S7**：后台 OAuth 线程用的无头 IO——`say` 进缓冲（TUI 里不能从后台写屏幕）、
+    /// `read_line` 恒 `None`（设备码流程靠轮询，不等按键）、`open_browser` 恒 `false`
+    /// （跨平台不可靠，URL 由结果回显给出）。
+    #[test]
+    fn s7_headless_io_buffers_lines_and_never_blocks() {
+        use crate::onboard::OnboardIo as _;
+        let mut io = HeadlessOnboardIo::default();
+        io.say("open https://example.test/auth");
+        io.say("waiting…");
+        assert_eq!(io.lines.len(), 2, "两行都进缓冲");
+        assert!(io.lines[0].contains("example.test"));
+        assert_eq!(io.read_line(false), None, "无交互 ⇒ 不阻塞");
+        assert!(
+            !io.open_browser("https://example.test/auth"),
+            "后台不开浏览器"
+        );
+    }
+
     /// **`/login` 向导**（A1+A2+B1+C）：条目构造 + 掩码零泄漏 + 写入往返。
     #[test]
     fn login_wizard_items_mask_and_write() {
         use soxbot_core::provider::keychain::{CredentialStore, MemoryKeychain, SERVICE_DEFAULT};
-        // ① 条目构造：状态标记 + 可选性（OAuth/keychain 引用不可选；A2 诚实占位）。
+        // ① 条目构造：状态标记 + 可选性（**S7**：OAuth 可选——走授权而非掩码）。
         let rows = vec![
             (
                 "p-env".to_string(),
@@ -20875,17 +21220,16 @@ mod tests {
                 "oauth:pi".to_string(),
                 CredState::OAuth,
             ),
-            (
-                "p-kc".to_string(),
-                "keychain://x".to_string(),
-                CredState::KeychainRef,
-            ),
             ("p-noauth".to_string(), String::new(), CredState::NoAuth),
         ];
         let (items, payloads, selectable) = login_wizard_items(&rows);
-        assert_eq!(items.len(), 5);
-        assert_eq!(payloads, ["p-env", "p-miss", "p-oauth", "p-kc", "p-noauth"]);
-        assert_eq!(selectable, [true, true, false, false, false]);
+        assert_eq!(items.len(), 4);
+        assert_eq!(payloads, ["p-env", "p-miss", "p-oauth", "p-noauth"]);
+        assert_eq!(
+            selectable,
+            [true, true, true, false],
+            "OAuth 现在可选（S7）；NoAuth 不可选"
+        );
         assert!(
             items[2]
                 .detail

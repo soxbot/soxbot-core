@@ -1508,4 +1508,69 @@ mod tests {
         let e2 = OAuthError::Network("connection refused".into());
         assert!(e2.detail().contains("network"));
     }
+
+    /// **S4**：`percent_decode` 的非法转义必须**逐字节原样保留**（不能吞字符，
+    /// 否则 query 里的 `state` 会静默变短 ⇒ CSRF 比对莫名失败）。
+    #[test]
+    fn percent_decode_keeps_invalid_escapes_verbatim() {
+        // 非法十六进制 ⇒ 保留 `%` 本身，后续字符照常走。
+        assert_eq!(percent_decode("%zz"), "%zz");
+        assert_eq!(percent_decode("a%2"), "a%2");
+        assert_eq!(percent_decode("%2"), "%2");
+        // 合法转义 + `+`。
+        assert_eq!(percent_decode("a%20b+c"), "a b c");
+        assert_eq!(percent_decode("%41%42"), "AB");
+        // 混合：合法段被解开，非法段原样留下。
+        assert_eq!(percent_decode("%41%zz"), "A%zz");
+    }
+
+    /// **S4**：`parse_callback_query` 的拒绝面——非 GET、缺 query、空 pair 都要如实处理，
+    /// 不能把 favicon 之类的请求当成回调（回环服务靠它继续等待真正的回调）。
+    #[test]
+    fn parse_callback_query_rejects_non_callbacks() {
+        // 非 GET
+        assert!(parse_callback_query("POST /callback?code=x HTTP/1.1").is_none());
+        // 没有 query
+        assert!(parse_callback_query("GET /callback HTTP/1.1").is_none());
+        // 空请求头 / 只有一行
+        assert!(parse_callback_query("").is_none());
+        assert!(parse_callback_query("GET").is_none());
+        // 空 pair 被跳过，其余照常解析。
+        let q = parse_callback_query("GET /cb?&&code=v&state=s& HTTP/1.1").expect("ok");
+        assert_eq!(query_get(&q, "code"), Some("v"));
+        assert_eq!(query_get(&q, "state"), Some("s"));
+        assert_eq!(q.len(), 2, "空 pair 不入结果");
+        // 无 `=` 的键 ⇒ 值当空串（不丢键）。
+        let q2 = parse_callback_query("GET /cb?flag HTTP/1.1").expect("ok");
+        assert_eq!(query_get(&q2, "flag"), Some(""));
+    }
+
+    /// **S4**：`best_url()` 是设备码流程打印给用户的地址——`verification_uri_complete`
+    /// 缺失或为空串时必须回落到 `verification_uri`，不能给出空地址让人无从下手。
+    #[test]
+    fn best_url_falls_back_when_complete_uri_is_absent_or_blank() {
+        let mut dc = DeviceCode {
+            device_code: "dc".into(),
+            user_code: "UC".into(),
+            verification_uri: "https://chat.qwen.ai/authorize".into(),
+            verification_uri_complete: None,
+            expires_in: 900,
+            interval: Some(2),
+        };
+        assert_eq!(dc.best_url(), "https://chat.qwen.ai/authorize", "缺省回落");
+
+        dc.verification_uri_complete = Some(String::new());
+        assert_eq!(
+            dc.best_url(),
+            "https://chat.qwen.ai/authorize",
+            "空串也回落"
+        );
+
+        dc.verification_uri_complete = Some("https://chat.qwen.ai/authorize?user_code=UC".into());
+        assert_eq!(
+            dc.best_url(),
+            "https://chat.qwen.ai/authorize?user_code=UC",
+            "有就用完整的"
+        );
+    }
 }

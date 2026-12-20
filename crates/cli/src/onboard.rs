@@ -767,6 +767,89 @@ mod tests {
         assert!(vm["providers"][&p.id].is_object(), "新 provider 必须写入");
     }
 
+    /// **S1/S2**：`merge_models_json` / `patch_config_json` 的错误分支必须**如实报错**，
+    /// 不能静默改写（models.json 被用户手改成数组/标量时，写进去等于毁配置）。
+    #[test]
+    fn merge_and_patch_fail_closed_on_wrong_shapes() {
+        let p = builtin_presets().into_iter().next().expect("至少一家");
+
+        // models.json 根不是对象（数组）⇒ 报错，不覆写。
+        let e = merge_models_json(Some("[]"), &p).unwrap_err();
+        assert!(e.contains("root is not an object"), "{e}");
+        // providers 不是对象 ⇒ 报错。
+        let e = merge_models_json(Some(r#"{"providers":[]}"#), &p).unwrap_err();
+        assert!(e.contains("providers is not an object"), "{e}");
+        // 坏 JSON ⇒ 报错（含解析信息）。
+        assert!(merge_models_json(Some("{oops"), &p).is_err());
+
+        // config.json 根不是对象 ⇒ 报错。
+        let e = patch_config_json("[]", "p", "m").unwrap_err();
+        assert!(e.contains("root is not an object"), "{e}");
+        // 坏 JSON ⇒ 报错。
+        assert!(patch_config_json("{oops", "p", "m").is_err());
+        // 合法 JSON 但过不了 runtime 复验（缺必填）⇒ 报错，不返回「看似成功」的文本。
+        assert!(patch_config_json(r#"{"schema_version":1}"#, "p", "m").is_err());
+    }
+
+    /// **S5（D5）**：`provider_json` 必须把 `capsSource` 写进每个模型段——
+    /// 目录命中写 `catalog`，live 增补写 `assumed`（用户与排障一眼可辨「这能力是猜的」）。
+    #[test]
+    fn provider_json_carries_caps_source_for_both_values() {
+        use soxbot_core::provider::CapsSource;
+        let mut p = builtin_presets().into_iter().next().expect("至少一家");
+        p.models = vec![
+            PresetModel {
+                id: "from-catalog".into(),
+                label: "From Catalog".into(),
+                reasoning: true,
+                context_window: 1000,
+                max_tokens: 100,
+                supports_tools: true,
+                caps_source: CapsSource::Catalog,
+            },
+            PresetModel {
+                id: "from-live".into(),
+                label: String::new(),
+                reasoning: false,
+                context_window: 128000,
+                max_tokens: 8000,
+                supports_tools: true,
+                caps_source: CapsSource::Assumed,
+            },
+        ];
+        let v = provider_json(&p);
+        assert_eq!(v["models"]["from-catalog"]["capsSource"], "catalog");
+        assert_eq!(v["models"]["from-live"]["capsSource"], "assumed");
+        // 能力字段照抄（不做二次推算）。
+        assert_eq!(v["models"]["from-live"]["contextWindow"], 128000);
+        assert_eq!(v["models"]["from-live"]["maxTokens"], 8000);
+    }
+
+    /// **S4（D8）**：`provider_json` 的 `auth` 与 `apiKey` **互斥**——OAuth 类写 `auth`、
+    /// 不写 `apiKey`；API key 类反之。两者同时出现会被加载期拒绝，所以生成阶段就要分开。
+    #[test]
+    fn provider_json_never_writes_auth_and_api_key_together() {
+        let presets = builtin_presets();
+        for p in &presets {
+            let v = provider_json(p);
+            let has_auth = v.get("auth").is_some();
+            let has_key = v.get("apiKey").is_some();
+            assert!(
+                has_auth ^ has_key,
+                "{}: auth={has_auth} apiKey={has_key} —— 必须恰好一个",
+                p.id
+            );
+            if has_auth {
+                assert_eq!(v["auth"]["kind"], "oauth", "{}: kind 必须是 oauth", p.id);
+                assert!(
+                    v["auth"]["account"].as_str().is_some_and(|s| !s.is_empty()),
+                    "{}: account 不能为空",
+                    p.id
+                );
+            }
+        }
+    }
+
     /// config 补丁：改 defaultProvider/defaultModel 且过 runtime 复验。
     #[test]
     fn patch_config_json_sets_defaults_and_validates() {

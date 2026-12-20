@@ -786,4 +786,92 @@ mod tests {
         let req = seen.lock().unwrap().clone();
         assert!(!req.to_lowercase().contains("authorization:"), "{req}");
     }
+
+    /// **S5/S7**：`CatalogError` 的 `Display` 每个变体都有可读文案（错误最终会进日志，
+    /// 不能让用户只看到 `Debug` 形状）。
+    #[test]
+    fn catalog_error_display_covers_every_variant() {
+        assert!(
+            CatalogError::BadJson("x".into())
+                .to_string()
+                .contains("bad json")
+        );
+        assert!(
+            CatalogError::UnsupportedSchema(9)
+                .to_string()
+                .contains("schemaVersion 9")
+        );
+        assert!(CatalogError::Empty.to_string().contains("empty"));
+        assert!(
+            CatalogError::BadShape("y".into())
+                .to_string()
+                .contains("bad shape")
+        );
+        // 实现 Error ⇒ 可作 `?` 的源。
+        let _: &dyn std::error::Error = &CatalogError::Empty;
+    }
+
+    /// **S5**：`merge_models` 的边界——live 里的空串/纯空白 id 必须丢掉，
+    /// 否则会写进一个「名字是空白」的模型段（下游 plan_request 会困惑）。
+    #[test]
+    fn merge_models_drops_blank_live_ids() {
+        let cat = vec![CatalogModel {
+            id: "keep".into(),
+            name: "K".into(),
+            reasoning: false,
+            context_window: 100,
+            max_tokens: 10,
+            supports_tools: true,
+        }];
+        let live = vec!["".to_string(), "   ".to_string(), "\t".to_string()];
+        let merged = merge_models(&cat, &live);
+        assert_eq!(merged.len(), 1, "空白 id 一个都不留");
+        assert_eq!(merged[0].model.id, "keep");
+        assert_eq!(merged[0].caps_source, CapsSource::Catalog);
+    }
+
+    /// **S5**：live 增补模型的缺省能力值是**明确常量**（不是魔法数散落在两处）。
+    #[test]
+    fn merge_models_assumed_defaults_are_the_declared_constants() {
+        let merged = merge_models(&[], &["brand-new".to_string()]);
+        assert_eq!(merged.len(), 1);
+        let m = &merged[0];
+        assert_eq!(m.caps_source, CapsSource::Assumed);
+        assert_eq!(m.model.context_window, ASSUMED_CONTEXT_WINDOW);
+        assert_eq!(m.model.max_tokens, ASSUMED_MAX_TOKENS);
+        assert!(m.model.supports_tools, "保守假设：支持工具（否则不可用）");
+        assert!(m.model.name.is_empty(), "不编造展示名");
+        assert!(!m.model.reasoning, "不编造推理能力");
+    }
+
+    /// **S5**：`fetch_live_models` 对未知 `api` 必须**在发起网络前**就报错
+    /// （不能拿一个解析不了的 api 去猜鉴权头）。
+    #[test]
+    fn fetch_live_models_rejects_unknown_api_before_any_network_io() {
+        // 用一个连不上的地址也无所谓——错误必须来自 api 解析，而不是传输层。
+        let e = fetch_live_models("http://127.0.0.1:1", "carrier-pigeon", None).unwrap_err();
+        assert!(e.contains("unknown api"), "{e}");
+        assert!(e.contains("carrier-pigeon"), "错误要点名 api：{e}");
+    }
+
+    /// **S3/S5**：`http_fetch` 是真实网络的薄包装——给一个立刻拒绝的地址，
+    /// 它必须**返回 Err 而不是 panic**（调用方 `load_with` 靠它回落内置副本）。
+    #[test]
+    fn http_fetch_reports_error_instead_of_panicking() {
+        let e = http_fetch("http://127.0.0.1:1/catalog.json").unwrap_err();
+        assert!(!e.is_empty(), "错误必须带原因");
+    }
+
+    /// **S3**：`load_or_builtin` 在真实网络不可用（或拉到坏内容）时**必须回落内置副本**，
+    /// 绝不返回空目录或 panic——向导依赖「目录永远可用」这个前提。
+    #[test]
+    fn load_or_builtin_falls_back_to_the_builtin_catalog() {
+        let cat = load_or_builtin();
+        assert!(!cat.providers.is_empty(), "回落后仍有供应商");
+        assert_eq!(cat.schema_version, SCHEMA_VERSION);
+        assert!(
+            cat.selectable().iter().any(|p| p.id == "openrouter"),
+            "内置副本里 openrouter 必须可选"
+        );
+    }
 }
