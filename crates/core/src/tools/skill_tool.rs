@@ -4,12 +4,11 @@
 //!
 //! pi 的技能清单给绝对路径，靠**无限制的 `read`** 加载；本仓 `fs` 是**单根白名单
 //! 沙箱**（Epic #3 §4.6，`PathSandbox` 严格 `starts_with(root)`），而技能根在 workspace
-//! 之外（`~/.soxbot/skills`），且 6 个内置技能**根本没落盘**（`include_str!` 编进二进制）
-//! ⇒ 照抄 pi 等于要拆安全边界 + 加物化落盘。Claude Code 用**专用 `Skill` 工具**，
-//! 本仓采纳同路线：
+//! 之外（`~/.soxbot/skills`）⇒ 照抄 pi 等于要拆安全边界 + 加物化落盘。Claude Code 用
+//! **专用 `Skill` 工具**，本仓采纳同路线：
 //!
 //! - 工具按 id 查**会话内的技能库**（[`crate::prompt::SkillLibrary`] 的切片）；
-//! - 内置技能从二进制直接返回，用户/工作区技能由库在发现阶段已读入内存 ⇒ 零新 IO；
+//! - 技能正文由库在发现阶段已读入内存 ⇒ 零新 IO（D1=1B：内置嵌入层已移除，全部走发现）；
 //! - **不暴露宿主绝对路径**：清单里的 `<location>` 是 `skill:<id>`（可移植、不泄露 home）。
 
 use serde_json::Value;
@@ -90,8 +89,8 @@ mod tests {
     fn skill(id: &str, content: &str) -> Skill {
         Skill::from_content(
             id,
-            SkillSource::Builtin,
-            std::path::PathBuf::from(format!("builtin/{id}/SKILL.md")),
+            SkillSource::Official,
+            std::path::PathBuf::from(format!("official/{id}/SKILL.md")),
             content,
         )
     }
@@ -108,7 +107,7 @@ mod tests {
         )];
         let ctx = ToolContext::with_default_gate(&sb, &cfg).with_skills(Some(&lib));
         let out = exec(&serde_json::json!({"id": "demo"}), &ctx).expect("应能读到");
-        assert!(out.starts_with("[技能 demo（builtin）]"), "{out}");
+        assert!(out.starts_with("[技能 demo（official）]"), "{out}");
         assert!(out.contains("# 演示"), "{out}");
         assert!(!out.contains("description:"), "frontmatter 应剥掉：{out}");
         // 容忍 frontmatter `name`（清单显示名）作为查询键。

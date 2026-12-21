@@ -1182,7 +1182,7 @@ The following capabilities are the actions available in this session. Each state
         let p = assemble(&cfg);
         assert!(
             p.prefix_text.contains(
-                "== [4/6] skills ==\nSkills: 2 total (builtin 0 + official 0 + community 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
+                "== [4/6] skills ==\nSkills: 2 total (official 0 + community 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
             ),
             "{}",
             p.prefix_text
@@ -1222,9 +1222,9 @@ The following capabilities are the actions available in this session. Each state
             extra: Vec::new(),
         };
         let mut lib = crate::prompt::skills::SkillLibrary::discover(&roots);
-        assert_eq!(lib.count(), 8); // #162: 1 用户 + 7 内置
+        assert_eq!(lib.count(), 1); // S3: 1 用户（内置层已移除）
         let report = lib.reload(&roots); // 无变化重载：库仍可用
-        assert_eq!(report.count, 8);
+        assert_eq!(report.count, 1);
         let (_d2, root) = fixture(&[]);
         let caps = Capabilities::default();
         let cfg = AssemblyConfig {

@@ -12401,6 +12401,21 @@ data: [DONE]\n\n";
         std::fs::create_dir_all(&ws).expect("建 ws");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut on_event = |_: &RunEvent| {};
+        // S3（D1=1B）：内置技能层已移除 ⇒ 技能索引改由 unofficial... 实际由官方层目录提供；
+        // 造一个 official 技能作为层 4 的探针（原断言依赖内置 `socratic-plan`）。
+        let skills_root = root.join("skills");
+        let off_dir = skills_root.join("official").join("socratic-plan");
+        std::fs::create_dir_all(&off_dir).expect("建 official 技能目录");
+        std::fs::write(
+            off_dir.join("SKILL.md"),
+            "---\nname: socratic-plan\ndescription: 规划探针\n---\n\n# 规划技能\n\n提问框架（六问）\n",
+        )
+        .expect("写 SKILL.md");
+        let skill_roots = SkillRoots {
+            user: Some(skills_root),
+            workspace: None,
+            extra: Vec::new(),
+        };
         let out = run_once_in_session(
             &cfg,
             &paths,
@@ -12413,7 +12428,7 @@ data: [DONE]\n\n";
             None,
             Some("你是架构师。"), // #106-T6：role_prompt 参=内容（runner 层负责 load_role）
             None,                 // 角色策略（#118）
-            &SkillRoots::default(),
+            &skill_roots,
             None,
             &RunOverrides::default(),
             None, // role_name（门控；测试无角色）

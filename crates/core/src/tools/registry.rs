@@ -2397,8 +2397,8 @@ mod tests {
         );
         let skill = crate::prompt::Skill::from_content(
             "socratic-plan",
-            crate::prompt::SkillSource::Builtin,
-            std::path::PathBuf::from("skills/socratic-plan/SKILL.md"),
+            crate::prompt::SkillSource::Official,
+            std::path::PathBuf::from("skills/official/socratic-plan/SKILL.md"),
             "---\nname: socratic-plan\ndescription: M5 契约探针\n---\n正文内容\n",
         );
         let skills = [skill];

@@ -3052,11 +3052,11 @@ fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
     out
 }
 
-/// **#163**：`/skill copy <id>` 核心——内置技能复制到用户层变可改。
+/// **#163**：`/skill copy <id>` 核心——官方/社区技能复制到用户层变可改。
 ///
-/// - 命中 builtin ⇒ 写入 `<user_root>/<id>/SKILL.md`（不覆盖已有）+ 提示 `/reload` 生效；
-/// - 命中非 builtin（user/workspace/extra）⇒ 已可改，如实告知路径；
-/// - 未命中 ⇒ fail-loud 列可用内置 id；
+/// - 命中 official / community ⇒ 写入 `<user_root>/user/<id>/SKILL.md`（不覆盖已有）+ 提示 `/reload` 生效；
+/// - 命中 user/workspace/extra（已可改）⇒ 如实告知路径；
+/// - 未命中 ⇒ fail-loud 列可复制的官层 id；
 /// - 无 user 根（异常装配）⇒ 如实报错不静默。
 fn skill_copy(
     lib: &soxbot_core::prompt::SkillLibrary,
@@ -3073,16 +3073,16 @@ fn skill_copy(
     let hits: Vec<&soxbot_core::prompt::Skill> =
         lib.skills().iter().filter(|s| s.id == id).collect();
     let Some(skill) = hits.first().copied() else {
-        let builtins: Vec<String> = lib
+        let copyables: Vec<String> = lib
             .skills()
             .iter()
-            .filter(|s| s.source == SkillSource::Builtin)
+            .filter(|s| matches!(s.source, SkillSource::Official | SkillSource::Community))
             .map(|s| s.id.clone())
             .collect();
         return soxbot_core::i18n::Key::TuiSkillNoId
-            .render(crate::tui_style::lang(), &[id, &builtins.join(" ")]);
+            .render(crate::tui_style::lang(), &[id, &copyables.join(" ")]);
     };
-    if skill.source != SkillSource::Builtin {
+    if !matches!(skill.source, SkillSource::Official | SkillSource::Community) {
         return soxbot_core::i18n::Key::TuiSkillExists.render(
             crate::tui_style::lang(),
             &[id, skill.source.label(), &skill.path.display().to_string()],
@@ -3093,7 +3093,7 @@ fn skill_copy(
             .get(crate::tui_style::lang())
             .into();
     };
-    let dest_dir = user_root.join(id);
+    let dest_dir = user_root.join(soxbot_core::prompt::LAYER_DIR_USER).join(id);
     let dest = dest_dir.join("SKILL.md");
     if dest.exists() {
         return soxbot_core::i18n::Key::TuiSkillDup
@@ -3111,8 +3111,10 @@ fn skill_copy(
             &[&(dest.display()).to_string(), &e.to_string()],
         );
     }
-    soxbot_core::i18n::Key::TuiSkillCopied
-        .render(crate::tui_style::lang(), &[id, &dest.display().to_string()])
+    soxbot_core::i18n::Key::TuiSkillCopied.render(
+        crate::tui_style::lang(),
+        &[skill.source.label(), id, &dest.display().to_string()],
+    )
 }
 
 /// `/login <account> <key>` 核心（#107-T6 TC-D2-8）：F4 预检 → keychain set →
@@ -13689,9 +13691,17 @@ mod tests {
         let templates = soxbot_core::templates::TemplateLibrary::discover(Some(&u), None);
         // 无前三级命中 ⇒ 模板候选出现（补全面 + desc）。
         let empty_custom = soxbot_core::custom_commands::CustomCommands::default();
-        let skills = soxbot_core::prompt::SkillLibrary::discover(
-            &soxbot_core::prompt::SkillRoots::default(),
-        );
+        // S3：内置技能层已移除 ⇒ 别名 `/debug` 要有目标技能才出现——造一个 official 层。
+        let home = tempfile::tempdir().unwrap();
+        let skill_roots = soxbot_core::prompt::SkillRoots {
+            user: Some(home.path().join("skills")),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let off = home.path().join("skills").join("official").join("systematic-debug");
+        std::fs::create_dir_all(&off).unwrap();
+        std::fs::write(off.join("SKILL.md"), "# systematic-debug\n正文\n").unwrap();
+        let skills = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
         let src = TuiCommandCompletions {
             skills: &skills,
             custom: &empty_custom,
@@ -13786,9 +13796,17 @@ mod tests {
         std::fs::write(u.join("review.md"), "# 评审模板").unwrap();
         std::fs::write(u.join("deploy.md"), "# 部署").unwrap();
         let custom = soxbot_core::custom_commands::CustomCommands::discover(Some(&u), None);
-        let skills = soxbot_core::prompt::SkillLibrary::discover(
-            &soxbot_core::prompt::SkillRoots::default(),
-        );
+        // S3：内置技能层已移除 ⇒ 别名 `/debug` 要有目标技能才出现——造一个 official 层。
+        let home = tempfile::tempdir().unwrap();
+        let skill_roots = soxbot_core::prompt::SkillRoots {
+            user: Some(home.path().join("skills")),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let off = home.path().join("skills").join("official").join("systematic-debug");
+        std::fs::create_dir_all(&off).unwrap();
+        std::fs::write(off.join("SKILL.md"), "# systematic-debug\n正文\n").unwrap();
+        let skills = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
         let templates_empty = soxbot_core::templates::TemplateLibrary::discover(None, None);
         let src = TuiCommandCompletions {
             skills: &skills,
@@ -20123,9 +20141,10 @@ mod tests {
             "未知 / 首词必须 fail-loud（不静默）"
         );
         assert!(backend.frames_contain("/model"), "错误文案须含内置命令清单");
+        // S3：内置技能层已移除 ⇒ 缺省根下无可用技能，走「当前无可用技能」分支。
         assert!(
-            backend.frames_contain("builtin/socratic-plan"),
-            "#162 内置技能应在可用清单里（非「无可用技能」）"
+            backend.frames_contain("当前无可用技能") || backend.frames_contain("无可用技能"),
+            "S3：无内置层时须如实报无可用技能"
         );
         // 未发起运行（语义回归防护：不得当普通对话发出去）。
         assert!(
@@ -21077,7 +21096,8 @@ mod tests {
         let empty = skills_ledger(&soxbot_core::prompt::SkillLibrary::discover(
             &soxbot_core::prompt::SkillRoots::default(),
         ));
-        assert!(empty.contains("共 7 个"), "#162 内置 7 项：{empty}");
+        // S3：内置层已移除 ⇒ 缺省根 0 个技能。
+        assert!(empty.contains("共 0 个"), "S3：无内置层：{empty}");
         let dir = std::env::temp_dir().join(format!(
             "soxbot-t5-ledger-{}-{}",
             std::process::id(),
@@ -21097,8 +21117,8 @@ mod tests {
         let lib = soxbot_core::prompt::SkillLibrary::discover(&roots);
         let ledger = skills_ledger(&lib);
         assert!(
-            ledger.contains("共 8 个"),
-            "#162 7 内置 + 1 extra：{ledger}"
+            ledger.contains("共 1 个"),
+            "S3：1 extra（无内置层）：{ledger}"
         );
         assert!(ledger.contains("extra/deploy"), "{ledger}");
         assert!(ledger.contains("发布说明怎么写"), "{ledger}");
@@ -21930,6 +21950,8 @@ mod tests {
             ("demo", "演示技能"),
             ("docx", "文档技能"),
             ("model", "撞名技能"),
+            // S3：内置技能层已移除 ⇒ 别名 `/debug` 要有目标技能才出现。
+            ("systematic-debug", "系统性排查"),
         ] {
             let d = roots.user.as_ref().unwrap().join(id);
             std::fs::create_dir_all(&d).unwrap();
@@ -22018,20 +22040,21 @@ mod tests {
             "补全候选与台账同源同集合（N1 集合等值）"
         );
 
-        // ④ **无用户技能**（AC-7）：目录缺失 ⇒ 无裸名技能候选、custom/模板不硬塞。
-        // **别名例外（裁定 3）**：内置层仍在 ⇒ 别名 `/debug` 可达——机制意图即
-        // 「短命令不依赖用户装没装技能」；非别名前缀仍空集。
+        // ④ **无任何技能**（AC-7）：目录缺失 ⇒ 无裸名技能候选、custom/模板不硬塞。
+        // S3（D1=1B）：内置技能层已移除 ⇒ 连别名 `/debug` 也**不再**凭空出现
+        //（别名只在目标技能存在时才给出）；空库 ⇒ 任意前缀空集。
         let empty = SkillLibrary::discover(&SkillRoots::default());
         let custom_empty2 = soxbot_core::custom_commands::CustomCommands::default();
-        let v = TuiCommandCompletions {
-            skills: &empty,
-            custom: &custom_empty2,
-            templates: &templates_empty,
-        }
-        .commands_for("/de");
-        assert_eq!(v.len(), 1, "{v:?}");
-        assert_eq!(v[0].insert, "/debug");
-        assert_eq!(v[0].desc.as_deref(), Some("技能 systematic-debug（别名）"));
+        assert!(
+            TuiCommandCompletions {
+                skills: &empty,
+                custom: &custom_empty2,
+                templates: &templates_empty,
+            }
+            .commands_for("/de")
+            .is_empty(),
+            "S3：空库时不应有任何技能/别名候选"
+        );
         // 非别名前缀（如 /z）仍空集（不硬塞）。
         assert!(
             TuiCommandCompletions {
@@ -28038,13 +28061,25 @@ mod i163_tests {
     use std::path::PathBuf;
 
     #[allow(dead_code)]
-    fn builtin(id: &str) -> Skill {
+    fn official(id: &str, content: &str) -> Skill {
         Skill::from_content(
             id,
-            SkillSource::Builtin,
-            PathBuf::from(format!("builtin/{id}/SKILL.md")),
-            format!("# {id}\n内置技能正文\n"),
+            SkillSource::Official,
+            PathBuf::from(format!("official/{id}/SKILL.md")),
+            content.to_string(),
         )
+    }
+
+    /// S3：在 `user_root` 下建一个 official 层技能并重新发现（供 copy 测试用）。
+    fn roots_with_official(user_root: &std::path::Path, id: &str) -> SkillRoots {
+        let dir = user_root.join("official").join(id);
+        std::fs::create_dir_all(&dir).expect("建 official 层目录");
+        std::fs::write(dir.join("SKILL.md"), format!("# {id}\n官方技能正文\n")).expect("写 SKILL.md");
+        SkillRoots {
+            user: Some(user_root.to_path_buf()),
+            workspace: None,
+            extra: vec![],
+        }
     }
 
     fn user_skill(id: &str, path: &std::path::Path) -> Skill {
@@ -28066,41 +28101,41 @@ mod i163_tests {
     }
 
     #[test]
-    fn i163_copy_not_found_lists_builtins() {
+    fn i163_copy_not_found_lists_copyables() {
         let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang(En) flake
-        let lib = SkillLibrary::discover(&SkillRoots::default());
-        let out = skill_copy(&lib, &SkillRoots::default(), "不存在的技能");
+        let tmp = std::env::temp_dir().join(format!("soxbot-i163-nf-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let roots = roots_with_official(&tmp, "socratic-plan");
+        let lib = SkillLibrary::discover(&roots);
+        let out = skill_copy(&lib, &roots, "不存在的技能");
         assert!(out.starts_with("✘ 无此技能"), "{out}");
         assert!(
             out.contains("socratic-plan"),
-            "fail-loud 须列内置 id：{out}"
+            "fail-loud 须列可复制的 official/community id：{out}"
         );
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
-    fn i163_copy_builtin_to_user_root() {
+    fn i163_copy_official_to_user_layer() {
         let tmp = std::env::temp_dir().join(format!("soxbot-i163-copy-{}", std::process::id()));
         // flake 防护：早前失败/被杀的运行会残留 /tmp 目录，残留会让
         // skill_copy 见「用户层已存在」而拒绝复制 ⇒ 本测断言红。
         std::fs::remove_dir_all(&tmp).ok();
-        std::fs::create_dir_all(&tmp).expect("建临时根");
-        let roots = SkillRoots {
-            user: Some(tmp.clone()),
-            workspace: None,
-            extra: vec![],
-        };
+        let roots = roots_with_official(&tmp, "socratic-plan");
         let lib = SkillLibrary::discover(&roots);
         let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✔ 已复制"), "{out}");
-        let dest = tmp.join("socratic-plan").join("SKILL.md");
+        // S3 语义：复制目标在 `user/` 子目录（D6=A），不再写平铺根。
+        let dest = tmp.join("user").join("socratic-plan").join("SKILL.md");
         let written = std::fs::read_to_string(&dest).expect("复制产物在盘");
         assert_eq!(
             written,
             lib.skills()
                 .iter()
                 .find(|s| s.id == "socratic-plan")
-                .expect("内置在库")
+                .expect("official 在库")
                 .content
         );
         assert!(out.contains("/reload"), "须提示 reload：{out}");
@@ -28109,31 +28144,23 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_refuses_overwrite_existing_user() {
-        // flake 防护：早前失败/被杀的运行会残留 /tmp 目录（panic 路径先于清理），
-        // 残留会改变本测预置态 ⇒ 断言红。先清残留再预置。
         let tmp = std::env::temp_dir().join(format!("soxbot-i163-over-{}", std::process::id()));
         std::fs::remove_dir_all(&tmp).ok();
-        let dest_dir = tmp.join("socratic-plan");
+        let roots = roots_with_official(&tmp, "socratic-plan");
+        let dest_dir = tmp.join("user").join("socratic-plan");
         std::fs::create_dir_all(&dest_dir).expect("建用户层目录");
         std::fs::write(dest_dir.join("SKILL.md"), "用户已改过的正文\n").expect("预置用户层");
-        let roots = SkillRoots {
-            user: Some(tmp.clone()),
-            workspace: None,
-            extra: vec![],
-        };
         let lib = SkillLibrary::discover(&roots);
         let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✘ 用户层已存在"), "{out}");
-        // 歧义防御：同 id 双层 ⇒ find 理论上 Ambiguous，但 copy 取 hits.first() 仍须拒绝覆盖。
         let written = std::fs::read_to_string(dest_dir.join("SKILL.md")).expect("在盘");
         assert_eq!(written, "用户已改过的正文\n", "不得覆盖用户层既有内容");
         std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
-    fn i163_copy_non_builtin_tells_editable_path() {
-        // flake 防护：同 i163_copy 族——残留目录会改变预置态。先清再建。
+    fn i163_copy_non_copyable_tells_editable_path() {
         let tmp = std::env::temp_dir().join(format!("soxbot-i163-nonb-{}", std::process::id()));
         std::fs::remove_dir_all(&tmp).ok();
         let skill_dir = tmp.join("deploy");
@@ -28155,14 +28182,22 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_without_user_root_fails_loud() {
+        // S3：库中要有 official 条目（否则先命中的是「无此技能」）——这里手造库。
         let lib = SkillLibrary::discover(&SkillRoots::default());
+        let _ = official("socratic-plan", "# 官方\n"); // 构造函数可达性（库由下方手造）
         let roots = SkillRoots {
             user: None,
             workspace: None,
             extra: vec![],
         };
+        // 库内 official 条目 + roots.user = None ⇒ 必须命「无用户层根」分支。
+        let tmp = std::env::temp_dir().join(format!("soxbot-i163-noroot-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let src_roots = roots_with_official(&tmp, "socratic-plan");
+        let lib = SkillLibrary::discover(&src_roots);
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✘ 无用户层根"), "{out}");
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     /// i163 copy 族在 En 面同样 fail-loud（i18n 双面锁定；顺带压稳覆盖率）。
@@ -28170,12 +28205,16 @@ mod i163_tests {
     fn i163_copy_not_found_en_face() {
         let _g = crate::tui_style::test_lock_globals();
         crate::tui_style::set_lang(soxbot_core::i18n::Lang::En);
-        let lib = SkillLibrary::discover(&SkillRoots::default());
-        let out = skill_copy(&lib, &SkillRoots::default(), "不存在的技能");
+        let tmp = std::env::temp_dir().join(format!("soxbot-i163-en-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let roots = roots_with_official(&tmp, "socratic-plan");
+        let lib = SkillLibrary::discover(&roots);
+        let out = skill_copy(&lib, &roots, "不存在的技能");
         crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
         assert!(out.starts_with("✘ No such skill"), "{out}");
-        assert!(out.contains("socratic-plan"), "en 面同列内置 id：{out}");
+        assert!(out.contains("socratic-plan"), "en 面同列可复制 id：{out}");
         assert!(!out.contains('无'), "en 面不得残留中文：{out}");
+        std::fs::remove_dir_all(&tmp).ok();
     }
 }
 

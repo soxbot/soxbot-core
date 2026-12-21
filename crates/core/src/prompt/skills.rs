@@ -37,10 +37,6 @@ pub const SKILL_FILE: &str = "SKILL.md";
 /// 技能来源层。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillSource {
-    /// 内置只读层（#162：随版本嵌入，不可改；`/skill copy` 可复制到用户层再改）。
-    ///
-    /// **S3 会移除本层**（D1=1B 推翻 #162：改由 `official/` 可更新层提供）。
-    Builtin,
     /// 官方层（`~/.soxbot/skills/official/`；由 `soxbot update skills` 拉取更新，D1）。
     Official,
     /// 社区层（`~/.soxbot/skills/community/`；目录结构保留，拉取暂不实现，O4）。
@@ -58,7 +54,6 @@ impl SkillSource {
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
-            SkillSource::Builtin => "builtin",
             SkillSource::Official => "official",
             SkillSource::Community => "community",
             SkillSource::User => "user",
@@ -339,13 +334,14 @@ pub struct Scan {
 
 /// 按规则表扫描技能根目录。
 ///
-/// 层序（确定性）：内置（#162）→ official → community → user（`user/` 子目录 + 平铺旧布局）
+/// 层序（确定性）：official → community → user（`user/` 子目录 + 平铺旧布局）
 /// → workspace → extra；同级按目录名字典序。
+///
+/// **D1=1B（S3）**：编译期嵌入的内置层（旧 #162）已移除——官方技能改由
+/// `soxbot update skills` 拉到 `~/.soxbot/skills/official/` 供本扫描发现。
 #[must_use]
 pub fn discover(roots: &SkillRoots) -> Scan {
     let mut scan = Scan::default();
-    // #162：内置只读层最前（随版本嵌入，不可改；S3 移除）。
-    super::builtin_skills::inject(&mut scan);
     if let Some(user) = roots.user.as_deref() {
         scan_user_root(user, &mut scan);
     }
@@ -616,6 +612,9 @@ impl SkillLibrary {
 /// - 补全面（cli 侧 `TuiCommandCompletions`）**同源**读本表——不另抄一份；
 /// - `plan` **不入表**（ADR-043 #186：`/plan` 收归会话模式命令——内置命令优先
 ///   于技能降级；技能直达用 `/socratic-plan`）。
+///
+/// S3（D1=1B）：内置技能层已移除 ⇒ 别名目标现在由 `official/`/`community/`/`user/`
+/// 任一层的技能承担（别名只在目标 id 存在于库中时才给出，见 `SkillLibrary::find`）。
 pub const SKILL_ALIASES: &[(&str, &str)] = &[("debug", "systematic-debug")];
 
 /// **#150**：技能查找失败面（fail-loud 的载体；调用方应回显给用户）。
@@ -700,18 +699,14 @@ fn diff_skills(old: &[Skill], fresh: &[Skill]) -> (Vec<String>, Vec<String>, Vec
 /// - 0 技能 = 显式占位行（目录缺失或无有效技能均落到此行——不静默成空段）；
 /// - `skill_tool_available=false`（角色策略/CLI 关了该组）⇒ 提示语变体，**并如实说明
 ///   无加载手段**（不得让模型假装按技能执行）；
-/// - `location` = `skill:<id>`（**不暴露宿主绝对路径**；内置技能根本没在磁盘上）。
+/// - `location` = `skill:<id>`（**不暴露宿主绝对路径**）。
 #[must_use]
 pub fn segment_content(skills: &[Skill], skill_tool_available: bool) -> String {
     if skills.is_empty() {
         return "Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /reload)"
             .into();
     }
-    // #162 + D1：各层计数（official/community/user/workspace+extra）。
-    let builtin = skills
-        .iter()
-        .filter(|s| s.source == SkillSource::Builtin)
-        .count();
+    // D1：各层计数（official/community/user/workspace+extra；内置层已移除）。
     let official = skills
         .iter()
         .filter(|s| s.source == SkillSource::Official)
@@ -724,9 +719,9 @@ pub fn segment_content(skills: &[Skill], skill_tool_available: bool) -> String {
         .iter()
         .filter(|s| s.source == SkillSource::User)
         .count();
-    let other = skills.len() - builtin - official - community - user;
+    let other = skills.len() - official - community - user;
     let mut out = format!(
-        "Skills: {} total (builtin {builtin} + official {official} + community {community} + user {user} + workspace/extra {other}; /reload hot-reloads)",
+        "Skills: {} total (official {official} + community {community} + user {user} + workspace/extra {other}; /reload hot-reloads)",
         skills.len()
     );
     out.push_str("\n\nThe following skills provide task-specific guidance.");
@@ -793,32 +788,23 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "builtin/socratic-plan",
-                "builtin/code-review",
-                "builtin/pr-review",
-                "builtin/git-skillset",
-                "builtin/systematic-debug",
-                "builtin/subagent-orchestration",
-                "builtin/to-backlog",
                 "user/askill",
                 "user/zskill",
                 "workspace/mskill",
             ],
-            "内置在前 + 用户级在前 + 同级字典序：{ids:?}"
+            "用户级在前 + 同级字典序（S3：内置层已移除）：{ids:?}"
         );
-        // #162：内置 7 项在最前，user/workspace 从 index 7 起。
-        assert_eq!(scan.skills[7].source, SkillSource::User);
-        assert_eq!(scan.skills[9].source, SkillSource::Workspace);
-        assert!(scan.skills[2].path.ends_with(SKILL_FILE));
+        assert_eq!(scan.skills[0].source, SkillSource::User);
+        assert_eq!(scan.skills[2].source, SkillSource::Workspace);
+        assert!(scan.skills[0].path.ends_with(SKILL_FILE));
     }
 
     /// 规则表：目录缺失 = 0 技能（合法，无错误清单——Issue #99 §4.5）。
     #[test]
     fn missing_dirs_are_zero_skills_and_legal() {
         let scan = discover(&SkillRoots::default());
-        // #162：内置层始终存在（7 项）；只检查无 user/workspace/extra 技能。
-        assert!(scan.skills.iter().all(|s| s.source == SkillSource::Builtin));
-        assert_eq!(scan.skills.len(), 7, "内置 7 项");
+        // S3：内置层已移除 ⇒ 无技能（占用根缺失 = 合法 0 技能）。
+        assert!(scan.skills.is_empty());
         assert!(
             scan.errors.is_empty(),
             "缺失不得进错误清单：{:?}",
@@ -830,12 +816,7 @@ mod tests {
             workspace: Some(ws.path().join(SKILLS_DIR_REL)),
             extra: Vec::new(),
         });
-        assert!(
-            scan2
-                .skills
-                .iter()
-                .all(|s| s.source == SkillSource::Builtin)
-        );
+        assert!(scan2.skills.is_empty());
         assert!(scan2.errors.is_empty());
     }
 
@@ -850,7 +831,7 @@ mod tests {
             workspace: None,
             extra: Vec::new(),
         });
-        assert!(scan.skills.iter().all(|s| s.source == SkillSource::Builtin));
+        assert!(scan.skills.is_empty());
         assert_eq!(scan.errors.len(), 1);
         assert!(
             scan.errors[0].contains("技能根目录不可读"),
@@ -875,9 +856,9 @@ mod tests {
             workspace: None,
             extra: Vec::new(),
         });
-        // #162：7 内置 + 1 好技能 = 8。
-        assert_eq!(scan.skills.len(), 8, "好技能不受影响 + 7 内置");
-        assert_eq!(scan.skills[7].id, "good");
+        // S3：内置层已移除 ⇒ 1 个好技能。
+        assert_eq!(scan.skills.len(), 1, "好技能不受影响（S3：无内置层）");
+        assert_eq!(scan.skills[0].id, "good");
         assert_eq!(scan.errors.len(), 1);
         assert!(
             scan.errors[0].contains("不是目录，已跳过") && scan.errors[0].contains("stray.md"),
@@ -907,11 +888,11 @@ mod tests {
         });
         assert_eq!(
             scan.skills.len(),
-            8,
-            "只收合法技能 + 7 内置：{:?}",
+            1,
+            "只收合法技能（S3：无内置层）：{:?}",
             scan.skills
         );
-        assert_eq!(scan.skills[7].id, "good");
+        assert_eq!(scan.skills[0].id, "good");
         assert_eq!(scan.errors.len(), 3, "{:?}", scan.errors);
         assert!(
             scan.errors
@@ -950,11 +931,11 @@ mod tests {
         });
         assert_eq!(
             scan.skills.len(),
-            8,
-            "同径只扫一次 + 7 内置：{:?}",
+            1,
+            "同径只扫一次：{:?}",
             scan.skills
         );
-        assert_eq!(scan.skills[7].source, SkillSource::User);
+        assert_eq!(scan.skills[0].source, SkillSource::User);
     }
 
     /// TC-A6-1：reload diff——新增/删除/修改三类逐项判定（按 SKILL.md 路径为键）。
@@ -971,7 +952,7 @@ mod tests {
             extra: Vec::new(),
         };
         let mut lib = SkillLibrary::discover(&roots);
-        assert_eq!(lib.count(), 10); // #162: 3 用户 + 7 内置
+        assert_eq!(lib.count(), 3); // S3：3 用户
 
         // 循环中变更：修改 edit、删 gone、增 fresh。
         fs::write(root.join("edit").join(SKILL_FILE), "新内容\n").expect("修改");
@@ -979,7 +960,7 @@ mod tests {
         make_skill(&root, "fresh", "新技能\n");
         let report = lib.reload(&roots);
 
-        assert_eq!(report.count, 10, "重载后 10 个：keep/edit/fresh + 7 内置");
+        assert_eq!(report.count, 3, "重载后 3 个：keep/edit/fresh（S3：无内置层）");
         assert_eq!(report.added, vec!["user/fresh".to_string()]);
         assert_eq!(report.removed, vec!["user/gone".to_string()]);
         assert_eq!(report.modified, vec!["user/edit".to_string()]);
@@ -997,7 +978,7 @@ mod tests {
         // 摘要含三类与逐条目。
         let s = report.summary(crate::i18n::Lang::Zh);
         assert!(
-            s.contains("⟳ 技能热重载：新增 1、删除 1、修改 1（共 10 个）"),
+            s.contains("⟳ 技能热重载：新增 1、删除 1、修改 1（共 3 个）"),
             "{s}"
         );
         assert!(s.contains("+ user/fresh"), "{s}");
@@ -1018,14 +999,14 @@ mod tests {
             extra: Vec::new(),
         };
         let mut lib = SkillLibrary::discover(&roots);
-        assert_eq!(lib.count(), 8); // #162: 1 用户 + 7 内置
+        assert_eq!(lib.count(), 1); // S3: 1 用户
         assert_eq!(lib.errors().len(), 1, "初扫错误：{:?}", lib.errors());
 
         // 无变化重载：diff 空、错误清单原样保留。
         let report = lib.reload(&roots);
         assert_eq!(
             report.summary(crate::i18n::Lang::Zh),
-            format!("⟳ 技能热重载：无变化（共 8 个）\n  ⚠ {}", lib.errors()[0]),
+            format!("⟳ 技能热重载：无变化（共 1 个）\n  ⚠ {}", lib.errors()[0]),
             "无变化行 + 错误回显：{}",
             report.summary(crate::i18n::Lang::Zh)
         );
@@ -1058,24 +1039,14 @@ mod tests {
         let mut lib = SkillLibrary::discover(&roots);
         assert_eq!(
             lib.count(),
-            9,
-            "同 id 双层并存 + 7 内置：{:?}",
+            2,
+            "同 id 双层并存（S3：无内置层）：{:?}",
             lib.skills()
         );
         let labels: Vec<String> = lib.skills().iter().map(Skill::label).collect();
         assert_eq!(
             labels,
-            vec![
-                "builtin/socratic-plan",
-                "builtin/code-review",
-                "builtin/pr-review",
-                "builtin/git-skillset",
-                "builtin/systematic-debug",
-                "builtin/subagent-orchestration",
-                "builtin/to-backlog",
-                "user/dup",
-                "workspace/dup",
-            ]
+            vec!["user/dup", "workspace/dup"]
         );
         // 只改用户级内容 ⇒ 修改只报 user/dup。
         fs::write(
@@ -1111,7 +1082,7 @@ mod tests {
         assert_eq!(s.content, "甲\n");
 
         // 未命中 ⇒ NotFound + 可用清单（fail-loud，AC-3）。
-        // #162：available 含 6 内置 + 3 用户/工作区。
+        // S3：available 为 3 用户/工作区条目（无内置层）。
         let err = lib.find("nope").expect_err("未命中");
         match &err {
             SkillLookupError::NotFound { id, available } => {
@@ -1119,7 +1090,7 @@ mod tests {
                 assert!(available.contains(&"user/demo".to_string()));
                 assert!(available.contains(&"user/dup".to_string()));
                 assert!(available.contains(&"workspace/dup".to_string()));
-                assert!(available.iter().any(|a| a.starts_with("builtin/")));
+                assert_eq!(available.len(), 3, "{available:?}");
             }
             SkillLookupError::Ambiguous { .. } => panic!("nope 不应歧义"),
         }
@@ -1147,17 +1118,16 @@ mod tests {
         );
     }
 
-    /// **#150 AC-7**：无 user/workspace 技能 ⇒ `find` 一律 NotFound（#162：内置层存在于 available 但 demo 不匹配）。
+    /// **#150 AC-7**：无 user/workspace 技能 ⇒ `find` 一律 NotFound（S3：无内置层 ⇒ available 为空）。
     #[test]
     fn find_with_no_skills_is_empty_not_found() {
         let lib = SkillLibrary::discover(&SkillRoots::default());
         let err = lib.find("demo").expect_err("无技能 demo");
-        // #162：available 含 6 内置技能，但 demo 不在其中。
+        // S3：内置层已移除 ⇒ 缺省根下 available 为空（调用方走 SklNotFoundEmpty 文案）。
         match &err {
             SkillLookupError::NotFound { id, available } => {
                 assert_eq!(id, "demo");
-                assert!(!available.is_empty(), "内置技能应在 available 里");
-                assert!(available.iter().all(|a| a.starts_with("builtin/")));
+                assert!(available.is_empty(), "S3：无内置层，available 应为空");
             }
             SkillLookupError::Ambiguous { .. } => panic!("demo 不应歧义"),
         }
@@ -1178,7 +1148,13 @@ mod tests {
             workspace: Some(ws.path().join(SKILLS_DIR_REL)),
             extra: Vec::new(),
         };
-        let lib = SkillLibrary::discover(&roots); // #162：内置层已带 6 技能
+        // S3：内置层已移除 ⇒ 测试自带一个 official `systematic-debug` 供别名定向。
+        make_skill(
+            &home.path().join("skills").join("official"),
+            "systematic-debug",
+            "官方版\n",
+        );
+        let lib = SkillLibrary::discover(&roots);
 
         // ① 别名命中：`debug` ⇒ `systematic-debug`（内容/来源都是目标技能的）。
         let s = lib.find("debug").expect("别名 debug");
@@ -1203,12 +1179,17 @@ mod tests {
         );
         // fail-loud 文案自带全名，用户可点名直达：/socratic-plan。
         let msg = err.message(crate::i18n::Lang::Zh, "");
-        assert!(msg.contains("socratic-plan"), "{msg}");
+        assert!(msg.contains("systematic-debug"), "{msg}");
 
         // ④ 目标歧义仍如实报 Ambiguous（别名只做转发，不做消歧决策）：
-        // 独立目录——工作区自建同名 `systematic-debug` 与内置并存 ⇒ `/debug` 转查后 Ambiguous。
+        // 独立目录——工作区自建同名 `systematic-debug` 与 official 并存 ⇒ `/debug` 转查后 Ambiguous。
         let home2 = tempfile::tempdir().expect("home2");
         let ws2 = tempfile::tempdir().expect("ws2");
+        make_skill(
+            &home2.path().join("skills").join("official"),
+            "systematic-debug",
+            "官方版\n",
+        );
         make_skill(
             &ws2.path().join(SKILLS_DIR_REL),
             "systematic-debug",
@@ -1251,7 +1232,7 @@ mod tests {
         let text = segment_content(&[user_skill, ws_skill], true);
         assert!(
             text.starts_with(
-                "Skills: 2 total (builtin 0 + official 0 + community 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
+                "Skills: 2 total (official 0 + community 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
             ),
             "{text}"
         );
@@ -1397,13 +1378,13 @@ mod tests {
         });
         assert_eq!(
             scan.skills.len(),
-            8,
+            1,
             "{:?} / {:?}",
             scan.skills,
             scan.errors
         );
-        // #162：内置 7 项在前，bad- 在 index 7。
-        assert_eq!(scan.skills[7].id, "bad-\u{fffd}-id", "lossy 替换无效字节");
+        // S3：内置层已移除 ⇒ bad- 在 index 0。
+        assert_eq!(scan.skills[0].id, "bad-\u{fffd}-id", "lossy 替换无效字节");
         assert!(scan.errors.is_empty(), "{:?}", scan.errors);
     }
 
@@ -1441,18 +1422,11 @@ mod tests {
         };
         let scan = discover(&roots);
         assert!(scan.errors.is_empty(), "点文件不得报错：{:?}", scan.errors);
-        // 内置 7 项在前，随后 official → community → user → 平铺 user。
+        // S3：内置层已移除，official → community → user → 平铺 user。
         let labels: Vec<String> = scan.skills.iter().map(Skill::label).collect();
         assert_eq!(
             labels,
             vec![
-                "builtin/socratic-plan",
-                "builtin/code-review",
-                "builtin/pr-review",
-                "builtin/git-skillset",
-                "builtin/systematic-debug",
-                "builtin/subagent-orchestration",
-                "builtin/to-backlog",
                 "official/socratic-plan",
                 "community/community-skill",
                 "user/user-skill",
@@ -1503,8 +1477,7 @@ mod tests {
         assert_eq!(SkillSource::User.label(), "user");
         assert_eq!(SkillSource::Workspace.label(), "workspace");
         assert_eq!(SkillSource::Extra.label(), "extra");
-        assert_eq!(SkillSource::Builtin.label(), "builtin");
-        // 保留子目录常量与扫描口径一致。
+        // S3：Builtin 变体已移除；保留子目录常量与扫描口径一致。
         assert_eq!(LAYER_SUBDIRS, ["official", "community", "user"]);
     }
 
