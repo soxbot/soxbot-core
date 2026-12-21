@@ -75,8 +75,11 @@ pick the default model) that writes `~/.soxbot/models.json` and `config.json`, a
 on `useKeychain` so the credential is actually read back. Providers that support OAuth
 sign you in from the browser instead of asking for a key: **OpenRouter** and
 **Gemini Code Assist** via PKCE loopback, **Qwen Coder** and **ChatGPT (subscription)**
-via a device code. Claude, xAI Grok, Ollama Cloud and the other API-key providers ask
-for a key. For API-key providers the key itself never lands in
+via a device code. For Gemini Code Assist you supply the Google OAuth client yourself
+by exporting `SOXBOT_GOOGLE_OAUTH_CLIENT_ID` and `SOXBOT_GOOGLE_OAUTH_CLIENT_SECRET`
+(the repository never embeds client credentials); without both, the guide says which
+two variables are missing and stops. Claude, xAI Grok, Ollama Cloud and the other
+API-key providers ask for a key. For API-key providers the key itself never lands in
 `models.json` (which only stores the `$ENV` reference): on macOS it goes into the system
 keychain, elsewhere into `~/.soxbot/auth.json` with mode `0600`. OAuth tokens are stored
 the same way, referenced from `models.json` by `"auth": {"kind":"oauth","account":"…"}`.
