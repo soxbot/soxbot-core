@@ -1,13 +1,18 @@
 //! 工具暴露治理（#174 / T1——exposure 档位 + deferred 索引 + 阈值守卫）。
 //!
 //! 档位（最小集起步——立案 §7 风险缓解）：
-//! * [`Exposure::Full`]：注入 system prompt 工具段 + 注册执行（**缺省**——零配置零变化，AC-5）；
+//! * [`Exposure::Full`]：注入 system prompt 工具段 + 注册执行（**内建工具的缺省**）；
 //! * [`Exposure::Deferred`]：**不进** prompt，只进 `tool_search` 索引（名称+描述子串检索）；
 //!   命中后 [`Registry::promote`] 按需注入（AC-2/AC-3）；
 //! * [`Exposure::Disabled`]：不注入、不索引、执行 fail-closed（`ToolNotAllowed` 同域）。
 //!
 //! 配置键：`tools.exposure`（`{ "<tool_name>": "deferred" }`）——内建与 MCP 工具
-//! **统一面**（MCP 按 wire 名 `mcp_<server>_<tool>`，与执行分发同键）。缺省 = Full。
+//! **统一面**（MCP 按 wire 名 `mcp_<server>_<tool>`，与执行分发同键）。
+//!
+//! **缺省分档（本文件 S1 起）**：MCP 工具（`mcp_` 前缀）未显式覆盖时缺省 `Deferred`
+//! ——MCP 工具数量随用户接入的 server 增长（实测单个 server 可达数百个、描述+schema
+//! 合计数百 KB），全量注入会把 system prompt 工具段撑到 10 万 token 量级；
+//! 内建工具缺省 `Full`。显式 `tools.exposure` 覆盖优先。
 //!
 //! 阈值守卫（AC-4）：`tools.promptCharsLimit`（缺省 0 = 不设限）；组装后工具段超限
 //! ⇒ fail-closed 报错（报实际值与阈值）。
@@ -56,20 +61,32 @@ pub struct ExposureConfig {
 }
 
 impl ExposureConfig {
-    /// 空 = 全 Full（零变化）。
+    /// 空 = 无显式覆盖（走缺省分档：MCP 工具 Deferred，其余 Full）。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 单工具档位（缺省 Full；未知名**不报错**——工具面动态（MCP 池按启动装配），
-    /// 配置超前/滞后均合法；`disabled` 对不存在名无效果）。
+    /// 未显式覆盖时的缺省档位（唯一判定点）：`mcp_` 前缀（MCP 工具池 wire 名
+    /// `mcp_<server>_<tool>`）⇒ `Deferred`；其余 ⇒ `Full`。
+    #[must_use]
+    pub fn default_for(tool_name: &str) -> Exposure {
+        if tool_name.starts_with("mcp_") {
+            Exposure::Deferred
+        } else {
+            Exposure::Full
+        }
+    }
+
+    /// 单工具档位：显式 `tools.exposure` 覆盖优先，否则 [`Self::default_for`]
+    /// （未知名**不报错**——工具面动态（MCP 池按启动装配），配置超前/滞后均合法；
+    /// `disabled` 对不存在名无效果）。
     #[must_use]
     pub fn exposure_of(&self, tool_name: &str) -> Exposure {
         self.overrides
             .get(tool_name)
             .copied()
-            .unwrap_or(Exposure::Full)
+            .unwrap_or_else(|| Self::default_for(tool_name))
     }
 
     /// 从 JSON 解析（`tools.exposure` 节点；非法值域报错定位键名）。
@@ -128,6 +145,11 @@ pub fn split_defs(
     }
     (full, index)
 }
+
+/// `tool_search` 单次命中上限（S1）：超出的命中不注入（避免一次检索把工具段拉回原点），
+/// 由 `Registry::tool_search` 在文本尾部提示缩小关键词。
+/// 注：[`search_index`] 本身不截断（纯函数，测试与调用方可自行取用全集）。
+pub const MAX_SEARCH_HITS: usize = 12;
 
 /// `tool_search` 检索（AC-2）：名称/描述**大小写不敏感子串**；多词 = 全部命中（AND）。
 /// 空查询 ⇒ 空 + 提示（不硬塞全表）。
@@ -315,6 +337,40 @@ mod tests {
         let (full, _) = split_defs(&defs, &cfg2);
         assert!(tools_section_bytes_check(&full) < measured);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// S1：缺省分档——`mcp_` 前缀缺省 Deferred，其余（内建）缺省 Full；
+    /// 显式 `tools.exposure` 覆盖优先（两个方向都覆盖）。
+    #[test]
+    fn s1_default_for_mcp_prefix_is_deferred() {
+        assert_eq!(ExposureConfig::default_for("mcp_rea_inspect_tree"), Exposure::Deferred);
+        assert_eq!(ExposureConfig::default_for("mcp_blender_look"), Exposure::Deferred);
+        assert_eq!(ExposureConfig::default_for("bash"), Exposure::Full);
+        assert_eq!(ExposureConfig::default_for("fs_read"), Exposure::Full);
+        // 空配置：MCP 走缺省 deferred，内建 Full。
+        let cfg = ExposureConfig::new();
+        assert_eq!(cfg.exposure_of("mcp_x_y"), Exposure::Deferred);
+        assert_eq!(cfg.exposure_of("bash"), Exposure::Full);
+        // 显式覆盖双向优先：MCP 可改回 full，内建可改 deferred。
+        let cfg =
+            ExposureConfig::from_json(&serde_json::json!({"mcp_x_y": "full", "fetch": "deferred"}))
+                .unwrap();
+        assert_eq!(cfg.exposure_of("mcp_x_y"), Exposure::Full);
+        assert_eq!(cfg.exposure_of("fetch"), Exposure::Deferred);
+    }
+
+    /// S1：`split_defs` 对 `mcp_` 前缀工具在空配置下即移出 prompt 面、进索引。
+    #[test]
+    fn s1_split_defs_defers_mcp_by_default() {
+        let defs = vec![
+            def("bash", "shell"),
+            def("mcp_rea_look", "look at scene"),
+            def("mcp_blender_look", "look at scene"),
+        ];
+        let (full, index) = split_defs(&defs, &ExposureConfig::new());
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].name, "bash");
+        assert_eq!(index.len(), 2);
     }
 
     // 包装：测内不便引私有路径全名，走 pub 重导出同函数。

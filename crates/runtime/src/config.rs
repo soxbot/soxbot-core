@@ -140,9 +140,9 @@ pub struct Config {
     pub currency: Option<String>,
     /// **#174**：工具暴露治理（`tools.exposure` 工具名→档位 + `tools.promptCharsLimit` 阈值）。
     ///
-    /// 缺省 = 全 Full + 不设限 ⇒ **零配置零变化**（AC-5）。内建与 MCP 工具统一面
-    /// （MCP 按 wire 名 `mcp_<server>_<tool>`）；`deferred` 工具只进 `tool_search` 索引，
-    /// 命中后按需注入。
+    /// 缺省分档（S1 起）：`mcp_` 前缀（MCP 工具池 wire 名 `mcp_<server>_<tool>`）缺省
+    /// `Deferred`（只进 `tool_search` 索引，命中后按需注入）；内建工具缺省 `Full`。
+    /// 显式 `tools.exposure` 覆盖优先（两个方向均可覆盖）。
     #[serde(default)]
     pub tools: ToolsExposureConfig,
     /// **ADR-033 D5（M5 前移，业主裁定 B→A）**：delegate 子代理预算与并发护栏。

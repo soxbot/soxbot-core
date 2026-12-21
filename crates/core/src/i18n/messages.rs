@@ -1207,6 +1207,11 @@ catalog! { Key:
         en: "\"{}\" is already in the tool list — {}",
         ja: "「{}」は既にツール一覧にあります——{}"
     },
+    ExpSearchHitTruncated = {
+        zh: "命中 {} 条，本次仅加载前 {} 条（未加载的未注入）——请用更精确的关键词再检索。",
+        en: "{} matches; only the first {} were loaded this time (the rest are not injected) — search again with more specific keywords.",
+        ja: "{} 件ヒットしましたが、今回ロードしたのは先頭 {} 件のみです（残りは注入されません）——より具体的なキーワードで再検索してください。"
+    },
     /// `--mcp` name/path 均不得为空。
     ErrMcpEmptyPart = {
         zh: "--mcp name/path 均不得为空：{}",

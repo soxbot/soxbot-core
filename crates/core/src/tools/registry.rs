@@ -1035,20 +1035,22 @@ impl Registry {
     ///
     /// 命中工具定义回注 `defs`（下一轮 `request.tools` 即含）；返回给模型的文本 =
     /// 命中清单 + 「已加载，可直接调用」。
+    ///
+    /// S1：单次最多 promote [`crate::exposure::MAX_SEARCH_HITS`] 条——避免一次宽泛
+    /// 检索把工具段拉回原点（288 工具默认 deferred 的治理效果会被一次 `tool_search`
+    /// 全部抵消）；被截断时尾部追加一行提示要求缩小关键词。
     #[must_use]
     pub fn tool_search(&self, query: &str) -> String {
-        let hits = crate::exposure::search_index(&self.deferred_index(), query);
+        let index = self.deferred_index();
+        let hits = crate::exposure::search_index(&index, query);
         if hits.is_empty() {
-            let n = self
-                .deferred
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .len();
+            let n = index.len();
             return crate::i18n::Key::ExpSearchNoHit
                 .render(crate::i18n::Lang::Zh, &[query, &n.to_string()]);
         }
+        let shown = hits.len().min(crate::exposure::MAX_SEARCH_HITS);
         let mut lines = Vec::new();
-        for h in &hits {
+        for h in &hits[..shown] {
             if self.promote(&h.name) {
                 lines.push(
                     crate::i18n::Key::ExpSearchHitLoaded
@@ -1060,6 +1062,12 @@ impl Registry {
                         .render(crate::i18n::Lang::Zh, &[&h.name, &h.description]),
                 );
             }
+        }
+        if hits.len() > shown {
+            lines.push(crate::i18n::Key::ExpSearchHitTruncated.render(
+                crate::i18n::Lang::Zh,
+                &[&hits.len().to_string(), &shown.to_string()],
+            ));
         }
         lines.join("\n")
     }
@@ -1279,6 +1287,35 @@ mod tests {
             re.parameters_schema, native.parameters_schema,
             "回注 schema 必须与原定义一致"
         );
+    }
+
+    /// S1：`tool_search` 单次命中上限 `MAX_SEARCH_HITS`——命中超出时只加载前 12 条
+    /// 并在尾部提示缩小关键词（防止一次宽泛检索把工具段拉回原点）。
+    #[test]
+    fn s1_tool_search_caps_hits_per_call() {
+        // 把全部 native 工具降 deferred 后检索一个命中多数的词，断言 ≤ 12 条被 promote。
+        let all = Registry::build().defs();
+        assert!(all.len() > 12, "native 工具数应超过 12，测试才有意义");
+        let mut exp = crate::exposure::ExposureConfig::new();
+        for d in &all {
+            exp.overrides
+                .insert(d.name.clone(), crate::exposure::Exposure::Deferred);
+        }
+        let r = Registry::build_with_exposure(&exp);
+        let before = r.deferred_index().len();
+        assert!(before > crate::exposure::MAX_SEARCH_HITS);
+        let out = r.tool_search("the");
+        let loaded = out.matches("已加载").count();
+        assert!(
+            loaded <= crate::exposure::MAX_SEARCH_HITS,
+            "单次命中上限 12，实际加载 {loaded}：{out}"
+        );
+        if loaded == crate::exposure::MAX_SEARCH_HITS {
+            assert!(
+                out.contains("仅加载前 12 条"),
+                "命中超出上限时须提示缩小关键词：{out}"
+            );
+        }
     }
 
     /// 评审 M-B3：Disabled 档**执行面也无**——registry.get 返回 None，分发层不可能调起。

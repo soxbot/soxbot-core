@@ -320,6 +320,13 @@
 >   本仓无扩展机制，MCP 即外部工具）。**登记差异**：与 pi 的 `-nbt` 覆盖面**不同源**（pi 含扩展），
 >   扩展机制立项见 [Issue #123](https://github.com/soxbot/soxbot-core/issues/123)。
 > - **重复旗 ⇒ 并集**（`-t a -t b` ≡ `-t a,b`）。
+> - **工具暴露档位缺省（S1 / `plan-skills-official-and-tool-surface` D4+D9）**：
+>   `tools.exposure` 未显式覆盖时，**MCP 工具**（wire 名 `mcp_<server>_<tool>`）缺省
+>   `deferred`（只进 `tool_search` 索引，命中后按需注入 —— 单个 MCP server 可达数百个
+>   工具、描述+schema 合计数百 KB，全量注入会把工具段撑到 10 万 token 量级），
+>   **内建工具**缺省 `full`。显式覆盖优先（两个方向均可）。`tool_search` 单次最多
+>   promote 12 条（`exposure::MAX_SEARCH_HITS`），超出部分提示缩小关键词。
+>   判定单点：`ExposureConfig::default_for`。
 
 ### 6.3 CLI-7 界面与运行态旗语义（[#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-7）
 
