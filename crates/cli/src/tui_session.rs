@@ -28091,6 +28091,22 @@ mod i163_tests {
         )
     }
 
+    /// 测试用唯一临时目录：`<prefix>-<pid>-<seq>`。
+    ///
+    /// 只用 pid 不够——同一次 `cargo test` 里多个用例在同一进程并发跑，
+    /// 共享同一个 pid 路径 ⇒ 互相 `remove_dir_all`，表现为随机 flake。
+    /// 序号用进程内原子计数，保证每个调用点独立。
+    fn tmp_dir_unique(prefix: &str) -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::remove_dir_all(&p).ok();
+        p
+    }
+
     #[test]
     fn i163_copy_missing_id_usage() {
         let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang(En) flake
@@ -28103,7 +28119,7 @@ mod i163_tests {
     #[test]
     fn i163_copy_not_found_lists_copyables() {
         let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang(En) flake
-        let tmp = std::env::temp_dir().join(format!("soxbot-i163-nf-{}", std::process::id()));
+        let tmp = tmp_dir_unique("soxbot-i163-nf");
         std::fs::remove_dir_all(&tmp).ok();
         let roots = roots_with_official(&tmp, "socratic-plan");
         let lib = SkillLibrary::discover(&roots);
@@ -28118,7 +28134,7 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_official_to_user_layer() {
-        let tmp = std::env::temp_dir().join(format!("soxbot-i163-copy-{}", std::process::id()));
+        let tmp = tmp_dir_unique("soxbot-i163-copy");
         // flake 防护：早前失败/被杀的运行会残留 /tmp 目录，残留会让
         // skill_copy 见「用户层已存在」而拒绝复制 ⇒ 本测断言红。
         std::fs::remove_dir_all(&tmp).ok();
@@ -28144,14 +28160,14 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_refuses_overwrite_existing_user() {
-        let tmp = std::env::temp_dir().join(format!("soxbot-i163-over-{}", std::process::id()));
+        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
+        let tmp = tmp_dir_unique("soxbot-i163-over");
         std::fs::remove_dir_all(&tmp).ok();
         let roots = roots_with_official(&tmp, "socratic-plan");
         let dest_dir = tmp.join("user").join("socratic-plan");
         std::fs::create_dir_all(&dest_dir).expect("建用户层目录");
         std::fs::write(dest_dir.join("SKILL.md"), "用户已改过的正文\n").expect("预置用户层");
         let lib = SkillLibrary::discover(&roots);
-        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✘ 用户层已存在"), "{out}");
         let written = std::fs::read_to_string(dest_dir.join("SKILL.md")).expect("在盘");
@@ -28161,7 +28177,7 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_non_copyable_tells_editable_path() {
-        let tmp = std::env::temp_dir().join(format!("soxbot-i163-nonb-{}", std::process::id()));
+        let tmp = tmp_dir_unique("soxbot-i163-nonb");
         std::fs::remove_dir_all(&tmp).ok();
         let skill_dir = tmp.join("deploy");
         std::fs::create_dir_all(&skill_dir).expect("建技能目录");
@@ -28182,6 +28198,7 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_without_user_root_fails_loud() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
         // S3：库中要有 official 条目（否则先命中的是「无此技能」）——这里手造库。
         let lib = SkillLibrary::discover(&SkillRoots::default());
         let _ = official("socratic-plan", "# 官方\n"); // 构造函数可达性（库由下方手造）
@@ -28191,7 +28208,7 @@ mod i163_tests {
             extra: vec![],
         };
         // 库内 official 条目 + roots.user = None ⇒ 必须命「无用户层根」分支。
-        let tmp = std::env::temp_dir().join(format!("soxbot-i163-noroot-{}", std::process::id()));
+        let tmp = tmp_dir_unique("soxbot-i163-noroot");
         std::fs::remove_dir_all(&tmp).ok();
         let src_roots = roots_with_official(&tmp, "socratic-plan");
         let lib = SkillLibrary::discover(&src_roots);
@@ -28205,7 +28222,7 @@ mod i163_tests {
     fn i163_copy_not_found_en_face() {
         let _g = crate::tui_style::test_lock_globals();
         crate::tui_style::set_lang(soxbot_core::i18n::Lang::En);
-        let tmp = std::env::temp_dir().join(format!("soxbot-i163-en-{}", std::process::id()));
+        let tmp = tmp_dir_unique("soxbot-i163-en");
         std::fs::remove_dir_all(&tmp).ok();
         let roots = roots_with_official(&tmp, "socratic-plan");
         let lib = SkillLibrary::discover(&roots);
@@ -29606,6 +29623,7 @@ mod ice_s2_tests {
     /// 路由未启用也回显（D4=A——运行侧兜底主力模型后同样非空）。
     #[test]
     fn ice_s2_full_chain_echoes_effective_model_line() {
+        let _g = crate::tui_style::test_lock_globals(); // 回显文案断言：防并发 set_lang flake
         let mut backend = MockBackend::new(
             text_keys("你好").into_iter().chain([Key::Enter]).collect(),
             true,
@@ -29673,6 +29691,7 @@ mod ice_s2_tests {
     ///（三终态都回显——取消轮同样要回答「这轮用的哪个模型」）。
     #[test]
     fn ice_s2_cancelled_run_still_echoes_effective_model() {
+        let _g = crate::tui_style::test_lock_globals(); // 回显文案断言：防并发 set_lang flake
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut backend = MockBackend::new(
             text_keys("任务")
