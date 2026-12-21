@@ -449,7 +449,10 @@
 ├─ config.json                  # 应用配置：默认模型、TUI 偏好、审批策略、上下文预算、路由、并发
 ├─ models.json                  # provider 与模型目录（云 / 本地 / 局域网）★沿用 pi schema
 ├─ roles/                       # 角色预设（数据：role.toml + prompt.md + skills 列表）
-├─ skills/                      # 技能（说明 + 提示 + 可选脚本）
+├─ skills/                      # 技能（说明 + 提示 + 可选脚本）；三层子目录见下
+├─ skills/official/             # 官方层：`soxbot update skills` 拉到（S2；D1=1B）
+├─ skills/community/            # 社区层（目录保留，手工放入）
+├─ skills/user/                 # 用户层（可改）；平铺 `<id>/SKILL.md` 旧布局仍扫为用户层（D6=A）
 ├─ mcp.json                     # MCP server 配置
 ├─ sessions/                    # 会话存储（SQLite + 会话文件）
 ├─ artifacts/                   # 内容寻址产物库（按哈希寻址，天然去重）

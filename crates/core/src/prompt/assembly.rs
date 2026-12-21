@@ -1182,7 +1182,7 @@ The following capabilities are the actions available in this session. Each state
         let p = assemble(&cfg);
         assert!(
             p.prefix_text.contains(
-                "== [4/6] skills ==\nSkills: 2 total (builtin 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
+                "== [4/6] skills ==\nSkills: 2 total (builtin 0 + official 0 + community 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
             ),
             "{}",
             p.prefix_text

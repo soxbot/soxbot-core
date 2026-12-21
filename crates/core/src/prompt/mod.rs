@@ -26,8 +26,9 @@ pub use roles::{
     load_role_preferred, load_role_thinking, role_or_global_can_delegate, roles_dir,
 };
 pub use skills::{
-    ReloadReport, SKILL_ALIASES, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary,
-    SkillLookupError, SkillRoots, SkillSource, discover as discover_skills,
+    LAYER_DIR_COMMUNITY, LAYER_DIR_OFFICIAL, LAYER_DIR_USER, LAYER_SUBDIRS, ReloadReport,
+    SKILL_ALIASES, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary, SkillLookupError,
+    SkillRoots, SkillSource, discover as discover_skills,
     segment_content as skills_segment_content,
 };
 

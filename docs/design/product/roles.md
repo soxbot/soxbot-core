@@ -98,14 +98,17 @@ soxbot -p "list your tools" --role senior
 
 ## 3. 技能的数据模型
 
-一个技能 = 一个目录（`~/.soxbot/skills/<id>/`）：
+一个技能 = 一个目录（`~/.soxbot/skills/<层>/<id>/`，层 = `official` / `community` / `user`）：
 
 ```text
-skills/docx-authoring/
+skills/<layer>/<id>/
 ├─ SKILL.md        # 说明 + 何时使用 + 提示要点
 ├─ scripts/        # 可选：脚本/模板/资源
 └─ assets/         # 可选：模板文件
 ```
+
+> 三层均按 `<id>/SKILL.md` 发现；旧平铺布局 `~/.soxbot/skills/<id>/SKILL.md` 仍扫为 `user` 层（兼容）。
+> `official/` 由 `soxbot update skills` 拉取更新；要对官方技能做修改，用 `/skill copy <id>` 复制到 `user/` 层再改。
 
 **技能 vs 角色的分工**：
 

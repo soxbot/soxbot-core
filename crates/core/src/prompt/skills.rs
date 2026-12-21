@@ -4,7 +4,10 @@
 //!
 //! | 位置 | 路径 | 行为 |
 //! |------|------|------|
-//! | 用户级 | `<soxbot 根>/skills/<id>/SKILL.md`（即 `~/.soxbot/skills/…`） | 根目录缺失 = 0 技能（**合法**，静默） |
+//! | 官方层 | `<soxbot 根>/skills/official/<id>/SKILL.md` | 由 `soxbot update skills` 拉取（D1） |
+//! | 社区层 | `<soxbot 根>/skills/community/<id>/SKILL.md` | 目录保留（O4）；缺失 = 0 技能 |
+//! | 用户级 | `<soxbot 根>/skills/user/<id>/SKILL.md` | 根目录缺失 = 0 技能（**合法**，静默） |
+//! | 用户级（平铺旧布局） | `<soxbot 根>/skills/<id>/SKILL.md` | 仍扫为 `user` 层（D6=A 兼容） |
 //! | 工作区级 | `<workspace>/.soxbot/skills/<id>/SKILL.md` | 同上 |
 //! | 根存在但不可读（非目录等） | — | 跳过 + 错误清单（**fail-loud**） |
 //! | `<id>` 不是目录 | — | 跳过 + 错误清单 |
@@ -35,8 +38,14 @@ pub const SKILL_FILE: &str = "SKILL.md";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillSource {
     /// 内置只读层（#162：随版本嵌入，不可改；`/skill copy` 可复制到用户层再改）。
+    ///
+    /// **S3 会移除本层**（D1=1B 推翻 #162：改由 `official/` 可更新层提供）。
     Builtin,
-    /// 用户级 `~/.soxbot/skills/`。
+    /// 官方层（`~/.soxbot/skills/official/`；由 `soxbot update skills` 拉取更新，D1）。
+    Official,
+    /// 社区层（`~/.soxbot/skills/community/`；目录结构保留，拉取暂不实现，O4）。
+    Community,
+    /// 用户级 `~/.soxbot/skills/`：`user/` 子目录 + 平铺旧布局 `<id>/SKILL.md`（D6=A）。
     User,
     /// 工作区级 `<workspace>/.soxbot/skills/`。
     Workspace,
@@ -50,12 +59,23 @@ impl SkillSource {
     pub fn label(self) -> &'static str {
         match self {
             SkillSource::Builtin => "builtin",
+            SkillSource::Official => "official",
+            SkillSource::Community => "community",
             SkillSource::User => "user",
             SkillSource::Workspace => "workspace",
             SkillSource::Extra => "extra",
         }
     }
 }
+
+/// 用户技能根下的分层子目录名（D1：`official/` 官方、`community/` 社区、`user/` 用户）。
+pub const LAYER_DIR_OFFICIAL: &str = "official";
+/// 用户技能根下的社区层子目录名。
+pub const LAYER_DIR_COMMUNITY: &str = "community";
+/// 用户技能根下的用户层子目录名。
+pub const LAYER_DIR_USER: &str = "user";
+/// 用户技能根下的三个保留子目录名（平铺扫描时跳过，由 [`scan_user_root`] 分层扫描）。
+pub const LAYER_SUBDIRS: [&str; 3] = [LAYER_DIR_OFFICIAL, LAYER_DIR_COMMUNITY, LAYER_DIR_USER];
 
 /// 一个已发现的技能（SKILL.md 内容已读入；读取失败者不进结果，只进错误清单）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,14 +337,17 @@ pub struct Scan {
     pub errors: Vec<String>,
 }
 
-/// 按规则表扫描两层技能根目录（顺序：用户级在前，同级按目录名字典序）。
+/// 按规则表扫描技能根目录。
+///
+/// 层序（确定性）：内置（#162）→ official → community → user（`user/` 子目录 + 平铺旧布局）
+/// → workspace → extra；同级按目录名字典序。
 #[must_use]
 pub fn discover(roots: &SkillRoots) -> Scan {
     let mut scan = Scan::default();
-    // #162：内置只读层最前（随版本嵌入，不可改）。
+    // #162：内置只读层最前（随版本嵌入，不可改；S3 移除）。
     super::builtin_skills::inject(&mut scan);
     if let Some(user) = roots.user.as_deref() {
-        scan_root(user, SkillSource::User, &mut scan);
+        scan_user_root(user, &mut scan);
     }
     // 两根同径 ⇒ 只扫一次（防同目录双计；用户级标签在前已足够表达）。
     if let Some(ws) = roots.workspace.as_deref()
@@ -344,8 +367,40 @@ pub fn discover(roots: &SkillRoots) -> Scan {
     scan
 }
 
+/// 扫描用户级技能根：三个保留子目录各自成层 + 平铺旧布局仍扫为 `user`（D1/D6=A）。
+///
+/// - `<user>/official/<id>/SKILL.md` ⇒ [`SkillSource::Official`]
+/// - `<user>/community/<id>/SKILL.md` ⇒ [`SkillSource::Community`]
+/// - `<user>/user/<id>/SKILL.md` ⇒ [`SkillSource::User`]
+/// - `<user>/<id>/SKILL.md`（平铺旧布局，D6=A 兼容）⇒ [`SkillSource::User`]
+///
+/// 子目录缺失 = 0 技能（合法，静默）；平铺扫描跳过三个保留子目录与点前缀条目
+/// （`.registry.json` / `.official.json` 等元数据文件不进错误清单）。
+fn scan_user_root(user: &Path, scan: &mut Scan) {
+    scan_root(&user.join(LAYER_DIR_OFFICIAL), SkillSource::Official, scan);
+    scan_root(&user.join(LAYER_DIR_COMMUNITY), SkillSource::Community, scan);
+    scan_root(&user.join(LAYER_DIR_USER), SkillSource::User, scan);
+    // 平铺旧布局：跳过保留子目录与点前缀条目（元数据文件）。
+    scan_root_filtered(
+        user,
+        SkillSource::User,
+        scan,
+        |name| !LAYER_SUBDIRS.contains(&name) && !name.starts_with('.'),
+    );
+}
+
 /// 扫描单个根目录：缺失 = 0 技能（合法）；坏条目跳过 + 清单（不中断其余）。
 fn scan_root(root: &Path, source: SkillSource, scan: &mut Scan) {
+    scan_root_filtered(root, source, scan, |_| true);
+}
+
+/// 带条目名过滤的扫描（`keep` = 该条目名是否参与扫描；不通过者静默跳过）。
+fn scan_root_filtered(
+    root: &Path,
+    source: SkillSource,
+    scan: &mut Scan,
+    keep: impl Fn(&str) -> bool,
+) {
     if !root.exists() {
         return; // 目录缺失 = 0 技能（合法，Issue #99 §4.5）
     }
@@ -366,6 +421,9 @@ fn scan_root(root: &Path, source: SkillSource, scan: &mut Scan) {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if !keep(&id) {
+            continue;
+        }
         if !path.is_dir() {
             scan.errors.push(
                 crate::i18n::Key::SklNotDir
@@ -649,18 +707,26 @@ pub fn segment_content(skills: &[Skill], skill_tool_available: bool) -> String {
         return "Skills: (none — no valid skills discovered; drop an <id>/SKILL.md then run /reload)"
             .into();
     }
-    // #162：三源计数（builtin / user / workspace+extra）。
+    // #162 + D1：各层计数（official/community/user/workspace+extra）。
     let builtin = skills
         .iter()
         .filter(|s| s.source == SkillSource::Builtin)
+        .count();
+    let official = skills
+        .iter()
+        .filter(|s| s.source == SkillSource::Official)
+        .count();
+    let community = skills
+        .iter()
+        .filter(|s| s.source == SkillSource::Community)
         .count();
     let user = skills
         .iter()
         .filter(|s| s.source == SkillSource::User)
         .count();
-    let other = skills.len() - builtin - user;
+    let other = skills.len() - builtin - official - community - user;
     let mut out = format!(
-        "Skills: {} total (builtin {builtin} + user {user} + workspace/extra {other}; /reload hot-reloads)",
+        "Skills: {} total (builtin {builtin} + official {official} + community {community} + user {user} + workspace/extra {other}; /reload hot-reloads)",
         skills.len()
     );
     out.push_str("\n\nThe following skills provide task-specific guidance.");
@@ -1185,7 +1251,7 @@ mod tests {
         let text = segment_content(&[user_skill, ws_skill], true);
         assert!(
             text.starts_with(
-                "Skills: 2 total (builtin 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
+                "Skills: 2 total (builtin 0 + official 0 + community 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
             ),
             "{text}"
         );
@@ -1352,6 +1418,94 @@ mod tests {
         );
         assert_eq!(SKILLS_DIR_REL, ".soxbot/skills");
         assert_eq!(SKILL_FILE, "SKILL.md");
+    }
+
+    /// **S2 验收**（D1/D6=A）：用户技能根三子目录 `official/` `community/` `user/` 各自成层，
+    /// 平铺旧布局 `<id>/SKILL.md` 仍扫为 `user`；层标签字面量正确。
+    #[test]
+    fn s2_layer_subdirectories_scan_into_their_own_sources() {
+        let d = tempfile::tempdir().expect("tmp");
+        let user_root = d.path().join("skills");
+        make_skill(&user_root.join("official"), "socratic-plan", "官方技能\n");
+        make_skill(&user_root.join("community"), "community-skill", "社区技能\n");
+        make_skill(&user_root.join("user"), "user-skill", "用户技能\n");
+        // 平铺旧布局（D6=A 兼容）：`<user>/<id>/SKILL.md` 仍扫为 user。
+        make_skill(&user_root, "flat-skill", "平铺旧布局\n");
+        // 点文件元数据（.registry.json / .official.json）不得进错误清单。
+        fs::write(user_root.join(".registry.json"), "[]").expect("registry");
+        fs::write(user_root.join(".official.json"), "{}").expect("official meta");
+        let roots = SkillRoots {
+            user: Some(user_root),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let scan = discover(&roots);
+        assert!(scan.errors.is_empty(), "点文件不得报错：{:?}", scan.errors);
+        // 内置 7 项在前，随后 official → community → user → 平铺 user。
+        let labels: Vec<String> = scan.skills.iter().map(Skill::label).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "builtin/socratic-plan",
+                "builtin/code-review",
+                "builtin/pr-review",
+                "builtin/git-skillset",
+                "builtin/systematic-debug",
+                "builtin/subagent-orchestration",
+                "builtin/to-backlog",
+                "official/socratic-plan",
+                "community/community-skill",
+                "user/user-skill",
+                "user/flat-skill",
+            ],
+            "三子目录各自成层 + 平铺仍为 user：{labels:?}"
+        );
+        let src = |id: &str, layer: &str| {
+            scan.skills
+                .iter()
+                .find(|s| s.id == id && s.source.label() == layer)
+                .map_or_else(|| panic!("未找到 {layer}/{id}"), |s| s.source)
+        };
+        assert_eq!(src("socratic-plan", "official"), SkillSource::Official);
+        assert_eq!(src("community-skill", "community"), SkillSource::Community);
+        assert_eq!(src("user-skill", "user"), SkillSource::User);
+        assert_eq!(src("flat-skill", "user"), SkillSource::User);
+        // 平铺条目路径仍在 `skills/<id>/SKILL.md`，子目录条目在对应层目录下。
+        let official = scan
+            .skills
+            .iter()
+            .find(|s| s.id == "socratic-plan" && s.source == SkillSource::Official)
+            .expect("official 层");
+        assert!(
+            official
+                .path
+                .ends_with(Path::new("skills/official/socratic-plan/SKILL.md")),
+            "{:?}",
+            official.path
+        );
+        let flat = scan
+            .skills
+            .iter()
+            .find(|s| s.id == "flat-skill")
+            .expect("平铺");
+        assert!(
+            flat.path.ends_with(Path::new("skills/flat-skill/SKILL.md")),
+            "{:?}",
+            flat.path
+        );
+    }
+
+    /// **S2 验收**：`SkillSource` 层标签字面量（含 official/community）。
+    #[test]
+    fn s2_source_labels_include_official_and_community() {
+        assert_eq!(SkillSource::Official.label(), "official");
+        assert_eq!(SkillSource::Community.label(), "community");
+        assert_eq!(SkillSource::User.label(), "user");
+        assert_eq!(SkillSource::Workspace.label(), "workspace");
+        assert_eq!(SkillSource::Extra.label(), "extra");
+        assert_eq!(SkillSource::Builtin.label(), "builtin");
+        // 保留子目录常量与扫描口径一致。
+        assert_eq!(LAYER_SUBDIRS, ["official", "community", "user"]);
     }
 
     /// #169 T5-D：frontmatter 解析的边缘分支（缩进块标量跳过 / 引号剥离 /
