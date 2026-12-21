@@ -268,9 +268,52 @@ impl OnboardOAuth for RealOAuth {
         io: &mut dyn OnboardIo,
         lang: Lang,
     ) -> Result<String, String> {
+        use soxbot_core::provider::oauth::{self as o};
+        let mut clock = o::RealClock;
+        run_oauth_flow(
+            &o::UreqExchange,
+            &mut clock,
+            oauth,
+            io,
+            lang,
+            OAuthEndpoints {
+                openai: OpenAiEndpoints {
+                    usercode: o::OPENAI_DEVICE_USERCODE_URL,
+                    token: o::OPENAI_DEVICE_TOKEN_URL,
+                    oauth_token: o::OPENAI_OAUTH_TOKEN_URL,
+                    verify_url: o::OPENAI_DEVICE_VERIFY_URL,
+                },
+                google: GoogleEndpoints {
+                    token: o::GOOGLE_TOKEN_URL,
+                    load_code_assist: "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+                    // 从环境变量读（仓库里不放 client 凭据）。
+                    client: o::GoogleClient::from_env(),
+                },
+            },
+        )
+    }
+}
+
+/// OAuth 端点集合（生产 = 代码常量；测试 = 本地 stub）。
+#[derive(Debug, Clone)]
+struct OAuthEndpoints {
+    openai: OpenAiEndpoints,
+    google: GoogleEndpoints,
+}
+
+/// OAuth 全流程（**HTTP/时钟/端点全注入**：单测可用本地 stub 覆盖每条路径）。
+#[allow(clippy::too_many_arguments)]
+fn run_oauth_flow(
+    http: &dyn soxbot_core::provider::oauth::HttpExchange,
+    clock: &mut dyn soxbot_core::provider::oauth::PollClock,
+    oauth: &soxbot_core::provider::OAuthConfig,
+    io: &mut dyn OnboardIo,
+    lang: Lang,
+    ep: OAuthEndpoints,
+) -> Result<String, String> {
+    {
         use soxbot_core::provider::OAuthKind;
         use soxbot_core::provider::oauth::{self as o};
-        let http = o::UreqExchange;
         match oauth.kind() {
             OAuthKind::Pkce => {
                 let pair = o::pkce_pair().map_err(|e| e.detail())?;
@@ -283,27 +326,31 @@ impl OnboardOAuth for RealOAuth {
                     &state,
                 );
                 io.say(&Key::OnboardOAuthStart.render(lang, &[&oauth.account]));
-                if !io.open_browser(&url) {
-                    io.say(&Key::OnboardOAuthOpenUrl.render(lang, &[&url]));
-                }
+                // **始终**把授权 URL 打到终端：`open_browser` 只表示「已派发进程」，
+                // 不代表浏览器真的打开（无图形会话 / `open` 静默失败时返回 true 却什么也没发生）。
+                // 只在不成功时才打印 ⇒ 用户既看不到 URL 又没浏览器窗口，无从下手。
+                let _ = io.open_browser(&url);
+                io.say(&Key::OnboardOAuthOpenUrl.render(lang, &[&url]));
                 let query = srv
                     .wait_for_callback(std::time::Duration::from_secs(300))
                     .map_err(|e| e.detail())?;
                 let key =
-                    o::complete_pkce(&http, &oauth.exchange_url, &pair.verifier, &state, &query)
+                    o::complete_pkce(http, &oauth.exchange_url, &pair.verifier, &state, &query)
                         .map_err(|e| e.detail())?;
                 // OpenRouter PKCE 换到的是**一次性 API key**（不过期、无 refresh）⇒ 存裸串。
                 let tok = o::StoredOAuthToken {
                     access_token: key,
                     refresh_token: None,
                     expires_at: None,
+                    account_id: None,
+                    project: None,
                 };
                 tok.encode().map_err(|e| e)
             }
             OAuthKind::Device => {
                 let pair = o::pkce_pair().map_err(|e| e.detail())?;
                 let dc = o::request_device_code(
-                    &http,
+                    http,
                     &oauth.device_code_url,
                     &oauth.client_id,
                     &oauth.scope,
@@ -313,10 +360,9 @@ impl OnboardOAuth for RealOAuth {
                 io.say(&Key::OnboardOAuthStart.render(lang, &[&oauth.account]));
                 io.say(&Key::OnboardOAuthDeviceCode.render(lang, &[dc.best_url(), &dc.user_code]));
                 let _ = io.open_browser(dc.best_url());
-                let mut clock = o::RealClock;
                 let tok = o::poll_device_token(
-                    &http,
-                    &mut clock,
+                    http,
+                    clock,
                     &oauth.token_url,
                     &oauth.client_id,
                     &dc,
@@ -329,12 +375,173 @@ impl OnboardOAuth for RealOAuth {
                     access_token: tok.access_token,
                     refresh_token: tok.refresh_token,
                     expires_at: tok.expires_in.map(|s| now + s),
+                    account_id: None,
+                    project: None,
                 };
                 stored.encode()
+            }
+            OAuthKind::OpenAiDevice => {
+                // ChatGPT 订阅：usercode → 轮询 → 授权码换 token（id_token 里取 account id）。
+                openai_device_flow(
+                    http,
+                    clock,
+                    io,
+                    lang,
+                    &oauth.account,
+                    ep.openai,
+                    900,
+                )
+            }
+            OAuthKind::GooglePkce => {
+                // Gemini 订阅（Code Assist）：回环 PKCE → 换 token → loadCodeAssist 取 project。
+                // Google client 凭据来自环境变量（仓库不内置）；缺了就先说清楚缺哪两个变量。
+                if ep.google.client.is_none() {
+                    return Err(Key::OnboardOAuthMissingGoogleClient.render(
+                        lang,
+                        &[o::GOOGLE_CLIENT_ID_ENV, o::GOOGLE_CLIENT_SECRET_ENV],
+                    ));
+                }
+                let pair = o::pkce_pair().map_err(|e| e.detail())?;
+                let state = o::fresh_verifier().map_err(|e| e.detail())?;
+                let srv = o::LoopbackServer::bind().map_err(|e| e.detail())?;
+                let callback_url = srv.callback_url();
+                let url = o::google_authorize_url(
+                    &ep.google.client()?.client_id,
+                    &callback_url,
+                    &pair.challenge,
+                    &state,
+                );
+                io.say(&Key::OnboardOAuthStart.render(lang, &[&oauth.account]));
+                let _ = io.open_browser(&url);
+                io.say(&Key::OnboardOAuthOpenUrl.render(lang, &[&url]));
+                let query = srv
+                    .wait_for_callback(std::time::Duration::from_secs(300))
+                    .map_err(|e| e.detail())?;
+                google_codeassist_flow(
+                    http,
+                    &query,
+                    &state,
+                    &pair.verifier,
+                    &callback_url,
+                    ep.google,
+                )
             }
             OAuthKind::Unknown => Err("unsupported oauth kind".to_string()),
         }
     }
+}
+
+/// OpenAI 设备码流程的端点集合（生产 = 代码常量；测试 = 本地 stub）。
+#[derive(Debug, Clone, Copy)]
+struct OpenAiEndpoints {
+    usercode: &'static str,
+    token: &'static str,
+    oauth_token: &'static str,
+    verify_url: &'static str,
+}
+
+/// ChatGPT 订阅设备码的完整流程（**端点注入**：单测可用本地 stub 覆盖全路径）。
+///
+/// 返回存进凭据存储的 `StoredOAuthToken` JSON 串（含 `account_id`）。
+#[allow(clippy::too_many_arguments)]
+fn openai_device_flow(
+    http: &dyn soxbot_core::provider::oauth::HttpExchange,
+    clock: &mut dyn soxbot_core::provider::oauth::PollClock,
+    io: &mut dyn OnboardIo,
+    lang: Lang,
+    account: &str,
+    ep: OpenAiEndpoints,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    use soxbot_core::provider::oauth as o;
+    let uc = o::request_openai_user_code_at(http, ep.usercode, o::OPENAI_CLIENT_ID)
+        .map_err(|e| e.detail())?;
+    io.say(&Key::OnboardOAuthStart.render(lang, &[account]));
+    io.say(&Key::OnboardOAuthDeviceCode.render(
+        lang,
+        &[ep.verify_url, &uc.user_code],
+    ));
+    let _ = io.open_browser(ep.verify_url);
+    let auth = o::poll_openai_device_token_at(http, clock, ep.token, &uc, timeout_secs)
+        .map_err(|e| e.detail())?;
+    let ex = o::exchange_openai_code_at(
+        http,
+        ep.oauth_token,
+        &auth.authorization_code,
+        &auth.code_verifier,
+    )
+    .map_err(|e| e.detail())?;
+    let now = o::StoredOAuthToken::now_unix();
+    let stored = o::StoredOAuthToken {
+        access_token: ex.token.access_token,
+        refresh_token: ex.token.refresh_token,
+        expires_at: ex.token.expires_in.map(|s| now + s),
+        account_id: ex.account_id,
+        project: None,
+    };
+    stored.encode()
+}
+
+/// Google Code Assist 流程的端点集合（生产 = 代码常量；测试 = 本地 stub）。
+///
+/// `client` 是 Google OAuth 的 client 凭据（`client_id` + `client_secret`）：
+/// **仓库里不放明文**，生产从环境变量读（见 `oauth::GoogleClient`），测试注入假值。
+#[derive(Debug, Clone)]
+struct GoogleEndpoints {
+    token: &'static str,
+    load_code_assist: &'static str,
+    client: Option<soxbot_core::provider::oauth::GoogleClient>,
+}
+
+impl GoogleEndpoints {
+    /// 取 Google client；没配置（环境变量未设）⇒ 明确报错（fail-closed）。
+    fn client(&self) -> Result<&soxbot_core::provider::oauth::GoogleClient, String> {
+        self.client.as_ref().ok_or_else(|| {
+            format!(
+                "missing Google OAuth client: set {} and {}",
+                soxbot_core::provider::oauth::GOOGLE_CLIENT_ID_ENV,
+                soxbot_core::provider::oauth::GOOGLE_CLIENT_SECRET_ENV,
+            )
+        })
+    }
+}
+
+/// Gemini 订阅（Code Assist）PKCE 的完整流程（**端点注入**）。
+///
+/// `callback_query` 由调用方喂（生产由回环服务等来；单测直接给 query 对）。
+/// 返回存进凭据存储的 `StoredOAuthToken` JSON 串（含 `project`）。
+fn google_codeassist_flow(
+    http: &dyn soxbot_core::provider::oauth::HttpExchange,
+    callback_query: &[(String, String)],
+    expected_state: &str,
+    verifier: &str,
+    callback_url: &str,
+    ep: GoogleEndpoints,
+) -> Result<String, String> {
+    use soxbot_core::provider::oauth as o;
+    // state 必须存在且匹配（CSRF 校验，同 complete_pkce 口径）。
+    let got_state = o::query_get(callback_query, "state")
+        .ok_or_else(|| "callback missing state".to_string())?;
+    if got_state != expected_state {
+        return Err("state mismatch".to_string());
+    }
+    let code = o::query_get(callback_query, "code")
+        .ok_or_else(|| "callback missing code".to_string())?;
+    let tok = o::google_exchange_code_at(http, ep.token, ep.client()?, code, verifier, callback_url)
+        .map_err(|e| e.detail())?;
+    // loadCodeAssist 拿 project（失败不致命：自由 tier 可以没有 project）。
+    let project = o::cloudcode_load_code_assist_at(http, ep.load_code_assist, &tok.access_token, None)
+        .ok()
+        .and_then(|(p, _)| p);
+    let now = o::StoredOAuthToken::now_unix();
+    let stored = o::StoredOAuthToken {
+        access_token: tok.access_token,
+        refresh_token: tok.refresh_token,
+        expires_at: tok.expires_in.map(|s| now + s),
+        account_id: None,
+        project,
+    };
+    stored.encode()
 }
 
 /// 一次完整引导的结果（写盘摘要）。
@@ -446,7 +653,9 @@ pub fn run_onboard_with_live(
         // 认证方式进标签：OAuth 类标 "[sign in]"，API key 类标 "[API key]"。
         let auth = match p.oauth.as_ref().map(|o| o.kind()) {
             Some(soxbot_core::provider::OAuthKind::Pkce)
-            | Some(soxbot_core::provider::OAuthKind::Device) => "sign in",
+            | Some(soxbot_core::provider::OAuthKind::Device)
+            | Some(soxbot_core::provider::OAuthKind::OpenAiDevice)
+            | Some(soxbot_core::provider::OAuthKind::GooglePkce) => "sign in",
             _ => "API key",
         };
         io.say(&format!(
@@ -652,6 +861,14 @@ pub fn run_onboard_with_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 测试用 Google OAuth client（**与真实值无关**：仓库里不放任何 client 凭据）。
+    fn test_google_client() -> soxbot_core::provider::oauth::GoogleClient {
+        soxbot_core::provider::oauth::GoogleClient {
+            client_id: "test-client-id.apps.googleusercontent.com".into(),
+            client_secret: "test-client-secret".into(),
+        }
+    }
 
     /// 序号解析：1 基、越界/空/非数字 ⇒ None。
     #[test]
@@ -1428,6 +1645,14 @@ mod tests {
             "start message must name the account: {:?}",
             io.said
         );
+        // **A**：`open_browser` 返回 true（只表示「进程已派发」）时也要把授权 URL
+        // 打到终端——否则浏览器没真开时用户既没窗口也没 URL，无从下手。
+        // 这里 BrowserIo::open_browser 恒返回 true，所以这条断言正守「true 也要打印」。
+        assert!(
+            io.said.iter().any(|s| s.contains("127.0.0.1:") && s.contains("callback_url")),
+            "authorization URL must be printed even when open_browser said yes: {:?}",
+            io.said
+        );
     }
 
     /// `RealOAuth` 设备码路径：本地 stub 出 device_code + 一次 token 成功。
@@ -1469,6 +1694,500 @@ mod tests {
         assert_eq!(seen.len(), 2, "一次 device/code + 一次 token 轮询");
         assert!(seen[0].contains("code_challenge"), "{}", seen[0]);
         assert!(seen[1].contains("device_code"), "{}", seen[1]);
+    }
+
+    /// **C**：ChatGPT 订阅设备码流程（端点注入）——usercode → 轮询 → 换 token；
+    /// 结果带 `account_id`（从 id_token 解出）。用本地 stub 覆盖整条路径。
+    #[test]
+    fn openai_device_flow_against_local_stub() {
+        use soxbot_core::provider::oauth::{HttpExchange, PollClock};
+        use std::time::{Duration, Instant};
+        // 脚本化 HTTP：按顺序回 usercode / deviceauth token / oauth token。
+        struct Scripted {
+            replies: std::cell::RefCell<std::collections::VecDeque<(u16, String)>>,
+            seen: std::cell::RefCell<Vec<String>>,
+        }
+        impl HttpExchange for Scripted {
+            fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String), String> {
+                self.seen.borrow_mut().push(format!("{url} {form:?}"));
+                Ok(self.replies.borrow_mut().pop_front().expect("reply"))
+            }
+            fn post_json(&self, url: &str, body: &serde_json::Value) -> Result<(u16, String), String> {
+                self.seen.borrow_mut().push(format!("{url} {body}"));
+                Ok(self.replies.borrow_mut().pop_front().expect("reply"))
+            }
+        }
+        struct FakeClock {
+            now: Instant,
+        }
+        impl PollClock for FakeClock {
+            fn now(&self) -> Instant {
+                self.now
+            }
+            fn sleep(&mut self, dur: Duration) {
+                self.now += dur;
+            }
+        }
+        struct QuietIo;
+        impl OnboardIo for QuietIo {
+            fn say(&mut self, _: &str) {}
+            fn read_line(&mut self, _: bool) -> Option<String> {
+                Some(String::new())
+            }
+            fn open_browser(&mut self, _: &str) -> bool {
+                true
+            }
+        }
+        // 造 id_token（base64url 载荷里带 chatgpt_account_id）。
+        let payload = r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-42"}}"#;
+        let b64 = soxbot_core::encoding::base64url_encode_nopad(payload.as_bytes());
+        let jwt = format!("hdr.{b64}.sig");
+        let token_body = format!(
+            r#"{{"access_token":"gpt-at","refresh_token":"gpt-rt","expires_in":3600,"id_token":"{jwt}"}}"#
+        );
+        let http = Scripted {
+            replies: std::cell::RefCell::new(
+                vec![
+                    (200, r#"{"device_auth_id":"d-1","user_code":"ABCD-1234","interval":"1"}"#.into()),
+                    (200, r#"{"authorization_code":"ac-1","code_challenge":"cc","code_verifier":"cv"}"#.into()),
+                    (200, token_body),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            seen: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut clock = FakeClock {
+            now: Instant::now(),
+        };
+        let mut io = QuietIo;
+        let out = openai_device_flow(
+            &http,
+            &mut clock,
+            &mut io,
+            Lang::En,
+            "CHATGPT_OAUTH",
+            OpenAiEndpoints {
+                usercode: "http://127.0.0.1:9/usercode",
+                token: "http://127.0.0.1:9/devtoken",
+                oauth_token: "http://127.0.0.1:9/oauth/token",
+                verify_url: "https://auth.openai.com/codex/device",
+            },
+            60,
+        )
+        .expect("openai device flow");
+        let tok = soxbot_core::provider::oauth::StoredOAuthToken::decode(&out);
+        assert_eq!(tok.access_token, "gpt-at");
+        assert_eq!(tok.refresh_token.as_deref(), Some("gpt-rt"));
+        assert_eq!(tok.account_id.as_deref(), Some("acct-42"));
+        assert!(tok.project.is_none());
+        assert!(tok.expires_at.is_some());
+        let seen = http.seen.borrow();
+        assert_eq!(seen.len(), 3, "usercode + deviceauth token + oauth token");
+        assert!(seen[0].contains("usercode"), "{}", seen[0]);
+        assert!(seen[2].contains("code_verifier"), "{}", seen[2]);
+    }
+
+    /// **C**：ChatGPT 设备码流程的错误路径——usercode 失败 / 轮询超时 都要把原因
+    /// 透传出去（不含凭据）。
+    #[test]
+    fn openai_device_flow_propagates_errors() {
+        use soxbot_core::provider::oauth::{HttpExchange, PollClock};
+        use std::time::{Duration, Instant};
+        struct ErrHttp;
+        impl HttpExchange for ErrHttp {
+            fn post_form(&self, _: &str, _: &[(&str, &str)]) -> Result<(u16, String), String> {
+                Err("connection refused".into())
+            }
+            fn post_json(&self, _: &str, _: &serde_json::Value) -> Result<(u16, String), String> {
+                Err("connection refused".into())
+            }
+        }
+        struct QuietIo;
+        impl OnboardIo for QuietIo {
+            fn say(&mut self, _: &str) {}
+            fn read_line(&mut self, _: bool) -> Option<String> {
+                None
+            }
+        }
+        struct C;
+        impl PollClock for C {
+            fn now(&self) -> Instant {
+                Instant::now()
+            }
+            fn sleep(&mut self, _: Duration) {}
+        }
+        let mut io = QuietIo;
+        let mut clock = C;
+        let e = openai_device_flow(
+            &ErrHttp,
+            &mut clock,
+            &mut io,
+            Lang::En,
+            "CHATGPT_OAUTH",
+            OpenAiEndpoints {
+                usercode: "http://x/usercode",
+                token: "http://x/token",
+                oauth_token: "http://x/oauth",
+                verify_url: "http://x/verify",
+            },
+            10,
+        )
+        .unwrap_err();
+        assert!(e.contains("network"), "{e}");
+    }
+
+    /// **C**：Gemini Code Assist 流程（端点注入）——state 校验 + 换 token +
+    /// loadCodeAssist 取 project；state 不匹配 / 缺 code ⇒ 明确报错。
+    #[test]
+    fn google_codeassist_flow_against_local_stub() {
+        use soxbot_core::provider::oauth::HttpExchange;
+        struct Scripted {
+            replies: std::cell::RefCell<std::collections::VecDeque<(u16, String)>>,
+            seen: std::cell::RefCell<Vec<String>>,
+        }
+        impl HttpExchange for Scripted {
+            fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<(u16, String), String> {
+                self.seen.borrow_mut().push(format!("{url} {form:?}"));
+                Ok(self.replies.borrow_mut().pop_front().expect("reply"))
+            }
+            fn post_json(&self, url: &str, body: &serde_json::Value) -> Result<(u16, String), String> {
+                self.seen.borrow_mut().push(format!("{url} {body}"));
+                Ok(self.replies.borrow_mut().pop_front().expect("reply"))
+            }
+            fn post_json_bearer(
+                &self,
+                url: &str,
+                bearer: &str,
+                body: &serde_json::Value,
+            ) -> Result<(u16, String), String> {
+                self.seen
+                    .borrow_mut()
+                    .push(format!("{url} bearer={bearer} {body}"));
+                Ok(self.replies.borrow_mut().pop_front().expect("reply"))
+            }
+        }
+        let http = Scripted {
+            replies: std::cell::RefCell::new(
+                vec![
+                    (200, r#"{"access_token":"ga","refresh_token":"gr","expires_in":3600}"#.into()),
+                    (200, r#"{"cloudaicompanionProject":"proj-7"}"#.into()),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            seen: std::cell::RefCell::new(Vec::new()),
+        };
+        let q = vec![
+            ("state".to_string(), "st-1".to_string()),
+            ("code".to_string(), "code-1".to_string()),
+        ];
+        let out = google_codeassist_flow(
+            &http,
+            &q,
+            "st-1",
+            "ver-1",
+            "http://127.0.0.1:9/callback",
+            GoogleEndpoints {
+                token: "http://127.0.0.1:9/google/token",
+                load_code_assist: "http://127.0.0.1:9/loadCodeAssist",
+                client: Some(test_google_client()),
+            },
+        )
+        .expect("google flow");
+        let tok = soxbot_core::provider::oauth::StoredOAuthToken::decode(&out);
+        assert_eq!(tok.access_token, "ga");
+        assert_eq!(tok.refresh_token.as_deref(), Some("gr"));
+        assert_eq!(tok.project.as_deref(), Some("proj-7"));
+        assert!(tok.account_id.is_none());
+        let seen = http.seen.borrow();
+        assert_eq!(seen.len(), 2, "换 token + loadCodeAssist");
+        assert!(seen[0].contains("code-1"), "{}", seen[0]);
+        assert!(seen[1].contains("bearer=ga"), "{}", seen[1]);
+
+        // state 不匹配 ⇒ 明确报错（不静默继续）。
+        let http2 = Scripted {
+            replies: std::cell::RefCell::new(std::collections::VecDeque::new()),
+            seen: std::cell::RefCell::new(Vec::new()),
+        };
+        let e = google_codeassist_flow(
+            &http2,
+            &q,
+            "st-other",
+            "ver",
+            "http://cb",
+            GoogleEndpoints {
+                token: "http://t",
+                load_code_assist: "http://l",
+                client: Some(test_google_client()),
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("state mismatch"), "{e}");
+        // 缺 code ⇒ 明确报错。
+        let q2 = vec![("state".to_string(), "st-1".to_string())];
+        let e2 = google_codeassist_flow(
+            &http2,
+            &q2,
+            "st-1",
+            "ver",
+            "http://cb",
+            GoogleEndpoints {
+                token: "http://t",
+                load_code_assist: "http://l",
+                client: Some(test_google_client()),
+            },
+        )
+        .unwrap_err();
+        assert!(e2.contains("missing code"), "{e2}");
+        // 缺 state ⇒ 明确报错。
+        let e3 = google_codeassist_flow(
+            &http2,
+            &[],
+            "st-1",
+            "ver",
+            "http://cb",
+            GoogleEndpoints {
+                token: "http://t",
+                load_code_assist: "http://l",
+                client: Some(test_google_client()),
+            },
+        )
+        .unwrap_err();
+        assert!(e3.contains("missing state"), "{e3}");
+    }
+
+    /// **C**：`run_oauth_flow` 的 OpenAI 设备码分支（端点注入）——走完整流程，
+    /// 结果带 account_id。覆盖 RealOAuth 的 OpenAiDevice 分派臂。
+    #[test]
+    fn run_oauth_flow_openai_device_branch() {
+        use soxbot_core::provider::oauth::{HttpExchange, PollClock};
+        use std::time::{Duration, Instant};
+        struct Scripted {
+            replies: std::cell::RefCell<std::collections::VecDeque<(u16, String)>>,
+        }
+        impl HttpExchange for Scripted {
+            fn post_form(&self, _: &str, _: &[(&str, &str)]) -> Result<(u16, String), String> {
+                Ok(self.replies.borrow_mut().pop_front().expect("reply"))
+            }
+            fn post_json(&self, _: &str, _: &serde_json::Value) -> Result<(u16, String), String> {
+                Ok(self.replies.borrow_mut().pop_front().expect("reply"))
+            }
+        }
+        struct FakeClock {
+            now: Instant,
+        }
+        impl PollClock for FakeClock {
+            fn now(&self) -> Instant {
+                self.now
+            }
+            fn sleep(&mut self, dur: Duration) {
+                self.now += dur;
+            }
+        }
+        struct QuietIo;
+        impl OnboardIo for QuietIo {
+            fn say(&mut self, _: &str) {}
+            fn read_line(&mut self, _: bool) -> Option<String> {
+                Some(String::new())
+            }
+            fn open_browser(&mut self, _: &str) -> bool {
+                true
+            }
+        }
+        let payload = r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-77"}}"#;
+        let b64 = soxbot_core::encoding::base64url_encode_nopad(payload.as_bytes());
+        let jwt = format!("hdr.{b64}.sig");
+        let token_body = format!(
+            r#"{{"access_token":"gpt-at","refresh_token":"gpt-rt","expires_in":3600,"id_token":"{jwt}"}}"#
+        );
+        let http = Scripted {
+            replies: std::cell::RefCell::new(
+                vec![
+                    (200, r#"{"device_auth_id":"d","user_code":"UC","interval":"1"}"#.into()),
+                    (200, r#"{"authorization_code":"ac","code_verifier":"cv"}"#.into()),
+                    (200, token_body),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        };
+        let mut clock = FakeClock {
+            now: Instant::now(),
+        };
+        let mut io = QuietIo;
+        let oauth = soxbot_core::provider::OAuthConfig {
+            kind: "openai_device".into(),
+            account: "CHATGPT_OAUTH".into(),
+            ..Default::default()
+        };
+        let ep = OAuthEndpoints {
+            openai: OpenAiEndpoints {
+                usercode: "http://127.0.0.1:9/u",
+                token: "http://127.0.0.1:9/t",
+                oauth_token: "http://127.0.0.1:9/o",
+                verify_url: "http://127.0.0.1:9/v",
+            },
+            google: GoogleEndpoints {
+                token: "http://127.0.0.1:9/gt",
+                load_code_assist: "http://127.0.0.1:9/lca",
+                client: Some(test_google_client()),
+            },
+        };
+        let out = run_oauth_flow(&http, &mut clock, &oauth, &mut io, Lang::En, ep)
+            .expect("openai device branch");
+        let tok = soxbot_core::provider::oauth::StoredOAuthToken::decode(&out);
+        assert_eq!(tok.access_token, "gpt-at");
+        assert_eq!(tok.account_id.as_deref(), Some("acct-77"));
+    }
+
+    /// **C**：`run_oauth_flow` 的 Google PKCE 分支（端点注入）——回环回调 + 换 token +
+    /// loadCodeAssist。用会自打回调的 io（模拟浏览器）。
+    #[test]
+    fn run_oauth_flow_google_pkce_branch() {
+        use soxbot_core::provider::oauth::PollClock;
+        use std::time::{Duration, Instant};
+        struct FakeClock {
+            now: Instant,
+        }
+        impl PollClock for FakeClock {
+            fn now(&self) -> Instant {
+                self.now
+            }
+            fn sleep(&mut self, dur: Duration) {
+                self.now += dur;
+            }
+        }
+        // 自打回调的 io：从授权 URL 解析 callback_url 与 state，连回去送 code。
+        struct BrowserIo;
+        impl OnboardIo for BrowserIo {
+            fn say(&mut self, _: &str) {}
+            fn read_line(&mut self, _: bool) -> Option<String> {
+                Some(String::new())
+            }
+            fn open_browser(&mut self, url: &str) -> bool {
+                let param = |name: &str| -> String {
+                    url.split(&format!("{name}="))
+                        .nth(1)
+                        .and_then(|r| r.split('&').next())
+                        .unwrap_or_default()
+                        .replace("%3A", ":")
+                        .replace("%2F", "/")
+                        .replace("%2f", "/")
+                };
+                let cb = param("redirect_uri");
+                let state = param("state");
+                assert!(cb.starts_with("http://127.0.0.1:"), "cb={cb}");
+                assert!(!state.is_empty(), "state must be present");
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(80));
+                    let host_port = cb.trim_start_matches("http://").split('/').next().unwrap();
+                    let mut it = host_port.split(':');
+                    let host = it.next().unwrap_or("127.0.0.1");
+                    let p: u16 = it.next().unwrap().parse().unwrap();
+                    let _ = std::net::TcpStream::connect((host, p)).and_then(|mut s| {
+                        use std::io::Write;
+                        write!(s, "GET /callback?code=gc-1&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")?;
+                        s.flush()
+                    });
+                });
+                true
+            }
+        }
+        // 端点走本地 stub（token + loadCodeAssist 两个 POST）。
+        let (port, stub) = spawn_http_stub(vec![
+            (200, r#"{"access_token":"ga","refresh_token":"gr","expires_in":3600}"#.into()),
+            (200, r#"{"cloudaicompanionProject":"proj-9"}"#.into()),
+        ]);
+        let token_url: &'static str = Box::leak(format!("http://127.0.0.1:{port}/token").into_boxed_str());
+        let lca_url: &'static str =
+            Box::leak(format!("http://127.0.0.1:{port}/loadCodeAssist").into_boxed_str());
+        let oauth = soxbot_core::provider::OAuthConfig {
+            kind: "google_pkce".into(),
+            account: "GEMINI_OAUTH".into(),
+            ..Default::default()
+        };
+        let ep = OAuthEndpoints {
+            openai: OpenAiEndpoints {
+                usercode: "http://x",
+                token: "http://x",
+                oauth_token: "http://x",
+                verify_url: "http://x",
+            },
+            google: GoogleEndpoints {
+                token: token_url,
+                load_code_assist: lca_url,
+                client: Some(test_google_client()),
+            },
+        };
+        let mut io = BrowserIo;
+        let mut clock = FakeClock {
+            now: Instant::now(),
+        };
+        let http = soxbot_core::provider::oauth::UreqExchange;
+        let out = run_oauth_flow(&http, &mut clock, &oauth, &mut io, Lang::En, ep)
+            .expect("google pkce branch");
+        let tok = soxbot_core::provider::oauth::StoredOAuthToken::decode(&out);
+        assert_eq!(tok.access_token, "ga");
+        assert_eq!(tok.project.as_deref(), Some("proj-9"));
+        let seen = stub.join().expect("stub");
+        assert_eq!(seen.len(), 2, "换 token + loadCodeAssist");
+    }
+
+    /// **C**：Google client 未配置（环境变量没设）⇒ 明确报错，不发起网络请求。
+    #[test]
+    fn run_oauth_flow_google_pkce_missing_client_fails_closed() {
+        use std::time::Instant;
+        struct FakeClock {
+            now: Instant,
+        }
+        impl soxbot_core::provider::oauth::PollClock for FakeClock {
+            fn now(&self) -> Instant {
+                self.now
+            }
+            fn sleep(&mut self, dur: std::time::Duration) {
+                self.now += dur;
+            }
+        }
+        struct QuietIo;
+        impl OnboardIo for QuietIo {
+            fn say(&mut self, _: &str) {}
+            fn read_line(&mut self, _: bool) -> Option<String> {
+                None
+            }
+        }
+        let oauth = soxbot_core::provider::OAuthConfig {
+            kind: "google_pkce".into(),
+            account: "GEMINI_OAUTH".into(),
+            ..Default::default()
+        };
+        let ep = OAuthEndpoints {
+            openai: OpenAiEndpoints {
+                usercode: "http://x",
+                token: "http://x",
+                oauth_token: "http://x",
+                verify_url: "http://x",
+            },
+            google: GoogleEndpoints {
+                token: "http://127.0.0.1:9/t",
+                load_code_assist: "http://127.0.0.1:9/l",
+                client: None,
+            },
+        };
+        let mut io = QuietIo;
+        let mut clock = FakeClock {
+            now: Instant::now(),
+        };
+        let http = soxbot_core::provider::oauth::UreqExchange;
+        let err = run_oauth_flow(&http, &mut clock, &oauth, &mut io, Lang::En, ep).unwrap_err();
+        assert!(
+            err.contains(soxbot_core::provider::oauth::GOOGLE_CLIENT_ID_ENV),
+            "{err}"
+        );
+        assert!(
+            err.contains(soxbot_core::provider::oauth::GOOGLE_CLIENT_SECRET_ENV),
+            "{err}"
+        );
     }
 
     /// `RealOAuth` 未知 kind ⇒ 明确报错（不静默）。

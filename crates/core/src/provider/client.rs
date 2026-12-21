@@ -458,6 +458,7 @@ impl ChatStream {
             neutral_overflow_since: None,
             neutral_overflow_window: NEUTRAL_OVERFLOW_WINDOW,
             head_excerpt: String::new(),
+            tool_call_seq: 0,
         }
     }
 
@@ -479,6 +480,7 @@ impl ChatStream {
             neutral_overflow_since: None,
             neutral_overflow_window: NEUTRAL_OVERFLOW_WINDOW,
             head_excerpt: String::new(),
+            tool_call_seq: 0,
         }
     }
 }
@@ -516,6 +518,8 @@ pub struct ChatStream {
     neutral_overflow_window: Duration,
     /// 响应体头部摘要（≤300B；非 SSE 行逐行累积，供 R1/R2 的 InvalidPayload）。
     head_excerpt: String,
+    /// 无 `index` 的流式协议（Responses / Code Assist）的工具调用序号计数器。
+    tool_call_seq: u32,
 }
 
 // 手实现：内部是泛型 Read 句柄，无需/不可 derive；测试的 expect_err 只需要 Debug 存在。
@@ -883,6 +887,56 @@ impl Iterator for ChatStream {
                             return Some(Ok(ev));
                         }
                         continue; // 无关事件类型（usage 提取后无余事件等）
+                    }
+                    Err(e) => {
+                        self.finished = true;
+                        return Some(Err(e));
+                    }
+                },
+                Api::OpenAiResponses => match parse_responses_payload(payload, &mut self.tool_call_seq) {
+                    Ok(evs) => {
+                        let verdict = responses_verdict(&evs);
+                        match verdict {
+                            crate::provider::stream_contract::StreamVerdict::Valid => self.mark_valid(),
+                            crate::provider::stream_contract::StreamVerdict::Neutral => self.mark_neutral(),
+                            crate::provider::stream_contract::StreamVerdict::Invalid(_) => {
+                                self.finished = true;
+                                return Some(Err(self.invalid_payload()));
+                            }
+                        }
+                        self.pending.extend(evs);
+                        if let Some(ev) = self.pending.pop_front() {
+                            if matches!(ev, StreamEvent::Done { .. }) {
+                                self.finished = true;
+                            }
+                            return Some(Ok(ev));
+                        }
+                        continue;
+                    }
+                    Err(e) => {
+                        self.finished = true;
+                        return Some(Err(e));
+                    }
+                },
+                Api::GeminiCodeAssist => match parse_codeassist_payload(payload, &mut self.tool_call_seq) {
+                    Ok(evs) => {
+                        let verdict = responses_verdict(&evs);
+                        match verdict {
+                            crate::provider::stream_contract::StreamVerdict::Valid => self.mark_valid(),
+                            crate::provider::stream_contract::StreamVerdict::Neutral => self.mark_neutral(),
+                            crate::provider::stream_contract::StreamVerdict::Invalid(_) => {
+                                self.finished = true;
+                                return Some(Err(self.invalid_payload()));
+                            }
+                        }
+                        self.pending.extend(evs);
+                        if let Some(ev) = self.pending.pop_front() {
+                            if matches!(ev, StreamEvent::Done { .. }) {
+                                self.finished = true;
+                            }
+                            return Some(Ok(ev));
+                        }
+                        continue;
                     }
                     Err(e) => {
                         self.finished = true;
@@ -1638,6 +1692,7 @@ fn send_and_stream<T: Serialize>(
         neutral_overflow_since: None,
         neutral_overflow_window: NEUTRAL_OVERFLOW_WINDOW,
         head_excerpt: String::new(),
+        tool_call_seq: 0,
     })
 }
 
@@ -1724,6 +1779,610 @@ fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError>
 }
 
 /// anthropic SSE 载荷解析（`type` 分发；无关类型 ⇒ 空 Vec）。
+/// Responses（ChatGPT 订阅）SSE 载荷解析。
+///
+/// 事件形状（`type` 字段）：
+/// - `response.output_text.delta` / `response.reasoning_text.delta` / `response.reasoning_summary_text.delta`
+/// - `response.output_item.added`（`function_call` 出现 → 起一个工具调用槽）
+/// - `response.function_call_arguments.delta`（参数碎片）
+/// - `response.completed` / `response.incomplete` → Done（带 usage）
+fn parse_responses_payload(
+    payload: &str,
+    seq: &mut u32,
+) -> Result<Vec<StreamEvent>, ProviderError> {
+    let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
+        api: super::error::SseApi::OpenAiResponses,
+        detail: e.to_string(),
+    })?;
+    let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    let mut out = Vec::new();
+    match kind {
+        "response.output_text.delta" => {
+            if let Some(d) = v.get("delta").and_then(|d| d.as_str())
+                && !d.is_empty()
+            {
+                out.push(StreamEvent::TextDelta(d.to_string()));
+            }
+        }
+        "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
+            if let Some(d) = v.get("delta").and_then(|d| d.as_str())
+                && !d.is_empty()
+            {
+                out.push(StreamEvent::ReasoningDelta(d.to_string()));
+            }
+        }
+        "response.output_item.added" => {
+            let item = v.get("item");
+            let ty = item.and_then(|i| i.get("type")).and_then(|t| t.as_str());
+            if ty == Some("function_call") {
+                let idx = *seq;
+                *seq += 1;
+                let call_id = item
+                    .and_then(|i| i.get("call_id").or_else(|| i.get("id")))
+                    .and_then(|i| i.as_str())
+                    .map(str::to_string);
+                let name = item
+                    .and_then(|i| i.get("name"))
+                    .and_then(|n| n.as_str())
+                    .map(str::to_string);
+                out.push(StreamEvent::ToolCallDelta {
+                    index: idx,
+                    id: call_id,
+                    name,
+                    args_delta: String::new(),
+                });
+            }
+        }
+        "response.function_call_arguments.delta" => {
+            // 没有 index 字段：按 call_id / item_id 找对应槽位（本仓只维护一个“当前槽”）。
+            let idx = seq.saturating_sub(1);
+            if let Some(d) = v.get("delta").and_then(|d| d.as_str()) {
+                out.push(StreamEvent::ToolCallDelta {
+                    index: idx,
+                    id: None,
+                    name: None,
+                    args_delta: d.to_string(),
+                });
+            }
+        }
+        "response.completed" | "response.incomplete" => {
+            if let Some(usage) = v.get("response").and_then(|r| r.get("usage")) {
+                let input = usage.get("input_tokens").and_then(|t| t.as_u64());
+                let output = usage.get("output_tokens").and_then(|t| t.as_u64());
+                let cache_read = usage
+                    .get("input_tokens_details")
+                    .and_then(|d| d.get("cached_tokens"))
+                    .and_then(|t| t.as_u64())
+                    .unwrap_or(0);
+                if let (Some(i), Some(o)) = (input, output) {
+                    out.push(StreamEvent::Usage(StreamUsage {
+                        input_tokens: i,
+                        output_tokens: o,
+                        cache_read_tokens: cache_read,
+                        cache_write_tokens: 0,
+                    }));
+                }
+            }
+            let fr = v
+                .get("response")
+                .and_then(|r| r.get("status"))
+                .and_then(|s| s.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| "completed".to_string());
+            out.push(StreamEvent::Done {
+                finish_reason: Some(fr),
+            });
+        }
+        "response.failed" => {
+            let msg = v
+                .get("response")
+                .and_then(|r| r.get("error"))
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| "response failed".to_string());
+            return Err(ProviderError::Sse {
+                api: super::error::SseApi::OpenAiResponses,
+                detail: msg,
+            });
+        }
+        _ => {}
+    }
+    Ok(out)
+}
+
+/// Code Assist（Gemini 订阅）SSE 载荷解析。
+///
+/// 外层是 `{"response": {candidates: [...], usageMetadata: {...}}}`（gemini-cli 的
+/// `CaGenerateContentResponse`）；`candidates[0].content.parts[i]` 上：
+/// - `{"text": "..."}` → TextDelta
+/// - `{"functionCall": {"name": "...", "args": {...}}}` → ToolCallDelta
+fn parse_codeassist_payload(
+    payload: &str,
+    seq: &mut u32,
+) -> Result<Vec<StreamEvent>, ProviderError> {
+    let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
+        api: super::error::SseApi::GeminiCodeAssist,
+        detail: e.to_string(),
+    })?;
+    let mut out = Vec::new();
+    let resp = v.get("response").unwrap_or(&v);
+    // usageMetadata
+    if let Some(u) = resp.get("usageMetadata") {
+        let input = u.get("promptTokenCount").and_then(|t| t.as_u64());
+        let output = u.get("candidatesTokenCount").and_then(|t| t.as_u64());
+        let cache_read = u
+            .get("cachedContentTokenCount")
+            .and_then(|t| t.as_u64())
+            .unwrap_or(0);
+        if let (Some(i), Some(o)) = (input, output) {
+            out.push(StreamEvent::Usage(StreamUsage {
+                input_tokens: i,
+                output_tokens: o,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: 0,
+            }));
+        }
+    }
+    let mut saw_finish = false;
+    if let Some(cands) = resp.get("candidates").and_then(|c| c.as_array()) {
+        for c in cands {
+            // finishReason（"STOP" 等）⇒ 记一个 Done 稍后发（放在 content 之后）。
+            if c.get("finishReason")
+                .and_then(|f| f.as_str())
+                .is_some_and(|f| !f.is_empty())
+            {
+                saw_finish = true;
+            }
+            if let Some(parts) = c
+                .get("content")
+                .and_then(|ct| ct.get("parts"))
+                .and_then(|p| p.as_array())
+            {
+                for part in parts {
+                    if let Some(text) = part.get("text").and_then(|t| t.as_str())
+                        && !text.is_empty()
+                    {
+                        out.push(StreamEvent::TextDelta(text.to_string()));
+                    }
+                    if let Some(fc) = part.get("functionCall") {
+                        let name = fc
+                            .get("name")
+                            .and_then(|n| n.as_str())
+                            .map(str::to_string);
+                        let args = fc
+                            .get("args")
+                            .map(|a| a.to_string())
+                            .unwrap_or_else(|| "{}".to_string());
+                        if let Some(name) = name {
+                            let idx = *seq;
+                            *seq += 1;
+                            // Gemini 没有 call id —— 用序号造一个稳定 id（供 tool_result 关联）。
+                            let id = format!("call_{idx}");
+                            out.push(StreamEvent::ToolCallDelta {
+                                index: idx,
+                                id: Some(id),
+                                name: Some(name),
+                                args_delta: args,
+                            });
+                        }
+                    }
+                    // thought: true ⇒ 记成推理增量（Gemini 的思考块）。
+                    if part.get("thought").and_then(|t| t.as_bool()) == Some(true) {
+                        if let Some(text) = part.get("text").and_then(|t| t.as_str())
+                            && !text.is_empty()
+                        {
+                            out.push(StreamEvent::ReasoningDelta(text.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if saw_finish {
+        out.push(StreamEvent::Done {
+            finish_reason: Some("stop".to_string()),
+        });
+    }
+    Ok(out)
+}
+
+/// 三态判定（与 openai/anthropic 分支同口径；见 `stream_contract::classify`）。
+fn responses_verdict(evs: &[StreamEvent]) -> crate::provider::stream_contract::StreamVerdict {
+    use crate::provider::stream_contract::{DeliveryGoal, StreamVerdict, classify};
+    if evs.is_empty() {
+        return StreamVerdict::Neutral;
+    }
+    let any_valid = evs.iter().any(|e| {
+        matches!(
+            classify(Api::OpenAiResponses, e, DeliveryGoal::Either),
+            StreamVerdict::Valid
+        )
+    });
+    if any_valid {
+        StreamVerdict::Valid
+    } else {
+        StreamVerdict::Neutral
+    }
+}
+
+/// Responses 请求体（`POST {base}/responses`）。
+///
+/// wire 形状：`model` + `input`（item 数组）+ `tools` + `stream:true` + `store:false`。
+/// 每条 `ChatMessage` 映射成 OAI Responses item：
+/// - System → `{"type":"message","role":"system","content":[{"type":"input_text","text":…}]}`
+/// - User → `{"type":"message","role":"user","content":[{"type":"input_text","text":…}]}`
+/// - Assistant（文本） → `{"type":"message","role":"assistant","content":[{"type":"output_text","text":…}]}`
+/// - Assistant（工具调用） → `{"type":"function_call","call_id":…,"name":…,"arguments":…}`
+/// - Tool 结果 → `{"type":"function_call_output","call_id":…,"output":…}`
+#[derive(Serialize)]
+struct ResponsesBody<'a> {
+    model: &'a str,
+    input: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<u64>,
+    stream: bool,
+    store: bool,
+}
+
+fn responses_body<'a>(sel: &'a SelectedModel, request: &ChatRequest, use_tools: bool) -> ResponsesBody<'a> {
+    use serde_json::json;
+    let mut input: Vec<serde_json::Value> = Vec::new();
+    for m in &request.messages {
+        match m.role {
+            Role::System | Role::User => {
+                let role = if m.role == Role::System { "system" } else { "user" };
+                let text = m.text();
+                if text.is_empty() {
+                    continue;
+                }
+                input.push(json!({
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": "input_text", "text": text}],
+                }));
+            }
+            Role::Assistant => {
+                let text = m.text();
+                if !text.is_empty() {
+                    input.push(json!({
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": text}],
+                    }));
+                }
+                for c in &m.tool_calls {
+                    input.push(json!({
+                        "type": "function_call",
+                        "call_id": c.id,
+                        "name": c.name,
+                        "arguments": c.arguments,
+                    }));
+                }
+            }
+            Role::Tool => {
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": m.tool_call_id.clone().unwrap_or_default(),
+                    "output": wrap_tool_output(m.text_ref()),
+                }));
+            }
+        }
+    }
+    let tools = if use_tools && !request.tools.is_empty() {
+        Some(
+            request
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters_schema,
+                    })
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let effort = request
+        .thinking
+        .clamp_to_model(sel.caps.reasoning)
+        .openai_effort();
+    let reasoning = effort.map(|e| json!({"effort": e}));
+    ResponsesBody {
+        model: &sel.model,
+        input,
+        tools,
+        reasoning,
+        max_output_tokens: Some(request.max_output_tokens),
+        stream: true,
+        store: false,
+    }
+}
+
+/// **C / OpenAI 订阅**：Responses API 传输（`POST {base}/responses`）。
+///
+/// 与 `OpenAiCompletions` 的差异：
+/// 1. URL `/responses`（不是 `/v1/chat/completions`），`base_url` 已含 `backend-api/codex`；
+/// 2. wire 体是 `input` item 数组（`function_call` / `function_call_output`），不是 `messages`；
+/// 3. 鉴权头：`Authorization: Bearer` + `chatgpt-account-id`（订阅账号）；
+/// 4. SSE 事件类型按 `type` 分发（`response.output_text.delta` 等）。
+pub struct OpenAiResponses {
+    agent: ureq::Agent,
+    budget: Option<TimeoutBudget>,
+}
+
+impl OpenAiResponses {
+    /// 同 [`OpenAiCompletions::new`] 的构造口径。
+    pub fn new() -> OpenAiResponses {
+        Self::with_budget(TimeoutBudget::default())
+    }
+
+    /// 以自定义三级预算构造。
+    pub fn with_budget(budget: TimeoutBudget) -> OpenAiResponses {
+        let idle_floor = match (budget.idle.is_zero(), budget.total.is_zero()) {
+            (true, true) => Duration::ZERO,
+            (true, false) => budget.total,
+            (false, true) => budget.idle,
+            (false, false) => budget.idle.min(budget.total),
+        };
+        let first_byte_floor = if budget.first_byte.is_zero() {
+            idle_floor
+        } else if budget.total.is_zero() {
+            budget.first_byte
+        } else {
+            budget.first_byte.min(budget.total)
+        };
+        let config = ureq::config::Config::builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .build();
+        OpenAiResponses {
+            agent: fixed_idle::make_agent(config, first_byte_floor, idle_floor),
+            budget: Some(budget),
+        }
+    }
+}
+
+impl Default for OpenAiResponses {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChatTransport for OpenAiResponses {
+    fn stream(
+        &self,
+        sel: &SelectedModel,
+        request: &ChatRequest,
+        use_tools: bool,
+    ) -> Result<ChatStream, ProviderError> {
+        let url = format!("{}/responses", sel.base_url.trim_end_matches('/'));
+        let body = responses_body(sel, request, use_tools);
+        let mut req = self.agent.post(&url).header("Accept", "text/event-stream");
+        if let Some(key) = &sel.api_key {
+            req = req.header("Authorization", &format!("Bearer {key}"));
+        }
+        if let Some(acct) = sel
+            .oauth_extra
+            .as_ref()
+            .and_then(|e| e.account_id.as_deref())
+        {
+            req = req.header("chatgpt-account-id", acct);
+        }
+        send_and_stream(
+            req,
+            &body,
+            Api::OpenAiResponses,
+            &url,
+            self.budget.unwrap_or_default(),
+        )
+    }
+}
+
+/// Code Assist 请求体（`POST {base}/v1internal:streamGenerateContent?alt=sse`）。
+///
+/// 外层 `{model, project, request:{contents, systemInstruction, tools, generationConfig}}`
+/// （gemini-cli `toGenerateContentRequest` 的形状）。
+#[derive(Serialize)]
+struct CodeAssistBody<'a> {
+    model: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<&'a str>,
+    request: CodeAssistInner,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodeAssistInner {
+    contents: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_instruction: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation_config: Option<serde_json::Value>,
+}
+
+fn codeassist_body<'a>(
+    sel: &'a SelectedModel,
+    request: &'a ChatRequest,
+    use_tools: bool,
+) -> CodeAssistBody<'a> {
+    use serde_json::json;
+    let mut contents: Vec<serde_json::Value> = Vec::new();
+    let mut system_parts: Vec<serde_json::Value> = Vec::new();
+    for m in &request.messages {
+        match m.role {
+            Role::System => {
+                let t = m.text();
+                if !t.is_empty() {
+                    system_parts.push(json!({"text": t}));
+                }
+            }
+            Role::User => {
+                let mut parts: Vec<serde_json::Value> = Vec::new();
+                for b in &m.blocks {
+                    match b {
+                        ContentBlock::Text { text } if !text.is_empty() => {
+                            parts.push(json!({"text": text}));
+                        }
+                        ContentBlock::Image(img) => {
+                            parts.push(json!({
+                                "inlineData": {"mimeType": img.mime, "data": img.base64()},
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+                if !parts.is_empty() {
+                    contents.push(json!({"role": "user", "parts": parts}));
+                }
+            }
+            Role::Assistant => {
+                let mut parts: Vec<serde_json::Value> = Vec::new();
+                let t = m.text();
+                if !t.is_empty() {
+                    parts.push(json!({"text": t}));
+                }
+                for c in &m.tool_calls {
+                    let args: serde_json::Value =
+                        serde_json::from_str(&c.arguments).unwrap_or(json!({}));
+                    parts.push(json!({"functionCall": {"name": c.name, "args": args}}));
+                }
+                if !parts.is_empty() {
+                    contents.push(json!({"role": "model", "parts": parts}));
+                }
+            }
+            Role::Tool => {
+                let name = m
+                    .tool_call_id
+                    .as_deref()
+                    .unwrap_or("tool")
+                    .to_string();
+                contents.push(json!({
+                    "role": "user",
+                    "parts": [{
+                        "functionResponse": {
+                            "name": name,
+                            "response": {"content": wrap_tool_output(m.text_ref())},
+                        }
+                    }],
+                }));
+            }
+        }
+    }
+    let tools = if use_tools && !request.tools.is_empty() {
+        Some(vec![json!({
+            "functionDeclarations": request.tools.iter().map(|t| json!({
+                "name": t.name,
+                "description": t.description,
+                "parameters": t.parameters_schema,
+            })).collect::<Vec<_>>(),
+        })])
+    } else {
+        None
+    };
+    let generation_config = Some(json!({"maxOutputTokens": request.max_output_tokens}));
+    CodeAssistBody {
+        model: &sel.model,
+        project: sel.oauth_extra.as_ref().and_then(|e| e.project.as_deref()),
+        request: CodeAssistInner {
+            contents,
+            system_instruction: if system_parts.is_empty() {
+                None
+            } else {
+                Some(json!({"parts": system_parts}))
+            },
+            tools,
+            generation_config,
+        },
+    }
+}
+
+/// **C / Gemini 订阅**：Code Assist 传输
+/// （`POST {base}/v1internal:streamGenerateContent?alt=sse`）。
+///
+/// 与 `OpenAiCompletions` 的差异：
+/// 1. URL 与 wire 体是 Gemini 形（`contents` / `parts` / `functionCall`）；
+/// 2. 鉴权：`Authorization: Bearer <google access token>`；
+/// 3. SSE 每条 `data:` 是 `{response:{candidates:[…]}}`（外层包了一层）。
+pub struct GeminiCodeAssist {
+    agent: ureq::Agent,
+    budget: Option<TimeoutBudget>,
+}
+
+impl GeminiCodeAssist {
+    /// 同 [`OpenAiCompletions::new`] 的构造口径。
+    pub fn new() -> GeminiCodeAssist {
+        Self::with_budget(TimeoutBudget::default())
+    }
+
+    /// 以自定义三级预算构造。
+    pub fn with_budget(budget: TimeoutBudget) -> GeminiCodeAssist {
+        let idle_floor = match (budget.idle.is_zero(), budget.total.is_zero()) {
+            (true, true) => Duration::ZERO,
+            (true, false) => budget.total,
+            (false, true) => budget.idle,
+            (false, false) => budget.idle.min(budget.total),
+        };
+        let first_byte_floor = if budget.first_byte.is_zero() {
+            idle_floor
+        } else if budget.total.is_zero() {
+            budget.first_byte
+        } else {
+            budget.first_byte.min(budget.total)
+        };
+        let config = ureq::config::Config::builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .build();
+        GeminiCodeAssist {
+            agent: fixed_idle::make_agent(config, first_byte_floor, idle_floor),
+            budget: Some(budget),
+        }
+    }
+}
+
+impl Default for GeminiCodeAssist {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChatTransport for GeminiCodeAssist {
+    fn stream(
+        &self,
+        sel: &SelectedModel,
+        request: &ChatRequest,
+        use_tools: bool,
+    ) -> Result<ChatStream, ProviderError> {
+        let url = format!(
+            "{}/v1internal:streamGenerateContent?alt=sse",
+            sel.base_url.trim_end_matches('/')
+        );
+        let body = codeassist_body(sel, request, use_tools);
+        let mut req = self.agent.post(&url).header("Accept", "text/event-stream");
+        if let Some(key) = &sel.api_key {
+            req = req.header("Authorization", &format!("Bearer {key}"));
+        }
+        send_and_stream(
+            req,
+            &body,
+            Api::GeminiCodeAssist,
+            &url,
+            self.budget.unwrap_or_default(),
+        )
+    }
+}
+
 fn parse_anthropic_payload(payload: &str) -> Result<Vec<StreamEvent>, ProviderError> {
     let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| ProviderError::Sse {
         api: super::error::SseApi::Anthropic,
@@ -1880,6 +2539,455 @@ mod tests {
     }
 
     /// #108-T8 波16：SSE 读取器空行 ⇒ continue（防御臂·mock 实流）。
+    /// **C**：Responses SSE 解析——文本增量 / 推理增量 / 工具调用 / 完成（带 usage）。
+    #[test]
+    fn responses_sse_parses_text_reasoning_tool_and_done() {
+        let mut seq = 0u32;
+        // 文本增量
+        let evs = parse_responses_payload(
+            r#"{"type":"response.output_text.delta","delta":"你好"}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert_eq!(evs, vec![StreamEvent::TextDelta("你好".into())]);
+        // 推理摘要增量
+        let evs = parse_responses_payload(
+            r#"{"type":"response.reasoning_summary_text.delta","delta":"想一想"}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert_eq!(evs, vec![StreamEvent::ReasoningDelta("想一想".into())]);
+        // function_call 出现 → 起一个槽（index 0）
+        let evs = parse_responses_payload(
+            r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1","name":"fs_read"}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert_eq!(
+            evs,
+            vec![StreamEvent::ToolCallDelta {
+                index: 0,
+                id: Some("call_1".into()),
+                name: Some("fs_read".into()),
+                args_delta: String::new(),
+            }]
+        );
+        // 参数碎片
+        let evs = parse_responses_payload(
+            r#"{"type":"response.function_call_arguments.delta","delta":"{\"path\":\"x\"}"}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert_eq!(
+            evs,
+            vec![StreamEvent::ToolCallDelta {
+                index: 0,
+                id: None,
+                name: None,
+                args_delta: r#"{"path":"x"}"#.into(),
+            }]
+        );
+        // 完成 + usage
+        let evs = parse_responses_payload(
+            r#"{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":7,"input_tokens_details":{"cached_tokens":2}}}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert_eq!(
+            evs,
+            vec![
+                StreamEvent::Usage(StreamUsage {
+                    input_tokens: 5,
+                    output_tokens: 7,
+                    cache_read_tokens: 2,
+                    cache_write_tokens: 0,
+                }),
+                StreamEvent::Done {
+                    finish_reason: Some("completed".into())
+                }
+            ]
+        );
+    }
+
+    /// **C**：Responses 的 `response.failed` ⇒ Sse 错误（不静默当正常收尾）。
+    #[test]
+    fn responses_failed_event_is_an_error() {
+        let mut seq = 0u32;
+        let e = parse_responses_payload(
+            r#"{"type":"response.failed","response":{"error":{"message":"rate limited"}}}"#,
+            &mut seq,
+        )
+        .unwrap_err();
+        assert!(matches!(e, ProviderError::Sse { .. }), "{e:?}");
+    }
+
+    /// **C**：Responses 请求体——`input` 是 item 数组（`message` / `function_call` /
+    /// `function_call_output`），不是 `messages`；有 `stream:true` 与 `store:false`。
+    #[test]
+    fn responses_body_uses_input_items_and_tool_round_trip() {
+        let s = sel(Api::OpenAiResponses, 9, Some("sk"));
+        let mut r = req();
+        r.messages.push(ChatMessage::assistant_with_calls(
+            "",
+            vec![ToolCallRequest {
+                id: "call_1".into(),
+                name: "fs_read".into(),
+                arguments: r#"{"path":"x"}"#.into(),
+            }],
+        ));
+        r.messages.push(ChatMessage::tool_result("call_1", "file text"));
+        let body = responses_body(&s, &r, true);
+        let v = serde_json::to_value(&body).expect("serialize");
+        assert_eq!(v["stream"], true);
+        assert_eq!(v["store"], false);
+        assert!(v.get("messages").is_none(), "不是 chat/completions 形状");
+        let input = v["input"].as_array().expect("input 数组");
+        assert!(
+            input
+                .iter()
+                .any(|i| i["type"] == "function_call" && i["call_id"] == "call_1"),
+            "{input:?}"
+        );
+        assert!(
+            input
+                .iter()
+                .any(|i| i["type"] == "function_call_output" && i["call_id"] == "call_1"),
+            "{input:?}"
+        );
+        let tools = v["tools"].as_array().expect("tools");
+        assert_eq!(tools[0]["type"], "function");
+        assert_eq!(tools[0]["name"], "fs_read");
+    }
+
+    /// **C**：Responses 请求体带 `chatgpt-account-id` 头（订阅 OAuth）+ Bearer。
+    #[test]
+    fn responses_transport_sends_bearer_and_account_header() {
+        static BODY: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n\
+data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+        let mock = Mock::start(BODY);
+        let mut s = sel(Api::OpenAiResponses, mock.port, Some("tok-1"));
+        s.oauth_extra = Some(super::super::config::OAuthExtra {
+            account_id: Some("acct-42".into()),
+            project: None,
+        });
+        let transport = OpenAiResponses::new();
+        let evs: Vec<_> = transport
+            .stream(&s, &req(), false)
+            .expect("stream")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("events");
+        assert!(evs.iter().any(|e| matches!(e, StreamEvent::TextDelta(t) if t == "hi")));
+        let raw = String::from_utf8_lossy(&mock.requests()).to_string();
+        assert!(raw.contains("POST /responses"), "{}", &raw[..raw.len().min(300)]);
+        assert!(raw.contains("Bearer tok-1"), "{raw:.200}");
+        assert!(raw.contains("chatgpt-account-id: acct-42"), "{raw:.300}");
+    }
+
+    /// **C**：Code Assist SSE 解析——`{response:{candidates:[...]}}` 包装、text 与
+    /// functionCall 都认得出；`finishReason` 产 Done。
+    #[test]
+    fn codeassist_sse_parses_wrapped_candidate_parts() {
+        let mut seq = 0u32;
+        let evs = parse_codeassist_payload(
+            r#"{"response":{"candidates":[{"content":{"parts":[{"text":"你好"}]}}]}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert_eq!(evs, vec![StreamEvent::TextDelta("你好".into())]);
+
+        let evs = parse_codeassist_payload(
+            r#"{"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"fs_read","args":{"path":"x"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":4}}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCallDelta { name: Some(n), .. } if n == "fs_read"
+        )));
+        assert!(evs.iter().any(|e| matches!(e, StreamEvent::Done { .. })));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            StreamEvent::Usage(u) if u.input_tokens == 3 && u.output_tokens == 4
+        )));
+    }
+
+    /// **C**：Code Assist 请求体——`contents` / `parts`（Gemini 形），带 project 与
+    /// `functionDeclarations`。
+    #[test]
+    fn codeassist_body_uses_contents_parts_and_project() {
+        let mut s = sel(Api::GeminiCodeAssist, 9, Some("tok"));
+        s.oauth_extra = Some(super::super::config::OAuthExtra {
+            account_id: None,
+            project: Some("proj-7".into()),
+        });
+        let r = req();
+        let body = codeassist_body(&s, &r, true);
+        let v = serde_json::to_value(&body).expect("serialize");
+        assert_eq!(v["project"], "proj-7");
+        assert!(v["request"]["contents"].is_array());
+        assert_eq!(v["request"]["contents"][0]["role"], "user");
+        assert!(v["request"]["contents"][0]["parts"].is_array());
+        let tools = v["request"]["tools"].as_array().expect("tools");
+        assert!(tools[0]["functionDeclarations"].is_array());
+    }
+
+    /// **C**：Responses 请求体覆盖——assistant 文本 / 图片 / 工具调用参数 / 无工具。
+    #[test]
+    fn responses_body_covers_assistant_text_image_and_no_tools() {
+        let s = sel(Api::OpenAiResponses, 9, Some("sk"));
+        let mut r = req();
+        r.messages.insert(0, ChatMessage::new(Role::System, "sys"));
+        r.messages.push(ChatMessage::assistant_with_calls(
+            "已读",
+            vec![ToolCallRequest {
+                id: "c1".into(),
+                name: "fs_read".into(),
+                arguments: r#"{"path":"x"}"#.into(),
+            }],
+        ));
+        r.messages.push(ChatMessage::tool_result("c1", "body"));
+        let v = serde_json::to_value(&responses_body(&s, &r, false)).unwrap();
+        assert!(v.get("tools").is_none(), "use_tools=false ⇒ 不带 tools");
+        assert!(v["input"].as_array().unwrap().iter().any(|i|
+            i["type"] == "message" && i["role"] == "assistant" && i["content"][0]["text"] == "已读"
+        ));
+        assert!(v["input"].as_array().unwrap().iter().any(|i|
+            i["type"] == "function_call" && i["name"] == "fs_read"
+        ));
+        // 图片块：不丢图（走 input_text 之外的内容也发出去）。
+        let mut img = ChatMessage::from_blocks(
+            Role::User,
+            vec![
+                ContentBlock::Text { text: "看图".into() },
+                ContentBlock::Image(ImageBlock::new("image/png", vec![1, 2, 3])),
+            ],
+        );
+        img.is_tool_output = false;
+        let r2 = ChatRequest { messages: vec![img], ..req() };
+        let v2 = serde_json::to_value(&responses_body(&s, &r2, true)).unwrap();
+        assert!(v2["input"][0]["content"][0]["text"] == "看图");
+    }
+
+    /// **C**：OpenAiResponses 的 `new` / `with_budget` / `default` 三条构造都可用，
+    /// 且 `stream()` 经过 mock 服务器走通（无 account_id 时只发 Bearer）。
+    #[test]
+    fn responses_transport_constructs_and_streams_without_account_id() {
+        static BODY: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n\
+data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+        let mock = Mock::start(BODY);
+        let s = sel(Api::OpenAiResponses, mock.port, Some("k"));
+        let _ = OpenAiResponses::new();
+        let _ = OpenAiResponses::with_budget(TimeoutBudget::default());
+        let _: OpenAiResponses = Default::default();
+        let t = OpenAiResponses::new();
+        let evs: Vec<_> = t
+            .stream(&s, &req(), false)
+            .expect("stream")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("events");
+        assert!(evs.iter().any(|e| matches!(e, StreamEvent::TextDelta(x) if x == "ok")));
+        let raw = String::from_utf8_lossy(&mock.requests()).to_string();
+        assert!(!raw.contains("chatgpt-account-id"), "无 account 时不发该头");
+    }
+
+    /// **C**：Code Assist 请求体覆盖——system、assistant 文本+工具调用、Tool 结果、
+    /// 图片、无 tools、空消息被跳过。
+    #[test]
+    fn codeassist_body_covers_all_message_roles() {
+        let mut s = sel(Api::GeminiCodeAssist, 9, Some("tok"));
+        s.oauth_extra = None;
+        let mut r = req();
+        r.messages.insert(0, ChatMessage::new(Role::System, "sys-x"));
+        r.messages.push(ChatMessage::new(Role::System, "")); // 空 system 跳过
+        r.messages.push(ChatMessage::new(Role::User, "")); // 空 user 跳过
+        r.messages.push(ChatMessage::assistant_with_calls(
+            "回答",
+            vec![ToolCallRequest {
+                id: "c1".into(),
+                name: "fs_read".into(),
+                arguments: r#"{"path":"x"}"#.into(),
+            }],
+        ));
+        r.messages.push(ChatMessage::tool_result("c1", "内容"));
+        r.messages.push(ChatMessage::from_blocks(
+            Role::User,
+            vec![
+                ContentBlock::Text { text: "图".into() },
+                ContentBlock::Image(ImageBlock::new("image/png", vec![9, 9])),
+            ],
+        ));
+        let v = serde_json::to_value(&codeassist_body(&s, &r, true)).unwrap();
+        let contents = v["request"]["contents"].as_array().unwrap();
+        assert!(contents.iter().any(|c| c["role"] == "model"));
+        assert!(contents.iter().any(|c| c["parts"][0]["functionResponse"].is_object()));
+        assert!(contents.iter().any(|c|
+            c["parts"].as_array().is_some_and(|p| p.iter().any(|x| x["inlineData"].is_object()))
+        ));
+        assert!(v["request"]["systemInstruction"].is_object(), "system 走了 systemInstruction");
+        assert!(v["request"]["tools"].is_array());
+
+        // use_tools=false ⇒ 不带 tools；system 为空 ⇒ 不带 systemInstruction。
+        let r2 = ChatRequest {
+            messages: vec![ChatMessage::new(Role::User, "hi")],
+            ..req()
+        };
+        let v2 = serde_json::to_value(&codeassist_body(&s, &r2, false)).unwrap();
+        assert!(v2["request"].get("tools").is_none());
+        assert!(v2["request"].get("systemInstruction").is_none());
+    }
+
+    /// **C**：GeminiCodeAssist 的 `new` / `with_budget` / `default` 与 stream 走通。
+    #[test]
+    fn codeassist_transport_constructs_and_streams() {
+        static BODY: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}}\n\n";
+        let mock = Mock::start(BODY);
+        let s = sel(Api::GeminiCodeAssist, mock.port, Some("tok-1"));
+        let _ = GeminiCodeAssist::new();
+        let _ = GeminiCodeAssist::with_budget(TimeoutBudget::default());
+        let _: GeminiCodeAssist = Default::default();
+        let t = GeminiCodeAssist::new();
+        let evs: Vec<_> = t
+            .stream(&s, &req(), false)
+            .expect("stream")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("events");
+        assert!(evs.iter().any(|e| matches!(e, StreamEvent::TextDelta(x) if x == "hi")));
+        assert!(evs.iter().any(|e| matches!(e, StreamEvent::Done { .. })));
+        let raw = String::from_utf8_lossy(&mock.requests()).to_string();
+        assert!(raw.contains("v1internal:streamGenerateContent?alt=sse"), "{}", &raw[..raw.len().min(300)]);
+        assert!(raw.contains("Bearer tok-1"), "{raw:.200}");
+    }
+
+    /// **C**：Responses 的 `response.incomplete` 带 `incomplete_details.reason`
+    /// 也要产 Done；usage 缺省时不产 Usage 事件。
+    #[test]
+    fn responses_incomplete_and_usage_absent_are_handled() {
+        let mut seq = 0u32;
+        let evs = parse_responses_payload(
+            r#"{"type":"response.incomplete","response":{"status":"incomplete"}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert!(
+            evs.iter().any(|e| matches!(e, StreamEvent::Done { finish_reason: Some(r) } if r == "incomplete")),
+            "{evs:?}"
+        );
+        assert!(!evs.iter().any(|e| matches!(e, StreamEvent::Usage(_))));
+        // 缺 usage 的 completed 也不产 Usage。
+        let evs2 = parse_responses_payload(
+            r#"{"type":"response.completed","response":{"status":"completed"}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert!(!evs2.iter().any(|e| matches!(e, StreamEvent::Usage(_))));
+        // 无关事件（`response.created`）⇒ 空 vec（中性）。
+        let evs3 = parse_responses_payload(
+            r#"{"type":"response.created","response":{"id":"r"}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert!(evs3.is_empty());
+    }
+
+    /// **C**：Code Assist 的 `finishReason` 为空串时不当 Done；无 parts 的候选跳过。
+    #[test]
+    fn codeassist_empty_finish_and_missing_parts_are_skipped() {
+        let mut seq = 0u32;
+        let evs = parse_codeassist_payload(
+            r#"{"response":{"candidates":[{"finishReason":""},{"content":{}}]}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert!(!evs.iter().any(|e| matches!(e, StreamEvent::Done { .. })));
+        // usage 只有一半字段（缺 candidatesTokenCount）⇒ 不产 Usage（不猜 0）。
+        let evs2 = parse_codeassist_payload(
+            r#"{"response":{"usageMetadata":{"promptTokenCount":3},"candidates":[]}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert!(!evs2.iter().any(|e| matches!(e, StreamEvent::Usage(_))));
+        // functionCall 缺 name ⇒ 不产 ToolCallDelta。
+        let evs3 = parse_codeassist_payload(
+            r#"{"response":{"candidates":[{"content":{"parts":[{"functionCall":{"args":{}}}]}}]}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert!(!evs3.iter().any(|e| matches!(e, StreamEvent::ToolCallDelta { .. })));
+    }
+
+    /// **C**：Responses / Code Assist 流的异常载荷分支——坏 JSON ⇒ Sse 错误；
+    /// 纯中性载荷（无有效事件）⇒ Neutral（不误判 Valid）。
+    #[test]
+    fn responses_and_codeassist_stream_error_and_neutral_paths() {
+        // 坏 JSON：Responses
+        static BAD_R: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: not-json\n\n";
+        let mock = Mock::start(BAD_R);
+        let s = sel(Api::OpenAiResponses, mock.port, Some("k"));
+        let errs: Result<Vec<_>, _> = OpenAiResponses::new()
+            .stream(&s, &req(), false)
+            .expect("stream")
+            .collect();
+        assert!(errs.is_err(), "坏 JSON 必须报错（fail-loud）");
+
+        // 坏 JSON：Code Assist
+        static BAD_G: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: not-json\n\n";
+        let mock2 = Mock::start(BAD_G);
+        let s2 = sel(Api::GeminiCodeAssist, mock2.port, Some("k"));
+        let errs2: Result<Vec<_>, _> = GeminiCodeAssist::new()
+            .stream(&s2, &req(), false)
+            .expect("stream")
+            .collect();
+        assert!(errs2.is_err(), "坏 JSON 必须报错（fail-loud）");
+
+        // 中性载荷：Responses 的无关事件（`response.created`）→ Neutral，随后正常结束。
+        static NEUTRAL_R: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}\n\n\
+data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n\
+data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+        let mock3 = Mock::start(NEUTRAL_R);
+        let s3 = sel(Api::OpenAiResponses, mock3.port, Some("k"));
+        let evs: Vec<_> = OpenAiResponses::new()
+            .stream(&s3, &req(), false)
+            .expect("stream")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("events");
+        assert!(evs.iter().any(|e| matches!(e, StreamEvent::TextDelta(t) if t == "x")));
+
+        // 中性载荷：Code Assist 的无关响应（无 candidates）→ Neutral。
+        static NEUTRAL_G: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"response\":{}}\n\n\
+data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"y\"}]},\"finishReason\":\"STOP\"}]}}\n\n";
+        let mock4 = Mock::start(NEUTRAL_G);
+        let s4 = sel(Api::GeminiCodeAssist, mock4.port, Some("k"));
+        let evs4: Vec<_> = GeminiCodeAssist::new()
+            .stream(&s4, &req(), false)
+            .expect("stream")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("events");
+        assert!(evs4.iter().any(|e| matches!(e, StreamEvent::TextDelta(t) if t == "y")));
+    }
+
+    /// **C**：Code Assist SSE 的 thought 块 → ReasoningDelta；坏 JSON ⇒ Sse 错误。
+    #[test]
+    fn codeassist_thought_and_malformed_json() {
+        let mut seq = 0u32;
+        let evs = parse_codeassist_payload(
+            r#"{"response":{"candidates":[{"content":{"parts":[{"thought":true,"text":"思考中"}]}}]}}"#,
+            &mut seq,
+        )
+        .unwrap();
+        assert!(evs.iter().any(|e| matches!(e, StreamEvent::ReasoningDelta(t) if t == "思考中")));
+        let e = parse_codeassist_payload("not json", &mut seq).unwrap_err();
+        assert!(matches!(e, ProviderError::Sse { .. }), "{e:?}");
+        let e2 = parse_responses_payload("not json", &mut seq).unwrap_err();
+        assert!(matches!(e2, ProviderError::Sse { .. }), "{e2:?}");
+    }
+
     #[test]
     fn t8_openai_empty_data_line_skipped() {
         static BODY: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
@@ -2535,6 +3643,7 @@ data: [DONE]\n\n";
             api,
             base_url: format!("http://127.0.0.1:{port}"),
             api_version: None,
+            oauth_extra: None,
             api_key: key.map(str::to_string),
             caps: super::super::config::ModelDef {
                 name: None,

@@ -498,6 +498,12 @@ catalog! { Key:
         en: "open {} and enter code: {} (waiting for approval…)",
         ja: "{} を開いてコード {} を入力してください（承認待ち…）"
     },
+    /// `onboard`（S4）：Gemini 订阅缺 Google OAuth 客户端配置（`{}` = client_id 变量名，`{}` = secret 变量名）。
+    OnboardOAuthMissingGoogleClient = {
+        zh: "未配置 Google OAuth 客户端：请先设置环境变量 {} 与 {}（仓库不内置 client 凭据）",
+        en: "Google OAuth client is not configured: set the environment variables {} and {} first (this repository does not embed client credentials)",
+        ja: "Google OAuth クライアントが未設定です：先に環境変数 {} と {} を設定してください（本リポジトリはクライアント認証情報を同梱しません）"
+    },
     /// `onboard`（S4）：OAuth 成功（`{}` = 账户/条目名）。
     OnboardOAuthDone = {
         zh: "OAuth 授权完成（凭据已存入：{}）",

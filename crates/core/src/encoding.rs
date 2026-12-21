@@ -182,6 +182,18 @@ pub fn base64url_encode_nopad(bytes: &[u8]) -> String {
         .replace('/', "_")
 }
 
+/// base64url（RFC 4648 §5）解码——[`base64url_encode_nopad`] 的逆。
+///
+/// 接受**无 padding** 与带 padding 两种形态；字母表 `-_` 换成 `+/` 后走
+/// [`base64_decode`]。
+///
+/// # Errors
+/// 非法字符 / 非法长度（与 [`base64_decode`] 同口径）。
+pub fn base64url_decode_nopad(s: &str) -> Result<Vec<u8>, String> {
+    let normalized = s.trim().replace('-', "+").replace('_', "/");
+    base64_decode(&normalized)
+}
+
 /// SHA-256 轮常数（FIPS 180-4 §4.2.2）。
 
 /// SHA-256 轮常数（FIPS 180-4 §4.2.2）。

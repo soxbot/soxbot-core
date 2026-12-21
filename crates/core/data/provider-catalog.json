@@ -235,10 +235,10 @@
       ],
       "oauth": {
         "kind": "device",
-        "clientId": "f0304373b74a44d2b584a3fb70ca9e56",
-        "deviceCodeUrl": "https://chat.qwen.ai/api/v1/oauth2/device/code",
-        "tokenUrl": "https://chat.qwen.ai/api/v1/oauth2/token",
-        "scope": "openid profile email model.completion",
+        "clientId": "qwen-code-cli",
+        "deviceCodeUrl": "https://auth.qwen.ai/api/oauth/device/code",
+        "tokenUrl": "https://auth.qwen.ai/api/oauth/token",
+        "scope": "model:invoke profile:read",
         "account": "QWEN_OAUTH"
       }
     },
@@ -314,6 +314,84 @@
       "envVar": "",
       "source": "workbuddy.ai redirects to www.codebuddy.ai (Tencent CodeBuddy CLI); credential type not confirmed, excluded from the wizard until confirmed",
       "models": []
+    },
+    {
+      "id": "chatgpt-subscription",
+      "label": "ChatGPT (subscription)",
+      "auth": "oauth_device",
+      "api": "openai-responses",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "envVar": "CHATGPT_OAUTH",
+      "source": "codex open source client (openai/codex: login/src/auth/manager.rs CLIENT_ID, chatgpt_base_url.rs, codex-api/src/sse/responses.rs); device code endpoints probed 2026-12-21 (usercode 200)",
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "name": "GPT-6.3 Astra",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "name": "GPT-6.2 Sol",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        },
+        {
+          "id": "gpt-6-luna",
+          "name": "GPT-6 Luna",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 128000,
+          "supportsTools": true
+        }
+      ],
+      "oauth": {
+        "kind": "openai_device",
+        "account": "CHATGPT_OAUTH"
+      }
+    },
+    {
+      "id": "gemini-code-assist",
+      "label": "Gemini (Code Assist subscription)",
+      "auth": "oauth_pkce",
+      "api": "gemini-code-assist",
+      "baseUrl": "https://cloudcode-pa.googleapis.com",
+      "envVar": "GEMINI_OAUTH",
+      "source": "gemini-cli open source client (google-gemini/gemini-cli: code_assist/oauth2.ts client_id/secret + scopes, code_assist/server.ts CODE_ASSIST_ENDPOINT); endpoints probed 2026-12-21 (authorize 302, cloudcode 401)",
+      "models": [
+        {
+          "id": "gemini-3.1-pro-preview",
+          "name": "Gemini 3.1 Pro",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 65536,
+          "supportsTools": true
+        },
+        {
+          "id": "gemini-3-flash-preview",
+          "name": "Gemini 3 Flash",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 65536,
+          "supportsTools": true
+        },
+        {
+          "id": "gemini-2.5-pro",
+          "name": "Gemini 2.5 Pro",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 65536,
+          "supportsTools": true
+        }
+      ],
+      "oauth": {
+        "kind": "google_pkce",
+        "account": "GEMINI_OAUTH"
+      }
     }
   ]
 }

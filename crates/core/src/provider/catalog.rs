@@ -148,10 +148,14 @@ pub struct OAuthConfig {
 /// 归类的 OAuth 流类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OAuthKind {
-    /// 回环 PKCE。
+    /// 回环 PKCE（OpenRouter）。
     Pkce,
-    /// 设备码。
+    /// 设备码（Qwen Coder，RFC 8628）。
     Device,
+    /// OpenAI 订阅设备码（ChatGPT：usercode → 轮询 → 授权码换 token）。
+    OpenAiDevice,
+    /// Google Code Assist PKCE 回环（Gemini 订阅）。
+    GooglePkce,
     /// 未知/不可用。
     Unknown,
 }
@@ -163,6 +167,8 @@ impl OAuthConfig {
         match self.kind.trim() {
             "pkce" => OAuthKind::Pkce,
             "device" => OAuthKind::Device,
+            "openai_device" => OAuthKind::OpenAiDevice,
+            "google_pkce" => OAuthKind::GooglePkce,
             _ => OAuthKind::Unknown,
         }
     }
@@ -181,6 +187,10 @@ impl OAuthConfig {
                     && !self.device_code_url.is_empty()
                     && !self.token_url.is_empty()
             }
+            // OpenAI 订阅设备码：端点与 client_id 用代码里的公开常量（catalog 只放 account）。
+            OAuthKind::OpenAiDevice => account_ok,
+            // Google Code Assist PKCE：端点与 client_id/secret 用代码里的公开常量。
+            OAuthKind::GooglePkce => account_ok,
             OAuthKind::Unknown => false,
         }
     }
@@ -542,6 +552,59 @@ mod tests {
             assert!(p.auth_kind().is_selectable());
             assert!(!p.models.is_empty());
         }
+    }
+
+    /// **接缝一致性**：catalog 里 qwen 的 `oauth` 段与 `oauth::QWEN_*` 常量是
+    /// **同一个事实的两个算点**——必须逐字段相等，否则「目录驱动的向导」与
+    /// 「代码里的默认常量」会各自跑出不同的 client_id/端点/scope。
+    ///
+    /// （历史上正是这两处同时指向被 WAF 拦成 405 的旧端点；改一处漏一处 ⇒
+    /// 向导拿目录的参数、测试拿常量 ⇒ 两边都绿而线上不通。）
+    #[test]
+    fn qwen_oauth_catalog_matches_the_code_constants() {
+        use super::super::oauth::{
+            QWEN_CLIENT_ID, QWEN_DEVICE_CODE_URL, QWEN_SCOPE, QWEN_TOKEN_URL,
+        };
+        let cat = ProviderCatalog::builtin();
+        let qwen = cat.get("qwen").expect("qwen");
+        let oauth = qwen.oauth.as_ref().expect("qwen 必须带 oauth 段");
+        assert_eq!(oauth.kind(), OAuthKind::Device, "qwen 走设备码");
+        assert_eq!(oauth.client_id, QWEN_CLIENT_ID);
+        assert_eq!(oauth.device_code_url, QWEN_DEVICE_CODE_URL);
+        assert_eq!(oauth.token_url, QWEN_TOKEN_URL);
+        assert_eq!(oauth.scope, QWEN_SCOPE);
+    }
+
+    /// **C 接缝一致性**：catalog 里新增的两家订阅型 OAuth（ChatGPT 设备码 / Gemini
+    /// Code Assist PKCE）必须与 `oauth.rs` 的常量一致（同一事实的两个算点）。
+    #[test]
+    fn subscription_oauth_catalog_matches_the_code_constants() {
+        let cat = ProviderCatalog::builtin();
+        let gpt = cat.get("chatgpt-subscription").expect("chatgpt-subscription");
+        let gpt_oauth = gpt.oauth.as_ref().expect("chatgpt-subscription 必须带 oauth 段");
+        assert_eq!(gpt_oauth.kind(), OAuthKind::OpenAiDevice, "ChatGPT 走 OpenAI 设备码");
+        assert_eq!(gpt.api, "openai-responses", "订阅走 Responses 适配器");
+        assert_eq!(gpt.base_url, super::super::oauth::OPENAI_CHATGPT_BASE_URL);
+        assert_eq!(gpt_oauth.account, "CHATGPT_OAUTH");
+
+        let gem = cat.get("gemini-code-assist").expect("gemini-code-assist");
+        let gem_oauth = gem.oauth.as_ref().expect("gemini-code-assist 必须带 oauth 段");
+        assert_eq!(gem_oauth.kind(), OAuthKind::GooglePkce, "Gemini 订阅走 Google PKCE");
+        assert_eq!(gem.api, "gemini-code-assist", "订阅走 Code Assist 适配器");
+        assert_eq!(gem.base_url, super::super::oauth::CLOUDCODE_BASE_URL);
+        assert_eq!(gem_oauth.account, "GEMINI_OAUTH");
+    }
+
+    /// **C**：两家订阅型 OAuth 都必须可进向导（`is_selectable`，参数齐备）。
+    #[test]
+    fn subscription_oauth_providers_are_selectable() {
+        let cat = ProviderCatalog::builtin();
+        let ids: Vec<&str> = cat.selectable().iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.contains(&"chatgpt-subscription"), "{ids:?}");
+        assert!(ids.contains(&"gemini-code-assist"), "{ids:?}");
+        // 既有 10 家（API key 路径）仍在——subscription 是**新增**不是替换。
+        assert!(ids.contains(&"openai"), "{ids:?}");
+        assert!(ids.contains(&"gemini"), "{ids:?}");
     }
 
     #[test]

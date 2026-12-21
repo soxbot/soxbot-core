@@ -509,6 +509,7 @@ mod tests {
             api: Api::OpenAiCompletions,
             base_url: "http://mock".into(),
             api_version: None,
+            oauth_extra: None,
             api_key: None,
             caps: ModelDef {
                 name: None,

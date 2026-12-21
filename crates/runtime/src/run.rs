@@ -20,7 +20,8 @@ use soxbot_core::i18n::{Key, Lang};
 use soxbot_core::mcp::McpPool;
 use soxbot_core::prompt::{SkillLibrary, SkillRoots};
 use soxbot_core::provider::client::{
-    AnthropicMessages, AzureOpenai, ChatTransport, OpenAiCompletions, TimeoutBudget,
+    AnthropicMessages, AzureOpenai, ChatTransport, GeminiCodeAssist, OpenAiCompletions,
+    OpenAiResponses, TimeoutBudget,
 };
 use soxbot_core::provider::config::{ModelsConfig, SelectedModel};
 use soxbot_core::tools::approval::ApprovalStack;
@@ -1634,6 +1635,12 @@ pub fn run_council_manual(
             timeout_budget(config),
             advisor.api_version.clone().unwrap_or_default(),
         )),
+        soxbot_core::provider::config::Api::OpenAiResponses => {
+            Box::new(OpenAiResponses::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::GeminiCodeAssist => {
+            Box::new(GeminiCodeAssist::with_budget(timeout_budget(config)))
+        }
         soxbot_core::provider::config::Api::Bedrock
         | soxbot_core::provider::config::Api::Vertex => {
             return Err(rtzh(
@@ -1724,6 +1731,12 @@ pub fn run_intercom_ask(
             timeout_budget(config),
             main.api_version.clone().unwrap_or_default(),
         )),
+        soxbot_core::provider::config::Api::OpenAiResponses => {
+            Box::new(OpenAiResponses::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::GeminiCodeAssist => {
+            Box::new(GeminiCodeAssist::with_budget(timeout_budget(config)))
+        }
         soxbot_core::provider::config::Api::Bedrock
         | soxbot_core::provider::config::Api::Vertex => {
             return Err(rtzh(
@@ -3657,6 +3670,12 @@ pub fn run_once(
                 sel.api_version.clone().unwrap_or_default(),
             ))
         }
+        soxbot_core::provider::config::Api::OpenAiResponses => {
+            std::sync::Arc::new(OpenAiResponses::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::GeminiCodeAssist => {
+            std::sync::Arc::new(GeminiCodeAssist::with_budget(timeout_budget(config)))
+        }
         // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
         // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
         soxbot_core::provider::config::Api::Bedrock
@@ -4299,6 +4318,12 @@ pub fn run_once_in_session(
                 sel.api_version.clone().unwrap_or_default(),
             ))
         }
+        soxbot_core::provider::config::Api::OpenAiResponses => {
+            std::sync::Arc::new(OpenAiResponses::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::GeminiCodeAssist => {
+            std::sync::Arc::new(GeminiCodeAssist::with_budget(timeout_budget(config)))
+        }
         // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
         // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
         soxbot_core::provider::config::Api::Bedrock
@@ -4734,6 +4759,12 @@ pub fn select_and_transport(
             timeout_budget(config),
             sel.api_version.clone().unwrap_or_default(),
         )),
+        soxbot_core::provider::config::Api::OpenAiResponses => {
+            Box::new(OpenAiResponses::with_budget(timeout_budget(config)))
+        }
+        soxbot_core::provider::config::Api::GeminiCodeAssist => {
+            Box::new(GeminiCodeAssist::with_budget(timeout_budget(config)))
+        }
         // #176 T3 分批裁定：bedrock/vertex 签名链未实现 ⇒ models.json 加载期已
         // fail-loud（select 之前即拒），此臂为穷举防御（不可达）。
         soxbot_core::provider::config::Api::Bedrock
@@ -7987,6 +8018,7 @@ mod tests {
             api: soxbot_core::provider::config::Api::OpenAiCompletions,
             base_url: format!("http://127.0.0.1:{pport}"),
             api_version: None,
+            oauth_extra: None,
             api_key: None,
             caps: soxbot_core::provider::config::ModelDef {
                 name: None,
@@ -12442,6 +12474,7 @@ data: [DONE]\n\n";
             model: "m1".into(),
             api: Api::OpenAiCompletions,
             api_version: None,
+            oauth_extra: None,
             base_url: "http://mock".into(),
             api_key: None,
             caps: ModelDef {

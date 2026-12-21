@@ -35,6 +35,10 @@ pub enum Api {
     Bedrock,
     /// Google Vertex AI（#176 T3 后续批次：OAuth2 JWT 签名链未实现，加载期 fail-loud）。
     Vertex,
+    /// OpenAI Responses API（ChatGPT 订阅 OAuth 后端；`POST {base}/responses`）。
+    OpenAiResponses,
+    /// Google Code Assist（Gemini 订阅 OAuth 后端；`POST {base}/v1internal:streamGenerateContent`）。
+    GeminiCodeAssist,
 }
 
 impl Api {
@@ -48,6 +52,8 @@ impl Api {
             "azure-openai" => Some(Api::AzureOpenai),
             "bedrock" => Some(Api::Bedrock),
             "vertex" => Some(Api::Vertex),
+            "openai-responses" => Some(Api::OpenAiResponses),
+            "gemini-code-assist" => Some(Api::GeminiCodeAssist),
             _ => None,
         }
     }
@@ -68,6 +74,8 @@ impl Api {
             Api::AzureOpenai => "azure-openai",
             Api::Bedrock => "bedrock",
             Api::Vertex => "vertex",
+            Api::OpenAiResponses => "openai-responses",
+            Api::GeminiCodeAssist => "gemini-code-assist",
         }
     }
 }
@@ -468,6 +476,7 @@ impl ModelsConfig {
         env: &dyn Fn(&str) -> Option<String>,
         store: Option<&dyn crate::provider::keychain::CredentialStore>,
     ) -> Result<SelectedModel, ProviderError> {
+        let mut oauth_extra: Option<OAuthExtra> = None;
         let p = self
             .providers
             .get(provider)
@@ -503,6 +512,13 @@ impl ModelsConfig {
                         // 或裸 token 串；这里只取 `access_token` 作 Bearer。
                         Ok(Some(v)) if !v.is_empty() => {
                             let tok = super::oauth::StoredOAuthToken::decode(&v);
+                            oauth_extra = match (&tok.account_id, &tok.project) {
+                                (None, None) => None,
+                                (a, p) => Some(OAuthExtra {
+                                    account_id: a.clone(),
+                                    project: p.clone(),
+                                }),
+                            };
                             if tok.access_token.is_empty() {
                                 None
                             } else {
@@ -566,6 +582,7 @@ impl ModelsConfig {
             base_url: p.base_url.clone(),
             api_version: p.api_version.clone(),
             api_key,
+            oauth_extra,
             caps: m.clone(),
         })
     }
@@ -582,7 +599,19 @@ pub struct SelectedModel {
     pub api_version: Option<String>,
     /// 已解析的明文 key（仅存在于内存；**禁止写日志/落盘**）。
     pub api_key: Option<String>,
+    /// OAuth 后端的附加标识（ChatGPT 的 `chatgpt-account-id` / Code Assist 的 project）。
+    /// 非 OAuth 后端为 `None`。
+    pub oauth_extra: Option<OAuthExtra>,
     pub caps: ModelDef,
+}
+
+/// OAuth 后端的附加标识（进请求头 / 请求体，**不是凭据**）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OAuthExtra {
+    /// ChatGPT：`chatgpt-account-id` 请求头。
+    pub account_id: Option<String>,
+    /// Code Assist：`cloudaicompanionProject` 请求体字段。
+    pub project: Option<String>,
 }
 
 /// 默认 models.json 路径（立案裁定 #8：`~/.soxbot/models.json`）。
@@ -1021,6 +1050,50 @@ mod tests {
     }
 
     /// **S2（D8）**：auth 与 apiKey 同时声明 ⇒ 加载期拒绝（互斥）。
+    /// **C**：`auth: oauth` 的凭据 JSON 里带 `account_id` / `project` ⇒ 落进
+    /// `SelectedModel.oauth_extra`（ChatGPT 的 `chatgpt-account-id` / Code Assist 的
+    /// `cloudaicompanionProject`）。都不带 ⇒ `None`。
+    #[test]
+    fn auth_oauth_surfaces_account_id_and_project_into_oauth_extra() {
+        use crate::provider::keychain::MemoryKeychain;
+        let raw = r#"{
+            "providers": { "p": {
+                "api": "openai-responses",
+                "baseUrl": "https://chatgpt.com/backend-api/codex",
+                "auth": { "kind": "oauth", "account": "ACCT" },
+                "models": { "m": { "reasoning": false, "contextWindow": 1000, "maxTokens": 100 } }
+            } }
+        }"#;
+        let cfg = ModelsConfig::parse(raw, Path::new("t.json")).expect("解析");
+        let kc = MemoryKeychain::new();
+        kc.set(
+            crate::provider::keychain::SERVICE_DEFAULT,
+            "ACCT",
+            r#"{"access_token":"at","account_id":"acct-7","project":"proj-3"}"#,
+        )
+        .unwrap();
+        let sel = cfg
+            .select_with_store("p", "m", &env_of(&[]), Some(&kc))
+            .expect("select");
+        assert_eq!(sel.api_key.as_deref(), Some("at"));
+        let extra = sel.oauth_extra.expect("oauth_extra");
+        assert_eq!(extra.account_id.as_deref(), Some("acct-7"));
+        assert_eq!(extra.project.as_deref(), Some("proj-3"));
+
+        // 两类都不带 ⇒ None（不造空 OAuthExtra）。
+        let kc2 = MemoryKeychain::new();
+        kc2.set(
+            crate::provider::keychain::SERVICE_DEFAULT,
+            "ACCT",
+            r#"{"access_token":"at"}"#,
+        )
+        .unwrap();
+        let sel2 = cfg
+            .select_with_store("p", "m", &env_of(&[]), Some(&kc2))
+            .expect("select 2");
+        assert_eq!(sel2.oauth_extra, None);
+    }
+
     #[test]
     fn auth_and_api_key_are_mutually_exclusive() {
         let raw = r#"{

@@ -1609,6 +1609,8 @@ fn cmd_auth(sub: AuthSub) {
         soxbot_core::provider::config::Api::AzureOpenai => "azure-openai",
         soxbot_core::provider::config::Api::Bedrock => "bedrock",
         soxbot_core::provider::config::Api::Vertex => "vertex",
+        soxbot_core::provider::config::Api::OpenAiResponses => "openai-responses",
+        soxbot_core::provider::config::Api::GeminiCodeAssist => "gemini-code-assist",
     };
     // 凭据形态（原样引用，不回显值）：$ENV 引用 / keychain:// 引用 / 无鉴权（None）。
     let cred_form = |api_key_ref: Option<&String>| match api_key_ref {

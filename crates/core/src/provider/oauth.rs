@@ -90,6 +90,21 @@ pub trait HttpExchange {
     /// # Errors
     /// 传输失败（同上）。
     fn post_json(&self, url: &str, body: &serde_json::Value) -> Result<(u16, String), String>;
+    /// `POST url`，JSON 体 + `Authorization: Bearer` 头（Code Assist 等需要鉴权的端点）。
+    ///
+    /// 缺省实现忽略鉴权头（旧测试替身不用改）；生产实现 [`UreqExchange`] 覆盖。
+    ///
+    /// # Errors
+    /// 传输失败（同上）。
+    fn post_json_bearer(
+        &self,
+        url: &str,
+        bearer: &str,
+        body: &serde_json::Value,
+    ) -> Result<(u16, String), String> {
+        let _ = bearer;
+        self.post_json(url, body)
+    }
 }
 
 /// 生产实现：`ureq`（30s 超时，非 2xx 不报错）。
@@ -133,6 +148,22 @@ impl HttpExchange for UreqExchange {
         let resp = agent
             .post(url)
             .header("Accept", "application/json")
+            .send_json(body)
+            .map_err(|e| e.to_string())?;
+        Self::read_body(resp)
+    }
+
+    fn post_json_bearer(
+        &self,
+        url: &str,
+        bearer: &str,
+        body: &serde_json::Value,
+    ) -> Result<(u16, String), String> {
+        let agent = Self::agent();
+        let resp = agent
+            .post(url)
+            .header("Accept", "application/json")
+            .header("Authorization", &format!("Bearer {bearer}"))
             .send_json(body)
             .map_err(|e| e.to_string())?;
         Self::read_body(resp)
@@ -469,14 +500,18 @@ pub fn complete_pkce(
 
 // ───────────────────────── Qwen Coder：设备码（RFC 8628） ─────────────────────────
 
-/// Qwen Coder 设备码端点（公开：qwen-code 开源仓）。
-pub const QWEN_DEVICE_CODE_URL: &str = "https://chat.qwen.ai/api/v1/oauth2/device/code";
+/// Qwen Coder 设备码端点（公开：qwen-code 开源仓 `oauth-config.ts` getQwenOAuthConfig）。
+///
+/// 2026-12-21 实查：旧端点 `chat.qwen.ai/api/v1/oauth2/token` 被阿里云 WAF 拦成 405
+/// （device/code 仍 200，token 恒 405 ⇒ 设备码流程走不通）；qwen-code 已迁到
+/// `auth.qwen.ai` + client_id `qwen-code-cli` + scope `model:invoke profile:read`。
+pub const QWEN_DEVICE_CODE_URL: &str = "https://auth.qwen.ai/api/oauth/device/code";
 /// Qwen Coder token 端点（轮询 / 刷新）。
-pub const QWEN_TOKEN_URL: &str = "https://chat.qwen.ai/api/v1/oauth2/token";
+pub const QWEN_TOKEN_URL: &str = "https://auth.qwen.ai/api/oauth/token";
 /// Qwen CLI 的公开 client_id（qwen-code 仓库源码里的常量）。
-pub const QWEN_CLIENT_ID: &str = "f0304373b74a44d2b584a3fb70ca9e56";
+pub const QWEN_CLIENT_ID: &str = "qwen-code-cli";
 /// Qwen 设备码 scope（qwen-code 源码）。
-pub const QWEN_SCOPE: &str = "openid profile email model.completion";
+pub const QWEN_SCOPE: &str = "model:invoke profile:read";
 /// 设备码 grant type（RFC 8628）。
 pub const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
@@ -674,6 +709,12 @@ pub struct StoredOAuthToken {
     /// 过期时刻（Unix 秒；`None` = 不过期/未知）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    /// ChatGPT 订阅：`chatgpt-account-id`（进请求头；**不是凭据**）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// Code Assist：`cloudaicompanionProject`（进请求体；**不是凭据**）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 impl StoredOAuthToken {
@@ -703,6 +744,8 @@ impl StoredOAuthToken {
             access_token: raw.to_string(),
             refresh_token: None,
             expires_at: None,
+            account_id: None,
+            project: None,
         }
     }
 
@@ -776,7 +819,586 @@ pub fn merge_refreshed(old: &StoredOAuthToken, new: &DeviceToken, now: u64) -> S
             .clone()
             .or_else(|| old.refresh_token.clone()),
         expires_at: new.expires_in.map(|s| now + s),
+        account_id: old.account_id.clone(),
+        project: old.project.clone(),
     }
+}
+
+
+// ─────────────────── OpenAI 订阅（ChatGPT）：设备码 + 授权码换 token ───────────────────
+
+/// OpenAI 订阅 OAuth 的 issuer（`auth.openai.com`；codex 的默认 issuer）。
+pub const OPENAI_AUTH_BASE: &str = "https://auth.openai.com";
+/// 设备码申请端点（`POST {issuer}/api/accounts/deviceauth/usercode`，JSON `{client_id}`）。
+pub const OPENAI_DEVICE_USERCODE_URL: &str =
+    "https://auth.openai.com/api/accounts/deviceauth/usercode";
+/// 设备码轮询端点（`POST {issuer}/api/accounts/deviceauth/token`）。
+pub const OPENAI_DEVICE_TOKEN_URL: &str = "https://auth.openai.com/api/accounts/deviceauth/token";
+/// 授权码换 token 端点（`POST {issuer}/oauth/token`，form）。
+pub const OPENAI_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+/// 浏览器登录页的授权端点（`GET {issuer}/oauth/authorize`）。
+pub const OPENAI_AUTHORIZE_URL: &str = "https://auth.openai.com/oauth/authorize";
+/// 设备码换 token 时用的固定 `redirect_uri`（codex 设备码流程用 `{issuer}/deviceauth/callback`）。
+pub const OPENAI_DEVICE_REDIRECT_URI: &str = "https://auth.openai.com/deviceauth/callback";
+/// codex 的公开 client_id（codex 开源仓 `login/src/auth/manager.rs:2022` 的常量）。
+pub const OPENAI_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+/// 设备码页面（用户输入短码的地址）。
+pub const OPENAI_DEVICE_VERIFY_URL: &str = "https://auth.openai.com/codex/device";
+/// ChatGPT 后端的 Responses 根（`{base}/responses`）。
+pub const OPENAI_CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+
+/// 设备码短码响应（`POST /api/accounts/deviceauth/usercode`）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OpenAiUserCode {
+    /// 设备认证会话 id（**凭据等价物，不进日志**）。
+    pub device_auth_id: String,
+    /// 用户要输入的短码。
+    pub user_code: String,
+    /// 轮询间隔（秒）。服务端可能给字符串 —— 这里按字符串解析后再转 u64。
+    #[serde(default, deserialize_with = "de_duration_secs")]
+    pub interval: u64,
+    /// 过期时刻（RFC 3339 文本；只透传，不解析时间）。
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+/// 服务端把 `interval` 当字符串发（`"5"`）；也容忍数字。
+fn de_duration_secs<'de, D>(d: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumOrStr {
+        N(u64),
+        S(String),
+    }
+    match NumOrStr::deserialize(d)? {
+        NumOrStr::N(n) => Ok(n),
+        NumOrStr::S(s) => s.trim().parse::<u64>().map_err(serde::de::Error::custom),
+    }
+}
+
+/// 1) 申请 OpenAI 设备码（`POST /api/accounts/deviceauth/usercode`，JSON `{client_id}`）。
+///
+/// # Errors
+/// 传输失败 / 非 2xx / 缺必填字段。
+pub fn request_openai_user_code(
+    http: &dyn HttpExchange,
+    client_id: &str,
+) -> Result<OpenAiUserCode, OAuthError> {
+    request_openai_user_code_at(http, OPENAI_DEVICE_USERCODE_URL, client_id)
+}
+
+/// 同 [`request_openai_user_code`]，但端点可指定（测试用本地 stub）。
+///
+/// # Errors
+/// 同 [`request_openai_user_code`]。
+pub fn request_openai_user_code_at(
+    http: &dyn HttpExchange,
+    usercode_url: &str,
+    client_id: &str,
+) -> Result<OpenAiUserCode, OAuthError> {
+    let body = serde_json::json!({ "client_id": client_id });
+    let (status, text) = http
+        .post_json(usercode_url, &body)
+        .map_err(OAuthError::Network)?;
+    if !(200..300).contains(&status) {
+        let err = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("code").or(Some(e)))
+                    .and_then(|c| c.as_str().map(str::to_string))
+            });
+        return Err(OAuthError::Http { status, error: err });
+    }
+    let uc: OpenAiUserCode =
+        serde_json::from_str(&text).map_err(|e| OAuthError::BadJson(e.to_string()))?;
+    if uc.device_auth_id.trim().is_empty() || uc.user_code.trim().is_empty() {
+        return Err(OAuthError::BadJson(
+            "usercode response missing device_auth_id/user_code".into(),
+        ));
+    }
+    Ok(uc)
+}
+
+/// 设备码轮询的单步结果（OpenAI 自有形状——不遵循 RFC 8628）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenAiDevicePoll {
+    /// 还没批准（服务端回 403/404）。
+    Pending,
+    /// 批准了：拿到授权码（还要再换一次 token）。
+    Approved(OpenAiDeviceAuth),
+}
+
+/// 设备码批准后拿到的授权码三元组（`POST /api/accounts/deviceauth/token` 的响应）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OpenAiDeviceAuth {
+    /// 授权码（**凭据等价物，不进日志**）。
+    pub authorization_code: String,
+    /// 服务端给的 PKCE challenge/verifier（**服务端生成**，不是客户端生成）。
+    #[serde(default)]
+    pub code_challenge: String,
+    /// 见上。
+    #[serde(default)]
+    pub code_verifier: String,
+}
+
+/// 3) 轮询一次设备码 token 端点（`POST /api/accounts/deviceauth/token`，JSON `{device_auth_id,user_code}`）。
+///
+/// # Errors
+/// 传输失败 / 非「pending」类的非 2xx / 响应形状不符。
+pub fn poll_openai_device_token_once(
+    http: &dyn HttpExchange,
+    device_auth_id: &str,
+    user_code: &str,
+) -> Result<OpenAiDevicePoll, OAuthError> {
+    poll_openai_device_token_once_at(http, OPENAI_DEVICE_TOKEN_URL, device_auth_id, user_code)
+}
+
+/// 同 [`poll_openai_device_token_once`]，端点可指定。
+///
+/// # Errors
+/// 同 [`poll_openai_device_token_once`]。
+pub fn poll_openai_device_token_once_at(
+    http: &dyn HttpExchange,
+    token_url: &str,
+    device_auth_id: &str,
+    user_code: &str,
+) -> Result<OpenAiDevicePoll, OAuthError> {
+    let body = serde_json::json!({
+        "device_auth_id": device_auth_id,
+        "user_code": user_code,
+    });
+    let (status, text) = http
+        .post_json(token_url, &body)
+        .map_err(OAuthError::Network)?;
+    if (200..300).contains(&status) {
+        let auth: OpenAiDeviceAuth =
+            serde_json::from_str(&text).map_err(|e| OAuthError::BadJson(e.to_string()))?;
+        if auth.authorization_code.trim().is_empty() {
+            return Err(OAuthError::BadJson(
+                "deviceauth/token response missing authorization_code".into(),
+            ));
+        }
+        return Ok(OpenAiDevicePoll::Approved(auth));
+    }
+    // codex 语义：403/404 ⇒ 还没批准（继续等）。
+    let err = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("code").or(Some(e)))
+                .and_then(|c| c.as_str().map(str::to_string))
+        });
+    match (status, err.as_deref()) {
+        (403 | 404, None) | (403 | 404, Some("deviceauth_not_found"))
+        | (403 | 404, Some("deviceauth_pending")) => Ok(OpenAiDevicePoll::Pending),
+        _ => Err(OAuthError::Http { status, error: err }),
+    }
+}
+
+/// 轮询直到批准 / 超时 / 取消（OpenAI 设备码；默认 15 分钟上限，同 codex）。
+///
+/// # Errors
+/// 见 [`OAuthError`]：`DeviceTimeout` / `Denied` / `Http` / `Network` / `BadJson`。
+pub fn poll_openai_device_token(
+    http: &dyn HttpExchange,
+    clock: &mut dyn PollClock,
+    uc: &OpenAiUserCode,
+    timeout_secs: u64,
+) -> Result<OpenAiDeviceAuth, OAuthError> {
+    poll_openai_device_token_at(http, clock, OPENAI_DEVICE_TOKEN_URL, uc, timeout_secs)
+}
+
+/// 同 [`poll_openai_device_token`]，端点可指定。
+///
+/// # Errors
+/// 同 [`poll_openai_device_token`]。
+pub fn poll_openai_device_token_at(
+    http: &dyn HttpExchange,
+    clock: &mut dyn PollClock,
+    token_url: &str,
+    uc: &OpenAiUserCode,
+    timeout_secs: u64,
+) -> Result<OpenAiDeviceAuth, OAuthError> {
+    let cap = timeout_secs.max(1);
+    let deadline = clock.now() + Duration::from_secs(cap);
+    let interval = Duration::from_secs(uc.interval.max(1));
+    loop {
+        if clock.cancelled() {
+            return Err(OAuthError::Denied("cancelled".into()));
+        }
+        match poll_openai_device_token_once_at(http, token_url, &uc.device_auth_id, &uc.user_code)? {
+            OpenAiDevicePoll::Approved(a) => return Ok(a),
+            OpenAiDevicePoll::Pending => {}
+        }
+        if clock.now() >= deadline {
+            return Err(OAuthError::DeviceTimeout(cap));
+        }
+        clock.sleep(interval);
+    }
+}
+
+/// OpenAI 授权码换 token 的结果：token + 从 `id_token` 解出的 `chatgpt_account_id`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenAiExchange {
+    /// access / refresh / expires_in。
+    pub token: DeviceToken,
+    /// `chatgpt-account-id` 请求头要用的账号 id（`id_token` 里没带 ⇒ `None`）。
+    pub account_id: Option<String>,
+}
+
+/// 用授权码换 token（`POST {issuer}/oauth/token`，form；OpenAI 设备码流程的最后一步）。
+///
+/// `verifier` 来自设备码响应（服务端给的，不是本机生成的）。
+///
+/// # Errors
+/// 传输失败 / 非 2xx / 响应缺 `access_token`。
+pub fn exchange_openai_code(
+    http: &dyn HttpExchange,
+    code: &str,
+    verifier: &str,
+) -> Result<OpenAiExchange, OAuthError> {
+    exchange_openai_code_at(http, OPENAI_OAUTH_TOKEN_URL, code, verifier)
+}
+
+/// 同 [`exchange_openai_code`]，端点可指定。
+///
+/// # Errors
+/// 同 [`exchange_openai_code`]。
+pub fn exchange_openai_code_at(
+    http: &dyn HttpExchange,
+    token_url: &str,
+    code: &str,
+    verifier: &str,
+) -> Result<OpenAiExchange, OAuthError> {
+    let (status, text) = http
+        .post_form(
+            token_url,
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", OPENAI_DEVICE_REDIRECT_URI),
+                ("client_id", OPENAI_CLIENT_ID),
+                ("code_verifier", verifier),
+            ],
+        )
+        .map_err(OAuthError::Network)?;
+    if !(200..300).contains(&status) {
+        let err = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("code").or(Some(e)))
+                    .and_then(|c| c.as_str().map(str::to_string))
+            });
+        return Err(OAuthError::Http { status, error: err });
+    }
+    #[derive(Deserialize)]
+    struct Tok {
+        access_token: Option<String>,
+        refresh_token: Option<String>,
+        expires_in: Option<u64>,
+        id_token: Option<String>,
+    }
+    let t: Tok = serde_json::from_str(&text).map_err(|e| OAuthError::BadJson(e.to_string()))?;
+    match t.access_token.filter(|s| !s.is_empty()) {
+        Some(access_token) => {
+            let account_id = t
+                .id_token
+                .as_deref()
+                .and_then(chatgpt_account_id_from_jwt);
+            Ok(OpenAiExchange {
+                token: DeviceToken {
+                    access_token,
+                    refresh_token: t.refresh_token.filter(|s| !s.is_empty()),
+                    expires_in: t.expires_in,
+                },
+                account_id,
+            })
+        }
+        None => Err(OAuthError::BadJson(
+            "openai token response missing access_token".into(),
+        )),
+    }
+}
+
+/// 从 OpenAI id_token 的 JWT 载荷里取 `chatgpt_account_id`
+/// （`https://api.openai.com/auth` 声明下的 `chatgpt_account_id`）。
+///
+/// 返回 `None` = 载荷没有该声明（不是错误：老 token 可能没带）。
+/// **只做 base64url 解码 + JSON 取值，不验签**（我们不需要信任它，只用它对上头）。
+#[must_use]
+pub fn chatgpt_account_id_from_jwt(jwt: &str) -> Option<String> {
+    let mut parts = jwt.split('.');
+    let (_h, payload) = (parts.next()?, parts.next()?);
+    let bytes = crate::encoding::base64url_decode_nopad(payload).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    v.get("https://api.openai.com/auth")?
+        .get("chatgpt_account_id")?
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// 解析 id_token 的 `chatgpt_account_id`（直接允许拿完整 token 响应对象调用）。
+#[must_use]
+pub fn chatgpt_account_id_from_token_response(text: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let id_token = v.get("id_token")?.as_str()?;
+    chatgpt_account_id_from_jwt(id_token)
+}
+
+// ─────────────────── Google Gemini（Code Assist）：授权码 PKCE ───────────────────
+
+/// Google OAuth 授权页。
+pub const GOOGLE_AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+/// Google OAuth token 端点。
+pub const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+/// Google OAuth client_id 的环境变量名。
+///
+/// **仓库里不放 client 凭据**（GitHub Push Protection 会把明文 client_secret 字面量判为
+/// Google OAuth Client Secret 并拒绝推送）。取值来自 `gemini-cli` 公开源码中的
+/// installed-app client（计划稿 D9 修订：官方开源客户端公开值）。
+pub const GOOGLE_CLIENT_ID_ENV: &str = "SOXBOT_GOOGLE_OAUTH_CLIENT_ID";
+/// Google OAuth client_secret 的环境变量名（同上；仓库里不放明文）。
+pub const GOOGLE_CLIENT_SECRET_ENV: &str = "SOXBOT_GOOGLE_OAUTH_CLIENT_SECRET";
+
+/// Google OAuth client 的一对值（`client_id` + `client_secret`）。
+///
+/// Google 的 token 端点**强制**要 `client_secret`（实测缺它 → HTTP 400
+/// `client_secret is missing.`），所以两者都必须给，不能只给 client_id。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoogleClient {
+    /// `…apps.googleusercontent.com`。
+    pub client_id: String,
+    /// installed-app client 的 secret。
+    pub client_secret: String,
+}
+
+impl GoogleClient {
+    /// 用环境变量查表函数解析（**纯函数**，测试可直接传 map，不改环境变量）。
+    ///
+    /// 两个变量都要非空；缺任一 ⇒ `None`（fail-closed，不猜默认值）。
+    #[must_use]
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Option<Self> {
+        let client_id = lookup(GOOGLE_CLIENT_ID_ENV).filter(|s| !s.trim().is_empty())?;
+        let client_secret = lookup(GOOGLE_CLIENT_SECRET_ENV)
+            .filter(|s| !s.trim().is_empty())?;
+        Some(Self {
+            client_id: client_id.trim().to_string(),
+            client_secret: client_secret.trim().to_string(),
+        })
+    }
+
+    /// 读真实环境（生产入口）。
+    #[must_use]
+    pub fn from_env() -> Option<Self> {
+        Self::from_lookup(&|name| std::env::var(name).ok())
+    }
+}
+/// Code Assist 的 scope（cloud-platform + email + profile）。
+pub const GOOGLE_SCOPE: &str =
+    "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile";
+/// Code Assist 的 API 根。
+pub const CLOUDCODE_BASE_URL: &str = "https://cloudcode-pa.googleapis.com";
+
+/// 构造 Google 授权 URL（PKCE S256；`access_type=offline` 才能拿 refresh token）。
+///
+/// 只带 `client_id`（授权页不需要 secret；secret 只在 token 端点用）。
+#[must_use]
+pub fn google_authorize_url(
+    client_id: &str,
+    callback_url: &str,
+    challenge: &str,
+    state: &str,
+) -> String {
+    format!(
+        "{GOOGLE_AUTHORIZE_URL}?response_type=code&client_id={}&redirect_uri={}&scope={}\
+         &access_type=offline&prompt=consent&code_challenge_method=S256&code_challenge={}&state={}",
+        pct_encode(client_id),
+        pct_encode(callback_url),
+        pct_encode(GOOGLE_SCOPE),
+        pct_encode(challenge),
+        pct_encode(state),
+    )
+}
+
+/// 用 Google 授权码换 token（`POST {token}`，form；带 client_id + client_secret）。
+///
+/// # Errors
+/// 传输失败 / 非 2xx / 响应缺 `access_token`。
+pub fn google_exchange_code(
+    http: &dyn HttpExchange,
+    client: &GoogleClient,
+    code: &str,
+    verifier: &str,
+    callback_url: &str,
+) -> Result<DeviceToken, OAuthError> {
+    google_exchange_code_at(http, GOOGLE_TOKEN_URL, client, code, verifier, callback_url)
+}
+
+/// 同 [`google_exchange_code`]，端点可指定。
+///
+/// # Errors
+/// 同 [`google_exchange_code`]。
+pub fn google_exchange_code_at(
+    http: &dyn HttpExchange,
+    token_url: &str,
+    client: &GoogleClient,
+    code: &str,
+    verifier: &str,
+    callback_url: &str,
+) -> Result<DeviceToken, OAuthError> {
+    let (status, text) = http
+        .post_form(
+            token_url,
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("client_id", client.client_id.as_str()),
+                ("client_secret", client.client_secret.as_str()),
+                ("redirect_uri", callback_url),
+                ("code_verifier", verifier),
+            ],
+        )
+        .map_err(OAuthError::Network)?;
+    if !(200..300).contains(&status) {
+        let err = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str().map(str::to_string)));
+        return Err(OAuthError::Http { status, error: err });
+    }
+    #[derive(Deserialize)]
+    struct Tok {
+        access_token: Option<String>,
+        refresh_token: Option<String>,
+        expires_in: Option<u64>,
+    }
+    let t: Tok = serde_json::from_str(&text).map_err(|e| OAuthError::BadJson(e.to_string()))?;
+    match t.access_token.filter(|s| !s.is_empty()) {
+        Some(access_token) => Ok(DeviceToken {
+            access_token,
+            refresh_token: t.refresh_token.filter(|s| !s.is_empty()),
+            expires_in: t.expires_in,
+        }),
+        None => Err(OAuthError::BadJson(
+            "google token response missing access_token".into(),
+        )),
+    }
+}
+
+/// 用 refresh token 续期（Google：带 `client_id` + `client_secret`）。
+///
+/// # Errors
+/// 传输失败 / 非 2xx（`invalid_grant` 等）/ 响应缺 `access_token`。
+pub fn google_refresh_token(
+    http: &dyn HttpExchange,
+    client: &GoogleClient,
+    refresh_token: &str,
+) -> Result<DeviceToken, OAuthError> {
+    let (status, text) = http
+        .post_form(
+            GOOGLE_TOKEN_URL,
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+                ("client_id", client.client_id.as_str()),
+                ("client_secret", client.client_secret.as_str()),
+            ],
+        )
+        .map_err(OAuthError::Network)?;
+    if !(200..300).contains(&status) {
+        let err = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str().map(str::to_string)));
+        return Err(OAuthError::Http { status, error: err });
+    }
+    #[derive(Deserialize)]
+    struct Tok {
+        access_token: Option<String>,
+        refresh_token: Option<String>,
+        expires_in: Option<u64>,
+    }
+    let t: Tok = serde_json::from_str(&text).map_err(|e| OAuthError::BadJson(e.to_string()))?;
+    match t.access_token.filter(|s| !s.is_empty()) {
+        Some(access_token) => Ok(DeviceToken {
+            access_token,
+            refresh_token: t.refresh_token.filter(|s| !s.is_empty()),
+            expires_in: t.expires_in,
+        }),
+        None => Err(OAuthError::BadJson(
+            "google refresh response missing access_token".into(),
+        )),
+    }
+}
+
+/// Code Assist 的 `loadCodeAssist`（拿 `cloudaicompanionProject` 与 tier）。
+///
+/// 返回 `(project_id, tier)`；`project_id` 可能为 `None`（自由 tier 没项目）。
+///
+/// # Errors
+/// 传输失败 / 非 2xx / 响应形状不符。
+pub fn cloudcode_load_code_assist(
+    http: &dyn HttpExchange,
+    bearer: &str,
+    project_hint: Option<&str>,
+) -> Result<(Option<String>, Option<String>), OAuthError> {
+    cloudcode_load_code_assist_at(
+        http,
+        &format!("{CLOUDCODE_BASE_URL}/v1internal:loadCodeAssist"),
+        bearer,
+        project_hint,
+    )
+}
+
+/// 同 [`cloudcode_load_code_assist`]，端点可指定。
+///
+/// # Errors
+/// 同 [`cloudcode_load_code_assist`]。
+pub fn cloudcode_load_code_assist_at(
+    http: &dyn HttpExchange,
+    url: &str,
+    bearer: &str,
+    project_hint: Option<&str>,
+) -> Result<(Option<String>, Option<String>), OAuthError> {
+    let body = serde_json::json!({
+        "cloudaicompanionProject": project_hint,
+        "metadata": {
+            "ideType": "IDE_UNSPECIFIED",
+            "platform": "PLATFORM_UNSPECIFIED",
+            "pluginType": "GEMINI",
+        },
+    });
+    let (status, text) = http
+        .post_json_bearer(&url, bearer, &body)
+        .map_err(OAuthError::Network)?;
+    if !(200..300).contains(&status) {
+        let err = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("status"))
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string)
+            });
+        return Err(OAuthError::Http { status, error: err });
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| OAuthError::BadJson(e.to_string()))?;
+    let project = v
+        .get("cloudaicompanionProject")
+        .and_then(|p| p.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let tier = v
+        .get("currentTier")
+        .and_then(|t| t.get("id"))
+        .and_then(|i| i.as_str())
+        .map(str::to_string);
+    Ok((project, tier))
 }
 
 #[cfg(test)]
@@ -1186,6 +1808,8 @@ mod tests {
             access_token: "at".into(),
             refresh_token: Some("rt".into()),
             expires_at: Some(1_700_000_000),
+            account_id: None,
+            project: None,
         };
         let enc = tok.encode().expect("encode");
         assert_eq!(StoredOAuthToken::decode(&enc), tok);
@@ -1202,6 +1826,8 @@ mod tests {
             access_token: "x".into(),
             refresh_token: None,
             expires_at: Some(1000),
+            account_id: None,
+            project: None,
         };
         assert!(exp.is_expired(940));
         assert!(!exp.is_expired(930));
@@ -1213,6 +1839,8 @@ mod tests {
             access_token: "old".into(),
             refresh_token: Some("rt-old".into()),
             expires_at: Some(10),
+            account_id: Some("acct-1".into()),
+            project: Some("proj-1".into()),
         };
         // 服务端不回新 refresh token ⇒ 沿用旧的；过期时刻 = now + expires_in
         let new = DeviceToken {
@@ -1596,6 +2224,342 @@ mod tests {
             dc.best_url(),
             "https://chat.qwen.ai/authorize?user_code=UC",
             "有就用完整的"
+        );
+    }
+
+    // ─────────── OpenAI 订阅设备码 / Google Code Assist PKCE（C） ───────────
+
+    #[test]
+    fn openai_usercode_parses_string_interval_and_rejects_bad_shape() {
+        let http = ScriptedHttp::new(vec![
+            (
+                200,
+                r#"{"device_auth_id":"d1","user_code":"ABCD-1234","interval":"5","expires_at":"2026-12-21T06:57:48Z"}"#.into(),
+            ),
+            (200, r#"{"interval":"5"}"#.into()),
+        ]);
+        let uc = request_openai_user_code(&http, OPENAI_CLIENT_ID).expect("usercode");
+        assert_eq!(uc.device_auth_id, "d1");
+        assert_eq!(uc.user_code, "ABCD-1234");
+        assert_eq!(uc.interval, 5, "服务端把 interval 当字符串发");
+        // 缺 device_auth_id / user_code ⇒ BadJson（不是默认值蒙混）。
+        let e = request_openai_user_code(&http, OPENAI_CLIENT_ID).unwrap_err();
+        assert!(matches!(e, OAuthError::BadJson(_)), "{e:?}");
+        let posts = http.posts.borrow();
+        assert!(posts[0].0.ends_with("/api/accounts/deviceauth/usercode"));
+        assert!(posts[0].1.contains(OPENAI_CLIENT_ID), "{}", posts[0].1);
+    }
+
+    #[test]
+    fn openai_device_poll_treats_403_404_as_pending_and_returns_auth() {
+        let http = ScriptedHttp::new(vec![
+            (404, r#"{"error":{"code":"deviceauth_not_found"}}"#.into()),
+            (403, r#"{}"#.into()),
+            (
+                200,
+                r#"{"authorization_code":"ac1","code_challenge":"cc","code_verifier":"cv"}"#.into(),
+            ),
+        ]);
+        assert_eq!(
+            poll_openai_device_token_once(&http, "d", "UC").unwrap(),
+            OpenAiDevicePoll::Pending
+        );
+        assert_eq!(
+            poll_openai_device_token_once(&http, "d", "UC").unwrap(),
+            OpenAiDevicePoll::Pending
+        );
+        let auth = poll_openai_device_token_once(&http, "d", "UC").unwrap();
+        match auth {
+            OpenAiDevicePoll::Approved(a) => {
+                assert_eq!(a.authorization_code, "ac1");
+                assert_eq!(a.code_verifier, "cv");
+            }
+            _ => panic!("应当批准"),
+        }
+        // 其它状态码 ⇒ 直接报错（不静默当 pending 无限等）。
+        let bad = ScriptedHttp::new(vec![(500, r#"{"error":{"code":"boom"}}"#.into())]);
+        let e = poll_openai_device_token_once(&bad, "d", "UC").unwrap_err();
+        assert!(
+            matches!(e, OAuthError::Http { status: 500, .. }),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn openai_device_poll_loop_times_out_and_honours_cancel() {
+        // 一直 pending ⇒ 到 deadline 报 DeviceTimeout（虚拟时钟，不真等）。
+        let http = ScriptedHttp::new(vec![
+            (404, r#"{"error":{"code":"deviceauth_not_found"}}"#.into());
+            8
+        ]);
+        let uc = OpenAiUserCode {
+            device_auth_id: "d".into(),
+            user_code: "UC".into(),
+            interval: 1,
+            expires_at: None,
+        };
+        let mut clock = FakeClock::new();
+        let e = poll_openai_device_token(&http, &mut clock, &uc, 3).unwrap_err();
+        assert_eq!(e, OAuthError::DeviceTimeout(3), "{e:?}");
+        assert!(!clock.slept.is_empty(), "应当轮询过");
+
+        // 取消 ⇒ Denied("cancelled")。
+        let http2 = ScriptedHttp::new(vec![]);
+        let mut clock2 = FakeClock::new();
+        clock2.cancel_after = Some(0);
+        let e2 = poll_openai_device_token(&http2, &mut clock2, &uc, 3).unwrap_err();
+        assert_eq!(e2, OAuthError::Denied("cancelled".into()));
+    }
+
+    #[test]
+    fn openai_exchange_code_posts_form_and_reads_tokens() {
+        let http = ScriptedHttp::new(vec![(
+            200,
+            r#"{"access_token":"at","refresh_token":"rt","expires_in":3600}"#.into(),
+        )]);
+        let ex = exchange_openai_code(&http, "ac1", "cv").expect("exchange");
+        let tok = ex.token;
+        assert_eq!(tok.access_token, "at");
+        assert_eq!(tok.refresh_token.as_deref(), Some("rt"));
+        assert_eq!(tok.expires_in, Some(3600));
+        let posts = http.posts.borrow();
+        assert!(posts[0].0.ends_with("/oauth/token"));
+        assert!(posts[0].1.contains("grant_type"), "{}", posts[0].1);
+        assert!(posts[0].1.contains("code_verifier"), "{}", posts[0].1);
+        assert!(posts[0].1.contains(OPENAI_CLIENT_ID), "{}", posts[0].1);
+    }
+
+    #[test]
+    fn chatgpt_account_id_is_read_from_the_nested_jwt_claim() {
+        // 造一个带 `https://api.openai.com/auth` 声明的 JWT（无需真签名——只解载荷）。
+        let payload = r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-42"}}"#;
+        let b64 = base64url_encode_nopad(payload.as_bytes());
+        let jwt = format!("hdr.{b64}.sig");
+        assert_eq!(
+            chatgpt_account_id_from_jwt(&jwt).as_deref(),
+            Some("acct-42")
+        );
+        // 缺声明 / 坏 base64 / 形状不对 ⇒ None（不是 panic，不是空串）。
+        assert_eq!(chatgpt_account_id_from_jwt("hdr.e30.sig"), None);
+        assert_eq!(chatgpt_account_id_from_jwt("not-a-jwt"), None);
+        assert_eq!(chatgpt_account_id_from_jwt("a.!!!.c"), None);
+        // 从完整 token 响应里取（外层多一层 JSON 包装）。
+        let resp = format!(r#"{{"id_token":"{jwt}","access_token":"at"}}"#);
+        assert_eq!(
+            chatgpt_account_id_from_token_response(&resp).as_deref(),
+            Some("acct-42")
+        );
+        assert_eq!(chatgpt_account_id_from_token_response("{}"), None);
+    }
+
+    /// 测试用 Google client（**与真实值无关**：仓库里不放任何 client 凭据）。
+    fn test_google_client() -> GoogleClient {
+        GoogleClient {
+            client_id: "test-client-id.apps.googleusercontent.com".into(),
+            client_secret: "test-client-secret".into(),
+        }
+    }
+
+    #[test]
+    fn google_client_requires_both_env_vars() {
+        let both = |k: &str| match k {
+            GOOGLE_CLIENT_ID_ENV => Some("id-1".to_string()),
+            GOOGLE_CLIENT_SECRET_ENV => Some("sec-1".to_string()),
+            _ => None,
+        };
+        let c = GoogleClient::from_lookup(&both).expect("both present");
+        assert_eq!(c.client_id, "id-1");
+        assert_eq!(c.client_secret, "sec-1");
+        // 缺 secret ⇒ None（fail-closed，不猜默认值）。
+        let only_id = |k: &str| (k == GOOGLE_CLIENT_ID_ENV).then(|| "id-1".to_string());
+        assert_eq!(GoogleClient::from_lookup(&only_id), None);
+        // 缺 id ⇒ None。
+        let only_secret =
+            |k: &str| (k == GOOGLE_CLIENT_SECRET_ENV).then(|| "sec-1".to_string());
+        assert_eq!(GoogleClient::from_lookup(&only_secret), None);
+        // 空白串视同缺失。
+        let blank = |_: &str| Some("   ".to_string());
+        assert_eq!(GoogleClient::from_lookup(&blank), None);
+    }
+
+    #[test]
+    fn google_authorize_url_has_pkce_and_offline_consent() {
+        let url = google_authorize_url(&test_google_client().client_id, "http://127.0.0.1:1234/callback", "chal", "st");
+        assert!(url.starts_with(GOOGLE_AUTHORIZE_URL), "{url}");
+        assert!(url.contains("code_challenge_method=S256"), "{url}");
+        assert!(url.contains("code_challenge=chal"), "{url}");
+        assert!(url.contains("access_type=offline"), "{url}");
+        assert!(url.contains("prompt=consent"), "{url}");
+        assert!(url.contains("state=st"), "{url}");
+        assert!(
+            url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A1234%2Fcallback"),
+            "{url}"
+        );
+    }
+
+    #[test]
+    fn google_exchange_and_refresh_post_with_client_credentials() {
+        let http = ScriptedHttp::new(vec![
+            (
+                200,
+                r#"{"access_token":"ga","refresh_token":"gr","expires_in":3600}"#.into(),
+            ),
+            (200, r#"{"access_token":"ga2","expires_in":3600}"#.into()),
+        ]);
+        let client = test_google_client();
+        let tok = google_exchange_code(&http, &client, "code1", "ver", "http://127.0.0.1:9/cb")
+            .expect("exchange");
+        assert_eq!(tok.access_token, "ga");
+        assert_eq!(tok.refresh_token.as_deref(), Some("gr"));
+        let refreshed = google_refresh_token(&http, &client, "gr").expect("refresh");
+        assert_eq!(refreshed.access_token, "ga2");
+        let posts = http.posts.borrow();
+        assert!(
+            posts[0].1.contains(client.client_secret.as_str()),
+            "{}",
+            posts[0].1
+        );
+        assert!(
+            posts[1].1.contains(client.client_secret.as_str()),
+            "{}",
+            posts[1].1
+        );
+        assert!(posts[1].1.contains("grant_type"), "{}", posts[1].1);
+        assert!(posts[1].1.contains("refresh_token"), "{}", posts[1].1);
+    }
+
+    #[test]
+    fn cloudcode_load_code_assist_reads_project_and_tier() {
+        let http = ScriptedHttp::new(vec![
+            (
+                200,
+                r#"{"cloudaicompanionProject":"proj-1","currentTier":{"id":"free-tier"}}"#.into(),
+            ),
+            (200, r#"{"currentTier":{"id":"free-tier"}}"#.into()),
+            (403, r#"{"error":{"status":"PERMISSION_DENIED"}}"#.into()),
+        ]);
+        let (project, tier) =
+            cloudcode_load_code_assist(&http, "tok", None).expect("loadCodeAssist");
+        assert_eq!(project.as_deref(), Some("proj-1"));
+        assert_eq!(tier.as_deref(), Some("free-tier"));
+        // 没有项目（自由 tier）⇒ None（不是错误）。
+        let (project2, _) = cloudcode_load_code_assist(&http, "tok", None).expect("no project");
+        assert_eq!(project2, None);
+        // 非 2xx ⇒ Http 错误（带 status 标识）。
+        let e = cloudcode_load_code_assist(&http, "tok", None).unwrap_err();
+        assert!(
+            matches!(e, OAuthError::Http { status: 403, .. }),
+            "{e:?}"
+        );
+        let posts = http.posts.borrow();
+        assert!(posts[0].0.ends_with("v1internal:loadCodeAssist"), "{}", posts[0].0);
+        assert!(posts[0].1.contains("PLUGIN_TYPE") || posts[0].1.contains("GEMINI"));
+    }
+
+    #[test]
+    fn openai_usercode_http_and_badjson_errors() {
+        let h = ScriptedHttp::new(vec![
+            (400, r#"{"error":{"code":"invalid_client"}}"#.into()),
+            (200, r#"{"user_code":"UC"}"#.into()),
+        ]);
+        let e = request_openai_user_code(&h, OPENAI_CLIENT_ID).unwrap_err();
+        assert!(
+            matches!(e, OAuthError::Http { status: 400, ref error } if error.as_deref() == Some("invalid_client")),
+            "{e:?}"
+        );
+        let e2 = request_openai_user_code(&h, OPENAI_CLIENT_ID).unwrap_err();
+        assert!(matches!(e2, OAuthError::BadJson(_)), "{e2:?}");
+    }
+
+    #[test]
+    fn openai_device_poll_approved_and_missing_code_errors() {
+        let http = ScriptedHttp::new(vec![
+            (
+                200,
+                r#"{"authorization_code":"","code_verifier":"v"}"#.into(),
+            ),
+            (
+                200,
+                r#"{"authorization_code":"ac","code_verifier":"v"}"#.into(),
+            ),
+        ]);
+        let e = poll_openai_device_token_once(&http, "d", "UC").unwrap_err();
+        assert!(matches!(e, OAuthError::BadJson(_)), "{e:?}");
+        // 批准（直接给结果，不经过超时分支）。
+        let uc = OpenAiUserCode {
+            device_auth_id: "d".into(),
+            user_code: "UC".into(),
+            interval: 1,
+            expires_at: None,
+        };
+        let mut clock = FakeClock::new();
+        let a = poll_openai_device_token(&http, &mut clock, &uc, 5).expect("approved");
+        assert_eq!(a.authorization_code, "ac");
+        assert!(clock.slept.is_empty(), "一次就批准 → 没睡过");
+    }
+
+    #[test]
+    fn openai_exchange_http_and_missing_token_errors() {
+        let h = ScriptedHttp::new(vec![
+            (400, r#"{"error":{"code":"invalid_grant"}}"#.into()),
+            (200, r#"{"expires_in":60}"#.into()),
+        ]);
+        let e = exchange_openai_code(&h, "c", "v").unwrap_err();
+        assert!(
+            matches!(e, OAuthError::Http { status: 400, ref error } if error.as_deref() == Some("invalid_grant")),
+            "{e:?}"
+        );
+        let e2 = exchange_openai_code(&h, "c", "v").unwrap_err();
+        assert!(matches!(e2, OAuthError::BadJson(_)), "{e2:?}");
+    }
+
+    #[test]
+    fn google_exchange_and_refresh_http_and_missing_token_errors() {
+        let h = ScriptedHttp::new(vec![
+            (400, r#"{"error":"invalid_grant"}"#.into()),
+            (200, r#"{"expires_in":60}"#.into()),
+            (401, r#"{"error":"invalid_grant"}"#.into()),
+            (200, r#"{"expires_in":60}"#.into()),
+        ]);
+        let client = test_google_client();
+        let e = google_exchange_code(&h, &client, "c", "v", "http://cb").unwrap_err();
+        assert!(
+            matches!(e, OAuthError::Http { status: 400, ref error } if error.as_deref() == Some("invalid_grant")),
+            "{e:?}"
+        );
+        let e2 = google_exchange_code(&h, &client, "c", "v", "http://cb").unwrap_err();
+        assert!(matches!(e2, OAuthError::BadJson(_)), "{e2:?}");
+        let e3 = google_refresh_token(&h, &client, "rt").unwrap_err();
+        assert!(matches!(e3, OAuthError::Http { status: 401, .. }), "{e3:?}");
+        let e4 = google_refresh_token(&h, &client, "rt").unwrap_err();
+        assert!(matches!(e4, OAuthError::BadJson(_)), "{e4:?}");
+    }
+
+    #[test]
+    fn openai_usercode_interval_accepts_numeric_form_too() {
+        // `#[serde(untagged)] NumOrStr::N` 臂：服务端给数字时也要能读。
+        let http = ScriptedHttp::new(vec![(
+            200,
+            r#"{"device_auth_id":"d","user_code":"UC","interval":7}"#.into(),
+        )]);
+        let uc = request_openai_user_code(&http, OPENAI_CLIENT_ID).expect("numeric interval");
+        assert_eq!(uc.interval, 7);
+    }
+
+    #[test]
+    fn ureq_exchange_bearer_sends_authorization_header() {
+        let (base, handle) = spawn_http_stub(vec![(200, r#"{"ok":true}"#.into())]);
+        let http = UreqExchange;
+        let (st, body) = http
+            .post_json_bearer(&format!("{base}/x"), "tok-9", &serde_json::json!({"a":1}))
+            .expect("bearer post");
+        assert_eq!(st, 200);
+        assert!(body.contains("true"), "{body}");
+        let seen = handle.join().expect("stub");
+        assert!(
+            seen[0].to_ascii_lowercase().contains("authorization: bearer tok-9"),
+            "{}",
+            seen[0]
         );
     }
 }

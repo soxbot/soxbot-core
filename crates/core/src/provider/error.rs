@@ -190,6 +190,10 @@ pub enum SseApi {
     OpenAi,
     /// `anthropic-messages`。
     Anthropic,
+    /// `openai-responses`（ChatGPT 订阅后端）。
+    OpenAiResponses,
+    /// `gemini-code-assist`（Gemini 订阅后端）。
+    GeminiCodeAssist,
 }
 
 impl SseApi {
@@ -199,6 +203,8 @@ impl SseApi {
         match self {
             SseApi::OpenAi => "openai",
             SseApi::Anthropic => "anthropic",
+            SseApi::OpenAiResponses => "openai-responses",
+            SseApi::GeminiCodeAssist => "gemini-code-assist",
         }
     }
 }

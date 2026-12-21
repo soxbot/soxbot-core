@@ -2526,6 +2526,7 @@ mod tests {
             api: crate::provider::config::Api::OpenAiCompletions,
             base_url: "http://mock".into(),
             api_version: None,
+            oauth_extra: None,
             api_key: None,
             caps: crate::provider::config::ModelDef {
                 name: Some("Mock".into()),

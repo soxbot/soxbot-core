@@ -3360,18 +3360,44 @@ fn login_oauth_config(
         .filter(|o| o.is_complete())
 }
 
-/// **S7**：OAuth 后台线程用的无头 `OnboardIo`——授权 URL/设备码写进**日志行缓冲**，
-/// 主循环在结果回来时一并回显（TUI 里不能从后台线程直接写屏幕）。
+/// `/login` 后台 OAuth 线程发回主循环的事件（**流式**：授权阻塞最长 900s，
+/// 提示行必须即时回显）。
+#[derive(Debug)]
+enum LoginOauthEvent {
+    /// 一行提示（授权 URL / 设备码短码）。
+    Line(String),
+    /// 终局：provider + 结果（Ok(account) / Err(原因)）。
+    Done(String, Result<String, String>),
+}
+
+/// **S7**：OAuth 后台线程用的无头 `OnboardIo`——授权 URL/设备码**即时**经通道回传
+/// （TUI 里不能从后台线程直接写屏幕，主循环非阻塞轮询后回显）。
+///
+/// 为什么不是「结果回来时一并回显」：PKCE 要等回调最长 300s、设备码要等用户批准 900s，
+/// 把 URL/短码攒到结束才给用户看 ⇒ 用户根本无从下手。
 ///
 /// 读行恒返回 `None`（无交互；设备码流程的「按回车确认」由轮询完成，不阻塞）。
-#[derive(Default)]
 struct HeadlessOnboardIo {
     lines: Vec<String>,
+    /// 每 `say` 一行就发一次；接收端（主循环）立刻回显。
+    sink: Option<std::sync::mpsc::Sender<LoginOauthEvent>>,
+}
+
+impl Default for HeadlessOnboardIo {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            sink: None,
+        }
+    }
 }
 
 impl crate::onboard::OnboardIo for HeadlessOnboardIo {
     fn say(&mut self, line: &str) {
         self.lines.push(line.to_string());
+        if let Some(tx) = &self.sink {
+            let _ = tx.send(LoginOauthEvent::Line(line.to_string()));
+        }
     }
 
     fn read_line(&mut self, _echo: bool) -> Option<String> {
@@ -6364,9 +6390,8 @@ pub fn run_tui(
     // 渲染恒为 `*`（回放帧零泄漏）；写 keychain 走 [`login_wizard_write`] 后即弃。
     let mut login_secret: Option<LoginSecret> = None;
     // **S7**：`/login` 的 OAuth 授权在后台线程跑（TUI 是同步事件循环，不能阻塞）。
-    // 结果 `(provider, Result<account, err>)` 经此通道回传，主循环非阻塞轮询。
-    let mut login_oauth_rx: Option<std::sync::mpsc::Receiver<(String, Result<String, String>)>> =
-        None;
+    // 事件**流式**回传：提示行（授权 URL / 设备码）即时回显，终局 Done 收尾。
+    let mut login_oauth_rx: Option<std::sync::mpsc::Receiver<LoginOauthEvent>> = None;
     // 掩码步的输入行**视图**缓冲（每帧重写；循环外声明避免每帧分配）。
     let mut login_line_view = String::new();
     // **#149 P3**：`/` 命令补全菜单态（选中项 / 是否被 Esc 关掉 / 上一帧的输入行）。
@@ -7611,29 +7636,48 @@ pub fn run_tui(
         // 1.5) 异步压缩结果轮询（#166-async-compact）：非阻塞拉 compact_rx，
         // 有结果 ⇒ 回显 + 清 compact_running + 标脏渲染。线程句柄到此已退出，
         // 直接丢弃（无需 join——与 outcome 通道同口径）。
-        // **S7**：`/login` 的 OAuth 授权结果同口径轮询（后台线程跑授权，主循环不阻塞）。
-        if let Some(rx) = login_oauth_rx.as_ref()
-            && let Ok((provider, res)) = rx.try_recv()
-        {
-            login_oauth_rx = None; // 一次性：拿到即收起
-            match res {
-                Ok(account) => {
-                    sb.push(
-                        &soxbot_core::i18n::Key::TuiLoginWizOauthOk
-                            .render(crate::tui_style::lang(), &[&account, &provider]),
-                    );
-                    // 写入凭据的同一动作打开 `useKeychain`（S2/D4）——否则运行时不查存储。
-                    ensure_use_keychain(&paths, &mut config);
+        // **S7**：`/login` 的 OAuth 授权事件同口径轮询（后台线程跑授权，主循环不阻塞）。
+        // 流式：提示行即时回显（授权 URL / 设备码），`Done` 收尾。
+        if login_oauth_rx.is_some() {
+            let mut events = Vec::new();
+            if let Some(rx) = login_oauth_rx.as_ref() {
+                while let Ok(ev) = rx.try_recv() {
+                    events.push(ev);
                 }
-                Err(e) => sb.push(
-                    &soxbot_core::i18n::Key::TuiLoginWizOauthFail
-                        .render(crate::tui_style::lang(), &[&e]),
-                ),
             }
-            if fullscreen {
+            let mut saw_done = false;
+            for ev in events {
+                match ev {
+                    LoginOauthEvent::Line(line) => sb.push(&line),
+                    LoginOauthEvent::Done(provider, res) => {
+                        saw_done = true;
+                        match res {
+                            Ok(account) => {
+                                sb.push(
+                                    &soxbot_core::i18n::Key::TuiLoginWizOauthOk
+                                        .render(crate::tui_style::lang(), &[&account, &provider]),
+                                );
+                                // 写入凭据的同一动作打开 `useKeychain`（S2/D4）——
+                                // 否则运行时不查存储。
+                                ensure_use_keychain(&paths, &mut config);
+                            }
+                            Err(e) => sb.push(
+                                &soxbot_core::i18n::Key::TuiLoginWizOauthFail
+                                    .render(crate::tui_style::lang(), &[&e]),
+                            ),
+                        }
+                    }
+                }
+            }
+            if saw_done {
+                login_oauth_rx = None; // 终局 ⇒ 收起通道
+            }
+            if !fullscreen {
+                frame_dirty = true;
+            } else {
                 committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+                frame_dirty = true;
             }
-            frame_dirty = true;
         }
         if let Ok(res) = compact_rx.try_recv() {
             match res {
@@ -8262,7 +8306,11 @@ pub fn run_tui(
                                         let account_for_thread = cfg.account.clone();
                                         std::thread::spawn(move || {
                                             use crate::onboard::OnboardOAuth as _;
-                                            let mut io = HeadlessOnboardIo::default();
+                                            // sink 让提示行（授权 URL / 设备码）**即时**送达主循环。
+                                            let mut io = HeadlessOnboardIo {
+                                                lines: Vec::new(),
+                                                sink: Some(tx.clone()),
+                                            };
                                             let res = crate::onboard::RealOAuth.run(
                                                 &cfg,
                                                 &mut io,
@@ -8276,16 +8324,16 @@ pub fn run_tui(
                                                         account,
                                                         &token_json,
                                                     ) {
-                                                        Ok(()) => (
-                                                            provider_for_thread,
-                                                            Ok(account.clone()),
-                                                        ),
-                                                        Err(e) => (provider_for_thread, Err(e)),
+                                                        Ok(()) => Ok(account.clone()),
+                                                        Err(e) => Err(e),
                                                     }
                                                 }
-                                                Err(e) => (provider_for_thread, Err(e)),
+                                                Err(e) => Err(e),
                                             };
-                                            let _ = tx.send(outcome);
+                                            let _ = tx.send(LoginOauthEvent::Done(
+                                                provider_for_thread,
+                                                outcome,
+                                            ));
                                         });
                                         frame_dirty = true;
                                     } else {
