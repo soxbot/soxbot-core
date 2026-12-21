@@ -660,7 +660,10 @@ impl BgTaskRegistry {
                     None => DeathCause::Signal(-1),
                 }
             };
-            let elapsed_ms = started.elapsed().as_millis() as u64;
+            // 亚毫秒完成的任务 `as_millis()` 会截成 0，而 `elapsed_ms > 0` 是「耗时必有时钟
+            // 值」的契约（`TuiEvBgNoticeLine` 的耗时列）。用 `.max(1)` 让极快任务也报 1ms，
+            // 否则并行插桩下这条断言会随机变红（0.11.1 复评 B-R2-2 的偶发来源）。
+            let elapsed_ms = (started.elapsed().as_millis() as u64).max(1);
             let summary = truncate_tool_text(&text);
             // S1：文件已由读线程实时流式写入，这里只补收口标注（不改写已有内容）。
             if let Some(head) = &head_annotation {

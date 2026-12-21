@@ -135,8 +135,9 @@ fn ensure_initialized(paths: &RuntimePaths, has_explicit_override: bool) -> Init
         // 无需引导（文件齐且可用，或有显式覆写）：就绪。
         return InitOutcome::Ready;
     };
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin())
+        || !std::io::IsTerminal::is_terminal(&std::io::stderr())
+    {
         // 非交互：不引导、不写盘。**继续**走既有 fail-loud 路径——无 tty 的 TUI 报
         // 「终端初始化失败」、未知角色报 exit 2 等既有契约都排在它后面，不得抢掉。
         return InitOutcome::Skipped;
@@ -555,9 +556,10 @@ fn onboard_credential_store(
 ///
 /// 非交互终端（stdin 或 stdout 非 TTY）⇒ 报错退出 1，**不写盘**。
 fn cmd_onboard() {
-    use std::io::IsTerminal as _;
     let lang = soxbot_core::i18n::resolve_lang(None).lang;
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin())
+        || !std::io::IsTerminal::is_terminal(&std::io::stdout())
+    {
         eprintln!("soxbot onboard: {}", Key::OnboardNoTty.get(lang));
         std::process::exit(1);
     }

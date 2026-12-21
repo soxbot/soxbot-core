@@ -11,7 +11,7 @@
 # Windows:   not supported yet — use WSL and run this script inside it
 #
 # Env overrides:
-#   SOXBOT_VERSION   install a specific tag (e.g. v0.11.0); default: latest
+#   SOXBOT_VERSION   install a specific tag (e.g. v0.11.1); default: latest
 #   SOXBOT_INSTALL_DIR  install directory; default: /usr/local/bin if writable,
 #                       else ~/.local/bin
 # ============================================================================
@@ -115,7 +115,10 @@ fi
 # The same check runs on first interactive start; doing it here means the first
 # `soxbot` works without a separate `soxbot --init`.
 soxbot_home="${SOXBOT_HOME:-${HOME:-}/.soxbot}"
-if [ -f "${soxbot_home}/config.json" ] && [ -f "${soxbot_home}/models.json" ]; then
+if [ "${soxbot_home}" = "/.soxbot" ]; then
+  # HOME 未设（容器 / env -i）：拿不到家目录，跳过 step 6 只提示，别去写 /.soxbot。
+  msg "note: HOME is unset — skipping default config; run '${BIN} --init' once HOME is set"
+elif [ -f "${soxbot_home}/config.json" ] && [ -f "${soxbot_home}/models.json" ]; then
   msg "config: ${soxbot_home} already initialized"
 else
   msg "config: creating default files in ${soxbot_home}…"

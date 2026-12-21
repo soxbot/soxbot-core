@@ -16,7 +16,6 @@
 > `website` 仓库的 `public/install.sh`（`cp web/install/install.sh ../www.sox.bot/public/install.sh`），
 > 否则两个地址分发的安装器会不一致。
 
-
 > **原生 Windows 暂不支持**：运行时依赖 Unix domain socket 与 POSIX shell（`sh -c`），
 > 移植是独立工作项。Windows 用户请用 WSL + Linux 安装器。
 > `install.ps1` 已随仓库发布以备后续移植，**当前未启用**（无 Windows release 资产，运行会报「no release asset for this platform」）。

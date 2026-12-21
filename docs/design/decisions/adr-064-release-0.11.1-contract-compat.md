@@ -29,7 +29,7 @@
    （zh/en/ja 三语，编译器强制齐全）。
 5. **内部 API**（`crates/cli/src/init.rs`，非外部消费方）：新增两个公开纯函数
    `missing_defaults(paths) -> Vec<PathBuf>`、`prompt_accepts(&str) -> bool`；
-   `main.rs` 新增 `ensure_initialized_or_exit`。
+   `main.rs` 新增 `ensure_initialized`（交互式首跑向导入口；非交互保持既有 fail-loud）。
 6. **文档面**：`README.md` Quickstart、`docs/deploy/README.md` 同步新行为；
    无 `docs/schema/**` 变更（无协议/数据结构变更）。
 
@@ -38,7 +38,7 @@
 - **协议层无字段级变更**（L3 已核：`*.proto` 改动数为 0）。
 - 非交互启动行为**不变**（唯一行为增量只发生在 TTY 交互场景且缺配置文件时）。
 - 新增 i18n 键只增不改；既有键不动。
-- 内部函数只增不改（`missing_defaults`/`prompt_accepts`/`ensure_initialized_or_exit`）。
+- 内部函数只增不改（`missing_defaults`/`prompt_accepts`/`ensure_initialized`）。
 - L1 满足；L2 = 本 ADR。
 
 ## 验证

@@ -423,6 +423,31 @@ mod tests {
         assert!(missing[0].ends_with("models.json"), "{missing:?}");
     }
 
+    /// `missing_defaults`：**悬空符号链接**算「存在」（不得判缺失、不得穿过链接写盘）。
+    ///
+    /// 这是复评 m-R2-2 要求钉住的行为：曾用 `Path::exists()`（跟随链接）⇒ 悬空链接被判
+    /// 缺失，`run_init_with` 的 `fs::write` 会穿过链接写到 `~/.soxbot/` 之外的任意路径。
+    #[test]
+    fn missing_defaults_treats_dangling_symlink_as_present() {
+        let (_d, paths) = tmp_paths();
+        run_init(&paths).expect("init");
+        let cfg = paths.root().join("config.json");
+        std::fs::remove_file(&cfg).expect("删 config.json");
+        #[cfg(unix)]
+        {
+            let target = _d.path().join("outside-target.json");
+            std::os::unix::fs::symlink(&target, &cfg).expect("建悬空符号链接");
+            let missing = missing_defaults(&paths);
+            assert!(
+                !missing.iter().any(|p| p.ends_with("config.json")),
+                "悬空符号链接必须算存在（否则会穿过链接写盘）：{missing:?}"
+            );
+            assert!(!target.exists(), "判缺失检查本身不得写盘：{target:?}");
+        }
+        #[cfg(not(unix))]
+        let _ = cfg;
+    }
+
     /// `prompt_accepts`：只有 y/yes（忽略大小写与首尾空白）算同意；缺省拒绝。
     #[test]
     fn prompt_accepts_only_explicit_yes() {
