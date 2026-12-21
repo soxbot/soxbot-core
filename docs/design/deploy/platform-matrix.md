@@ -7,13 +7,18 @@
 
 | 平台 | Target | 状态 | 安装路径 |
 | --- | --- | --- | --- |
-| macOS aarch64 | `aarch64-apple-darwin` | **P0（业主主力机，实测过）** | `scripts/install.sh` / `cargo install --path crates/cli` |
-| macOS x86_64 | `x86_64-apple-darwin` | P1（本机可交叉，未实测） | 同上（交叉构建需另核） |
-| Linux x86_64 | `x86_64-unknown-linux-gnu` | P1（代码无平台门；未实测） | 同上 |
-| Linux aarch64 | `aarch64-unknown-linux-gnu` | P2（未实测） | 同上 |
-| Windows | `x86_64-pc-windows-{msvc,gnu}` | **评估：暂不承诺**（见 §4） | 源码构建（cargo install） |
+| macOS aarch64 | `aarch64-apple-darwin` | **P0（已发 v0.11.1 资产；安装器端到端实测过）** | 一键安装器 `curl -fsSL https://sox.bot/install.sh \| sh`（下载释放二进制 + SHA-256 校验）/ `scripts/install.sh`（源码构建）/ `cargo install --path crates/cli` |
+| macOS x86_64 | `x86_64-apple-darwin` | **P1（已发 v0.11.1 资产；本机交叉构建，未在 x86 macOS 实跑）** | 同上 |
+| Linux x86_64 | `x86_64-unknown-linux-gnu` | **P1（已发 v0.11.1 资产；zigbuild，glibc ≥ 2.17）** | 同上 |
+| Linux aarch64 | `aarch64-unknown-linux-gnu` | **P2（已发 v0.11.1 资产；zigbuild，glibc ≥ 2.17）** | 同上 |
+| Windows | `x86_64-pc-windows-{msvc,gnu}` | **不支持（见 §4；移植项 Issue #223）** | 无（请用 WSL 跑 Linux 安装器） |
 
 产物 = **单个 bin**：`soxbot`（crates/cli `[[bin]]`；其余 crate 均为 lib，无产物面）。
+
+发布资产命名（与 `web/install/install.sh` 的规则一致）：
+`soxbot-<arch>-<os>.tar.gz`，其中 `arch` ∈ {`x86_64`, `aarch64`}，`os` ∈ {`apple-darwin`, `linux`}；
+校验文件 `SHA256SUMS.txt`（每行 `<sha256>  <asset>`）随 Release 一起上传。
+例如 `soxbot-aarch64-apple-darwin.tar.gz`、`soxbot-x86_64-linux.tar.gz`。
 
 ## 2. 依赖面盘点（产物可移植性的决定项）
 
@@ -40,20 +45,26 @@
 
 rust-version 锁 1.96（workspace `rust-version`；install.sh 同源机械校验）。
 
-## 4. Windows 评估（不承诺的理由）
+## 4. Windows 评估（当前不支持；移植项 Issue #223）
 
-1. **rusqlite bundled**：MSVC 下可编译（cc 走 cl.exe），但为未测路径；
-2. **`rustix`**：依赖面声明支持 Windows，但本仓 runtime 的锁文件/信号处理路径按 POSIX 写（待盘点）；
-3. **TUI**：crossterm Windows 后端存在，但 shell-tui 的渲染宽度假设（unicode-width）在 ConPTY 下未验证；
-4. **无 CI（R1）**：Windows 构建无自动化验证，每发版手工跑 Windows 机器不现实（业主主力机 macOS）。
+0.11.1 复核过的**代码层硬约束**（不是「没构建」而是「构建了也跑不起来」）：
 
-→ **裁定建议：Windows 列「源码构建自愿者自行尝试」，产物清单不列 Windows 正式项**；待真实 Windows 用户需求出现再立案。
+1. **Unix 域套接字无 `cfg` 门控**：`crates/runtime/src/server.rs` 无条件 `use tokio::net::UnixListener`；`intercom.rs` / `lifecycle.rs` 用 `std::os::unix::net::UnixStream::connect`；
+2. **POSIX shell**：`crates/core/src/tools/proc.rs` 直接 `Command::new("sh")`，`hooks.rs` 调 `/bin/sh -c`；
+3. **平台门数量悬殊**：全仓约 53 处 `std::os::unix` 引用 vs 约 2 处 `#[cfg(windows)]`；
+4. **交叉编译前置**：`cargo check --target x86_64-pc-windows-msvc` 更早卡在 `rusqlite` bundled C 构建（需 MSVC + Windows SDK）；
+5. **无 CI（R1）**：每发版手工跑 Windows 机器不现实。
+
+→ **现状：Windows 暂不支持**，安装器与文档均如实标注「请用 WSL」。原生移植（传输层抽象 → 命名管道/TCP → 路径与 shell → 构建发布 → `install.ps1` 重新启用）作为独立 Epic 记录在 Issue #223。
 
 ## 5. 发版产物台账（checklist，release-gate 引用）
 
-每个 P0/P1 target 产出：`soxbot-<version>-<target>.tar.gz` + SHA256，记录到 `docs/tasks/release-<版本>.md`：
+每个已发布 target 产出 `soxbot-<arch>-<os>.tar.gz` + 一份 `SHA256SUMS.txt`，上传到对应 GitHub Release（`/releases/latest` 必须指向该版本，安装器据此解析）：
 
 - [ ] 版本号 = 完整版 `x.y.z-{hash}`（`SOXBOT_BUILD_HASH` 注入构建）
-- [ ] `soxbot --version` 冒烟（每 target 各跑一次）
+- [ ] `soxbot --version` 冒烟（每 target 各跑一次；解包后实跑）
 - [ ] SHA256 台账入 Release Note
+- [ ] 从线上 `install.sh` 端到端装一次（隔离 `HOME` + 隔离目录）：checksum OK、smoke、默认配置落盘
 - [ ] brew（若 ADR 转 accepted）：formula url/sha256 更新（另案）
+
+构建方式（无 CI，R1）：本机 `cargo build --release --target …`；Linux 两目标用 `cargo zigbuild --target …-unknown-linux-gnu.2.17` 固定 glibc ≥ 2.17。
