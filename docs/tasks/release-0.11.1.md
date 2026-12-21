@@ -179,5 +179,6 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 - [x] 独立评审完成且无未决 finding（round 1–5 已执行；round 3 唯一 BLOCKER 已修并加回归守卫；业主裁定可发布，见 §4）
 - [x] `not_implemented` 已由业主明示接受（或本批无）
 - [x] 版本号已按规则递增并提交（0.11.0 → 0.11.1，`ede57b26`）
-- [ ] tag 已创建并推送
-- [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
+- [x] tag 已创建并推送
+- [x] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
+- [x] GitHub Release 已创建并上传 4 平台资产 + `SHA256SUMS.txt`（`v0.11.1`，`/releases/latest` 已指向它）
