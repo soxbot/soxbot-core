@@ -14,6 +14,7 @@
 
 ```console
 git log --oneline v0.11.0..HEAD
+0ea86375 fix(oauth): fail closed when the random source is unavailable; require state in PKCE callbacks
 d16878da fix(review): address round-2 findings — flaky elapsed_ms, dangling symlink test, doc drift
 090c8b0c feat(tui): show a persistent approval panel above the input box
 59254cb1 feat(login): wire OAuth into /login and drop the unreachable credential states (S7)
@@ -43,8 +44,10 @@ cfd06fc0 merge: release/0.11.0 → main（0.11.0 发布收口：开源化 + memo
 
 > `cfd06fc0` 是 0.11.0 的收口合并提交（tag `v0.11.0` 指向其父 `3d74a575`），落在区间内。
 
-**范围统计**（`git diff --stat v0.11.0..HEAD`）：**60 文件，+9847 / -381**；
-其中源码 + 安装器 + 对外文档（`crates/ web/ README.md docs/deploy/ Cargo.toml Cargo.lock docs/design/`）：**48 文件，+8423 / -364**。
+**范围统计**（`git diff --stat v0.11.0..HEAD`，量于 `0ea86375`）：**60 文件，+9928 / -381**；
+其中源码 + 安装器 + 对外文档（`crates/ web/ README.md docs/deploy/ Cargo.toml Cargo.lock docs/design/`）：**48 文件，+8433 / -364**。
+
+> 数字随提交变动（本 Release Note 自身的修改也在 diff 里）；以本节标注的提交为准。
 
 **主要变化（按主题）**：
 
@@ -129,7 +132,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | 项 | 内容 |
 | --- | --- |
 | 评审者 | 独立评审子代理（与实现者隔离，只读） |
-| 评审范围 | `git diff v0.11.0..HEAD`（60 文件，+9847/-381） |
+| 评审范围 | `git diff v0.11.0..HEAD`（量于 `0ea86375`：60 文件，+9928/-381） |
 | 结论 | **以 `docs/tasks/release-0.11.1-review.md` 为准**（round 1 / round 2 / round 3 结论均在该文件；实现者不预填评审结论） |
 | 产出文件 | `docs/tasks/release-0.11.1-review.md` |
 | 未决 finding | **以评审方产出的文件为准** |
@@ -140,7 +143,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | --- | --- |
 | B-R2-1 Release Note §4/§5 由实现者预填评审结论与评分（R3） | 本文件 §4/§5 改为**引用式**（结论与评分以 review 文件为准），实现者不再填写 |
 | B-R2-2 `gate.sh all` 落盘数字不可复现（coverage 偶发） | 根因已修（`elapsed_ms.max(1)`，`d16878da`）；本轮在 `d16878da` 上重跑发布门，§3 为本轮原始 SUMMARY（GATE-ALL 11/0/0） |
-| M-R2-1 Release Note 范围数字/命令输出与 HEAD 不一致 | §1 / §4 已按当前 HEAD 实测重写（60 文件 +9847/-381；`git log` 25 行原文） |
+| M-R2-1 Release Note 范围数字/命令输出与 HEAD 不一致 | §1 / §4 已按当前 HEAD 实测重写（量于 `0ea86375`：60 文件 +9928/-381；`git log` 26 行原文） |
 | M-R2-2 网站副本未提交 / §6 回滚盲区 | `www.sox.bot` 已提交 `ed58589` 并推送 + 部署（线上 `install.sh` 含新文案）；§6 已补网站侧回滚行 |
 | m-R2-1 ADR-064 旧函数名 | 改为 `ensure_initialized` |
 | m-R2-2 悬空符号链接修复无单测 | 新增 `missing_defaults_treats_dangling_symlink_as_present`（**变异验证**：改回 `exists()` 即红） |

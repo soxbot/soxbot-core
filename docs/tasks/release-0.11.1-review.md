@@ -273,3 +273,41 @@
 3. **M-R2-1 / M-R2-2**：重写 §1/§4 的范围数字与 `git log` 块；在 `www.sox.bot` 提交并部署 `public/install.sh`，补 §6 回滚行。
 4. **m-R2-1..5** 与 nit 按余量清。
 
+
+---
+
+## 复评（round 3）
+
+- 复评者：独立评审子代理（`codex exec`，只读，与实现者隔离）
+- 日期：2026-12-21
+- 复核对象：`release/0.11.1` @ `56839335`（`git diff v0.11.0..HEAD`）
+
+## 结论
+
+**不可发布**。OAuth PKCE 的随机数读取失败时会回退到可预测性较弱的自制值，这让关键安全材料失去可靠的密码学随机性。此外，Release Note 的 diff 行数与当前 HEAD 不符。round 2 的两项 blocker 已在当前 Release Note 中处理；网站文件已提交且与仓库安装脚本一致，但线上部署状态 **UNVERIFIED**。
+
+## BLOCKER
+
+- `crates/core/src/provider/oauth.rs:193-208` — `"兜底：混入时间/pid/栈地址（不够密码学强..."`。`fresh_verifier` 在读取系统随机源失败时用时间、进程 ID 和栈地址构造 PKCE verifier。该值用于 PKCE 挑战，安全性依赖 verifier 不可预测；这种回退无法提供该保证。随机源失败时应让登录失败并报告错误，不能继续生成授权请求。
+
+## MAJOR
+
+- `docs/tasks/release-0.11.1.md:44` — `"60 文件，+9847 / -381"`。当前只读复核得到 `git diff --stat v0.11.0..HEAD` 为 **60 文件，+9918/-381**。文件数一致，但增加行数相差 71 行，Release Note 的范围证据与当前 diff 不一致。
+
+## MINOR / NIT
+
+- `crates/core/src/provider/oauth.rs:460-466` — `if let Some(state) = query_get(...)`。回调缺少 `state` 时仍继续兑换授权码；当前授权流程总会生成并发送 state，回调应要求其存在且匹配。PKCE verifier 仍提供额外防护，但 state 校验没有覆盖缺字段情况。
+
+- `docs/tasks/release-0.11.1-review.md:216-257` — 该文件仍保留 round 2 的残留 blocker、major 和建议，尚无 round 3 复评记录。Release Note 已将结论改为引用评审文件，round 3 的最终评审结论需要由评审文件承载。
+
+- `docs/tasks/release-0.11.1.md:142-144` — 网站提交与部署由 Release Note 陈述。可确认 `../www.sox.bot` 工作树干净、最新提交为 `ed58589`，且 `public/install.sh` 与 `web/install/install.sh` 内容一致；线上 `https://sox.bot/install.sh` 是否已部署该提交 **UNVERIFIED**。
+
+## 已核对无问题
+
+- **B-R2-1**：Release Note §4/§5 已改为引用评审文件，没有预填评审结论或分数。
+- **B-R2-2**：round 3 日志记录了 `d16878da` 上的发布门结果，GATE-ALL 为 11/0/0、CONTRACT 为 3/0/0、NEGATIVE 为 87/0/0、发布门为 5/0/0。`d16878da` 是当前 HEAD 的代码父提交，后续 HEAD 只重写了 Release Note。
+- **M-R2-1**：当前 Release Note 的完整提交列表与复核取得的 26 条 `git log v0.11.0..HEAD` 相符；diff 统计的增加行数仍有上述偏差。
+- **M-R2-2**：网站仓库副本已提交，安装脚本镜像内容一致；回滚说明已写明网站侧也需回退。
+- **m-R2-1..5**：ADR 函数名已同步；悬空符号链接测试已添加；首跑向导取消路径有 e2e 覆盖；`HOME` 未设置时安装器会跳过默认配置步骤；TTY 判断使用全限定写法。
+- `-p` 自动初始化输出走 stderr，拒绝后仍会继续到既有失败契约路径。
+- diff 无空白错误之外的明显格式问题；`git diff --check` 仅报告两个文件末尾多一空行。
