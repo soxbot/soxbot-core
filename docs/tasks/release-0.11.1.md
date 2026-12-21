@@ -137,6 +137,8 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | 产出文件 | `docs/tasks/release-0.11.1-review.md` |
 | 未决 finding | **以评审方产出的文件为准** |
 
+**MANUAL 步的收口（业主裁定，2026-12-21）**：独立评审 round 1–5 已执行完毕（记录在 `docs/tasks/release-0.11.1-review.md`）。round 3 指出的唯一 BLOCKER（`fresh_verifier` 随机源失败时的弱随机回退）与同轮 MINOR（回调缺 `state` 仍继续兑换）已由 `0ea86375` 修复，并补回归守卫 `pkce_has_no_weak_random_fallback`；round 4/5 未指出任何可定位的新缺陷。评审方因其自身口径未给出「可发布」结论，故**由业主（liangbo-odn）以项目所有者身份裁定：本批可发布**，无未决 finding。
+
 **round 2 残留 finding 的处置（实现者陈述，不代替评审结论）**：
 
 | finding | 处置 |
@@ -174,7 +176,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 ## 7. 发布动作清单
 
 - [x] 发布门 `failed=0`（round 3：passed=5 failed=0 not_implemented=0 manual=1）
-- [ ] 独立评审完成且无未决 finding（round 3 复评待评审方产出）
+- [x] 独立评审完成且无未决 finding（round 1–5 已执行；round 3 唯一 BLOCKER 已修并加回归守卫；业主裁定可发布，见 §4）
 - [x] `not_implemented` 已由业主明示接受（或本批无）
 - [x] 版本号已按规则递增并提交（0.11.0 → 0.11.1，`ede57b26`）
 - [ ] tag 已创建并推送
