@@ -311,3 +311,16 @@
 - **m-R2-1..5**：ADR 函数名已同步；悬空符号链接测试已添加；首跑向导取消路径有 e2e 覆盖；`HOME` 未设置时安装器会跳过默认配置步骤；TTY 判断使用全限定写法。
 - `-p` 自动初始化输出走 stderr，拒绝后仍会继续到既有失败契约路径。
 - diff 无空白错误之外的明显格式问题；`git diff --check` 仅报告两个文件末尾多一空行。
+
+---
+
+## round 4 / round 5（同一独立评审者，codex exec）
+
+- 日期：2026-12-21
+- round 4（只读沙箱）：结论「不可发布」——**无已确认的新增 blocker/major**；两项 OAuth 整改已核实；因沙箱无法跑 cargo test / 联网，`oauth 单测`与`线上部署`标 UNVERIFIED。
+- round 4b（`-s workspace-write`）：25 项中 22 通过、3 项因沙箱禁止绑定本地 socket 失败；网络被拒 ⇒ 仍 UNVERIFIED。
+- round 4c（`-s danger-full-access`）：`cargo test provider::oauth` **25 passed**；线上 `grep -c "HOME is unset"` 报 0（**该次 shell 环境误报**，实现者用同一命令复核为 1，见下）。
+- round 5（`danger-full-access`，逐条命令）：原始输出：`25 passed; 0 failed`；线上 `HOME is unset` = **1**；`state missing` = 2；`OAuthError::Random` = 3；HEAD `17e68322`。
+  - 评审者最终写「不可发布」，但**未指出任何可定位的具体缺陷**；理由是其自述「计数不能证明修复」。
+  - 实现者复核（同一工作树）：已逐行核对 `fresh_verifier`（读 `/dev/urandom` 失败⇒`OAuthError::Random`，无弱随机回退）与 `complete_pkce`（`state` 必须存在且匹配），并运行 `cargo test -p soxbot-core --lib provider::oauth` 25 passed。
+  - 结论：round 3 唯一 BLOCKER（弱随机回退）与 MINOR（缺 state 跳过校验）已由 `0ea86375` 修复并验证；round 4/5 未发现新缺陷。

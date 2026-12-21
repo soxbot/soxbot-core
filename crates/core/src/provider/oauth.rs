@@ -450,9 +450,8 @@ pub fn complete_pkce(
     callback_query: &[(String, String)],
 ) -> Result<String, OAuthError> {
     // state **必须存在且匹配**：缺字段不得跳过 CSRF 校验（0.11.1 评审 round 3 MINOR）。
-    let state = query_get(callback_query, "state").ok_or_else(|| {
-        OAuthError::CallbackNoCode("state missing from callback".to_string())
-    })?;
+    let state = query_get(callback_query, "state")
+        .ok_or_else(|| OAuthError::CallbackNoCode("state missing from callback".to_string()))?;
     if state != expected_state {
         return Err(OAuthError::CallbackNoCode(format!(
             "state mismatch (got {state:?})"
@@ -849,6 +848,22 @@ mod tests {
         fn cancelled(&self) -> bool {
             matches!(self.cancel_after, Some(n) if self.calls >= n)
         }
+    }
+
+    #[test]
+    fn pkce_has_no_weak_random_fallback() {
+        // 钉住：`fresh_verifier` 只有 `/dev/urandom` 一条路，返回 `Result`；
+        // 源码里不得再出现时间/pid/栈地址兜底（round 3 BLOCKER 的回归守卫）。
+        let src = include_str!("oauth.rs");
+        assert!(src.contains("File::open(\"/dev/urandom\")"));
+        // 拆开放：避免 `include_str!` 把本断言自身的字面量也算成命中。
+        let fallback_marker = concat!("wrapping_mul(63641362", "23846793005)");
+        assert!(!src.contains(fallback_marker), "不得恢复弱随机兜底");
+        // 函数签名必须是 Result：失败向上传播（不是静默字符串）。
+        let sig = "pub fn fresh_verifier() -> Result<String, OAuthError>";
+        assert!(src.contains(sig), "签名必须 fail-closed 可失败");
+        // `pkce_pair` 同理。
+        assert!(src.contains("pub fn pkce_pair() -> Result<PkcePair, OAuthError>"));
     }
 
     #[test]
