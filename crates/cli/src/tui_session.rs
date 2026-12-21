@@ -28155,6 +28155,23 @@ mod i163_tests {
                 .content
         );
         assert!(out.contains("/reload"), "须提示 reload：{out}");
+        // S8 验收②：复制后 `/skills` 应同时列出 official 与 user 两层条目。
+        let lib2 = SkillLibrary::discover(&roots);
+        let rows: Vec<(String, SkillSource)> = lib2
+            .skills()
+            .iter()
+            .filter(|s| s.id == "socratic-plan")
+            .map(|s| (s.id.clone(), s.source))
+            .collect();
+        assert_eq!(rows.len(), 2, "official + user 两层各一条：{rows:?}");
+        assert!(
+            rows.iter().any(|(_, s)| *s == SkillSource::Official),
+            "official 层仍在：{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(_, s)| *s == SkillSource::User),
+            "user 层已出现：{rows:?}"
+        );
         std::fs::remove_dir_all(&tmp).ok();
     }
 
