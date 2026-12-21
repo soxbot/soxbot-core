@@ -43,6 +43,8 @@ pub enum OAuthError {
     DeviceTimeout(u64),
     /// 本地回环端口无法绑定（`{}` = 系统 reason）。
     Bind(String),
+    /// 密码学随机源不可用（`{}` = 系统 reason）。**必须 fail-closed**：不降级到弱随机。
+    Random(String),
 }
 
 impl OAuthError {
@@ -61,6 +63,7 @@ impl OAuthError {
             Self::CallbackNoCode(why) => format!("callback without code: {why}"),
             Self::DeviceTimeout(secs) => format!("not approved within {secs}s"),
             Self::Bind(why) => format!("bind: {why}"),
+            Self::Random(why) => format!("no cryptographic randomness: {why}"),
         }
     }
 }
@@ -170,42 +173,31 @@ pub struct PkcePair {
 
 /// 生成 PKCE 对：32 随机字节 ⇒ base64url（43 字符，满足 43–128 要求）+ S256 挑战。
 ///
-/// 随机源：`/dev/urandom`（macOS/Linux 都有）；读失败 ⇒ 用时间 + pid + 地址熵兜底并
-/// **仍返回**（不静默用常量 —— 见 [`fresh_verifier`]）。
-#[must_use]
-pub fn pkce_pair() -> PkcePair {
-    let verifier = fresh_verifier();
+/// 随机源：`/dev/urandom`（macOS/Linux 都有）；**读失败 ⇒ fail-closed 返回 `Err`**。
+/// PKCE 的安全性完全依赖 verifier 不可预测，因此绝不降级到时间/pid 派生的弱随机
+/// （0.11.1 评审 round 3 BLOCKER）。
+///
+/// # Errors
+/// 系统随机源不可用（[`OAuthError::Random`]）。
+pub fn pkce_pair() -> Result<PkcePair, OAuthError> {
+    let verifier = fresh_verifier()?;
     let challenge = base64url_encode_nopad(&sha256_bytes(verifier.as_bytes()));
-    PkcePair {
+    Ok(PkcePair {
         verifier,
         challenge,
-    }
+    })
 }
 
 /// 随机 `code_verifier`（43 字符 base64url）。
-#[must_use]
-pub fn fresh_verifier() -> String {
+///
+/// # Errors
+/// 系统随机源不可用（[`OAuthError::Random`]）——**不降级**为弱随机。
+pub fn fresh_verifier() -> Result<String, OAuthError> {
     let mut buf = [0u8; 32];
-    let ok = std::fs::File::open("/dev/urandom")
+    std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut buf))
-        .is_ok();
-    if !ok {
-        // 兜底：混入时间/pid/栈地址（不够密码学强，但绝不产出常量或空串）。
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as u64);
-        let pid = u64::from(std::process::id());
-        let stack = (&buf as *const _ as usize) as u64;
-        for (i, b) in buf.iter_mut().enumerate() {
-            let x = nanos
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(pid.wrapping_mul(1442695040888963407))
-                .wrapping_add(stack)
-                .rotate_left((i as u32 * 7) % 63);
-            *b = (x >> ((i % 8) * 8)) as u8;
-        }
-    }
-    base64url_encode_nopad(&buf)
+        .map_err(|e| OAuthError::Random(e.to_string()))?;
+    Ok(base64url_encode_nopad(&buf))
 }
 
 /// 从 HTTP 回调请求行里取 query 参数（`GET /callback?code=…&state=… HTTP/1.1`）。
@@ -449,7 +441,7 @@ pub fn pkce_exchange_key(
 /// 单测直接把 query 喂进来。
 ///
 /// # Errors
-/// 回调无 `code` / 交换失败 / state 不符。
+/// 回调无 `code` / 无 `state` / state 不符 / 交换失败。
 pub fn complete_pkce(
     http: &dyn HttpExchange,
     exchange_url: &str,
@@ -457,12 +449,14 @@ pub fn complete_pkce(
     expected_state: &str,
     callback_query: &[(String, String)],
 ) -> Result<String, OAuthError> {
-    if let Some(state) = query_get(callback_query, "state") {
-        if state != expected_state {
-            return Err(OAuthError::CallbackNoCode(format!(
-                "state mismatch (got {state:?})"
-            )));
-        }
+    // state **必须存在且匹配**：缺字段不得跳过 CSRF 校验（0.11.1 评审 round 3 MINOR）。
+    let state = query_get(callback_query, "state").ok_or_else(|| {
+        OAuthError::CallbackNoCode("state missing from callback".to_string())
+    })?;
+    if state != expected_state {
+        return Err(OAuthError::CallbackNoCode(format!(
+            "state mismatch (got {state:?})"
+        )));
     }
     let code = query_get(callback_query, "code").ok_or_else(|| {
         let err = query_get(callback_query, "error").unwrap_or("no `code` in callback");
@@ -859,14 +853,14 @@ mod tests {
 
     #[test]
     fn pkce_pair_is_well_formed_and_challenge_derives_from_verifier() {
-        let p = pkce_pair();
+        let p = pkce_pair().expect("urandom 必须可用");
         assert_eq!(p.verifier.len(), 43, "32 字节 base64url 无填充 = 43 字符");
         assert!(!p.verifier.contains('='));
         assert_eq!(
             p.challenge,
             base64url_encode_nopad(&sha256_bytes(p.verifier.as_bytes()))
         );
-        let p2 = pkce_pair();
+        let p2 = pkce_pair().expect("urandom 必须可用");
         assert_ne!(p.verifier, p2.verifier, "每次授权都要新 verifier");
     }
 
@@ -955,9 +949,19 @@ mod tests {
         let e = complete_pkce(&http, OPENROUTER_EXCHANGE_URL, "v", "other", &q).unwrap_err();
         assert!(matches!(e, OAuthError::CallbackNoCode(_)), "{e:?}");
         // 回调带 error、无 code ⇒ 拒绝并带原因
-        let q_err: Vec<(String, String)> = vec![("error".into(), "access_denied".into())];
+        let q_err: Vec<(String, String)> = vec![
+            ("error".into(), "access_denied".into()),
+            ("state".into(), "s1".into()),
+        ];
         let e = complete_pkce(&http, OPENROUTER_EXCHANGE_URL, "v", "s1", &q_err).unwrap_err();
         assert!(matches!(e, OAuthError::CallbackNoCode(ref why) if why == "access_denied"));
+        // 缺 state ⇒ 拒绝（不得跳过 CSRF 校验）
+        let q_nostate: Vec<(String, String)> = vec![("code".into(), "c1".into())];
+        let e = complete_pkce(&http, OPENROUTER_EXCHANGE_URL, "v", "s1", &q_nostate).unwrap_err();
+        assert!(
+            matches!(e, OAuthError::CallbackNoCode(ref why) if why.contains("state missing")),
+            "{e:?}"
+        );
     }
 
     #[test]
@@ -1265,7 +1269,10 @@ mod tests {
             "http://example.invalid/x",
             "v",
             "st",
-            &[("code".to_string(), "   ".to_string())],
+            &[
+                ("code".to_string(), "   ".to_string()),
+                ("state".to_string(), "st".to_string()),
+            ],
         )
         .unwrap_err();
         assert!(
@@ -1278,7 +1285,10 @@ mod tests {
             "http://example.invalid/x",
             "v",
             "st",
-            &[("error".to_string(), "access_denied".to_string())],
+            &[
+                ("error".to_string(), "access_denied".to_string()),
+                ("state".to_string(), "st".to_string()),
+            ],
         )
         .unwrap_err();
         assert!(

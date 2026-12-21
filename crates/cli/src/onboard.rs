@@ -273,8 +273,8 @@ impl OnboardOAuth for RealOAuth {
         let http = o::UreqExchange;
         match oauth.kind() {
             OAuthKind::Pkce => {
-                let pair = o::pkce_pair();
-                let state = o::fresh_verifier();
+                let pair = o::pkce_pair().map_err(|e| e.detail())?;
+                let state = o::fresh_verifier().map_err(|e| e.detail())?;
                 let srv = o::LoopbackServer::bind().map_err(|e| e.detail())?;
                 let url = o::pkce_authorize_url(
                     &oauth.authorize_url,
@@ -301,7 +301,7 @@ impl OnboardOAuth for RealOAuth {
                 tok.encode().map_err(|e| e)
             }
             OAuthKind::Device => {
-                let pair = o::pkce_pair();
+                let pair = o::pkce_pair().map_err(|e| e.detail())?;
                 let dc = o::request_device_code(
                     &http,
                     &oauth.device_code_url,
