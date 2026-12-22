@@ -10,8 +10,8 @@
 
 mod assembly;
 mod builtin;
-mod builtin_skills;
 mod discovery;
+mod official;
 mod roles;
 mod skills;
 
@@ -21,13 +21,23 @@ pub use assembly::{
 };
 pub use builtin::{BASE_PROMPT_VERSION, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
+pub use official::{
+    OFFICIAL_ARCHIVE_SUBDIR, OFFICIAL_DEFAULT_REF, OFFICIAL_MAX_BYTES, OFFICIAL_META_FILE,
+    OFFICIAL_REF_ENV, OFFICIAL_REPO, OFFICIAL_REPO_ENV, OFFICIAL_SHA_TIMEOUT_SECS,
+    OFFICIAL_TARBALL_TIMEOUT_SECS, OfficialMeta, count_entries as official_count_entries,
+    git_ref as official_git_ref, meta_path as official_meta_path, official_dir,
+    parse_sha as official_parse_sha, read_meta as official_read_meta, repo as official_repo,
+    sha_url as official_sha_url, tarball_url as official_tarball_url,
+    write_meta as official_write_meta,
+};
 pub use roles::{
     RoleError, RoleSection, list_roles, load_role, load_role_can_delegate, load_role_policy,
     load_role_preferred, load_role_thinking, role_or_global_can_delegate, roles_dir,
 };
 pub use skills::{
-    ReloadReport, SKILL_ALIASES, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary,
-    SkillLookupError, SkillRoots, SkillSource, discover as discover_skills,
+    LAYER_DIR_COMMUNITY, LAYER_DIR_OFFICIAL, LAYER_DIR_USER, LAYER_SUBDIRS, ReloadReport,
+    SKILL_ALIASES, SKILL_FILE, SKILLS_DIR_REL, Scan, Skill, SkillLibrary, SkillLookupError,
+    SkillRoots, SkillSource, discover as discover_skills,
     segment_content as skills_segment_content,
 };
 
@@ -47,7 +57,7 @@ mod tests {
     /// 门面重导出稳定性（下游只认此处签名；构造各公开类型证明可达）。
     #[test]
     fn reexports_are_stable() {
-        assert_eq!(BASE_PROMPT_VERSION, 9, "v9：层 4 追加能力卡片（#203）");
+        assert_eq!(BASE_PROMPT_VERSION, 10, "v10：层 1 新增 Local docs 指针（S10）");
         assert_eq!(ROLE, "general");
         assert_eq!(USER_AGENTS_REL, ".soxbot/AGENTS.md");
         assert_eq!(AssemblyConfig::DEFAULT_CONTEXT_LIMIT, 256 * 1024);
@@ -72,7 +82,21 @@ mod tests {
             note: None,
         };
         assert!(cf.note.is_none());
-        assert!(base_prompt(crate::i18n::Lang::En).starts_with("[Soxbot base prompt v9]"));
+        assert!(base_prompt(crate::i18n::Lang::En).starts_with("[Soxbot base prompt v10]"));
+        // S10：层 1 含一句英文指针指向本地用户文档目录（不内联正文）。
+        let base_en = base_prompt(crate::i18n::Lang::En);
+        assert!(
+            base_en.contains("~/.soxbot/docs/"),
+            "v10：层 1 必须有指向本地用户文档目录的英文指针"
+        );
+        assert!(
+            base_en.contains("$SOXBOT_HOME/docs/"),
+            "指针须如实给出 SOXBOT_HOME 覆盖后的路径"
+        );
+        assert!(
+            base_en.lines().any(|l| l.starts_with("User configuration docs live in")),
+            "指针须为完整英文单句"
+        );
         // #173：基座提示为**英文**（中文只允许出现在 Language 段的语种名里）。
         assert!(
             base_prompt(crate::i18n::Lang::En).contains("Reply in the language the user writes in"),
@@ -82,10 +106,10 @@ mod tests {
         assert_eq!(SKILL_FILE, "SKILL.md");
         assert_eq!(SKILLS_DIR_REL, ".soxbot/skills");
         let scan = discover_skills(&SkillRoots::default());
-        assert_eq!(scan.skills.len(), 7, "#162 内置 7 项");
+        assert!(scan.skills.is_empty(), "S3：内置层已移除，缺省根无技能");
         assert!(scan.errors.is_empty());
         let lib = SkillLibrary::discover(&SkillRoots::default());
-        assert_eq!(lib.count(), 7, "#162 内置 7 项");
+        assert_eq!(lib.count(), 0, "S3：内置层已移除");
         let _report = ReloadReport::default();
         let _src: SkillSource = SkillSource::User;
         let skill =

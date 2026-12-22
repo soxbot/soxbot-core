@@ -298,6 +298,12 @@ catalog! { Key:
         en: "\nTargets (exactly one required):\n",
         ja: "\n対象（いずれか 1 つ必須）：\n"
     },
+    /// `update` 子命令：`skills` 无横线形态与 `--skills` 同义（S5/D8=B）。
+    HelpUpdateSkillsAlias = {
+        zh: "\n  skills       与 --skills 同义：拉取官方技能并按 registry 重拉\n",
+        en: "\n  skills       alias of --skills: fetch official skills and re-pull from the registry\n",
+        ja: "\n  skills       --skills と同義：公式スキルを取得し registry から再取得\n"
+    },
     /// `config` 子命令专有段头 `\n动作：\n`。
     HelpConfigActionsHeader = {
         zh: "\n动作：\n",
@@ -1207,6 +1213,11 @@ catalog! { Key:
         en: "\"{}\" is already in the tool list — {}",
         ja: "「{}」は既にツール一覧にあります——{}"
     },
+    ExpSearchHitTruncated = {
+        zh: "命中 {} 条，本次仅加载前 {} 条（未加载的未注入）——请用更精确的关键词再检索。",
+        en: "{} matches; only the first {} were loaded this time (the rest are not injected) — search again with more specific keywords.",
+        ja: "{} 件ヒットしましたが、今回ロードしたのは先頭 {} 件のみです（残りは注入されません）——より具体的なキーワードで再検索してください。"
+    },
     /// `--mcp` name/path 均不得为空。
     ErrMcpEmptyPart = {
         zh: "--mcp name/path 均不得为空：{}",
@@ -1520,6 +1531,18 @@ catalog! { Key:
         zh: "forced（--force 覆写，原文件存 .bak）",
         en: "forced (--force overwrite, the original is saved as .bak)",
         ja: "forced（--force で上書き、元ファイルは .bak として保存）"
+    },
+    /// `--init`：用户文档已落盘的一行提示（S9 / D10=A）。`{}` = 文档目录路径。
+    InitDocsHint = {
+        zh: "提示：用户文档已就位（6 篇，离线可读）——目录 {}",
+        en: "note: user docs are in place (6 files, readable offline) — directory {}",
+        ja: "ヒント：ユーザー向けドキュメントを配置しました（6 篇、オフラインで参照可能）——ディレクトリ {}"
+    },
+    /// 启动期同步用户文档失败的**一行告警**（不阻断启动）。`{}` = 路径 + 底层原因。
+    DocsSyncWarn = {
+        zh: "⚠ 用户文档未能写入（{}）——不影响使用；可稍后重试或检查权限",
+        en: "⚠ could not write user docs ({}) — not blocking; retry later or check permissions",
+        ja: "⚠ ユーザー向けドキュメントを書き込めませんでした（{}）——利用には影響しません。後で再試行するか権限を確認してください"
     },
     /// `HOME` 未设置。
     InitHomeUnset = {
@@ -4911,6 +4934,41 @@ catalog! { Key:
         en: "providers section missing or not an object",
         ja: "providers セクションが欠落しているかオブジェクトではありません"
     },
+    RtInstOfficialUpdated = {
+        zh: "✔ 官方技能已更新：{} 个条目（{}）",
+        en: "✔ official skills updated: {} entr(ies) ({})",
+        ja: "✔ 公式スキルを更新しました：{} 件（{}）"
+    },
+    RtInstOfficialUpToDate = {
+        zh: "✔ 官方技能已是最新：{} 个条目（{}）",
+        en: "✔ official skills already up to date: {} entr(ies) ({})",
+        ja: "✔ 公式スキルは最新です：{} 件（{}）"
+    },
+    RtInstOfficialFetchFailed = {
+        zh: "✘ 本次无法检查官方技能更新：{}（已装的技能仍可用）",
+        en: "✘ could not check official skill updates this time: {} (installed skills still work)",
+        ja: "✘ 今回、公式スキルの更新を確認できませんでした：{}（インストール済みのスキルは引き続き利用可能）"
+    },
+    RtInstOfficialUnavailable = {
+        zh: "✘ 官方技能未安装，且本次拉取失败：{}（稍后重试 soxbot update skills）",
+        en: "✘ official skills are not installed and this fetch failed: {} (retry later with soxbot update skills)",
+        ja: "✘ 公式スキルが未インストールで、今回の取得も失敗しました：{}（後で soxbot update skills を再実行）"
+    },
+    RtInstOfficialNoEntry = {
+        zh: "✘ 官方技能包内没有找到任何 <id>/SKILL.md——检查仓库布局",
+        en: "✘ no <id>/SKILL.md found in the official skills archive — check the repository layout",
+        ja: "✘ 公式スキルアーカイブに <id>/SKILL.md が 1 件もありません——リポジトリ構成を確認してください"
+    },
+    RtInstOfficialCheckHint = {
+        zh: "官方技能有更新（{} → {}）：/update skills 应用",
+        en: "official skill update available ({} → {}): apply with /update skills",
+        ja: "公式スキルの更新があります（{} → {}）：/update skills で適用"
+    },
+    RtInstOfficialCheckOffline = {
+        zh: "本次无法检查官方技能更新（离线或超时）：已装的技能仍可用",
+        en: "could not check official skill updates this time (offline or timed out): installed skills still work",
+        ja: "今回、公式スキルの更新を確認できませんでした（オフラインまたはタイムアウト）：インストール済みのスキルは引き続き利用可能"
+    },
     RtOpsKeyUpdated = {
         zh: "「{}」已更新（复验通过）",
         en: "\"{}\" updated (re-validation passed)",
@@ -5120,6 +5178,21 @@ catalog! { Key:
         zh: "读取 {} 失败：{}（不存在？先 soxbot --init）",
         en: "failed to read {}: {} (missing? run soxbot --init first)",
         ja: "{} の読み取りに失敗：{}（ありませんか？先に soxbot --init を実行）"
+    },
+    RtCfgOfficialFetchFailed = {
+        zh: "拉取官方技能失败：{}（{}）",
+        en: "failed to fetch official skills: {} ({})",
+        ja: "公式スキルの取得に失敗：{}（{}）"
+    },
+    RtCfgOfficialUnpackFailed = {
+        zh: "官方技能包解包失败：{}",
+        en: "failed to unpack the official skills archive: {}",
+        ja: "公式スキルアーカイブの展開に失敗：{}"
+    },
+    RtCfgOfficialLayoutUnexpected = {
+        zh: "官方技能包布局不符合预期（缺少 skills/ 子树）：{}",
+        en: "the official skills archive has an unexpected layout (no skills/ subtree): {}",
+        ja: "公式スキルアーカイブのレイアウトが想定外です（skills/ サブツリーがありません）：{}"
     },
 
     // ── 外层模板（`RuntimeError::Display` 的 5 个变体 + 协议 detail） ──
@@ -5710,15 +5783,16 @@ catalog! { Key:
  TuiSkillCount = { zh: "技能：共 {} 个\n", en: "Skills: {} total\n", ja: "スキル: 全 {} 件\n" },
  TuiSkillNoDesc = { zh: "（无描述）", en: "(no description)", ja: "（説明なし）" },
  TuiSkillErrN = { zh: "错误 {} 项：\n", en: "{} errors:\n", ja: "エラー {} 件:\n" },
- TuiSkillCopyNoId = { zh: "✘ 缺 id——用法：/skill copy <id>（内置技能复制到用户层再改）\n", en: "✘ Missing id — usage: /skill copy <id> (copy a builtin skill to user layer then edit)\n", ja: "✘ id が未指定 — 使い方: /skill copy <id>（内蔵スキルをユーザー層へ複製してから編集）\n" },
- TuiSkillNoId = { zh: "✘ 无此技能：{}——可复制的内置：{}\n", en: "✘ No such skill: {} — copyable builtins: {}\n", ja: "✘ そのようなスキルはありません: {} — 複製可能な内蔵スキル: {}\n" },
+ TuiSkillCopyNoId = { zh: "✘ 缺 id——用法：/skill copy <id>（官方/社区技能复制到用户层再改）\n", en: "✘ Missing id — usage: /skill copy <id> (copy an official/community skill to the user layer then edit)\n", ja: "✘ id が未指定 — 使い方: /skill copy <id>（公式/コミュニティスキルをユーザー層へ複製してから編集）\n" },
+ TuiSkillNoId = { zh: "✘ 无此技能：{}——可复制的官方/社区技能：{}\n", en: "✘ No such skill: {} — copyable official/community skills: {}\n", ja: "✘ そのようなスキルはありません: {} — 複製可能な公式/コミュニティスキル: {}\n" },
  TuiSkillExists = { zh: "ⓘ {} 已在{}层——可直接编辑后 /reload 生效：{}\n", en: "ⓘ {} already in {} layer — edit it directly then /reload to apply: {}\n", ja: "ⓘ {} は{}層に既に存在 — 直接編集のうえ /reload で反映: {}\n" },
  TuiSkillNoRoot = { zh: "✘ 无用户层根（SkillRoots.user = None）——无法复制目标\n", en: "✘ No user layer root (SkillRoots.user = None) — cannot copy\n", ja: "✘ ユーザー層ルートなし（SkillRoots.user = None）— コピーできません\n" },
  TuiSkillDup = { zh: "✘ 用户层已存在同名技能，不覆盖——先删除 {} 再复制\n", en: "✘ User layer already has a skill with the same name, not overwriting — delete {} first, then copy\n", ja: "✘ ユーザー層に同名スキルが既にあり、上書きしません — 先に {} を削除してからコピーしてください\n" },
  TuiSkillMkdir = { zh: "✘ 建目录失败（{}）：{}\n", en: "✘ mkdir failed ({}): {}\n", ja: "✘ ディレクトリ作成失敗（{}）: {}\n" },
  TuiSkillWrite = { zh: "✘ 写入失败（{}）：{}\n", en: "✘ write failed ({}): {}\n", ja: "✘ 書き込み失敗（{}）: {}\n" },
- TuiSkillCopied = { zh: "✔ 已复制内置技能 {} → {}\nⓘ 编辑后 /reload 生效（用户层优先于内置层）\n", en: "✔ Copied builtin skill {} → {}\nⓘ Edit then /reload to apply (user layer takes precedence over builtin)\n", ja: "✔ 内蔵スキル {} をコピーしました → {}\nⓘ 編集後 /reload で反映（ユーザー層は内蔵層より優先）\n" },
+ TuiSkillCopied = { zh: "✔ 已复制 {} 技能 {} → {}\nⓘ 编辑后 /reload 生效（user 层优先于 official/community 层）\n", en: "✔ Copied {} skill {} → {}\nⓘ Edit then /reload to apply (the user layer takes precedence over official/community)\n", ja: "✔ {} スキル {} をコピーしました → {}\nⓘ 編集後 /reload で反映（user 層は official/community 層より優先）\n" },
  TuiAcctInvalid = { zh: "✘ account 值域违规（F4：[A-Za-z0-9._-]{{1,128}}）\n", en: "✘ account value-range violation (F4: [A-Za-z0-9._-]{{1,128}})\n", ja: "✘ account 値域違反（F4: [A-Za-z0-9._-]{{1,128}}）\n" },
+ TuiUpdateUsage = { zh: "✘ 用法：/update skills\n", en: "✘ Usage: /update skills\n", ja: "✘ 使い方: /update skills\n" },
  TuiLoginNoKey = { zh: "✘ 缺 key——用法：/login <account> <key>\n", en: "✘ Missing key — usage: /login <account> <key>\n", ja: "✘ key が未指定 — 使い方: /login <account> <key>\n" },
  TuiLoginWritten = { zh: "✔ 已写入 keychain：{}（service={}）\n注意：ENV 优先级高于 keychain（C-1）——若对应 ENV 变量非空，此条目不生效。\n", en: "✔ Written to keychain: {} (service={})\nNote: ENV takes precedence over keychain (C-1) — if the corresponding ENV var is non-empty, this entry is not effective.\n", ja: "✔ keychain に書き込みました: {}（service={}）\n注意: ENV は keychain より優先（C-1）— 対応する ENV 変数が空でなければ、この項目は反映されません。\n" },
  TuiLoginWriteFail = { zh: "✘ keychain 写入失败：{}\n", en: "✘ keychain write failed: {}\n", ja: "✘ keychain 書き込み失敗: {}\n" },

@@ -707,7 +707,7 @@ mod tests {
         // 默认 `lang = En`（黄金快照钉的是英文形态；语言段末句随 lang 变）。
         let expected = "\
 == [1/6] base system prompt ==
-[Soxbot base prompt v9]
+[Soxbot base prompt v10]
 You are Soxbot — a coding assistant running in the user's terminal.
 Job: read and modify code in the user's workspace; call tools to get work done; when something cannot be done, report it explicitly instead of guessing silently.
 
@@ -727,6 +727,9 @@ For complex work, outline the plan before acting; when unsure, ask rather than a
 - File operations are constrained by the workspace allow-list; bash commands may be blocked by the runtime approval policy (blocked ≠ retryable).
 - After a refusal, change approach or report it explicitly; never skip silently.
 - This prompt is the versioned base; project context and the user turn are appended after it in a fixed layer order.
+
+## Local docs
+User configuration docs live in ~/.soxbot/docs/ (or $SOXBOT_HOME/docs/ when SOXBOT_HOME is set): read the relevant file when the user asks about configuration instead of guessing key names.
 
 ## Data safety
 - Never put secrets (passwords, API keys, tokens, private keys) into the context yourself; only quote a secret the user provided or explicitly asked about.
@@ -1182,7 +1185,7 @@ The following capabilities are the actions available in this session. Each state
         let p = assemble(&cfg);
         assert!(
             p.prefix_text.contains(
-                "== [4/6] skills ==\nSkills: 2 total (builtin 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
+                "== [4/6] skills ==\nSkills: 2 total (official 0 + community 0 + user 1 + workspace/extra 1; /reload hot-reloads)"
             ),
             "{}",
             p.prefix_text
@@ -1222,9 +1225,9 @@ The following capabilities are the actions available in this session. Each state
             extra: Vec::new(),
         };
         let mut lib = crate::prompt::skills::SkillLibrary::discover(&roots);
-        assert_eq!(lib.count(), 8); // #162: 1 用户 + 7 内置
+        assert_eq!(lib.count(), 1); // S3: 1 用户（内置层已移除）
         let report = lib.reload(&roots); // 无变化重载：库仍可用
-        assert_eq!(report.count, 8);
+        assert_eq!(report.count, 1);
         let (_d2, root) = fixture(&[]);
         let caps = Capabilities::default();
         let cfg = AssemblyConfig {

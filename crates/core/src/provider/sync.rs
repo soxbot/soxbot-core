@@ -102,6 +102,47 @@ pub fn http_fetch_catalog(url: &str) -> Result<String, String> {
     http_get(url, &[], 30)
 }
 
+/// 官方技能拉取（S5）：`GET <url>` 拿**二进制**体（tar.gz）或**短文本**体（sha）。
+///
+/// 与 [`http_get`] 同一份 ureq 配置口径（超时 + 限长 + 非 2xx 即失败）；
+/// 差别只是返回 `Vec<u8>` 而非 `String`——tarball 不是 UTF-8。
+///
+/// `max_bytes` 是**硬上限**：超过即失败（不静默截断，截断的 tar.gz 必然解包失败）。
+///
+/// # Errors
+/// 传输失败 / 非 2xx / 体超 `max_bytes` ⇒ `Err(原样 reason)`。
+pub fn http_get_bytes(
+    url: &str,
+    headers: &[(&str, String)],
+    timeout_secs: u64,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let config = ureq::config::Config::builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
+        .build();
+    let agent = config.new_agent();
+    let mut req = agent.get(url);
+    for (name, value) in headers {
+        req = req.header(*name, value);
+    }
+    let resp = req.call().map_err(|e| format!("{e}"))?;
+    if !(200..300).contains(&resp.status().as_u16()) {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    use std::io::Read;
+    let mut buf = Vec::new();
+    resp.into_body()
+        .into_reader()
+        .take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{e}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("body exceeds {max_bytes} bytes"));
+    }
+    Ok(buf)
+}
+
 /// live `/v1/models` 的超时（秒）：向导里等它，**不拖着用户**（失败即回落目录）。
 pub const LIVE_MODELS_TIMEOUT_SECS: u64 = 8;
 
@@ -330,5 +371,69 @@ mod tests {
         let err = http_fetch_catalog(&url2).expect_err("404 应失败");
         assert!(err.contains("404"), "错误应带状态码：{err}");
         let _ = h2.join();
+    }
+
+    /// S5：`http_get_bytes` 的三个面——**二进制**体成功读回、非 2xx 判失败、
+    /// 体超 `max_bytes` 判失败（不静默截断）。
+    ///
+    /// 这条测试存在的理由：`runtime::installer` 的官方技能拉取用**注入式** fetch
+    /// 做离线测试，若只测注入点，真实传输函数 `http_get_bytes` 会长期零覆盖
+    /// （即「测试掩护下的生产缺口」）。此处用本地桩服务打到真实传输路径。
+    #[test]
+    fn s5_http_get_bytes_reads_binary_and_enforces_limit() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // 返回 (url, join handle)；body 按字节给，便于构造非 UTF-8 内容。
+        fn serve_bytes(
+            status_line: &'static str,
+            body: Vec<u8>,
+        ) -> (String, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let h = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let mut resp = format!(
+                        "{status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    resp.extend_from_slice(&body);
+                    let _ = stream.write_all(&resp);
+                }
+            });
+            (format!("http://{addr}/archive.tar.gz"), h)
+        }
+
+        // ① 200 且体为非 UTF-8 字节 ⇒ 原样返回（证明不是走 String 通道丢字节）。
+        let raw: Vec<u8> = vec![0x1f, 0x8b, 0x08, 0x00, 0xff, 0xfe, 0x00, 0x80];
+        let (url, h) = serve_bytes("HTTP/1.1 200 OK", raw.clone());
+        let got = http_get_bytes(&url, &[], 5, 1024).expect("200 应成功");
+        assert_eq!(got, raw, "二进制体必须逐字节原样返回");
+        let _ = h.join();
+
+        // ② 非 2xx ⇒ Err 且带状态码。
+        let (url2, h2) = serve_bytes("HTTP/1.1 404 Not Found", Vec::new());
+        let err = http_get_bytes(&url2, &[], 5, 1024).expect_err("404 应失败");
+        assert!(err.contains("404"), "错误应带状态码：{err}");
+        let _ = h2.join();
+
+        // ③ 体超上限 ⇒ Err（不静默截断：截断的 tar.gz 必然解包失败，宁可显式报错）。
+        let big = vec![0x41u8; 2048];
+        let (url3, h3) = serve_bytes("HTTP/1.1 200 OK", big);
+        let err = http_get_bytes(&url3, &[], 5, 1024).expect_err("超限应失败");
+        assert!(
+            err.contains("exceeds") && err.contains("1024"),
+            "超限错误须点名上限：{err}"
+        );
+        let _ = h3.join();
+
+        // ④ 连接失败（端口无人监听）⇒ Err（覆盖 `req.call()` 的 map_err 臂）。
+        //    端口 1 是特权端口且无服务，连接必被拒——不依赖网络外部状态。
+        let err = http_get_bytes("http://127.0.0.1:1/x", &[], 2, 1024)
+            .expect_err("连接被拒应失败");
+        assert!(!err.is_empty(), "连接失败须带回原因");
     }
 }

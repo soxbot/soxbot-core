@@ -2029,6 +2029,9 @@ where
                 "--skills" => UpdateTarget::Skills,
                 "--models" => UpdateTarget::Models,
                 "--self" => UpdateTarget::SelfUp,
+                // S5/D8=B：`update skills`（无横线）与 `--skills` **同义**——同一函数。
+                // 只接受**这一个**无横线形态：其余无横线目标仍 fail-closed（不猜用户意图）。
+                "skills" => UpdateTarget::Skills,
                 other => {
                     return Err(ArgsError::Invalid(
                         Key::ErrUpdateTargetUnknown,
@@ -2090,10 +2093,7 @@ mod tests {
         use soxbot_runtime::ApprovalPolicy;
         assert_eq!(parse_args(["--version"]), Ok(Command::Version));
         assert_eq!(parse_args(["-V"]), Ok(Command::Version));
-        assert_eq!(
-            parse_args(["--init"]),
-            Ok(Command::Init { force: false })
-        );
+        assert_eq!(parse_args(["--init"]), Ok(Command::Init { force: false }));
         assert_eq!(
             parse_args(["--init", "多余"]),
             Err(ArgsError::UnknownFlag("多余".into()))
@@ -2884,6 +2884,31 @@ mod tests {
         );
     }
 
+    /// S5/D8=B：`update skills`（无横线）与 `--skills` 同义——同一 `UpdateTarget`。
+    /// 只接受这一个无横线形态；其余无横线目标仍 fail-closed。
+    #[test]
+    fn s5_update_skills_bare_form_is_alias_of_flag() {
+        assert_eq!(
+            parse_args(["update", "skills"]),
+            Ok(Command::Update {
+                target: UpdateTarget::Skills
+            }),
+            "`update skills` 必须与 `--skills` 等价"
+        );
+        assert_eq!(
+            parse_args(["update", "skills"]),
+            parse_args(["update", "--skills"]),
+            "两种形态必须落到同一个目标"
+        );
+        // 其余无横线目标**不得**被猜——仍报未知。
+        for bare in ["all", "models", "self"] {
+            assert!(
+                parse_args(["update", bare]).is_err(),
+                "`update {bare}` 必须 fail-closed"
+            );
+        }
+    }
+
     /// #106-T6：--role 解析面——裸启 / 等号形 / -p 循环内首值优先 / 缺值 fail-closed。
     #[test]
     fn role_flag_parse_matrix() {
@@ -2971,10 +2996,7 @@ mod tests {
     /// 全矩阵：主路径（裁定 #2）。
     #[test]
     fn primary_paths_parse() {
-        assert_eq!(
-            parse_args(["--init"]),
-            Ok(Command::Init { force: false })
-        );
+        assert_eq!(parse_args(["--init"]), Ok(Command::Init { force: false }));
         assert_eq!(
             parse_args(["-p", "修复登录 bug"]),
             Ok(Command::RunPrint {
@@ -4167,10 +4189,7 @@ mod tests {
             "未知 runtime 子命令：dance——可用：start | status | stop | restart | logs | dream"
         );
         let e = ArgsError::BadMaxItems("-3".into());
-        assert_eq!(
-            e.message(Lang::Zh),
-            "--max-items 值非法：-3——须为正整数"
-        );
+        assert_eq!(e.message(Lang::Zh), "--max-items 值非法：-3——须为正整数");
     }
 
     /// 告警也随语言（`FlagRepeated` / `Policy` 两类）。

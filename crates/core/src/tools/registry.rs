@@ -1035,20 +1035,22 @@ impl Registry {
     ///
     /// 命中工具定义回注 `defs`（下一轮 `request.tools` 即含）；返回给模型的文本 =
     /// 命中清单 + 「已加载，可直接调用」。
+    ///
+    /// S1：单次最多 promote [`crate::exposure::MAX_SEARCH_HITS`] 条——避免一次宽泛
+    /// 检索把工具段拉回原点（288 工具默认 deferred 的治理效果会被一次 `tool_search`
+    /// 全部抵消）；被截断时尾部追加一行提示要求缩小关键词。
     #[must_use]
     pub fn tool_search(&self, query: &str) -> String {
-        let hits = crate::exposure::search_index(&self.deferred_index(), query);
+        let index = self.deferred_index();
+        let hits = crate::exposure::search_index(&index, query);
         if hits.is_empty() {
-            let n = self
-                .deferred
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .len();
+            let n = index.len();
             return crate::i18n::Key::ExpSearchNoHit
                 .render(crate::i18n::Lang::Zh, &[query, &n.to_string()]);
         }
+        let shown = hits.len().min(crate::exposure::MAX_SEARCH_HITS);
         let mut lines = Vec::new();
-        for h in &hits {
+        for h in &hits[..shown] {
             if self.promote(&h.name) {
                 lines.push(
                     crate::i18n::Key::ExpSearchHitLoaded
@@ -1060,6 +1062,12 @@ impl Registry {
                         .render(crate::i18n::Lang::Zh, &[&h.name, &h.description]),
                 );
             }
+        }
+        if hits.len() > shown {
+            lines.push(crate::i18n::Key::ExpSearchHitTruncated.render(
+                crate::i18n::Lang::Zh,
+                &[&hits.len().to_string(), &shown.to_string()],
+            ));
         }
         lines.join("\n")
     }
@@ -1278,6 +1286,58 @@ mod tests {
         assert_eq!(
             re.parameters_schema, native.parameters_schema,
             "回注 schema 必须与原定义一致"
+        );
+    }
+
+    /// S1：`tool_search` 单次命中上限 `MAX_SEARCH_HITS`——命中超出时只加载前 12 条
+    /// 并在尾部提示缩小关键词（防止一次宽泛检索把工具段拉回原点）。
+    #[test]
+    fn s1_tool_search_caps_hits_per_call() {
+        // 构造**超过上限**的命中面：native 仅 15 个工具且 `"the"` 只命中数条，
+        // 无法产生截断；因此必须用 MCP 桩（20 个同词工具）才能走到截断分支。
+        // ★ 这条测试原先用 native 工具构造，前提不成立（命中 5 < 12），
+        //   截断分支长期未被执行——条件断言 `if loaded == 12` 掩盖了这个空洞。
+        use crate::mcp::{McpPool, McpServerSpec};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let script = dir.path().join("fake.sh");
+        // 20 个工具，名字都含 `probe` ⇒ 检索 `probe` 命中 20 条 > 12。
+        let tools: String = (0..20)
+            .map(|i| format!("{{\"name\":\"probe_{i}\",\"description\":\"probe tool {i}\"}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let src = format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n  case \"$line\" in\n    *'\"tools/list\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"tools\":[{tools}]}}}}\\n' \"$id\" ;;\n    *'\"initialize\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"serverInfo\":{{\"name\":\"fake\"}}}}}}\\n' \"$id\" ;;\n    *) : ;;\n  esac\ndone\n"
+        );
+        std::fs::write(&script, src).expect("写 fixture");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let (pool, _w) = McpPool::spawn_all(&[McpServerSpec {
+            name: "srv".into(),
+            path: script.to_string_lossy().into_owned(),
+            args: vec![],
+        }])
+        .expect("连接");
+        let pool = std::sync::Arc::new(pool);
+        // `build_with_mcp` 只做桥接、**不**套暴露配置；须显式 `apply_exposure`，
+        // 才能按缺省档位（`mcp_` 前缀 ⇒ deferred）把 20 个桩工具移入索引。
+        let (mut r, _w2) = Registry::build_with_mcp(pool);
+        r.apply_exposure(&crate::exposure::ExposureConfig::new());
+        let before = r.deferred_index().len();
+        assert!(
+            before > crate::exposure::MAX_SEARCH_HITS,
+            "deferred 条目须超过上限，测试才有意义（实际 {before}）"
+        );
+        let out = r.tool_search("probe");
+        let loaded = out.matches("已加载").count();
+        assert_eq!(
+            loaded,
+            crate::exposure::MAX_SEARCH_HITS,
+            "20 条命中须被截断到 {}：{out}",
+            crate::exposure::MAX_SEARCH_HITS
+        );
+        assert!(
+            out.contains("仅加载前 12 条"),
+            "命中超出上限时须提示缩小关键词：{out}"
         );
     }
 
@@ -2360,8 +2420,8 @@ mod tests {
         );
         let skill = crate::prompt::Skill::from_content(
             "socratic-plan",
-            crate::prompt::SkillSource::Builtin,
-            std::path::PathBuf::from("skills/socratic-plan/SKILL.md"),
+            crate::prompt::SkillSource::Official,
+            std::path::PathBuf::from("skills/official/socratic-plan/SKILL.md"),
             "---\nname: socratic-plan\ndescription: M5 契约探针\n---\n正文内容\n",
         );
         let skills = [skill];

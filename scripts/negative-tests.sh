@@ -4926,7 +4926,104 @@ reset_worktree
 assert_eq "0" "$(git -C "$ROOT_DIR" status --porcelain | wc -l | tr -d '[:space:]')" "TG-4b 组结束后本仓工作区仍无改动（判据测试不落污染）"
 printf '用例：TC-G-4b（Issue #181 覆盖率判据负例解耦：区域阈值边界成对 / nightly 分支阈值成对 + 缺分支仪器 fail-closed / 缺 regions 键 fail-closed / stable 不伪装已评估 / 缺 JSON fail-closed / 扫描面污染拦截与反向对照 / 判据文本与阈值常量同源 / 旧行常量残留拦截）\n'
 
-# ---------------------------------------------- TC-G-5（TG-5）：排除正则空分支守卫（唯一构造点 + 断言）
+# ---------------------------------------------- TC-G-4c：增量覆盖率判据负例解耦
+# 判据 = coverage_increment_enforce()（业主 2026-12-22 批准；S5 触发）。
+# 危险形态：判据恒真（永远放行）⇒ 新增代码可以零测试而门禁全绿。
+# 因此每类**必配反向对照**，并用受控 JSON 驱动（不进 llvm-cov，秒级可复现）。
+CASE="TC-G-4c"
+printf '\n===== %s：增量覆盖率判据（新增生产代码区域覆盖 / 阈值边界成对 / 缺数据 fail-closed / 无新增区域放行）负例解耦 =====\n' "$CASE"
+reset_worktree
+g4c_thr="$(sed -n 's/^COV_INCR_THRESHOLD=\([0-9.]*\).*/\1/p' "$WT/scripts/gate.sh" | head -1)"
+g4c_fn="${TMP_BASE}/incrfn.sh"
+sed -n '/^coverage_increment_enforce() {/,/^}/p' "$WT/scripts/gate.sh" >"$g4c_fn"
+printf '        常量（取自 gate.sh 真源）增量阈值=%s ｜ 判据函数行数=%s\n' "${g4c_thr:-未取到}" "$(wc -l <"$g4c_fn" | tr -d '[:space:]')"
+assert_eq "90" "$g4c_thr" "增量阈值常量 = 90（业主 2026-12-22 批准）"
+if grep -q '\$COV_INCR_THRESHOLD' "$WT/scripts/gate.sh"; then
+  ok "$CASE 判据文本引用阈值常量（\$COV_INCR_THRESHOLD ⇒ 文档与判定同源）"
+else
+  ko "$CASE 判据文本未引用阈值常量（判定与文档可能脱钩）"
+fi
+
+# 构造受控夹具：**真实 git 仓库**（不桩 git）——diff 解析是判据的真实依赖，
+# 桩掉它会让负例与判据脱钩（实测：桩 diff 的行号与 segment 不重叠 ⇒ 判据走
+# 「不适用」分支，负例假绿）。
+g4c_setup() { # $1=covered(1/0)  $2=是否把新增区域放进 mod tests
+  local cov="$1" intests="$2"
+  local repo="${TMP_BASE}/g4c_repo"
+  rm -rf "$repo"
+  mkdir -p "$repo/crates/x/src"
+  git -C "$repo" init -q
+  git -C "$repo" config user.email "neg@test"
+  git -C "$repo" config user.name "neg"
+  printf '// base\n' >"$repo/crates/x/src/a.rs"
+  git -C "$repo" add -A >/dev/null
+  git -C "$repo" commit -qm base >/dev/null
+  git -C "$repo" branch -m main >/dev/null 2>&1 || true
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  # 新增 2 行（真实 hunk 为 +2,2 ⇒ 第 2–3 行）。
+  { printf '// base\n'; printf 'fn f() {\n'; printf '}\n'; } >"$repo/crates/x/src/a.rs"
+  # segment 必须落在真实新增行区间内（2..3）；否则判据按设计走「不适用」。
+  local seg1=2 seg2=3
+  if [ "$intests" = "tests" ]; then
+    # 把新增行推到 mod tests 之后：判据须把它当测试代码排除（⇒ 无新增生产区域）。
+    printf '// base\nmod tests {\nfn f() {\n}\n' >"$repo/crates/x/src/a.rs"
+  fi
+  printf '{"data":[{"files":[{"filename":"%s/crates/x/src/a.rs","segments":[[%s,1,%s,true,true,false],[%s,1,%s,true,true,false]],"summary":{"regions":{"count":2,"covered":0,"notcovered":2,"percent":0}}}]}]}' \
+    "$repo" "$seg1" "$cov" "$seg2" "$cov" >"${TMP_BASE}/g4c_seg.json"
+  printf '{"data":[{"files":[{"filename":"%s/crates/x/src/a.rs","summary":{}}]}]}' "$repo" >"${TMP_BASE}/g4c_so.json"
+}
+g4c_run() { # $1=repo 路径
+  bash -c '
+    ROOT_DIR="$1"; COV_INCR_THRESHOLD="$2"; COV_INCR_BASE_REF="origin/main"; SEG="$3"; SO="$4"; FN="$5"
+    . "$FN"
+    coverage_increment_enforce "$SEG" "$SO"; printf "RC=%s\n" "$?"
+  ' _ "$1" "$g4c_thr" "${TMP_BASE}/g4c_seg.json" "${TMP_BASE}/g4c_so.json" "$g4c_fn" 2>&1
+}
+g4c_rc() { printf '%s\n' "$1" | sed -n 's/^RC=//p' | tail -1; }
+
+# (i) 新增区域已覆盖 ⇒ 100% ⇒ PASS
+g4c_setup 1 notests
+o="$(g4c_run "${TMP_BASE}/g4c_repo")"
+if [ "$(g4c_rc "$o")" = "0" ] && printf '%s' "$o" | grep -q '新增生产代码区域覆盖 100.00%'; then
+  ok "$CASE (i) 新增区域全覆盖 ⇒ rc=0 且打印 100.00%"
+else
+  ko "$CASE (i) 新增区域全覆盖却未通过（rc=$(g4c_rc "$o")；out=$(printf '%s' "$o" | tr '\n' '|')）"
+fi
+
+# (ii) 新增区域未覆盖 ⇒ 0% ⇒ FAIL（反向对照：证明判据非恒真）
+g4c_setup 0 notests
+o="$(g4c_run "${TMP_BASE}/g4c_repo")"
+if [ "$(g4c_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q "新增生产代码区域覆盖 0.00% < 下限 ${g4c_thr}%"; then
+  ok "$CASE (ii) 新增区域零覆盖 ⇒ rc=1 且打印比较式"
+else
+  ko "$CASE (ii) 新增区域零覆盖未 FAIL（rc=$(g4c_rc "$o")）"
+fi
+
+# (iii) 缺带 segment 的 JSON ⇒ fail-closed（不因「缺数据」而通过）
+printf '{}' >"${TMP_BASE}/g4c_empty.json"
+o="$(bash -c '
+  ROOT_DIR="$1"; COV_INCR_THRESHOLD="$2"; COV_INCR_BASE_REF=origin/main; SEG="$3"; SO="$4"; FN="$5"
+  . "$FN"
+  coverage_increment_enforce "$SEG" "$SO"; printf "RC=%s\n" "$?"
+' _ "$WT" "$g4c_thr" "${TMP_BASE}/g4c_empty.json" "${TMP_BASE}/g4c_so.json" "$g4c_fn" 2>&1)"
+if [ "$(g4c_rc "$o")" = "1" ] && printf '%s' "$o" | grep -q 'fail-closed.*无 segments'; then
+  ok "$CASE (iii) 数据源无 segments ⇒ fail-closed rc=1"
+else
+  ko "$CASE (iii) 无 segments 未 fail-closed（rc=$(g4c_rc "$o")）"
+fi
+
+# (iv) 新增行全部落在 mod tests 之后 ⇒ 判为测试代码、无新增生产区域 ⇒ 明确放行
+g4c_setup 1 tests
+o="$(g4c_run "${TMP_BASE}/g4c_repo")"
+if [ "$(g4c_rc "$o")" = "0" ] && printf '%s' "$o" | grep -q '增量判据不适用'; then
+  ok "$CASE (iv) 新增行全在 mod tests 内 ⇒ 打印「不适用」并放行（测试代码不算产品覆盖）"
+else
+  ko "$CASE (iv) 新增行在 mod tests 内时行为不符（rc=$(g4c_rc "$o")）"
+fi
+reset_worktree
+assert_eq "0" "$(git -C "$ROOT_DIR" status --porcelain | wc -l | tr -d '[:space:]')" "TC-G-4c 组结束后本仓工作区仍无改动（判据测试不落污染）"
+printf '用例：TC-G-4c（增量覆盖率判据负例解耦：全覆盖 PASS / 零覆盖 FAIL 成对 / 缺 segments fail-closed / 无新增区域明确放行 / 阈值常量与判定同源）\n'
+
 # 判据 = coverage_ignore_regex()（@@唯一构造点）。危险形态：正则含**空分支**（前导/末位/连续 '|'）
 # ⇒ 匹配**空串** ⇒ `--ignore-filename-regex` 排除**全部**文件 ⇒ 覆盖率**假绿**。
 # 旧实现 `tr '\n' '|' | sed 's/|*$//'` **只治末位**；本组用**反向对照**证明新守卫非恒真。

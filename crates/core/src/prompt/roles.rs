@@ -15,8 +15,8 @@
 //!
 //! # 内置角色（C 项，业主裁定命名：researcher / planner / worker / reviewer）
 //!
-//! 4 个只读/执行子代理角色经 `include_str!` 编入二进制（与内置技能同款手法，
-//! `builtin_skills.rs` 判例）：**开箱即用、零配置可 `--role` / 可被 `delegate` 派生**。
+//! 4 个只读/执行子代理角色经 `include_str!` 编入二进制（与内置 prompt 同款手法）：
+//! **开箱即用、零配置可 `--role` / 可被 `delegate` 派生**。
 //! 合并规则（单一真源，[`list_roles`] / [`load_role`] 两处共用）：
 //! - **用户同名文件优先**（`<home>/roles/<name>.md` 存在 ⇒ 完全取代内置，不做拼接）；
 //! - 内置仅补空位 ⇒ 用户删除体验不受影响，`list_roles` 纯函数可测；

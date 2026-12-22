@@ -7100,9 +7100,23 @@ mod tests {
         assert!(warnings.is_empty());
         let pool = std::sync::Arc::new(pool);
 
-        // 前置：全量（exposure 空）——36 条 MCP + 原生 + tool_search 进段。
-        let (reg_full, _) =
+        // 前置：全量注入——显式把 36 条 MCP 覆盖回 full（S1 起 MCP 缺省 deferred，
+        // 「全量」必须显式要，不再是无配置的默认结果）。
+        let (reg_default, _) =
             assemble_registry(Some(&pool), &soxbot_core::exposure::ExposureConfig::new());
+        let mcp_names: Vec<String> = reg_default
+            .deferred_index()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(mcp_names.len(), 36, "3 server × 12 工具（S1 起缺省 deferred）");
+        let mut exposure_full = soxbot_core::exposure::ExposureConfig::new();
+        for n in &mcp_names {
+            exposure_full
+                .overrides
+                .insert(n.clone(), soxbot_core::exposure::Exposure::Full);
+        }
+        let (reg_full, _) = assemble_registry(Some(&pool), &exposure_full);
         let defs_full = reg_full.defs();
         let mcp_count = defs_full
             .iter()
@@ -7111,14 +7125,9 @@ mod tests {
         assert_eq!(mcp_count, 36, "3 server × 12 工具");
         let chars_full = soxbot_core::prompt::tools_section_bytes(&defs_full);
 
-        // 后置：治理——36 条 MCP 全 deferred（只进 tool_search 索引）。
-        let mut exposure = soxbot_core::exposure::ExposureConfig::new();
-        for d in defs_full.iter().filter(|d| d.name.starts_with("mcp_")) {
-            exposure
-                .overrides
-                .insert(d.name.clone(), soxbot_core::exposure::Exposure::Deferred);
-        }
-        let (reg_gov, _) = assemble_registry(Some(&pool), &exposure);
+        // 后置：治理 = **缺省配置**（S1 的验收点——零配置即收敛，36 条 MCP 全 deferred）。
+        let (reg_gov, _) =
+            assemble_registry(Some(&pool), &soxbot_core::exposure::ExposureConfig::new());
         let defs_gov = reg_gov.defs();
         let chars_gov = soxbot_core::prompt::tools_section_bytes(&defs_gov);
 
@@ -7132,6 +7141,17 @@ mod tests {
         assert_eq!(idx.len(), 36, "36 条全进索引");
         let hits = soxbot_core::exposure::search_index(&idx, "utility tool");
         assert_eq!(hits.len(), 36, "检索面不丢（AC-2）");
+        // S1 验收：缺省配置下工具段 < 20000 字符（全量 403 KB 的 MCP 场景由此收敛），
+        // 且内建工具 15 个全部仍在（缺省只降 MCP，不碰内建）。
+        assert!(
+            chars_gov < 20_000,
+            "缺省装配工具段须 < 20000 字符，实测 {chars_gov}"
+        );
+        assert_eq!(
+            defs_gov.len(),
+            soxbot_core::tools::registry::tool_names().len(),
+            "缺省配置下内建工具应全部保持 full（15 个）"
+        );
         // 阈值落在两值之间 ⇒ 全量 fail / 治理过：守卫口径与实测一致。
         let mid = (chars_full + chars_gov) / 2;
         assert!(soxbot_core::exposure::check_prompt_chars_limit(chars_full, mid).is_err());
@@ -12381,6 +12401,21 @@ data: [DONE]\n\n";
         std::fs::create_dir_all(&ws).expect("建 ws");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let mut on_event = |_: &RunEvent| {};
+        // S3（D1=1B）：内置技能层已移除 ⇒ 技能索引改由 unofficial... 实际由官方层目录提供；
+        // 造一个 official 技能作为层 4 的探针（原断言依赖内置 `socratic-plan`）。
+        let skills_root = root.join("skills");
+        let off_dir = skills_root.join("official").join("socratic-plan");
+        std::fs::create_dir_all(&off_dir).expect("建 official 技能目录");
+        std::fs::write(
+            off_dir.join("SKILL.md"),
+            "---\nname: socratic-plan\ndescription: 规划探针\n---\n\n# 规划技能\n\n提问框架（六问）\n",
+        )
+        .expect("写 SKILL.md");
+        let skill_roots = SkillRoots {
+            user: Some(skills_root),
+            workspace: None,
+            extra: Vec::new(),
+        };
         let out = run_once_in_session(
             &cfg,
             &paths,
@@ -12393,7 +12428,7 @@ data: [DONE]\n\n";
             None,
             Some("你是架构师。"), // #106-T6：role_prompt 参=内容（runner 层负责 load_role）
             None,                 // 角色策略（#118）
-            &SkillRoots::default(),
+            &skill_roots,
             None,
             &RunOverrides::default(),
             None, // role_name（门控；测试无角色）
@@ -13304,12 +13339,26 @@ data: [DONE]\n\n";
         let (reg, w2) =
             assemble_registry(Some(&pool), &soxbot_core::exposure::ExposureConfig::new());
         assert!(w2.is_empty());
-        assert_eq!(reg.defs().len(), tool_names().len() + 1);
-        assert!(reg.get("mcp_srv_echo").is_some());
+        // S1 起 MCP 工具缺省 deferred：不进 defs（prompt 面），进 deferred 索引。
+        assert_eq!(reg.defs().len(), tool_names().len());
+        assert!(reg.get("mcp_srv_echo").is_none());
+        assert!(reg
+            .deferred_index()
+            .iter()
+            .any(|e| e.name == "mcp_srv_echo"));
+        // 显式 full 覆盖 ⇒ 回到 prompt 面（覆盖优先）。
+        let exposure_full = soxbot_core::exposure::ExposureConfig::from_json(
+            &serde_json::json!({ "mcp_srv_echo": "full" }),
+        )
+        .expect("合法覆盖");
+        let (reg_full, _) = assemble_registry(Some(&pool), &exposure_full);
+        assert_eq!(reg_full.defs().len(), tool_names().len() + 1);
+        assert!(reg_full.get("mcp_srv_echo").is_some());
         let bash_cfg = soxbot_core::tools::bash_tool::BashConfig::default();
         let sandbox = PathSandbox::new(dir.path()).expect("沙箱");
         let ctx = ToolContext::with_default_gate(&sandbox, &bash_cfg);
-        let out = reg
+        // deferred 也仍可执行（tool_search promote 后才进 prompt 面，但路由在注册表内）。
+        let out = reg_full
             .execute("mcp_srv_echo", &serde_json::json!({}), &ctx)
             .expect("路由");
         assert_eq!(out.text, "mcp-echo-ok");

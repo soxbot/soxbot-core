@@ -75,7 +75,7 @@
 
 | 类别 | 内容 |
 | ------ | ------ |
-| **继承（保持一致性，降低迁移成本）** | `-p/--print`、`--mode json\|rpc`、`--provider`/`--model`/`--thinking`/`--api-key`/`--list-models`/`--models`、`-c/--continue`、`-r/--resume`、`--session`/`--fork`/`--session-dir`/`--no-session`、`-n/--name`、`-t/--tools`/`-xt/--exclude-tools`/`-nt/--no-tools`、`--skill`/`--no-skills`、`--no-context-files`、`--system-prompt`/`--append-system-prompt`、`--tui-mode`、`--theme`、`--verbose`、`-a/--approve`、`--`、`-h`、`-v`；子命令 `config` / `install` / `update`；斜杠命令 `/new` `/resume` `/fork` `/clone` `/tree` `/compact` `/copy` `/export` `/import` `/name` `/session` `/model` `/thinking` `/settings` `/login` `/logout` `/reload` `/hotkeys` `/changelog` `/quit`；**技能显式调用** `/<name> [args]`（裸名，与 `/skill:<name>` 同效；内置同名时用 `/skill:<name>`）；`models.json` 的 provider/model schema |
+| **继承（保持一致性，降低迁移成本）** | `-p/--print`、`--mode json\|rpc`、`--provider`/`--model`/`--thinking`/`--api-key`/`--list-models`/`--models`、`-c/--continue`、`-r/--resume`、`--session`/`--fork`/`--session-dir`/`--no-session`、`-n/--name`、`-t/--tools`/`-xt/--exclude-tools`/`-nt/--no-tools`、`--skill`/`--no-skills`、`--no-context-files`、`--system-prompt`/`--append-system-prompt`、`--tui-mode`、`--theme`、`--verbose`、`-a/--approve`、`--`、`-h`、`-v`；子命令 `config` / `install` / `update`；斜杠命令 `/new` `/resume` `/fork` `/clone` `/tree` `/compact` `/copy` `/export` `/import` `/name` `/session` `/model` `/thinking` `/settings` `/login` `/logout` `/reload` `/hotkeys` `/changelog` `/quit` `/update skills`；**技能显式调用** `/<name> [args]`（裸名，与 `/skill:<name>` 同效；内置同名时用 `/skill:<name>`）；`models.json` 的 provider/model schema |
 | **必要新增（仅 5 项，全部是架构或治理强制）** | ① `soxbot runtime <start\|stop\|status\|restart\|logs>`（**daemon 架构强制**，pi 单进程无此层）；② `/role <name>`（角色**切换**，管理归文件）；③ `--approval-policy`（治理；pi 只有 `--approve`）；④ `/runs`（**一行**）+ `/cancel`（ADR-014 的队列可见性要求）；⑤ `/status`、`/logs`（daemon 状态与日志，架构强制） |
 | **归 GUI（不在 CLI/TUI）** | 产物库管理、资产编辑（滤镜/裁剪/剪辑/音轨/调色）、时间线/画布/波形、任务图与多 agent 可视化、编排配置、Studio 切换、跨设备完整体验、审批中心、成本面板 |
 | **不做 / 保留** | `/share`（上传 gist）——**M2+ 前不实现，但保留设计（保留命令名与扩展点）**；理由：隐私与合规，内容外发一律走用户手动导出。`--trust` 的"项目信任"改为**显式白名单 + 审批策略** |
@@ -105,7 +105,7 @@
 | `soxbot onboard` | 首次引导：选供应商 → 填 key/登录 → 选默认模型（写 models.json / config.json） | M1c |
 | `soxbot config <get\|set\|edit\|path\|list>` | 配置读写（对齐 pi 的 `pi config`） | M1c |
 | `soxbot install <source>` | 安装技能/扩展包（对齐 pi 的 `pi install`；支持 npm/git/path） | M1c |
-| `soxbot update [--all\|--skills\|--models\|--self]` | 更新（对齐 pi 的 `pi update`） | M1c |
+| `soxbot update [--all\|--skills\|--models\|--self]`（`update skills` 与 `--skills` 同义） | 更新（对齐 pi 的 `pi update`）。`--skills` = 拉官方技能到 `skills/official/`（`soxbot/skills`，可用 `SOXBOT_SKILLS_REPO` / `SOXBOT_SKILLS_REF` 覆盖）+ 按 registry 重拉已装技能 | M1c |
 | `soxbot runtime <start\|stop\|status\|restart\|logs>` | **常驻运行时管理**（架构强制新增） | M1a |
 | `soxbot doctor [--export]` | 环境自检 / 诊断包导出 | M1c |
 | `soxbot gui` | 启动 GUI 客户端（**仅启动器**，不含编辑功能） | M2+ |
@@ -320,6 +320,13 @@
 >   本仓无扩展机制，MCP 即外部工具）。**登记差异**：与 pi 的 `-nbt` 覆盖面**不同源**（pi 含扩展），
 >   扩展机制立项见 [Issue #123](https://github.com/soxbot/soxbot-core/issues/123)。
 > - **重复旗 ⇒ 并集**（`-t a -t b` ≡ `-t a,b`）。
+> - **工具暴露档位缺省（S1 / `plan-skills-official-and-tool-surface` D4+D9）**：
+>   `tools.exposure` 未显式覆盖时，**MCP 工具**（wire 名 `mcp_<server>_<tool>`）缺省
+>   `deferred`（只进 `tool_search` 索引，命中后按需注入 —— 单个 MCP server 可达数百个
+>   工具、描述+schema 合计数百 KB，全量注入会把工具段撑到 10 万 token 量级），
+>   **内建工具**缺省 `full`。显式覆盖优先（两个方向均可）。`tool_search` 单次最多
+>   promote 12 条（`exposure::MAX_SEARCH_HITS`），超出部分提示缩小关键词。
+>   判定单点：`ExposureConfig::default_for`。
 
 ### 6.3 CLI-7 界面与运行态旗语义（[#124](https://github.com/soxbot/soxbot-core/issues/124) CLI-7）
 
@@ -410,7 +417,7 @@
 | **模型与设置** | `/model` `/thinking` `/settings` | pi 继承 | M1a |
 | **角色** | `/role <name>`（**仅切换**；管理=编辑文件） | ★新增 | M1c |
 | **任务** | `/runs`（**一行**：当前 N 个 / 排队 M 个）、`/cancel` | ★新增（ADR-014） | M1c |
-| **诊断** | `/status`（Runtime/会话概览）、`/logs`、`/reload` | ★新增 2 项 + pi 继承 | M1a |
+| **诊断** | `/status`（Runtime/会话概览）、`/logs`、`/reload`、`/update skills`（= `soxbot update skills` 同路径：拉官方技能到 `skills/official/` 后重载；ADR-065） | ★新增 2 项 + pi 继承 | M1a |
 | **诊断** | `/view-prompt` | ★新增（Epic #3 §2.3 的 M1a 子集） | M1a |
 | **诊断** | `/hotkeys` `/changelog` | pi 继承 | M1c |
 | **跨设备** | `/attach`（连接 daemon 进入监看态，事件流投影 + 审批 y/a/n 回流）、`/detach`（收口回本地） | ★新增（#195，2026-11-24 入库；语义见 §6.1.2） | M7 |
@@ -442,8 +449,12 @@
 ├─ config.json                  # 应用配置：默认模型、TUI 偏好、审批策略、上下文预算、路由、并发
 ├─ models.json                  # provider 与模型目录（云 / 本地 / 局域网）★沿用 pi schema
 ├─ roles/                       # 角色预设（数据：role.toml + prompt.md + skills 列表）
-├─ skills/                      # 技能（说明 + 提示 + 可选脚本）
+├─ skills/                      # 技能（说明 + 提示 + 可选脚本）；三层子目录见下
+├─ skills/official/             # 官方层：`soxbot update skills` 拉到（S2；D1=1B）；更新判据 = official/.official.json 的 commit sha；启动时后台只查不写（S7：有更新/离线各回一行，不改文件、不阻塞）
+├─ skills/community/            # 社区层（目录保留，手工放入）
+├─ skills/user/                 # 用户层（可改）；平铺 `<id>/SKILL.md` 旧布局仍扫为用户层（D6=A）
 ├─ mcp.json                     # MCP server 配置
+├─ docs/                        # 用户配置手册（S9 / D10=A）：6 篇随二进制 `include_str!`，首启/`--init` 落盘、版本变化重写；版本一致时不写（用户改动不被覆盖）
 ├─ sessions/                    # 会话存储（SQLite + 会话文件）
 ├─ artifacts/                   # 内容寻址产物库（按哈希寻址，天然去重）
 ├─ logs/                        # 日志（结构化）
@@ -467,6 +478,11 @@
 判定链 `config.lang` > `LC_ALL` > `LC_MESSAGES` > `LANG` > 平台探测（macOS `AppleLocale` / Windows 用户默认 locale）> `en`；
 **列表外一律回落 `en`**（写入即 fail-closed，不留脏值）；`/settings` 的 `lang` 行同时给出**生效值与判定来源**。
 prompt 面（基座/能力/角色/技能/压缩模板/工具描述）**统一英文**，「按用户输入语言回答」由基座末段 `## Language` 承担；
+**本地用户文档指针（S10 / D5+D10）**：基座提示升 **v10**，层 1 新增 `## Local docs` 一段英文单句
+（`User configuration docs live in ~/.soxbot/docs/ (or $SOXBOT_HOME/docs/ when SOXBOT_HOME is set)…`
+——只给指针不内联正文；要求模型在用户问到配置时读对应文件而非猜键名）。指针句全英文，
+`t173_builtin_prompt_layers_are_ascii_english` 的「层 1–4 零 CJK」约束仍成立；
+`BASE_PROMPT_VERSION` 9→10 + 黄金前缀快照重钉。
 TUI **界面文案**的 i18n 不在本条范围（第二刀，另立 Issue）。
 
 **流活性看门狗配置（#152 回写）**：`config.json` 的 `timeoutTotalSecs`（可 `config set timeoutTotalSecs <n>`）——

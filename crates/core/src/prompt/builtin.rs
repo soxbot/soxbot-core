@@ -25,7 +25,12 @@ use crate::i18n::Lang;
 /// 密钥/API Key 引入上下文（除非用户提供或明确问及）；②不擅自把文件中的敏感内容
 /// 打印进上下文（除非用户点名要该内容）；③用户要求打印秘密时照办，但**先提示泄露
 /// 风险**（会话 transcript 与日志会持久留存）。前缀字节必然漂移 ⇒ 显式升版 + 重打黄金快照。
-pub const BASE_PROMPT_VERSION: u32 = 9;
+///
+/// v9→v10（S10 / `plan-skills-official-and-tool-surface` D5+D10）：层 1 新增**一句英文
+/// 指针**指向本地用户文档目录 `~/.soxbot/docs/`（6 篇随二进制 `include_str!` 落盘，
+/// 版本变化重写；`$SOXBOT_HOME` 设置时跟随 `$SOXBOT_HOME/docs/`）。只放指针不内联正文。
+/// 前缀字节必然漂移 ⇒ 显式升版 + 重打黄金快照。
+pub const BASE_PROMPT_VERSION: u32 = 10;
 
 /// M1a 固定角色（§4.4 层 3；角色体系 → M1b）。
 pub const ROLE: &str = "general";
@@ -62,6 +67,9 @@ pub fn base_prompt(default_lang: Lang) -> String {
          - File operations are constrained by the workspace allow-list; bash commands may be blocked by the runtime approval policy (blocked ≠ retryable).\n\
          - After a refusal, change approach or report it explicitly; never skip silently.\n\
          - This prompt is the versioned base; project context and the user turn are appended after it in a fixed layer order.\n\
+         \n\
+         ## Local docs\n\
+         User configuration docs live in ~/.soxbot/docs/ (or $SOXBOT_HOME/docs/ when SOXBOT_HOME is set): read the relevant file when the user asks about configuration instead of guessing key names.\n\
          \n\
          ## Data safety\n\
          - Never put secrets (passwords, API keys, tokens, private keys) into the context yourself; only quote a secret the user provided or explicitly asked about.\n\

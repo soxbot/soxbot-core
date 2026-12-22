@@ -3024,6 +3024,122 @@ fn verify_capability(id: &str) -> (bool, String) {
     (true, format!("registered + dual-face + {evidence}"))
 }
 
+/// **S7**：启动后台检查的「结果 → 提示行」（**纯函数**，可离线测；主循环消费臂只调用它）。
+///
+/// 输入是三态 [`soxbot_runtime::installer::OfficialCheck`] 与当前语言，返回**至多一行**：
+/// - `Update{from,to}` ⇒ `RtInstOfficialCheckHint`（说明 sha 变了，提示 `/update skills`）；
+/// - `Offline` ⇒ `RtInstOfficialCheckOffline`（S7 验收：离线时有一行告警）；
+/// - `UpToDate` / `NotInstalled` ⇒ `None`（静默：不打扰、不误报"有更新"）。
+///
+/// 注意：D7 只比对 40 字节的 commit sha，**无法得知具体几个技能变了**——所以文案只说
+/// "有更新（sha → sha）"，不写"N 个"（写了就是撒谎）。真实条目数要等 `/update skills`
+/// 落盘时才知道。
+#[must_use]
+fn startup_check_line(
+    status: &soxbot_runtime::installer::OfficialCheck,
+    lang: soxbot_core::i18n::Lang,
+) -> Option<String> {
+    use soxbot_runtime::installer::OfficialCheck;
+    match status {
+        OfficialCheck::Update { from, to } => Some(
+            soxbot_core::i18n::Key::RtInstOfficialCheckHint
+                .render(lang, &[from, to]),
+        ),
+        OfficialCheck::Offline => {
+            Some(soxbot_core::i18n::Key::RtInstOfficialCheckOffline.get(lang).to_string())
+        }
+        OfficialCheck::UpToDate | OfficialCheck::NotInstalled => None,
+    }
+}
+
+/// **S7**：从技能根推出后台检查要用的 `RuntimePaths`。
+///
+/// 启动检查需要 `RuntimePaths`（`check_official_update_status` 的第一参），而 `run_tui`
+/// 入参里能直接对照的是 `skill_roots.user`（生产 = `RuntimePaths::root()/skills`）。
+/// 这里做**纯字符串反推**：`<root>/skills` ⇒ `<root>`，再 `RuntimePaths::from_root`。
+/// 非 `<...>/skills` 形状或 `None` ⇒ `None`（该测试/异常装配下不跑启动检查——不猜）。
+#[must_use]
+fn runtime_paths_for_check(
+    skill_roots: &soxbot_core::prompt::SkillRoots,
+) -> Option<soxbot_runtime::paths::RuntimePaths> {
+    let user = skill_roots.user.as_ref()?;
+    // `user` 应恰为 `<root>/skills`；剥最后一层得到 `<root>`。
+    let parent = user.parent()?;
+    if user.file_name().and_then(|n| n.to_str()) != Some("skills") {
+        return None;
+    }
+    Some(soxbot_runtime::paths::RuntimePaths::from_root(parent))
+}
+
+/// **S7**：启动后台检查的接线（**可测**——注入 fetch/env，线程内只调一次）。
+///
+/// 语义：起一个**后台线程**做 `check_official_update_status`（6 s 超时、40 字节请求），
+/// 把三态结果经 `tx` 回主循环；主循环非阻塞 `try_recv` 拿到后，用**当前语言**渲染一行
+/// 再 `sb.push`（渲染放消费侧 ⇒ 用户中途切语言也能跟上）。这样：
+/// - **不阻塞启动**（检查在后台线程里跑，主循环照常渲染/收键）；
+/// - **不写文件**（只调 `check_official_update_status`，它按契约不改字节）；
+/// - 无更新/未装 ⇒ `UpToDate`/`NotInstalled`，消费侧渲染为 `None`，什么都不推（静默）。
+///
+/// `fetch`/`env` 注入：生产传 [`soxbot_runtime::installer::official_fetch`] /
+/// [`soxbot_runtime::installer::official_env`]；测试传假实现（**不打真实网络**）。
+/// 无 `skill_roots.user`（测试/异常装配）⇒ 不起线程（返回 `false`）。
+#[must_use]
+fn spawn_startup_official_check(
+    skill_roots: &soxbot_core::prompt::SkillRoots,
+    fetch: impl Fn(&str, &[(&str, String)], u64, u64) -> Result<Vec<u8>, String> + Send + 'static,
+    env: impl Fn(&str) -> Option<String> + Send + 'static,
+    tx: &std::sync::mpsc::Sender<soxbot_runtime::installer::OfficialCheck>,
+) -> bool {
+    let Some(paths) = runtime_paths_for_check(skill_roots) else {
+        return false;
+    };
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let status =
+            soxbot_runtime::installer::check_official_update_status(&paths, fetch, env);
+        // 发送失败（主循环已退出）忽略。
+        let _ = tx.send(status);
+    });
+    true
+}
+
+/// **S6**：`/update skills` 的核心（**可测**——注入 fetch/env，主循环两处只调用它）。
+///
+/// 与 `soxbot update skills`（CLI，`main.rs::cmd_update`）**同一路径**：
+/// ① `update_official_skills`（官方层：网络失败只回告警行，已装技能仍有效；
+///    结构性失败同样降级为告警——TUI 不比 CLI，不为一次更新失败中断会话）；
+/// ② `update_skills`（registry 重拉，用户自装层）。
+///
+/// 返回 `(是否应重载, 逐行文案)`。子命令字只认 `skills`（同 `/skill copy` 形状）：
+/// 空/其它 ⇒ `(false, [用法])`（fail-loud，不静默当无参、不猜意图）。
+/// **不**负责重载 `SkillLibrary`（`do_reload!` 在上层，是宏、依赖主循环上下文）。
+fn update_skills_reply(
+    args: &str,
+    paths: &soxbot_runtime::paths::RuntimePaths,
+    now: u64,
+    fetch: impl Fn(&str, &[(&str, String)], u64, u64) -> Result<Vec<u8>, String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> (bool, Vec<String>) {
+    if args.trim() != "skills" {
+        return (
+            false,
+            vec![soxbot_core::i18n::Key::TuiUpdateUsage
+                .get(crate::tui_style::lang())
+                .to_string()],
+        );
+    }
+    let mut out: Vec<String> = Vec::new();
+    match soxbot_runtime::installer::update_official_skills(paths, now, &fetch, &env) {
+        Ok(lines) => out.extend(lines.into_iter().map(|l| format!("{l}\n"))),
+        Err(e) => out.push(format!("⚠ {e}\n")),
+    }
+    match soxbot_runtime::installer::update_skills(paths, now) {
+        Ok(lines) => out.extend(lines.into_iter().map(|l| format!("{l}\n"))),
+        Err(e) => out.push(format!("⚠ {e}\n")),
+    }
+    (true, out)
+}
+
 /// `/skills` 台账（#107-T5 S4）：discover 同源平铺——层×id×描述首行 + 计数；
 /// 错误清单 fail-loud 回显（不吞）。
 fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
@@ -3052,11 +3168,11 @@ fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
     out
 }
 
-/// **#163**：`/skill copy <id>` 核心——内置技能复制到用户层变可改。
+/// **#163**：`/skill copy <id>` 核心——官方/社区技能复制到用户层变可改。
 ///
-/// - 命中 builtin ⇒ 写入 `<user_root>/<id>/SKILL.md`（不覆盖已有）+ 提示 `/reload` 生效；
-/// - 命中非 builtin（user/workspace/extra）⇒ 已可改，如实告知路径；
-/// - 未命中 ⇒ fail-loud 列可用内置 id；
+/// - 命中 official / community ⇒ 写入 `<user_root>/user/<id>/SKILL.md`（不覆盖已有）+ 提示 `/reload` 生效；
+/// - 命中 user/workspace/extra（已可改）⇒ 如实告知路径；
+/// - 未命中 ⇒ fail-loud 列可复制的官层 id；
 /// - 无 user 根（异常装配）⇒ 如实报错不静默。
 fn skill_copy(
     lib: &soxbot_core::prompt::SkillLibrary,
@@ -3073,16 +3189,16 @@ fn skill_copy(
     let hits: Vec<&soxbot_core::prompt::Skill> =
         lib.skills().iter().filter(|s| s.id == id).collect();
     let Some(skill) = hits.first().copied() else {
-        let builtins: Vec<String> = lib
+        let copyables: Vec<String> = lib
             .skills()
             .iter()
-            .filter(|s| s.source == SkillSource::Builtin)
+            .filter(|s| matches!(s.source, SkillSource::Official | SkillSource::Community))
             .map(|s| s.id.clone())
             .collect();
         return soxbot_core::i18n::Key::TuiSkillNoId
-            .render(crate::tui_style::lang(), &[id, &builtins.join(" ")]);
+            .render(crate::tui_style::lang(), &[id, &copyables.join(" ")]);
     };
-    if skill.source != SkillSource::Builtin {
+    if !matches!(skill.source, SkillSource::Official | SkillSource::Community) {
         return soxbot_core::i18n::Key::TuiSkillExists.render(
             crate::tui_style::lang(),
             &[id, skill.source.label(), &skill.path.display().to_string()],
@@ -3093,7 +3209,7 @@ fn skill_copy(
             .get(crate::tui_style::lang())
             .into();
     };
-    let dest_dir = user_root.join(id);
+    let dest_dir = user_root.join(soxbot_core::prompt::LAYER_DIR_USER).join(id);
     let dest = dest_dir.join("SKILL.md");
     if dest.exists() {
         return soxbot_core::i18n::Key::TuiSkillDup
@@ -3111,8 +3227,10 @@ fn skill_copy(
             &[&(dest.display()).to_string(), &e.to_string()],
         );
     }
-    soxbot_core::i18n::Key::TuiSkillCopied
-        .render(crate::tui_style::lang(), &[id, &dest.display().to_string()])
+    soxbot_core::i18n::Key::TuiSkillCopied.render(
+        crate::tui_style::lang(),
+        &[skill.source.label(), id, &dest.display().to_string()],
+    )
 }
 
 /// `/login <account> <key>` 核心（#107-T6 TC-D2-8）：F4 预检 → keychain set →
@@ -6653,6 +6771,16 @@ pub fn run_tui(
                 let _ = tx.send(r.map(|s| (id_t.clone(), s)).map_err(|e| (id_t, e)));
             });
         };
+    // **S7**：启动后台检查官方技能更新的通道与线程（不阻塞启动、不写文件；
+    // 主循环非阻塞 `try_recv`，有更新/离线才 push 一行，`UpToDate`/`NotInstalled` 静默）。
+    let (official_check_tx, official_check_rx) =
+        std::sync::mpsc::channel::<soxbot_runtime::installer::OfficialCheck>();
+    let _official_check_spawned = spawn_startup_official_check(
+        &skill_roots,
+        soxbot_runtime::installer::official_fetch,
+        soxbot_runtime::installer::official_env,
+        &official_check_tx,
+    );
     // 审批桥（ask_rx/ans_tx）由调用方注入：生产 = main.rs 的 y/a/n 键桥；测试 = 直答钩子。
 
     // **#198 T4**：价格源后台线程——TTL 预热 + 定时续期，主循环只读缓存零阻塞
@@ -7564,6 +7692,18 @@ pub fn run_tui(
             }
             frame_dirty = true;
             chain_running = None;
+        }
+        // 1.4d) **S7**：启动后台检查官方技能更新（非阻塞拉 official_check_rx）。
+        // 有更新 ⇒ 一行提示「sha→sha，/update skills 应用」；离线 ⇒ 一行告警；
+        // `UpToDate`/`NotInstalled` ⇒ 静默（不推、不打扰）。只读，不改任何文件。
+        if let Ok(status) = official_check_rx.try_recv() {
+            if let Some(line) = startup_check_line(&status, crate::tui_style::lang()) {
+                sb.push(&format!("{line}\n"));
+                if fullscreen {
+                    committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+                }
+                frame_dirty = true;
+            }
         }
         // 1.4c) **ADR-033 M3 slice 2**：/ask / /handover 手动面结果轮询（非阻塞拉
         // ask_done_rx；Ok = 已装配文案，Err = 失败文案——三态判定已在 worker 线程
@@ -9186,6 +9326,25 @@ pub fn run_tui(
                             SA::Skill { .. } => handled = false,
                             // **#163**：/skill copy 不起轮（同 /skills 面板）。
                             SA::SkillCopy => sb.push(&skill_copy(&skill_lib, &skill_roots, args)),
+                            // **S6**：/update skills 同样即时消费（不排队）——配置/维护类命令
+                            //（同 /reload /skills），排队会拖到轮末才执行，与「立刻更新」预期不符。
+                            // 落盘后走 `do_reload!`（与运行态的 `/reload` **同一宏**、同一语义：
+                            // `/reload` 本就允许运行中重载，`/update` 与它对齐，不另造分支）。
+                            SA::Update => {
+                                let (reload, lines) = update_skills_reply(
+                                    args,
+                                    &paths,
+                                    crate::now_secs(),
+                                    soxbot_runtime::installer::official_fetch,
+                                    soxbot_runtime::installer::official_env,
+                                );
+                                for l in &lines {
+                                    sb.push(l);
+                                }
+                                if reload {
+                                    do_reload!();
+                                }
+                            }
                             // **业主实测（2026-10-29，轻轨）**：运行中同样即时消费（不排队）。
                             SA::Unknown => {
                                 sb.push(&soxbot_core::i18n::Key::TuiUnknownCmd.render(
@@ -10588,6 +10747,25 @@ pub fn run_tui(
                             SA::Skills => {
                                 // #107-T5：台账 = discover 同源平铺（层×id×描述首行）+ 计数。
                                 sb.push(&skills_ledger(&skill_lib));
+                            }
+                            SA::Update => {
+                                // **S6**：`/update skills`——与 `soxbot update skills`（CLI）
+                                // **同一条路径**（先拉官方层，再重拉 registry），结束后重载
+                                // `SkillLibrary` ⇒ `/skills` 立刻可见 official 条目（不必再 /reload）。
+                                // 子命令字校验与拉取逻辑全在 `update_skills_reply`（可测）。
+                                let (reload, lines) = update_skills_reply(
+                                    &args,
+                                    &paths,
+                                    crate::now_secs(),
+                                    soxbot_runtime::installer::official_fetch,
+                                    soxbot_runtime::installer::official_env,
+                                );
+                                for l in &lines {
+                                    sb.push(l);
+                                }
+                                if reload {
+                                    do_reload!();
+                                }
                             }
                             SA::Login => {
                                 // #107-T6：keychain set（F4 预检 + C-1 终局回显）——macOS 门店。
@@ -13689,9 +13867,17 @@ mod tests {
         let templates = soxbot_core::templates::TemplateLibrary::discover(Some(&u), None);
         // 无前三级命中 ⇒ 模板候选出现（补全面 + desc）。
         let empty_custom = soxbot_core::custom_commands::CustomCommands::default();
-        let skills = soxbot_core::prompt::SkillLibrary::discover(
-            &soxbot_core::prompt::SkillRoots::default(),
-        );
+        // S3：内置技能层已移除 ⇒ 别名 `/debug` 要有目标技能才出现——造一个 official 层。
+        let home = tempfile::tempdir().unwrap();
+        let skill_roots = soxbot_core::prompt::SkillRoots {
+            user: Some(home.path().join("skills")),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let off = home.path().join("skills").join("official").join("systematic-debug");
+        std::fs::create_dir_all(&off).unwrap();
+        std::fs::write(off.join("SKILL.md"), "# systematic-debug\n正文\n").unwrap();
+        let skills = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
         let src = TuiCommandCompletions {
             skills: &skills,
             custom: &empty_custom,
@@ -13786,9 +13972,17 @@ mod tests {
         std::fs::write(u.join("review.md"), "# 评审模板").unwrap();
         std::fs::write(u.join("deploy.md"), "# 部署").unwrap();
         let custom = soxbot_core::custom_commands::CustomCommands::discover(Some(&u), None);
-        let skills = soxbot_core::prompt::SkillLibrary::discover(
-            &soxbot_core::prompt::SkillRoots::default(),
-        );
+        // S3：内置技能层已移除 ⇒ 别名 `/debug` 要有目标技能才出现——造一个 official 层。
+        let home = tempfile::tempdir().unwrap();
+        let skill_roots = soxbot_core::prompt::SkillRoots {
+            user: Some(home.path().join("skills")),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let off = home.path().join("skills").join("official").join("systematic-debug");
+        std::fs::create_dir_all(&off).unwrap();
+        std::fs::write(off.join("SKILL.md"), "# systematic-debug\n正文\n").unwrap();
+        let skills = soxbot_core::prompt::SkillLibrary::discover(&skill_roots);
         let templates_empty = soxbot_core::templates::TemplateLibrary::discover(None, None);
         let src = TuiCommandCompletions {
             skills: &skills,
@@ -16041,6 +16235,8 @@ mod tests {
     }
     #[test]
     fn slash_spawn_role_gate_and_usage_arms() {
+        // 并发 flake（与 S3 同款根因）：断言中文字面量 ⇒ 取全局锁。
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, info, _deps_tmp) = deps();
         // 隔离工作区技能根（空）。
         let ws = tempfile::tempdir().unwrap();
@@ -19635,6 +19831,9 @@ mod tests {
     /// #106-T7 扫臂：/hotkeys /changelog /session /tree 深支（无会话→列表→节点图）。
     #[test]
     fn slash_arm_deep_sweep() {
+        // 并发 flake（与 S3 同款根因）：本测断言中文字面量，而 `lang` 是进程级全局 ⇒
+        // 必须取锁，否则会读到别的测试写下的 `En`（10 轮 / 16 线程可复现）。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("/hotkeys")
                 .into_iter()
@@ -19895,6 +20094,7 @@ mod tests {
             "/model glm-4.7",
             "/model",
             "/thinking off",
+            "/update",
             "/quit",
         ] {
             keys.extend(text_keys(cmd));
@@ -20123,9 +20323,10 @@ mod tests {
             "未知 / 首词必须 fail-loud（不静默）"
         );
         assert!(backend.frames_contain("/model"), "错误文案须含内置命令清单");
+        // S3：内置技能层已移除 ⇒ 缺省根下无可用技能，走「当前无可用技能」分支。
         assert!(
-            backend.frames_contain("builtin/socratic-plan"),
-            "#162 内置技能应在可用清单里（非「无可用技能」）"
+            backend.frames_contain("当前无可用技能") || backend.frames_contain("无可用技能"),
+            "S3：无内置层时须如实报无可用技能"
         );
         // 未发起运行（语义回归防护：不得当普通对话发出去）。
         assert!(
@@ -20743,6 +20944,8 @@ mod tests {
     /// 分支保证；无注入会话的 /runs 帧不含该行，由 runs_and_cancel_echo_state 隐式覆盖）。
     #[test]
     fn tui4_advisor_tokens_row_in_runs() {
+        // 并发 flake（与 S3 同款根因）：断言中文字面量 ⇒ 取全局锁。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("问")
                 .into_iter()
@@ -21077,7 +21280,8 @@ mod tests {
         let empty = skills_ledger(&soxbot_core::prompt::SkillLibrary::discover(
             &soxbot_core::prompt::SkillRoots::default(),
         ));
-        assert!(empty.contains("共 7 个"), "#162 内置 7 项：{empty}");
+        // S3：内置层已移除 ⇒ 缺省根 0 个技能。
+        assert!(empty.contains("共 0 个"), "S3：无内置层：{empty}");
         let dir = std::env::temp_dir().join(format!(
             "soxbot-t5-ledger-{}-{}",
             std::process::id(),
@@ -21097,11 +21301,173 @@ mod tests {
         let lib = soxbot_core::prompt::SkillLibrary::discover(&roots);
         let ledger = skills_ledger(&lib);
         assert!(
-            ledger.contains("共 8 个"),
-            "#162 7 内置 + 1 extra：{ledger}"
+            ledger.contains("共 1 个"),
+            "S3：1 extra（无内置层）：{ledger}"
         );
         assert!(ledger.contains("extra/deploy"), "{ledger}");
         assert!(ledger.contains("发布说明怎么写"), "{ledger}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **S6 验收①**：`/update skills` 解析为 `SlashAction::Update`，参数原样带给上层
+    /// （子命令字校验在上层——`parse` 保持纯逻辑，同 `/skill copy` 形状）。
+    #[test]
+    fn s6_update_slash_parses_with_args() {
+        use soxbot_shell_tui::slash::{ParsedInput, SlashAction, parse};
+        assert_eq!(
+            parse("/update skills").expect("解析"),
+            ParsedInput::Command(SlashAction::Update, "skills".to_string())
+        );
+        // 无参：仍解析为 Update（上层回用法，不静默当无参成功）。
+        assert_eq!(
+            parse("/update").expect("解析"),
+            ParsedInput::Command(SlashAction::Update, String::new())
+        );
+        // 其它子命令字：也是 Update（上层 fail-loud 回用法，不猜意图）。
+        assert_eq!(
+            parse("/update models x").expect("解析"),
+            ParsedInput::Command(SlashAction::Update, "models x".to_string())
+        );
+        assert_eq!(SlashAction::Update.as_str(), "/update");
+        // 命令表含 `/update`（Tab 补全 + 防漂移断言同源）。
+        assert!(soxbot_shell_tui::slash::COMMANDS.contains(&"/update"));
+    }
+
+    /// **S6 验收②**：官方层落盘后 `/skills` 台账可见 `official` 层条目
+    ///（`/update skills` 末尾的 `do_reload!` 走同一 `SkillLibrary::reload` ⇒ 同一本台账）。
+    #[test]
+    fn s6_official_layer_rows_appear_in_skills_ledger() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-s6-ledger-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let official = dir.join("official").join("socratic-plan");
+        std::fs::create_dir_all(&official).expect("建 official 技能目录");
+        std::fs::write(official.join("SKILL.md"), "访谈式定方案\n").expect("写 SKILL.md");
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: Some(dir.clone()),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let lib = soxbot_core::prompt::SkillLibrary::discover(&roots);
+        let ledger = skills_ledger(&lib);
+        assert!(ledger.contains("共 1 个"), "S6：1 official：{ledger}");
+        assert!(ledger.contains("official/socratic-plan"), "{ledger}");
+        assert!(ledger.contains("访谈式定方案"), "{ledger}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **S6 验收③**：`update_skills_reply` 成功路径——注入 fetch 造出「sha + 归档」两跳；
+    /// 断言输出含官方层成功行，且 official 技能真的落到 `<root>/skills/official/`。
+    #[test]
+    fn s6_run_update_skills_success_writes_official() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-s6-runupd-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("建根");
+        let paths = soxbot_runtime::paths::RuntimePaths::from_root(&dir);
+        // 造一个真 tar.gz，**模拟 codeload 布局**：`skills-<sha>/skills/<id>/SKILL.md`
+        //（解包逻辑取顶层唯一目录，再取其中 `skills/` 子树——真实世界实测同形）。
+        let tgz = {
+            let work = dir.join("_src");
+            let top = work.join("skills-0123456789abcdef");
+            let sk = top.join("skills").join("demo-skill");
+            std::fs::create_dir_all(&sk).expect("建源技能");
+            std::fs::write(sk.join("SKILL.md"), "演示技能\n").expect("写 SKILL.md");
+            let out = dir.join("archive.tar.gz");
+            let st = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&out)
+                .arg("-C")
+                .arg(&work)
+                .arg("skills-0123456789abcdef")
+                .status()
+                .expect("tar");
+            assert!(st.success(), "tar 打包失败");
+            std::fs::read(&out).expect("读 tar")
+        };
+        let fake_sha = "0123456789abcdef0123456789abcdef01234567";
+        let fetch = |url: &str, _h: &[(&str, String)], _t: u64, _m: u64| -> Result<Vec<u8>, String> {
+            if url.contains("/commits/") {
+                Ok(fake_sha.as_bytes().to_vec())
+            } else {
+                Ok(tgz.clone())
+            }
+        };
+        let env = |_: &str| -> Option<String> { None };
+        let (reload, lines) = update_skills_reply("skills", &paths, 1_700_000_000, fetch, env);
+        assert!(reload, "skills 子命令应触达重载");
+        let joined = lines.join("");
+        assert!(
+            joined.contains("官方技能"),
+            "应含官方更新成功行：{joined}"
+        );
+        let landed = dir.join("skills").join("official").join("demo-skill").join("SKILL.md");
+        assert!(landed.is_file(), "official 技能须落盘：{}", landed.display());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **S6 验收④**：`update_skills_reply` 网络失败——降级为告警行（不 panic、不中断），
+    /// 且 registry 段仍会尝试（输出非空）。
+    #[test]
+    fn s6_run_update_skills_network_failure_degrades() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-s6-runupdfail-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("建根");
+        let paths = soxbot_runtime::paths::RuntimePaths::from_root(&dir);
+        let fetch = |_: &str, _h: &[(&str, String)], _t: u64, _m: u64| -> Result<Vec<u8>, String> {
+            Err("network down".to_string())
+        };
+        let env = |_: &str| -> Option<String> { None };
+        let (reload, lines) = update_skills_reply("skills", &paths, 1_700_000_000, fetch, env);
+        assert!(reload, "skills 子命令应触达重载");
+        let joined = lines.join("");
+        // 官方层网络失败 ⇒ 一行告警；不得 panic、不得静默空。
+        assert!(!joined.is_empty(), "网络失败也应有输出（告警或 registry 行）");
+        assert!(joined.contains("⚠") || joined.contains("未安装"), "应含降级告警：{joined}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **S6 验收⑤**：子命令字非 `skills`（含空）⇒ `(false, [用法])`——不拉网络、不重载，
+    /// fail-loud 回用法（不静默当无参、不猜用户意图）。
+    #[test]
+    fn s6_update_skills_wrong_subcommand_prints_usage() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-s6-usage-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("建根");
+        let paths = soxbot_runtime::paths::RuntimePaths::from_root(&dir);
+        // fetch 若被调用即 panics（证明用法分支**不触网络**）。
+        let fetch = |_: &str, _h: &[(&str, String)], _t: u64, _m: u64| -> Result<Vec<u8>, String> {
+            panic!("用法分支不应触网络");
+        };
+        let env = |_: &str| -> Option<String> { None };
+        for bad in ["", "models", "skills extra"] {
+            let (reload, lines) = update_skills_reply(bad, &paths, 0, fetch, env);
+            assert!(!reload, "非 skills 子命令不得重载：{bad:?}");
+            assert_eq!(lines.len(), 1, "只回一行用法：{bad:?}");
+            assert!(lines[0].contains("/update skills"), "应是用法提示：{}", lines[0]);
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -21137,7 +21503,128 @@ mod tests {
         assert!(logout_from(&kc, "bad account").contains("F4"));
     }
 
-    /// **S7**：`probe_cred_state` 必须认 `auth`。此前只看 `api_key_ref`，于是 OAuth
+    /// **S7 验收①**：三态 → 提示行（纯函数）。`Update` 只说「sha→sha，/update skills 应用」，
+    /// **不写"N 个"**（D7 只比 sha，具体几个未知，写了就是撒谎）。
+    #[test]
+    fn s7_startup_line_maps_three_states() {
+        use soxbot_runtime::installer::OfficialCheck;
+        let lang = crate::tui_style::lang();
+        // ① 有更新 ⇒ 一行含两 sha + /update skills 提示，且**不含"N 个"式计数**。
+        let line = startup_check_line(
+            &OfficialCheck::Update {
+                from: "abc1234".into(),
+                to: "def5678".into(),
+            },
+            lang,
+        )
+        .expect("有更新必须回一行");
+        assert!(line.contains("abc1234"), "{line}");
+        assert!(line.contains("def5678"), "{line}");
+        assert!(line.contains("/update skills"), "{line}");
+        assert!(!line.contains("个更新"), "不得声称数量（只比了 sha）：{line}");
+        // ② 离线 ⇒ 一行告警（S7 验收：离线时有一行）。
+        let off = startup_check_line(&OfficialCheck::Offline, lang).expect("离线必须回一行");
+        assert!(!off.is_empty(), "离线告警非空");
+        // ③ 已最新 / 未装 ⇒ 静默（None）。
+        assert_eq!(startup_check_line(&OfficialCheck::UpToDate, lang), None);
+        assert_eq!(startup_check_line(&OfficialCheck::NotInstalled, lang), None);
+    }
+
+    /// **S7**：`runtime_paths_for_check` 只认 `<root>/skills` 形状；其它/无 user ⇒ None。
+    #[test]
+    fn s7_runtime_paths_for_check_shape() {
+        // 正常：`<root>/skills` ⇒ 反推出 `<root>`。
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: Some(std::path::PathBuf::from("/tmp/home/.soxbot/skills")),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let p = runtime_paths_for_check(&roots).expect("应能反推");
+        assert_eq!(p.root(), std::path::Path::new("/tmp/home/.soxbot"));
+        // 非 skills 结尾 ⇒ None（不猜）。
+        let bad = soxbot_core::prompt::SkillRoots {
+            user: Some(std::path::PathBuf::from("/tmp/home/.soxbot/other")),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        assert!(runtime_paths_for_check(&bad).is_none());
+        // 无 user 根 ⇒ None。
+        let none = soxbot_core::prompt::SkillRoots {
+            user: None,
+            workspace: None,
+            extra: Vec::new(),
+        };
+        assert!(runtime_paths_for_check(&none).is_none());
+    }
+
+    /// **S7 验收②**：接线 `spawn_startup_official_check` 起后台线程，结果经通道回传；
+    /// 注入假 fetch（**不打真实网络**）。有更新 ⇒ 通道收到 `Update{from,to}`。
+    #[test]
+    fn s7_spawn_startup_check_delivers_update_over_channel() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-s7-spawn-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        // 造 `<root>/skills` 形状 + 预置 `.official.json`（sha=abc1234）。
+        let root = dir.join("soxbot");
+        let skills = root.join("skills");
+        let off = skills.join("official");
+        std::fs::create_dir_all(&off).expect("建 official");
+        std::fs::write(
+            off.join(".official.json"),
+            "{\n  \"sha\": \"abc1234\",\n  \"repo\": \"soxbot/skills\",\n  \"updated_at\": 0,\n  \"skills\": 1\n}\n",
+        )
+        .expect("写 meta");
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: Some(skills.clone()),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = spawn_startup_official_check(
+            &roots,
+            |_u: &str, _h: &[(&str, String)], _t: u64, _m: u64| Ok(b"def5678\n".to_vec()),
+            |_k: &str| None,
+            &tx,
+        );
+        assert!(spawned, "有 user 根应起线程");
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("通道应收到状态");
+        assert_eq!(
+            got,
+            soxbot_runtime::installer::OfficialCheck::Update {
+                from: "abc1234".into(),
+                to: "def5678".into()
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **S7**：无 user 根 ⇒ 不起线程（返回 false）；通道永远收不到东西。
+    #[test]
+    fn s7_spawn_startup_check_skips_without_user_root() {
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: None,
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = spawn_startup_official_check(
+            &roots,
+            |_u: &str, _h: &[(&str, String)], _t: u64, _m: u64| Ok(b"x".to_vec()),
+            |_k: &str| None,
+            &tx,
+        );
+        assert!(!spawned, "无 user 根不应起线程");
+        assert!(rx.try_recv().is_err(), "不应有任何发送");
+    }
+
+
     /// provider（`auth` 有、`apiKey` 无）恒判 `NoAuth` ⇒ `/login` 选不了它、也不走授权。
     ///
     /// 用 `MemoryKeychain` 注入（不碰真实系统 keychain——`default_store` 在 macOS 上
@@ -21930,6 +22417,8 @@ mod tests {
             ("demo", "演示技能"),
             ("docx", "文档技能"),
             ("model", "撞名技能"),
+            // S3：内置技能层已移除 ⇒ 别名 `/debug` 要有目标技能才出现。
+            ("systematic-debug", "系统性排查"),
         ] {
             let d = roots.user.as_ref().unwrap().join(id);
             std::fs::create_dir_all(&d).unwrap();
@@ -22018,20 +22507,21 @@ mod tests {
             "补全候选与台账同源同集合（N1 集合等值）"
         );
 
-        // ④ **无用户技能**（AC-7）：目录缺失 ⇒ 无裸名技能候选、custom/模板不硬塞。
-        // **别名例外（裁定 3）**：内置层仍在 ⇒ 别名 `/debug` 可达——机制意图即
-        // 「短命令不依赖用户装没装技能」；非别名前缀仍空集。
+        // ④ **无任何技能**（AC-7）：目录缺失 ⇒ 无裸名技能候选、custom/模板不硬塞。
+        // S3（D1=1B）：内置技能层已移除 ⇒ 连别名 `/debug` 也**不再**凭空出现
+        //（别名只在目标技能存在时才给出）；空库 ⇒ 任意前缀空集。
         let empty = SkillLibrary::discover(&SkillRoots::default());
         let custom_empty2 = soxbot_core::custom_commands::CustomCommands::default();
-        let v = TuiCommandCompletions {
-            skills: &empty,
-            custom: &custom_empty2,
-            templates: &templates_empty,
-        }
-        .commands_for("/de");
-        assert_eq!(v.len(), 1, "{v:?}");
-        assert_eq!(v[0].insert, "/debug");
-        assert_eq!(v[0].desc.as_deref(), Some("技能 systematic-debug（别名）"));
+        assert!(
+            TuiCommandCompletions {
+                skills: &empty,
+                custom: &custom_empty2,
+                templates: &templates_empty,
+            }
+            .commands_for("/de")
+            .is_empty(),
+            "S3：空库时不应有任何技能/别名候选"
+        );
         // 非别名前缀（如 /z）仍空集（不硬塞）。
         assert!(
             TuiCommandCompletions {
@@ -26688,6 +27178,10 @@ mod session_cli_tests {
         // 前缀的候选需要后续输入，且行已完整 ⇒ 直接 Enter 提交）。
         keys.extend(text_keys("/skill:"));
         keys.push(Key::Enter);
+        // **S6**：运行中 `/update`（无参 ⇒ 用法分支，**不触网络**）——即时消费不排队，
+        // 覆盖运行态 `SA::Update` 臂（真实网络路径由 update_skills_reply 的单测覆盖）。
+        keys.extend(text_keys("/update"));
+        keys.push(Key::Enter);
         // **不加 CtrlC**——Mock 每帧交付一键，CtrlC 会在运行中窗口内立即退出，
         // Unknown 回显与契约都来不及入 doc；靠 `exit_when_idle` 空闲自动收尾
         //（既有 `queued_input_auto_dequeues_in_order` 同款口径）。
@@ -28038,13 +28532,25 @@ mod i163_tests {
     use std::path::PathBuf;
 
     #[allow(dead_code)]
-    fn builtin(id: &str) -> Skill {
+    fn official(id: &str, content: &str) -> Skill {
         Skill::from_content(
             id,
-            SkillSource::Builtin,
-            PathBuf::from(format!("builtin/{id}/SKILL.md")),
-            format!("# {id}\n内置技能正文\n"),
+            SkillSource::Official,
+            PathBuf::from(format!("official/{id}/SKILL.md")),
+            content.to_string(),
         )
+    }
+
+    /// S3：在 `user_root` 下建一个 official 层技能并重新发现（供 copy 测试用）。
+    fn roots_with_official(user_root: &std::path::Path, id: &str) -> SkillRoots {
+        let dir = user_root.join("official").join(id);
+        std::fs::create_dir_all(&dir).expect("建 official 层目录");
+        std::fs::write(dir.join("SKILL.md"), format!("# {id}\n官方技能正文\n")).expect("写 SKILL.md");
+        SkillRoots {
+            user: Some(user_root.to_path_buf()),
+            workspace: None,
+            extra: vec![],
+        }
     }
 
     fn user_skill(id: &str, path: &std::path::Path) -> Skill {
@@ -28054,6 +28560,22 @@ mod i163_tests {
             path.to_path_buf(),
             format!("# {id}\n用户技能正文\n"),
         )
+    }
+
+    /// 测试用唯一临时目录：`<prefix>-<pid>-<seq>`。
+    ///
+    /// 只用 pid 不够——同一次 `cargo test` 里多个用例在同一进程并发跑，
+    /// 共享同一个 pid 路径 ⇒ 互相 `remove_dir_all`，表现为随机 flake。
+    /// 序号用进程内原子计数，保证每个调用点独立。
+    fn tmp_dir_unique(prefix: &str) -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::remove_dir_all(&p).ok();
+        p
     }
 
     #[test]
@@ -28066,75 +28588,84 @@ mod i163_tests {
     }
 
     #[test]
-    fn i163_copy_not_found_lists_builtins() {
+    fn i163_copy_not_found_lists_copyables() {
         let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang(En) flake
-        let lib = SkillLibrary::discover(&SkillRoots::default());
-        let out = skill_copy(&lib, &SkillRoots::default(), "不存在的技能");
+        let tmp = tmp_dir_unique("soxbot-i163-nf");
+        std::fs::remove_dir_all(&tmp).ok();
+        let roots = roots_with_official(&tmp, "socratic-plan");
+        let lib = SkillLibrary::discover(&roots);
+        let out = skill_copy(&lib, &roots, "不存在的技能");
         assert!(out.starts_with("✘ 无此技能"), "{out}");
         assert!(
             out.contains("socratic-plan"),
-            "fail-loud 须列内置 id：{out}"
+            "fail-loud 须列可复制的 official/community id：{out}"
         );
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
-    fn i163_copy_builtin_to_user_root() {
-        let tmp = std::env::temp_dir().join(format!("soxbot-i163-copy-{}", std::process::id()));
+    fn i163_copy_official_to_user_layer() {
+        let tmp = tmp_dir_unique("soxbot-i163-copy");
         // flake 防护：早前失败/被杀的运行会残留 /tmp 目录，残留会让
         // skill_copy 见「用户层已存在」而拒绝复制 ⇒ 本测断言红。
         std::fs::remove_dir_all(&tmp).ok();
-        std::fs::create_dir_all(&tmp).expect("建临时根");
-        let roots = SkillRoots {
-            user: Some(tmp.clone()),
-            workspace: None,
-            extra: vec![],
-        };
+        let roots = roots_with_official(&tmp, "socratic-plan");
         let lib = SkillLibrary::discover(&roots);
         let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✔ 已复制"), "{out}");
-        let dest = tmp.join("socratic-plan").join("SKILL.md");
+        // S3 语义：复制目标在 `user/` 子目录（D6=A），不再写平铺根。
+        let dest = tmp.join("user").join("socratic-plan").join("SKILL.md");
         let written = std::fs::read_to_string(&dest).expect("复制产物在盘");
         assert_eq!(
             written,
             lib.skills()
                 .iter()
                 .find(|s| s.id == "socratic-plan")
-                .expect("内置在库")
+                .expect("official 在库")
                 .content
         );
         assert!(out.contains("/reload"), "须提示 reload：{out}");
+        // S8 验收②：复制后 `/skills` 应同时列出 official 与 user 两层条目。
+        let lib2 = SkillLibrary::discover(&roots);
+        let rows: Vec<(String, SkillSource)> = lib2
+            .skills()
+            .iter()
+            .filter(|s| s.id == "socratic-plan")
+            .map(|s| (s.id.clone(), s.source))
+            .collect();
+        assert_eq!(rows.len(), 2, "official + user 两层各一条：{rows:?}");
+        assert!(
+            rows.iter().any(|(_, s)| *s == SkillSource::Official),
+            "official 层仍在：{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(_, s)| *s == SkillSource::User),
+            "user 层已出现：{rows:?}"
+        );
         std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
     fn i163_copy_refuses_overwrite_existing_user() {
-        // flake 防护：早前失败/被杀的运行会残留 /tmp 目录（panic 路径先于清理），
-        // 残留会改变本测预置态 ⇒ 断言红。先清残留再预置。
-        let tmp = std::env::temp_dir().join(format!("soxbot-i163-over-{}", std::process::id()));
+        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
+        let tmp = tmp_dir_unique("soxbot-i163-over");
         std::fs::remove_dir_all(&tmp).ok();
-        let dest_dir = tmp.join("socratic-plan");
+        let roots = roots_with_official(&tmp, "socratic-plan");
+        let dest_dir = tmp.join("user").join("socratic-plan");
         std::fs::create_dir_all(&dest_dir).expect("建用户层目录");
         std::fs::write(dest_dir.join("SKILL.md"), "用户已改过的正文\n").expect("预置用户层");
-        let roots = SkillRoots {
-            user: Some(tmp.clone()),
-            workspace: None,
-            extra: vec![],
-        };
         let lib = SkillLibrary::discover(&roots);
-        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✘ 用户层已存在"), "{out}");
-        // 歧义防御：同 id 双层 ⇒ find 理论上 Ambiguous，但 copy 取 hits.first() 仍须拒绝覆盖。
         let written = std::fs::read_to_string(dest_dir.join("SKILL.md")).expect("在盘");
         assert_eq!(written, "用户已改过的正文\n", "不得覆盖用户层既有内容");
         std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
-    fn i163_copy_non_builtin_tells_editable_path() {
-        // flake 防护：同 i163_copy 族——残留目录会改变预置态。先清再建。
-        let tmp = std::env::temp_dir().join(format!("soxbot-i163-nonb-{}", std::process::id()));
+    fn i163_copy_non_copyable_tells_editable_path() {
+        let tmp = tmp_dir_unique("soxbot-i163-nonb");
         std::fs::remove_dir_all(&tmp).ok();
         let skill_dir = tmp.join("deploy");
         std::fs::create_dir_all(&skill_dir).expect("建技能目录");
@@ -28155,14 +28686,23 @@ mod i163_tests {
 
     #[test]
     fn i163_copy_without_user_root_fails_loud() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面断言：防并发 set_lang flake
+        // S3：库中要有 official 条目（否则先命中的是「无此技能」）——这里手造库。
         let lib = SkillLibrary::discover(&SkillRoots::default());
+        let _ = official("socratic-plan", "# 官方\n"); // 构造函数可达性（库由下方手造）
         let roots = SkillRoots {
             user: None,
             workspace: None,
             extra: vec![],
         };
+        // 库内 official 条目 + roots.user = None ⇒ 必须命「无用户层根」分支。
+        let tmp = tmp_dir_unique("soxbot-i163-noroot");
+        std::fs::remove_dir_all(&tmp).ok();
+        let src_roots = roots_with_official(&tmp, "socratic-plan");
+        let lib = SkillLibrary::discover(&src_roots);
         let out = skill_copy(&lib, &roots, "socratic-plan");
         assert!(out.starts_with("✘ 无用户层根"), "{out}");
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     /// i163 copy 族在 En 面同样 fail-loud（i18n 双面锁定；顺带压稳覆盖率）。
@@ -28170,12 +28710,16 @@ mod i163_tests {
     fn i163_copy_not_found_en_face() {
         let _g = crate::tui_style::test_lock_globals();
         crate::tui_style::set_lang(soxbot_core::i18n::Lang::En);
-        let lib = SkillLibrary::discover(&SkillRoots::default());
-        let out = skill_copy(&lib, &SkillRoots::default(), "不存在的技能");
+        let tmp = tmp_dir_unique("soxbot-i163-en");
+        std::fs::remove_dir_all(&tmp).ok();
+        let roots = roots_with_official(&tmp, "socratic-plan");
+        let lib = SkillLibrary::discover(&roots);
+        let out = skill_copy(&lib, &roots, "不存在的技能");
         crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
         assert!(out.starts_with("✘ No such skill"), "{out}");
-        assert!(out.contains("socratic-plan"), "en 面同列内置 id：{out}");
+        assert!(out.contains("socratic-plan"), "en 面同列可复制 id：{out}");
         assert!(!out.contains('无'), "en 面不得残留中文：{out}");
+        std::fs::remove_dir_all(&tmp).ok();
     }
 }
 
@@ -29567,6 +30111,7 @@ mod ice_s2_tests {
     /// 路由未启用也回显（D4=A——运行侧兜底主力模型后同样非空）。
     #[test]
     fn ice_s2_full_chain_echoes_effective_model_line() {
+        let _g = crate::tui_style::test_lock_globals(); // 回显文案断言：防并发 set_lang flake
         let mut backend = MockBackend::new(
             text_keys("你好").into_iter().chain([Key::Enter]).collect(),
             true,
@@ -29634,6 +30179,7 @@ mod ice_s2_tests {
     ///（三终态都回显——取消轮同样要回答「这轮用的哪个模型」）。
     #[test]
     fn ice_s2_cancelled_run_still_echoes_effective_model() {
+        let _g = crate::tui_style::test_lock_globals(); // 回显文案断言：防并发 set_lang flake
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut backend = MockBackend::new(
             text_keys("任务")

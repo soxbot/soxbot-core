@@ -98,14 +98,17 @@ soxbot -p "list your tools" --role senior
 
 ## 3. 技能的数据模型
 
-一个技能 = 一个目录（`~/.soxbot/skills/<id>/`）：
+一个技能 = 一个目录（`~/.soxbot/skills/<层>/<id>/`，层 = `official` / `community` / `user`）：
 
 ```text
-skills/docx-authoring/
+skills/<layer>/<id>/
 ├─ SKILL.md        # 说明 + 何时使用 + 提示要点
 ├─ scripts/        # 可选：脚本/模板/资源
 └─ assets/         # 可选：模板文件
 ```
+
+> 三层均按 `<id>/SKILL.md` 发现；旧平铺布局 `~/.soxbot/skills/<id>/SKILL.md` 仍扫为 `user` 层（兼容）。
+> `official/` 由 `soxbot update skills` 拉取更新；要对官方技能做修改，用 `/skill copy <id>` 复制到 `user/` 层再改。
 
 **技能 vs 角色的分工**：
 
@@ -174,7 +177,7 @@ skills/docx-authoring/
 | `video` | 生视频 + 时间线操作 | 依赖媒体引擎 L1/L2 | ❌ 未实现（M5） |
 | `audio` | 生音频/音乐 + 混音 | 依赖音频引擎 | ❌ 未实现（M5） |
 | `mcp` | MCP 工具 | 用户配置决定（`mcp_` 前缀动态组） | ✅ 已实现（#108） |
-| `skill` | **读取技能全文**（`skill { id }`） | **ADR-034 渐进披露**：层 4 只列索引，正文按需加载；`location=skill:<id>`（不暴露宿主路径，内置技能从二进制返回） | ✅ 已实现（#168） |
+| `skill` | **读取技能全文**（`skill { id }`） | **ADR-034 渐进披露**：层 4 只列索引，正文按需加载；`location=skill:<id>`（不暴露宿主路径；技能正文由发现阶段读入内存，无内置嵌入层——D1=1B） | ✅ 已实现（#168） |
 
 > ⚠️ **命名区分（ADR-034 §5）**：本表的 `skill` 是**工具组**（执行层：模型用何加载技能正文）；
 > 上面「能力矩阵」的 `skill` 列是**声明式能力形态**（ADR-020，治理层）。两者不同层，不得混用。

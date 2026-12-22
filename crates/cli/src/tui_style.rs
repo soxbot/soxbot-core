@@ -58,20 +58,47 @@ impl Role {
 /// 全局态测试互斥（#136 TUI-2）：`ENABLED` / 主题 / 色彩模式都是**进程级静态**，
 /// 跨模块并行测试会互相踩（A 的 `install()`/`set_enabled()` 插进 B 的断言之间）
 /// ⇒ **随机红**。凡动全局态的测试（`tui_style` 与 `tui_theme` 两个模块）都取此锁。
+///
+/// # 取锁**与**放锁都复位基线（S9 实测补的）
+///
+/// 曾经只在**取锁时**复位。于是：持锁测试把 `lang` 设成 `En` 后释放锁，此时恢复的
+/// 是「它留下的值」而非基线 ⇒ **不带锁**读全局 `lang` 的文案断言测试就会读到 `En`
+/// 并随机红（实测 16 线程下约 1/6 轮：`slash_arm_deep_sweep` /
+/// `tui4_advisor_tokens_row_in_runs` / `slash_new_clears_content_area`）。
+/// 放锁时再复位一次，把这条泄漏路径堵死（对 `test_lock_globals` 的 112 个调用点零改动）。
 #[cfg(test)]
-pub(crate) fn test_lock_globals() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn test_lock_globals() -> GlobalLockGuard {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let g = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // 取锁后**复位基线**：全局态是进程级静态，若上一个测试中途 panic（没走到还原）
-    // 就会把 enabled=true / 别的主题漏给下一个测试 ⇒ 级联随机红（实测）。
-    // 基线 = 关闭 + dark + truecolor（即「未安装」的生产初值语义）。
+    reset_globals_baseline();
+    GlobalLockGuard(g)
+}
+
+/// 全局态的**基线**（「未安装」的生产初值语义）：关闭 + dark + truecolor + zh。
+#[cfg(test)]
+fn reset_globals_baseline() {
     set_enabled(false);
     crate::tui_theme::install(crate::tui_theme::built_in("dark"));
     crate::tui_theme::set_mode(crate::tui_theme::ColorMode::TrueColor);
     set_lang(Lang::Zh);
-    g
+    // shell-tui 侧同源（`strs` 是另一份全局态，读它的是 shell-tui 的渲染面）。
+    soxbot_shell_tui::strs::set_lang(Lang::Zh);
+}
+
+/// 持锁守卫：`Drop` 时先复位基线、**再**释放互斥。
+///
+/// 顺序要紧：`self.0` 在字段声明顺序上是最后被 drop 的——`Drop::drop` 在字段 drop
+/// **之前**运行 ⇒ 复位发生在释放锁之前（别的线程拿到锁时读到的一定是干净基线）。
+#[cfg(test)]
+pub(crate) struct GlobalLockGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl Drop for GlobalLockGuard {
+    fn drop(&mut self) {
+        reset_globals_baseline();
+    }
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);

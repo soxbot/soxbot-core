@@ -131,6 +131,11 @@ pub struct InitReport {
     /// **不构成任何角色**（`--role` 仍 fail-closed，工具表仍是 14 个），不会凭空
     /// 多出一个假角色。
     pub role_example: Option<InitFileOutcome>,
+    /// 本次是否**实际写入了**用户文档（S9 / D10=A）。
+    ///
+    /// 只在本次确有写入时为真（`UpToDate` ⇒ false）——调用方据此**只提示一次**文档位置，
+    /// 避免每次 `--init` 都重复打印一行。
+    pub docs_written: bool,
 }
 
 impl InitReport {
@@ -308,10 +313,32 @@ pub fn run_init_with(paths: &RuntimePaths, force: bool) -> Result<InitReport, In
         InitFileOutcome::Created(example_path)
     };
 
+    // S9 / D10=A：`--init` 同样落盘用户文档（幂等；版本一致不写）。
+    // 失败只告警不阻断——文档是辅助资产。
+    let docs_written = match crate::user_docs::sync_docs(paths.root()) {
+        Ok(crate::user_docs::DocsSync::Written { .. }) => true,
+        Ok(crate::user_docs::DocsSync::UpToDate) => false,
+        Err(_) => false,
+    };
+
     Ok(InitReport {
         outcomes,
         role_example: Some(role_example),
+        docs_written,
     })
+}
+
+/// 同步用户文档（S9 / D10=A）：`--init` 与每次启动都调，幂等（版本一致不写）。
+///
+/// 为什么**不**放进 [`InitReport`]：`outcomes` 是 TC-AC7-1 冻结的两文件契约（恒 2 项），
+/// 文档是 6 篇 + 一个版本标记 ⇒ 单列调用，既守契约又不静默。
+///
+/// 失败 ⇒ 只回一行告警（**不阻断**调用方）——文档是辅助资产，用户没它也能干活。
+pub fn sync_user_docs(paths: &RuntimePaths) -> Option<String> {
+    match crate::user_docs::sync_docs(paths.root()) {
+        Ok(_) => None,
+        Err(why) => Some(why),
+    }
 }
 
 /// 默认配置里**缺失**的文件（`config.json` / `models.json`）。
@@ -726,6 +753,29 @@ mod tests {
         assert!(second.all_skipped(), "两文件 + 示例全 skipped 才算全跳过");
     }
 
+    /// **S9 验收**：`--init` 同样落盘用户文档；首次 `docs_written=true`、二次 `false`，
+    /// 且**两文件契约不变**（文档不得塞进 `outcomes`）。
+    #[test]
+    fn s9_init_writes_docs_and_reports_once() {
+        let (_d, paths) = tmp_paths();
+        let first = run_init_with(&paths, false).expect("首次");
+        assert!(first.docs_written, "首次应写入文档");
+        assert_eq!(first.outcomes.len(), 2, "两文件契约不得被文档撑破");
+        let dir = crate::user_docs::docs_dir(paths.root());
+        for (name, _) in crate::user_docs::DOCS {
+            assert!(dir.join(name).is_file(), "{name} 应落盘");
+        }
+        let second = run_init(&paths).expect("二次");
+        assert!(!second.docs_written, "二次应判已最新（不重写）");
+        assert!(
+            second.outcomes.iter().all(|o| matches!(
+                o,
+                InitFileOutcome::Skipped(_)
+            )),
+            "二次两文件仍 skipped"
+        );
+    }
+
     /// `all_skipped` 的**反向**守卫：两文件 skipped 但示例 newly created ⇒ 不得报
     /// 「全部已存在、未覆盖任何文件」（那会与紧接着打印的 `created roles/EXAMPLE.toml`
     /// 自相矛盾）。
@@ -744,6 +794,7 @@ mod tests {
             role_example: Some(InitFileOutcome::Created(
                 soxbot_core::prompt::roles_dir(paths.root()).join(ROLE_EXAMPLE_NAME),
             )),
+            docs_written: false,
         };
         assert!(!probe.all_skipped(), "示例 created ⇒ 不得报全 skipped");
         probe.role_example = Some(InitFileOutcome::Skipped(

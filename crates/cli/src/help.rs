@@ -542,6 +542,8 @@ pub fn subcommand(topic: &str, lang: Lang) -> Option<String> {
                 s.push_str(&format!("  {:<12} {}\n", name, f.desc.get(lang)));
             }
         }
+        // S5/D8=B：`update skills`（无横线）与 `--skills` 同义；只此一个无横线形态。
+        s.push_str(Key::HelpUpdateSkillsAlias.get(lang));
     }
     if topic == "config" {
         s.push_str(Key::HelpConfigActionsHeader.get(lang));

@@ -982,7 +982,7 @@ mod tests {
     /// 持 [`crate::tui_style::test_lock_globals`] 并**显式设定态**：并行跑测试时别的用例
     /// 会翻 enabled/主题，未持锁的断言会随机红（TUI-3 起的既有纪律；本轮 coverage 门
     /// 并行执行时实测复现过一次）。
-    fn lock_colors(enabled: bool) -> std::sync::MutexGuard<'static, ()> {
+    fn lock_colors(enabled: bool) -> crate::tui_style::GlobalLockGuard {
         let g = crate::tui_style::test_lock_globals();
         crate::tui_style::set_enabled(enabled);
         g

@@ -26,6 +26,7 @@ pub mod tui_document;
 pub mod tui_session;
 pub mod tui_style;
 pub mod tui_theme;
+pub mod user_docs;
 pub mod verbose;
 
 pub use args::{
@@ -48,6 +49,18 @@ pub const BUILD_HASH: &str = match option_env!("SOXBOT_BUILD_HASH") {
     Some(h) if !h.is_empty() => h,
     _ => PLACEHOLDER_VERSION,
 };
+
+/// 纪元秒（registry `installed_at` / 官方技能元数据用；时钟异常回落 0——仅供 trace 字段）。
+///
+/// **单点真源**：`main.rs`（`update` 子命令）与 `tui_session.rs`（`/update skills`）
+/// 共用同一实现——两处各写一份会漂移（同一输入下两处答案必须相等）。
+#[must_use]
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 /// 是否携带构建 hash（完整版格式 `x.y.z-{hash}` 的判定面，install.sh 正则断言同源）。
 #[must_use]
@@ -84,6 +97,15 @@ pub const EXIT_RUNTIME_NOT_WIRED: i32 = 3;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **S6**：`now_secs` 是 `main.rs`（update 子命令）与 `tui_session.rs`（/update skills）
+    /// 的**单点真源**——断言返回合理纪元秒（> 2020-01-01，且 < 2100 年）。
+    #[test]
+    fn s6_now_secs_is_sane_epoch() {
+        let t = now_secs();
+        assert!(t > 1_577_836_800, "应晚于 2020-01-01：{t}");
+        assert!(t < 4_102_444_800, "应早于 2100-01-01：{t}");
+    }
 
     /// TC-AC1-2：crate 身份与占位版本符合 Issue #4 §4.1 约定。
     #[test]
