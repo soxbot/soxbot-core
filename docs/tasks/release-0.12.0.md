@@ -1,7 +1,8 @@
 # Release Note — 0.12.0（官方技能可更新层 + 工具面瘦身 + 本地用户文档）
 
-> **状态：发布门（round 1）机器步全绿——passed=5 failed=0 not_implemented=0 manual=1，MANUAL 步待独立评审** ——本文件为发布门（B 轨）唯一文档产出。
-> 独立评审（MANUAL 步）的结论**以 [`docs/tasks/release-0.12.0-review.md`](release-0.12.0-review.md) 为准**（由评审方产出，实现者不预填）。
+> **状态：发布门（round 2）passed=5 failed=0 not_implemented=0 manual=1** ——本文件为发布门（B 轨）唯一文档产出。
+> 独立评审（MANUAL 步）已执行，报告见 [`docs/tasks/release-0.12.0-review.md`](release-0.12.0-review.md)（评审方产出，实现者不预填结论）；
+> round 1 的 8 条 finding 已在打 tag 前逐条处置（处置表见 §4），round 2 发布门在修复后重跑为全绿。
 
 - 版本：`0.12.0`（Cargo.toml 已抬升 0.11.1 → 0.12.0）
 - 用户友好版：`0-12-0`
@@ -83,7 +84,8 @@ git log --oneline v0.11.1..HEAD   # 16 commits（含 1 个 merge）
 | 日期 | 命令 | 结果 |
 | --- | --- | --- |
 | 2026-12-22 | `bash scripts/gate.sh all`（于 `15bdc0d` / `= bccbe93` 树） | passed=11 failed=0 not_implemented=0 |
-| 2026-12-22 | `bash scripts/gate.sh all`（经 `release-gate.sh`，于 `2b055bd` 树） | passed=11 failed=0 not_implemented=0（见 §3） |
+| 2026-12-22 | `bash scripts/gate.sh all`（经 `release-gate.sh` round 1，于 `2b055bd` 树） | passed=11 failed=0 not_implemented=0 |
+| 2026-12-22 | `bash scripts/gate.sh all`（经 `release-gate.sh` round 2，于 `6d4a8bb` 树，评审整改后） | passed=11 failed=0 not_implemented=0 |
 
 > 轻轨把完整验证推到发布前，故本批期间的定期全量门禁记录是**必需的防漂移证据**。
 > 本批每一切片提交前均跑过该切片受影响门禁（见 `docs/tasks/fastlane.md` 逐条记账）。
@@ -94,7 +96,8 @@ git log --oneline v0.11.1..HEAD   # 16 commits（含 1 个 merge）
 bash scripts/release-gate.sh --version 0.12.0
 ```
 
-运行于 `2b055bd`（工作树干净，分支 `release/0.12.0`），耗时 563.6s，`rc=0`。
+运行于 `6d4a8bb`（工作树干净，分支 `release/0.12.0`，独立评审整改后），耗时 575.9s，`rc=0`。
+（round 1 于 `2b055bd` 跑出同一组结论，563.6s；round 2 因整改触及 `crates/*` 而重跑，以下是 round 2 的原文。）
 
 `RELEASE GATE SUMMARY` 原文：
 
@@ -118,7 +121,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 > **不得**把 `not_implemented` 读作"通过"。接受与否必须由业主在此**明示**。
 
-**覆盖率证据（GATE-ALL coverage 步）**：区域覆盖 **94.02%**（下限 94%）✓；增量判据「本次无新增生产区域 ⇒ 不适用」（版本号提交为纯版本 + 文档面改动）。
+**覆盖率证据（GATE-ALL coverage 步）**：区域覆盖 **94.02%**（round 1，下限 94%）/ **94.06%**（round 2，整改后重测）✓；增量判据「本次无新增生产区域 ⇒ 不适用」。
 
 > **⚠ 增量判据对本批的诚实边界（独立评审 M1 指出，2026-12-22 补记）**：
 > 本批 0.12.0 的 `coverage_increment_enforce` **没有对 S1–S10 那 7803 行改动求过值**——
@@ -155,13 +158,22 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 ## 5. 评分与评级
 
-- 评级：由评审方在 `docs/tasks/release-0.12.0-review.md` 中给出（实现者不预填）。
-- 得分：同上。
-- 扣分台账：
+- 评级：**由评审方在 `docs/tasks/release-0.12.0-review.md` §6 给出**（实现者不预填、不改写）。
+  评审 round 1 的原始评级：**C（需修改后放行）78 / 100**，并注明「若 M1 的文档增补在打 tag 前落地，
+  可上调至 B（88）并放行」。
+- 得分：同上（以评审文件为准）。
+- 扣分台账（评审方原始记录，实现者照抄不改）：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 | --- | --- | --- | --- | --- |
-| | | （待评审方填写） | | |
+| 2026-12-22 | 发布门 round 1 | M1 记录失实 | −12 | 独立评审子代理 |
+| 2026-12-22 | 发布门 round 1 | m1 解包无守卫 | −4 | 独立评审子代理 |
+| 2026-12-22 | 发布门 round 1 | m3 线程无回收 | −3 | 独立评审子代理 |
+| 2026-12-22 | 发布门 round 1 | m4 夹具行号手算 | −2 | 独立评审子代理 |
+| 2026-12-22 | 发布门 round 1 | n2 S2 验收测试失活 | −1 | 独立评审子代理 |
+
+> **实现者不做自我评分**：M1（−12）与 n2（失活测试，已修并实跑复验）已在 §4 处置，
+> 但「处置是否足以改变评级」属评审方判定，不由实现者上调。
 
 ## 6. 风险与回滚
 
