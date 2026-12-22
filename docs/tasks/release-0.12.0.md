@@ -1,6 +1,6 @@
 # Release Note — 0.12.0（官方技能可更新层 + 工具面瘦身 + 本地用户文档）
 
-> **状态：发布门（round 1）——待执行** ——本文件为发布门（B 轨）唯一文档产出。
+> **状态：发布门（round 1）机器步全绿——passed=5 failed=0 not_implemented=0 manual=1，MANUAL 步待独立评审** ——本文件为发布门（B 轨）唯一文档产出。
 > 独立评审（MANUAL 步）的结论**以 [`docs/tasks/release-0.12.0-review.md`](release-0.12.0-review.md) 为准**（由评审方产出，实现者不预填）。
 
 - 版本：`0.12.0`（Cargo.toml 已抬升 0.11.1 → 0.12.0）
@@ -83,14 +83,42 @@ git log --oneline v0.11.1..HEAD   # 16 commits（含 1 个 merge）
 | 日期 | 命令 | 结果 |
 | --- | --- | --- |
 | 2026-12-22 | `bash scripts/gate.sh all`（于 `15bdc0d` / `= bccbe93` 树） | passed=11 failed=0 not_implemented=0 |
-| 2026-12-22 | 本发布门（见 §3） | 待填 |
+| 2026-12-22 | `bash scripts/gate.sh all`（经 `release-gate.sh`，于 `2b055bd` 树） | passed=11 failed=0 not_implemented=0（见 §3） |
 
 > 轻轨把完整验证推到发布前，故本批期间的定期全量门禁记录是**必需的防漂移证据**。
 > 本批每一切片提交前均跑过该切片受影响门禁（见 `docs/tasks/fastlane.md` 逐条记账）。
 
 ## 3. 发布门结果
 
-（待执行 —— 本节在 `bash scripts/release-gate.sh --version 0.12.0` 运行后回填 SUMMARY 原文）
+```console
+bash scripts/release-gate.sh --version 0.12.0
+```
+
+运行于 `2b055bd`（工作树干净，分支 `release/0.12.0`），耗时 563.6s，`rc=0`。
+
+`RELEASE GATE SUMMARY` 原文：
+
+```text
+GATE SUMMARY  passed=11 failed=0 not_implemented=0
+CONTRACT COMPAT SUMMARY  passed=3 failed=0 warned=0
+NEGATIVE TESTS SUMMARY  passed=92 failed=0 skipped=0
+NEGATIVE TESTS NOT-APPLICABLE  count=4（判据真源为内部流程文档，不随开源仓库分发 ⇒ 不计 passed/failed，不读作通过）
+RELEASE GATE SUMMARY  version=0.12.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+```
+
+**`not_implemented` 处置**（必填，二选一）：
+
+- [x] 本批**无** `not_implemented`；
+- [ ] 本批**有** `not_implemented`，清单与接受理由：
+
+| 未实现门禁 | 判据缺口 | 业主接受理由 |
+| --- | --- | --- |
+| | | |
+
+> **不得**把 `not_implemented` 读作"通过"。接受与否必须由业主在此**明示**。
+
+**覆盖率证据（GATE-ALL coverage 步）**：区域覆盖 **94.02%**（下限 94%）✓；增量判据「本次无新增生产区域 ⇒ 不适用」（版本号提交为纯版本 + 文档面改动）。
 
 ## 4. 独立评审（MANUAL 步）
 
