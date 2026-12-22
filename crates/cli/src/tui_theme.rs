@@ -1115,7 +1115,7 @@ mod tests {
     /// 并行跑测试时 A 的 `install()` 会插进 B 的断言之间 ⇒ **随机红**（实测：
     /// 151 条测试并行时 `role_sgr_matrix` 偶发拿到别的测试的 mode/主题）。
     /// 纪律：本模块凡动全局态的测试都先取此锁（轻量，只在本模块内串行）。
-    fn lock_globals() -> std::sync::MutexGuard<'static, ()> {
+    fn lock_globals() -> crate::tui_style::GlobalLockGuard {
         // 与 `tui_style` 模块**共用**同一把锁（两个模块都动主题/模式/开关全局态）。
         crate::tui_style::test_lock_globals()
     }

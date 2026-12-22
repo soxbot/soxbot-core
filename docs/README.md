@@ -11,6 +11,7 @@ in the sub-directories below.
 | [design/product/](design/product/README.md) | **product design**: glossary, CLI/TUI external contracts, main flows, personas, role matrix, roadmap |
 | [principles/](principles/) | design principles, red lines (prohibited practices), threat matrix |
 | [schema/](schema/) | data model, database / message / config schema and migration notes |
+| [user/](user/README.md) | **end-user configuration handbook** (local docs, written to `~/.soxbot/docs/` on first run / update) |
 | [deploy/](deploy/) | deployment architecture, environment notes, operations and rollback (includes [platform-matrix.md](deploy/platform-matrix.md)) |
 | [research/](research/README.md) | **competitor research**: deep dives into external products with adoption recommendations |
 

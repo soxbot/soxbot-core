@@ -26,6 +26,7 @@ pub mod tui_document;
 pub mod tui_session;
 pub mod tui_style;
 pub mod tui_theme;
+pub mod user_docs;
 pub mod verbose;
 
 pub use args::{

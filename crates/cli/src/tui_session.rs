@@ -16235,6 +16235,8 @@ mod tests {
     }
     #[test]
     fn slash_spawn_role_gate_and_usage_arms() {
+        // 并发 flake（与 S3 同款根因）：断言中文字面量 ⇒ 取全局锁。
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, info, _deps_tmp) = deps();
         // 隔离工作区技能根（空）。
         let ws = tempfile::tempdir().unwrap();
@@ -19829,6 +19831,9 @@ mod tests {
     /// #106-T7 扫臂：/hotkeys /changelog /session /tree 深支（无会话→列表→节点图）。
     #[test]
     fn slash_arm_deep_sweep() {
+        // 并发 flake（与 S3 同款根因）：本测断言中文字面量，而 `lang` 是进程级全局 ⇒
+        // 必须取锁，否则会读到别的测试写下的 `En`（10 轮 / 16 线程可复现）。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("/hotkeys")
                 .into_iter()
@@ -20939,6 +20944,8 @@ mod tests {
     /// 分支保证；无注入会话的 /runs 帧不含该行，由 runs_and_cancel_echo_state 隐式覆盖）。
     #[test]
     fn tui4_advisor_tokens_row_in_runs() {
+        // 并发 flake（与 S3 同款根因）：断言中文字面量 ⇒ 取全局锁。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("问")
                 .into_iter()

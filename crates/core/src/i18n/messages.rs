@@ -1532,6 +1532,18 @@ catalog! { Key:
         en: "forced (--force overwrite, the original is saved as .bak)",
         ja: "forced（--force で上書き、元ファイルは .bak として保存）"
     },
+    /// `--init`：用户文档已落盘的一行提示（S9 / D10=A）。`{}` = 文档目录路径。
+    InitDocsHint = {
+        zh: "提示：用户文档已就位（6 篇，离线可读）——目录 {}",
+        en: "note: user docs are in place (6 files, readable offline) — directory {}",
+        ja: "ヒント：ユーザー向けドキュメントを配置しました（6 篇、オフラインで参照可能）——ディレクトリ {}"
+    },
+    /// 启动期同步用户文档失败的**一行告警**（不阻断启动）。`{}` = 路径 + 底层原因。
+    DocsSyncWarn = {
+        zh: "⚠ 用户文档未能写入（{}）——不影响使用；可稍后重试或检查权限",
+        en: "⚠ could not write user docs ({}) — not blocking; retry later or check permissions",
+        ja: "⚠ ユーザー向けドキュメントを書き込めませんでした（{}）——利用には影響しません。後で再試行するか権限を確認してください"
+    },
     /// `HOME` 未设置。
     InitHomeUnset = {
         zh: "HOME 未设置——无法确定运行时目录",

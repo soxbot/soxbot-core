@@ -124,6 +124,12 @@ enum InitOutcome {
 /// 所有人类可读输出一律写 **stderr**——`-p` 的 stdout 是机器可读面（json 事件流 /
 /// rpc 帧），不得混入（`StderrIo` 即为此）。
 fn ensure_initialized(paths: &RuntimePaths, has_explicit_override: bool) -> InitOutcome {
+    // S9 / D10=A：每次启动都同步用户文档（幂等：版本一致时一个字节都不写）。
+    // 放这里是因为它是 **TUI 与 `-p` 两条启动路径的共同入口**，不必给 `run_tui`
+    // （90+ 测试调用点）加参数。失败只打一行告警，绝不阻断启动。
+    if let Some(why) = soxbot_cli::init::sync_user_docs(paths) {
+        eprintln!("{}", Key::DocsSyncWarn.render(config_lang_probe(), &[&why]));
+    }
     let missing = soxbot_cli::init::missing_defaults(paths);
     // 触发面：文件缺失（reason = None），或文件齐但默认配置不可用（reason = Some(报文)）。
     let reason: Option<Option<String>> = if !missing.is_empty() {
@@ -477,6 +483,7 @@ fn cmd_init(force: bool) {
             std::process::exit(1);
         }
     };
+    // S9 / D10=A：文档同步在 `run_init_with` 内完成，`docs_written` 回报本次是否真写了。
     let print_report = |report: &InitReport| {
         println!("soxbot init @ {}", paths.root().display());
         for o in &report.outcomes {
@@ -490,6 +497,21 @@ fn cmd_init(force: bool) {
         }
         if report.role_example.is_some() {
             println!("{}", Key::InitRoleExampleHint.get(lang));
+        }
+        // S9 / D10=A：文档已同步 ⇒ 告诉用户它在哪（只在本次确有写入时才说，
+        // 避免每次 `--init` 都重复一行——`UpToDate` 时静默）。
+        // S9 / D10=A：文档已同步 ⇒ 告诉用户它在哪（只在本次确有写入时才说，
+        // 避免每次 `--init` 都重复一行——`UpToDate` 时静默）。
+        if report.docs_written {
+            println!(
+                "{}",
+                Key::InitDocsHint.render(
+                    lang,
+                    &[&soxbot_cli::user_docs::docs_dir(paths.root())
+                        .display()
+                        .to_string()]
+                )
+            );
         }
     };
     match run_init_with(&paths, force) {

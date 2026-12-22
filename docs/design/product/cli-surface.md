@@ -454,6 +454,7 @@
 ├─ skills/community/            # 社区层（目录保留，手工放入）
 ├─ skills/user/                 # 用户层（可改）；平铺 `<id>/SKILL.md` 旧布局仍扫为用户层（D6=A）
 ├─ mcp.json                     # MCP server 配置
+├─ docs/                        # 用户配置手册（S9 / D10=A）：6 篇随二进制 `include_str!`，首启/`--init` 落盘、版本变化重写；版本一致时不写（用户改动不被覆盖）
 ├─ sessions/                    # 会话存储（SQLite + 会话文件）
 ├─ artifacts/                   # 内容寻址产物库（按哈希寻址，天然去重）
 ├─ logs/                        # 日志（结构化）
