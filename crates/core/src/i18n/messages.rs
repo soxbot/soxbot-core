@@ -5775,6 +5775,7 @@ catalog! { Key:
  TuiSkillWrite = { zh: "✘ 写入失败（{}）：{}\n", en: "✘ write failed ({}): {}\n", ja: "✘ 書き込み失敗（{}）: {}\n" },
  TuiSkillCopied = { zh: "✔ 已复制 {} 技能 {} → {}\nⓘ 编辑后 /reload 生效（user 层优先于 official/community 层）\n", en: "✔ Copied {} skill {} → {}\nⓘ Edit then /reload to apply (the user layer takes precedence over official/community)\n", ja: "✔ {} スキル {} をコピーしました → {}\nⓘ 編集後 /reload で反映（user 層は official/community 層より優先）\n" },
  TuiAcctInvalid = { zh: "✘ account 值域违规（F4：[A-Za-z0-9._-]{{1,128}}）\n", en: "✘ account value-range violation (F4: [A-Za-z0-9._-]{{1,128}})\n", ja: "✘ account 値域違反（F4: [A-Za-z0-9._-]{{1,128}}）\n" },
+ TuiUpdateUsage = { zh: "✘ 用法：/update skills\n", en: "✘ Usage: /update skills\n", ja: "✘ 使い方: /update skills\n" },
  TuiLoginNoKey = { zh: "✘ 缺 key——用法：/login <account> <key>\n", en: "✘ Missing key — usage: /login <account> <key>\n", ja: "✘ key が未指定 — 使い方: /login <account> <key>\n" },
  TuiLoginWritten = { zh: "✔ 已写入 keychain：{}（service={}）\n注意：ENV 优先级高于 keychain（C-1）——若对应 ENV 变量非空，此条目不生效。\n", en: "✔ Written to keychain: {} (service={})\nNote: ENV takes precedence over keychain (C-1) — if the corresponding ENV var is non-empty, this entry is not effective.\n", ja: "✔ keychain に書き込みました: {}（service={}）\n注意: ENV は keychain より優先（C-1）— 対応する ENV 変数が空でなければ、この項目は反映されません。\n" },
  TuiLoginWriteFail = { zh: "✘ keychain 写入失败：{}\n", en: "✘ keychain write failed: {}\n", ja: "✘ keychain 書き込み失敗: {}\n" },

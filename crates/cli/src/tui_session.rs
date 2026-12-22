@@ -3024,6 +3024,43 @@ fn verify_capability(id: &str) -> (bool, String) {
     (true, format!("registered + dual-face + {evidence}"))
 }
 
+/// **S6**：`/update skills` 的核心（**可测**——注入 fetch/env，主循环两处只调用它）。
+///
+/// 与 `soxbot update skills`（CLI，`main.rs::cmd_update`）**同一路径**：
+/// ① `update_official_skills`（官方层：网络失败只回告警行，已装技能仍有效；
+///    结构性失败同样降级为告警——TUI 不比 CLI，不为一次更新失败中断会话）；
+/// ② `update_skills`（registry 重拉，用户自装层）。
+///
+/// 返回 `(是否应重载, 逐行文案)`。子命令字只认 `skills`（同 `/skill copy` 形状）：
+/// 空/其它 ⇒ `(false, [用法])`（fail-loud，不静默当无参、不猜意图）。
+/// **不**负责重载 `SkillLibrary`（`do_reload!` 在上层，是宏、依赖主循环上下文）。
+fn update_skills_reply(
+    args: &str,
+    paths: &soxbot_runtime::paths::RuntimePaths,
+    now: u64,
+    fetch: impl Fn(&str, &[(&str, String)], u64, u64) -> Result<Vec<u8>, String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> (bool, Vec<String>) {
+    if args.trim() != "skills" {
+        return (
+            false,
+            vec![soxbot_core::i18n::Key::TuiUpdateUsage
+                .get(crate::tui_style::lang())
+                .to_string()],
+        );
+    }
+    let mut out: Vec<String> = Vec::new();
+    match soxbot_runtime::installer::update_official_skills(paths, now, &fetch, &env) {
+        Ok(lines) => out.extend(lines.into_iter().map(|l| format!("{l}\n"))),
+        Err(e) => out.push(format!("⚠ {e}\n")),
+    }
+    match soxbot_runtime::installer::update_skills(paths, now) {
+        Ok(lines) => out.extend(lines.into_iter().map(|l| format!("{l}\n"))),
+        Err(e) => out.push(format!("⚠ {e}\n")),
+    }
+    (true, out)
+}
+
 /// `/skills` 台账（#107-T5 S4）：discover 同源平铺——层×id×描述首行 + 计数；
 /// 错误清单 fail-loud 回显（不吞）。
 fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
@@ -9188,6 +9225,25 @@ pub fn run_tui(
                             SA::Skill { .. } => handled = false,
                             // **#163**：/skill copy 不起轮（同 /skills 面板）。
                             SA::SkillCopy => sb.push(&skill_copy(&skill_lib, &skill_roots, args)),
+                            // **S6**：/update skills 同样即时消费（不排队）——配置/维护类命令
+                            //（同 /reload /skills），排队会拖到轮末才执行，与「立刻更新」预期不符。
+                            // 落盘后走 `do_reload!`（与运行态的 `/reload` **同一宏**、同一语义：
+                            // `/reload` 本就允许运行中重载，`/update` 与它对齐，不另造分支）。
+                            SA::Update => {
+                                let (reload, lines) = update_skills_reply(
+                                    args,
+                                    &paths,
+                                    crate::now_secs(),
+                                    soxbot_runtime::installer::official_fetch,
+                                    soxbot_runtime::installer::official_env,
+                                );
+                                for l in &lines {
+                                    sb.push(l);
+                                }
+                                if reload {
+                                    do_reload!();
+                                }
+                            }
                             // **业主实测（2026-10-29，轻轨）**：运行中同样即时消费（不排队）。
                             SA::Unknown => {
                                 sb.push(&soxbot_core::i18n::Key::TuiUnknownCmd.render(
@@ -10590,6 +10646,25 @@ pub fn run_tui(
                             SA::Skills => {
                                 // #107-T5：台账 = discover 同源平铺（层×id×描述首行）+ 计数。
                                 sb.push(&skills_ledger(&skill_lib));
+                            }
+                            SA::Update => {
+                                // **S6**：`/update skills`——与 `soxbot update skills`（CLI）
+                                // **同一条路径**（先拉官方层，再重拉 registry），结束后重载
+                                // `SkillLibrary` ⇒ `/skills` 立刻可见 official 条目（不必再 /reload）。
+                                // 子命令字校验与拉取逻辑全在 `update_skills_reply`（可测）。
+                                let (reload, lines) = update_skills_reply(
+                                    &args,
+                                    &paths,
+                                    crate::now_secs(),
+                                    soxbot_runtime::installer::official_fetch,
+                                    soxbot_runtime::installer::official_env,
+                                );
+                                for l in &lines {
+                                    sb.push(l);
+                                }
+                                if reload {
+                                    do_reload!();
+                                }
                             }
                             SA::Login => {
                                 // #107-T6：keychain set（F4 预检 + C-1 终局回显）——macOS 门店。
@@ -19913,6 +19988,7 @@ mod tests {
             "/model glm-4.7",
             "/model",
             "/thinking off",
+            "/update",
             "/quit",
         ] {
             keys.extend(text_keys(cmd));
@@ -21122,6 +21198,168 @@ mod tests {
         );
         assert!(ledger.contains("extra/deploy"), "{ledger}");
         assert!(ledger.contains("发布说明怎么写"), "{ledger}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **S6 验收①**：`/update skills` 解析为 `SlashAction::Update`，参数原样带给上层
+    /// （子命令字校验在上层——`parse` 保持纯逻辑，同 `/skill copy` 形状）。
+    #[test]
+    fn s6_update_slash_parses_with_args() {
+        use soxbot_shell_tui::slash::{ParsedInput, SlashAction, parse};
+        assert_eq!(
+            parse("/update skills").expect("解析"),
+            ParsedInput::Command(SlashAction::Update, "skills".to_string())
+        );
+        // 无参：仍解析为 Update（上层回用法，不静默当无参成功）。
+        assert_eq!(
+            parse("/update").expect("解析"),
+            ParsedInput::Command(SlashAction::Update, String::new())
+        );
+        // 其它子命令字：也是 Update（上层 fail-loud 回用法，不猜意图）。
+        assert_eq!(
+            parse("/update models x").expect("解析"),
+            ParsedInput::Command(SlashAction::Update, "models x".to_string())
+        );
+        assert_eq!(SlashAction::Update.as_str(), "/update");
+        // 命令表含 `/update`（Tab 补全 + 防漂移断言同源）。
+        assert!(soxbot_shell_tui::slash::COMMANDS.contains(&"/update"));
+    }
+
+    /// **S6 验收②**：官方层落盘后 `/skills` 台账可见 `official` 层条目
+    ///（`/update skills` 末尾的 `do_reload!` 走同一 `SkillLibrary::reload` ⇒ 同一本台账）。
+    #[test]
+    fn s6_official_layer_rows_appear_in_skills_ledger() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-s6-ledger-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let official = dir.join("official").join("socratic-plan");
+        std::fs::create_dir_all(&official).expect("建 official 技能目录");
+        std::fs::write(official.join("SKILL.md"), "访谈式定方案\n").expect("写 SKILL.md");
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: Some(dir.clone()),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let lib = soxbot_core::prompt::SkillLibrary::discover(&roots);
+        let ledger = skills_ledger(&lib);
+        assert!(ledger.contains("共 1 个"), "S6：1 official：{ledger}");
+        assert!(ledger.contains("official/socratic-plan"), "{ledger}");
+        assert!(ledger.contains("访谈式定方案"), "{ledger}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **S6 验收③**：`update_skills_reply` 成功路径——注入 fetch 造出「sha + 归档」两跳；
+    /// 断言输出含官方层成功行，且 official 技能真的落到 `<root>/skills/official/`。
+    #[test]
+    fn s6_run_update_skills_success_writes_official() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-s6-runupd-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("建根");
+        let paths = soxbot_runtime::paths::RuntimePaths::from_root(&dir);
+        // 造一个真 tar.gz，**模拟 codeload 布局**：`skills-<sha>/skills/<id>/SKILL.md`
+        //（解包逻辑取顶层唯一目录，再取其中 `skills/` 子树——真实世界实测同形）。
+        let tgz = {
+            let work = dir.join("_src");
+            let top = work.join("skills-0123456789abcdef");
+            let sk = top.join("skills").join("demo-skill");
+            std::fs::create_dir_all(&sk).expect("建源技能");
+            std::fs::write(sk.join("SKILL.md"), "演示技能\n").expect("写 SKILL.md");
+            let out = dir.join("archive.tar.gz");
+            let st = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&out)
+                .arg("-C")
+                .arg(&work)
+                .arg("skills-0123456789abcdef")
+                .status()
+                .expect("tar");
+            assert!(st.success(), "tar 打包失败");
+            std::fs::read(&out).expect("读 tar")
+        };
+        let fake_sha = "0123456789abcdef0123456789abcdef01234567";
+        let fetch = |url: &str, _h: &[(&str, String)], _t: u64, _m: u64| -> Result<Vec<u8>, String> {
+            if url.contains("/commits/") {
+                Ok(fake_sha.as_bytes().to_vec())
+            } else {
+                Ok(tgz.clone())
+            }
+        };
+        let env = |_: &str| -> Option<String> { None };
+        let (reload, lines) = update_skills_reply("skills", &paths, 1_700_000_000, fetch, env);
+        assert!(reload, "skills 子命令应触达重载");
+        let joined = lines.join("");
+        assert!(
+            joined.contains("官方技能"),
+            "应含官方更新成功行：{joined}"
+        );
+        let landed = dir.join("skills").join("official").join("demo-skill").join("SKILL.md");
+        assert!(landed.is_file(), "official 技能须落盘：{}", landed.display());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **S6 验收④**：`update_skills_reply` 网络失败——降级为告警行（不 panic、不中断），
+    /// 且 registry 段仍会尝试（输出非空）。
+    #[test]
+    fn s6_run_update_skills_network_failure_degrades() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-s6-runupdfail-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("建根");
+        let paths = soxbot_runtime::paths::RuntimePaths::from_root(&dir);
+        let fetch = |_: &str, _h: &[(&str, String)], _t: u64, _m: u64| -> Result<Vec<u8>, String> {
+            Err("network down".to_string())
+        };
+        let env = |_: &str| -> Option<String> { None };
+        let (reload, lines) = update_skills_reply("skills", &paths, 1_700_000_000, fetch, env);
+        assert!(reload, "skills 子命令应触达重载");
+        let joined = lines.join("");
+        // 官方层网络失败 ⇒ 一行告警；不得 panic、不得静默空。
+        assert!(!joined.is_empty(), "网络失败也应有输出（告警或 registry 行）");
+        assert!(joined.contains("⚠") || joined.contains("未安装"), "应含降级告警：{joined}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **S6 验收⑤**：子命令字非 `skills`（含空）⇒ `(false, [用法])`——不拉网络、不重载，
+    /// fail-loud 回用法（不静默当无参、不猜用户意图）。
+    #[test]
+    fn s6_update_skills_wrong_subcommand_prints_usage() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-s6-usage-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("建根");
+        let paths = soxbot_runtime::paths::RuntimePaths::from_root(&dir);
+        // fetch 若被调用即 panics（证明用法分支**不触网络**）。
+        let fetch = |_: &str, _h: &[(&str, String)], _t: u64, _m: u64| -> Result<Vec<u8>, String> {
+            panic!("用法分支不应触网络");
+        };
+        let env = |_: &str| -> Option<String> { None };
+        for bad in ["", "models", "skills extra"] {
+            let (reload, lines) = update_skills_reply(bad, &paths, 0, fetch, env);
+            assert!(!reload, "非 skills 子命令不得重载：{bad:?}");
+            assert_eq!(lines.len(), 1, "只回一行用法：{bad:?}");
+            assert!(lines[0].contains("/update skills"), "应是用法提示：{}", lines[0]);
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -26710,6 +26948,10 @@ mod session_cli_tests {
         // 运行中窗口内提交空名技能前缀（`/skill:` ⇒ Unknown；菜单不开——`/skill:` 完整
         // 前缀的候选需要后续输入，且行已完整 ⇒ 直接 Enter 提交）。
         keys.extend(text_keys("/skill:"));
+        keys.push(Key::Enter);
+        // **S6**：运行中 `/update`（无参 ⇒ 用法分支，**不触网络**）——即时消费不排队，
+        // 覆盖运行态 `SA::Update` 臂（真实网络路径由 update_skills_reply 的单测覆盖）。
+        keys.extend(text_keys("/update"));
         keys.push(Key::Enter);
         // **不加 CtrlC**——Mock 每帧交付一键，CtrlC 会在运行中窗口内立即退出，
         // Unknown 回显与契约都来不及入 doc；靠 `exit_when_idle` 空闲自动收尾

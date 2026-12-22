@@ -1581,11 +1581,11 @@ fn cmd_update(target: UpdateTarget) {
 }
 
 /// 纪元秒（registry installed_at 用；时钟异常回退 0——仅 trace 字段）。
+///
+/// **S6**：实现已上移到 `soxbot_cli::now_secs`（`tui_session` 的 `/update skills` 共用，
+/// 单一真源）；此处保留薄转发，`main.rs` 内部调用点无需改动。
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    soxbot_cli::now_secs()
 }
 
 /// `auth <list|check>`（#176 T2）：凭据面查看与健康检查——**纯读**，不改任何状态。

@@ -44,6 +44,16 @@ pub enum SlashAction {
     Logout,
     // ── #112-P5b（业主裁决 pi 配色档 2）──
     Theme,
+    // ── S6（skills-official）──
+    /// **S6**：`/update skills`——官方技能层更新。
+    ///
+    /// 与 `soxbot update skills`（CLI）**同一条路径**（`runtime::installer::
+    /// update_official_skills` 后 `update_skills` 重拉 registry），结束后由上层
+    /// 重载 `SkillLibrary` ⇒ `/skills` 可见 official 条目。
+    ///
+    /// 参数 `skills` 是**子命令字**（同 `/skill copy` 形状，由上层校验）；
+    /// 空/其它 ⇒ 上层回用法（fail-loud，不静默当无参处理）。
+    Update,
     // ── #196 M2（审批档位；config 热生效）──
     /// 审批档位（`auto-mode`/`strict`/`bypass`；无参 ⇒ 显示当前档）。
     Policy,
@@ -170,6 +180,7 @@ impl SlashAction {
             SlashAction::Login => "/login",
             SlashAction::Logout => "/logout",
             SlashAction::Theme => "/theme",
+            SlashAction::Update => "/update",
             SlashAction::Spawn => "/spawn",
             SlashAction::SpawnSend => "/send",
             SlashAction::SpawnWait => "/wait",
@@ -360,7 +371,7 @@ pub fn complete(input: &str, max: usize) -> Vec<Candidate> {
 ///
 /// 为何拆开：描述是**用户可见文案**（要三语），名字是**机器标识**（Tab 补全的 `insert`、
 /// 解析的真源，**不得**翻译）。二者生命周期不同：加命令改这里、改文案改 `strs`。
-pub const COMMANDS: [&str; 51] = [
+pub const COMMANDS: [&str; 52] = [
     "/new",
     "/policy",
     "/resume",
@@ -412,6 +423,7 @@ pub const COMMANDS: [&str; 51] = [
     "/goal",
     "/loop",
     "/bg",
+    "/update",
 ];
 
 /// 解析输入行（裁定 #6：trim 后空行 ⇒ Empty；`/` 开头按命令解析）。
@@ -495,6 +507,7 @@ pub fn parse(line: &str) -> Result<ParsedInput, String> {
         "/login" => SlashAction::Login,
         "/logout" => SlashAction::Logout,
         "/theme" => SlashAction::Theme,
+        "/update" => SlashAction::Update,
         "/spawn" => SlashAction::Spawn,
         "/send" => SlashAction::SpawnSend,
         "/wait" => SlashAction::SpawnWait,
@@ -781,6 +794,7 @@ mod tests {
             (SlashAction::Login, "/login"),
             (SlashAction::Logout, "/logout"),
             (SlashAction::Theme, "/theme"),
+            (SlashAction::Update, "/update"),
             (SlashAction::Spawn, "/spawn"),
             (SlashAction::SpawnSend, "/send"),
             (SlashAction::SpawnWait, "/wait"),
@@ -812,7 +826,7 @@ mod tests {
             );
             assert_eq!(action.as_str(), lit);
         }
-        assert_eq!(COMMANDS.len(), 51);
+        assert_eq!(COMMANDS.len(), 52);
         // `as_str` 非命令表臂（Advisor / Skill / SkillCopy / Unknown——回显路径）。
         assert_eq!(SlashAction::Advisor.as_str(), "/advisor");
         assert_eq!(

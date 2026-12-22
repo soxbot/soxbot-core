@@ -75,7 +75,7 @@
 
 | 类别 | 内容 |
 | ------ | ------ |
-| **继承（保持一致性，降低迁移成本）** | `-p/--print`、`--mode json\|rpc`、`--provider`/`--model`/`--thinking`/`--api-key`/`--list-models`/`--models`、`-c/--continue`、`-r/--resume`、`--session`/`--fork`/`--session-dir`/`--no-session`、`-n/--name`、`-t/--tools`/`-xt/--exclude-tools`/`-nt/--no-tools`、`--skill`/`--no-skills`、`--no-context-files`、`--system-prompt`/`--append-system-prompt`、`--tui-mode`、`--theme`、`--verbose`、`-a/--approve`、`--`、`-h`、`-v`；子命令 `config` / `install` / `update`；斜杠命令 `/new` `/resume` `/fork` `/clone` `/tree` `/compact` `/copy` `/export` `/import` `/name` `/session` `/model` `/thinking` `/settings` `/login` `/logout` `/reload` `/hotkeys` `/changelog` `/quit`；**技能显式调用** `/<name> [args]`（裸名，与 `/skill:<name>` 同效；内置同名时用 `/skill:<name>`）；`models.json` 的 provider/model schema |
+| **继承（保持一致性，降低迁移成本）** | `-p/--print`、`--mode json\|rpc`、`--provider`/`--model`/`--thinking`/`--api-key`/`--list-models`/`--models`、`-c/--continue`、`-r/--resume`、`--session`/`--fork`/`--session-dir`/`--no-session`、`-n/--name`、`-t/--tools`/`-xt/--exclude-tools`/`-nt/--no-tools`、`--skill`/`--no-skills`、`--no-context-files`、`--system-prompt`/`--append-system-prompt`、`--tui-mode`、`--theme`、`--verbose`、`-a/--approve`、`--`、`-h`、`-v`；子命令 `config` / `install` / `update`；斜杠命令 `/new` `/resume` `/fork` `/clone` `/tree` `/compact` `/copy` `/export` `/import` `/name` `/session` `/model` `/thinking` `/settings` `/login` `/logout` `/reload` `/hotkeys` `/changelog` `/quit` `/update skills`；**技能显式调用** `/<name> [args]`（裸名，与 `/skill:<name>` 同效；内置同名时用 `/skill:<name>`）；`models.json` 的 provider/model schema |
 | **必要新增（仅 5 项，全部是架构或治理强制）** | ① `soxbot runtime <start\|stop\|status\|restart\|logs>`（**daemon 架构强制**，pi 单进程无此层）；② `/role <name>`（角色**切换**，管理归文件）；③ `--approval-policy`（治理；pi 只有 `--approve`）；④ `/runs`（**一行**）+ `/cancel`（ADR-014 的队列可见性要求）；⑤ `/status`、`/logs`（daemon 状态与日志，架构强制） |
 | **归 GUI（不在 CLI/TUI）** | 产物库管理、资产编辑（滤镜/裁剪/剪辑/音轨/调色）、时间线/画布/波形、任务图与多 agent 可视化、编排配置、Studio 切换、跨设备完整体验、审批中心、成本面板 |
 | **不做 / 保留** | `/share`（上传 gist）——**M2+ 前不实现，但保留设计（保留命令名与扩展点）**；理由：隐私与合规，内容外发一律走用户手动导出。`--trust` 的"项目信任"改为**显式白名单 + 审批策略** |
@@ -417,7 +417,7 @@
 | **模型与设置** | `/model` `/thinking` `/settings` | pi 继承 | M1a |
 | **角色** | `/role <name>`（**仅切换**；管理=编辑文件） | ★新增 | M1c |
 | **任务** | `/runs`（**一行**：当前 N 个 / 排队 M 个）、`/cancel` | ★新增（ADR-014） | M1c |
-| **诊断** | `/status`（Runtime/会话概览）、`/logs`、`/reload` | ★新增 2 项 + pi 继承 | M1a |
+| **诊断** | `/status`（Runtime/会话概览）、`/logs`、`/reload`、`/update skills`（= `soxbot update skills` 同路径：拉官方技能到 `skills/official/` 后重载；ADR-065） | ★新增 2 项 + pi 继承 | M1a |
 | **诊断** | `/view-prompt` | ★新增（Epic #3 §2.3 的 M1a 子集） | M1a |
 | **诊断** | `/hotkeys` `/changelog` | pi 继承 | M1c |
 | **跨设备** | `/attach`（连接 daemon 进入监看态，事件流投影 + 审批 y/a/n 回流）、`/detach`（收口回本地） | ★新增（#195，2026-11-24 入库；语义见 §6.1.2） | M7 |

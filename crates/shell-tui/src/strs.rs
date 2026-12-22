@@ -733,6 +733,11 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "View background task output (scroll/search)",
             ja: "バックグラウンドタスクの出力を表示（スクロール/検索）",
         },
+        "/update" => Str {
+            zh: "更新官方技能（与 soxbot update skills 同路径）",
+            en: "Update official skills (same as soxbot update skills)",
+            ja: "公式スキルを更新（soxbot update skills と同じ経路）",
+        },
         // 未登记的名字 ⇒ 空描述（不猜、不回落成中文；防漂移断言会先在下游抓红）。
         _ => Str {
             zh: "",
