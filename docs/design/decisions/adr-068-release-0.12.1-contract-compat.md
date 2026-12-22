@@ -52,6 +52,32 @@
    负例总数不变（断言只在失败时计入 FAIL）。
 9. **无协议层变更**：`*.proto` 改动数为 0；`config.json` 无新键、无改名。
 
+## 附：评审整改（MANUAL 步 round 1 之后）
+
+round-1 独立评审给出 3 major / 5 minor / 1 nit（评级 C 76/100）。本批在**打 tag 之前**整改：
+
+- **F-1（major，安全）**：`copy_dir` 入口新增 `symlink_metadata(src).is_dir()` 校验，
+  拒「符号链接目录」。此前 `update_official_skills` 的遴选循环用 `Path::is_dir()`
+  （**跟随**链接），可让指向宿主目录的链接整目录拷入 `official/`。已实测复现并修复，
+  新增 `f1_symlinked_skill_dir_is_rejected` 锁定。
+- **F-2（major，如实性 + 数据丢失）**：由「先 `remove_dir_all(dest)` 再拷」改为
+  **staging + 整体换名**（`.official-staging` → `official`，旧层先移到 `.official-prev`）。
+  失败时旧层与旧元数据都不被触碰。`official/` 被**非目录**占用时仍 fail-closed
+  （既有 `s5_official_dest_blocked_by_file_fails_closed` 语义保留）。
+- **F-3（major，如实性）**：§6 品牌线事实修正（已推送，非"未推送"）。
+- **F-4（minor）**：`check_tar_entry_names` 注释删掉不存在的「空名」判据；
+  盘符判据收窄为「首字节 ASCII 字母 + 第二字节 `:`」（原实现会误拒 `a:b/x`）。
+- **F-6（minor，资源）**：`tar -tzf` 与 `tar -xzf` 均改为**有界等待**
+  （`TAR_TIMEOUT_SECS = 60`，`run_cmd_bounded` 轮询 `try_wait`），防压缩炸弹拖住更新。
+- **F-7（minor）**：把「换行条目名被 tar 转义」这一**未验证前提**写成测试
+  （`f7_newline_entry_name_is_not_split_into_two_names`），并在注释里如实标注该前提随
+  tar 实现而变、NUL 分隔列表在 bsdtar 上不可用。
+- **F-5 / F-8 / F-9（minor/nit）**：测试归属改对、§2 加「复核状态」列说明评审未能复跑、
+  补 `scripts/gen-brand-png.mjs`。
+
+以上整改**不改变**本 ADR 的兼容性结论：仍无破坏性变更（新增测试与守卫内部实现改动，
+公开面仍是 `updated_at` 类型这唯一一处）。
+
 ## 兼容性结论
 
 - **无破坏性变更**：公开面唯一形状变化是 `updated_at` 的类型，且无第三方消费方；
@@ -65,6 +91,14 @@
 - 全量门禁 `gate.sh all`：见 `docs/tasks/release-0.12.1.md` §3
 - 契约兼容：`check-contract-compat.sh` rc=0
 - 负例全量回放：`negative-tests.sh`（含 TC-G-4c 的三条反向对照与新增等式断言）
-- 守卫的实测证据：`m1_symlink_entry_is_rejected` / `m1_parent_dir_entry_is_rejected_by_name_check` /
-  `m1_parent_dir_archive_fails_closed_end_to_end` 三条测试，其中第三条端到端验证
-  「拒绝 + 不留半成品」
+- 守卫的实测证据（**归属已修正**）：
+  - `m1_symlink_entry_is_rejected`：文件级符号链接被拒，且末尾断言「失败不得留下已落盘条目」；
+  - `m1_parent_dir_entry_is_rejected_by_name_check`：名称判据（`..` 段 / 绝对路径）单测；
+  - `m1_parent_dir_archive_fails_closed_end_to_end`：真实归档端到端，**只**断言错误文本含
+    `parent-dir`（该路径在解包前就拒，本就不碰 `official/`），**无**落盘状态断言。
+- 本批新增（整改评审 finding 后）：
+  - `f1_symlinked_skill_dir_is_rejected`：包内 `skills/<id>` 为符号链接**目录** ⇒ 拒绝，
+    且断言宿主 `SKILL.md` 未落到 `official/`（评审 F-1）；
+  - `f2_failed_update_keeps_previous_layer`：坏包更新失败后**旧层与旧元数据都未变**（评审 F-2）；
+  - `f7_newline_entry_name_is_not_split_into_two_names`：含换行条目名不把名字拆成两行
+    从而绕过判据（评审 F-7，把原先只写在注释里的前提变成可执行事实）。

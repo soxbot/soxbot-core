@@ -1,6 +1,6 @@
 # Release Note — 0.12.1（补丁版：官方技能解包守卫 + 评审遗留处置）
 
-> **状态：待发布门** ——本文件为发布门（B 轨）唯一文档产出。
+> **状态：发布门（round 1）passed=5 failed=0 not_implemented=0 manual=1** ——本文件为发布门（B 轨）唯一文档产出。
 > 独立评审（MANUAL 步）的结论**以 [`docs/tasks/release-0.12.1-review.md`](release-0.12.1-review.md) 为准**（由评审方产出，实现者不预填）。
 
 - 版本：`0.12.1`
@@ -41,9 +41,10 @@ git log --oneline v0.12.0..HEAD
 
 **用户可见变化**（相对 v0.12.0）：
 
-- `soxbot update skills` 遇到含符号链接或路径穿越条目的归档 ⇒ **明确报错并拒绝**，`official/`
-  保持原状（不会残留半成品）。此前这类归档的符号链接目标会被当作技能正文拷入
-  `official/` 并进入 system prompt。
+- `soxbot update skills` 遇到含符号链接 / 符号链接目录 / 路径穿越条目的归档 ⇒ **明确报错并拒绝**，
+  **已装的旧版本原封不动**（先拷到 `.official-staging` 再整体换名；失败时旧层与
+  `.official.json` 都不被触碰）。此前有两层缺陷：① 符号链接目标会被当作技能正文拷入
+  `official/` 并进入 system prompt；② 更新失败会先把旧层删掉、留下空目录。
 - `.official.json` 在系统时钟不可信（早于 2020-01-01）时**不带 `updated_at` 键**（此前写 `0`）。
 - 其它行为与 0.12.0 相同（无新功能面）。
 
@@ -53,8 +54,13 @@ git log --oneline v0.12.0..HEAD
 | --- | --- | --- |
 | 2026-12-22 | `bash scripts/gate.sh all` | `passed=11 failed=0 not_implemented=0`（于 `12dcbdd`，109.4s） |
 | 2026-12-22 | `bash scripts/gate.sh all` | `passed=11 failed=0 not_implemented=0`（于 `505842e` 合并树，109.4s） |
+| 2026-12-22 | `bash scripts/release-gate.sh --version 0.12.1` | `passed=5 failed=0 not_implemented=0 manual=1`（于 `3110e10`，540.1s，含上项 GATE-ALL 复跑） |
 
 > 本批在 0.12.0 收口后立即进行，其间每次提交树均经过全量门禁。
+>
+> **复核状态**：前两行由实现者执行并留存原文；第三行（`release-gate.sh`）含其内部的
+> GATE-ALL 复跑。**独立评审未能复跑**（评审会话无 shell 权限）——该事实已在
+> `release-0.12.1-review.md` F-6/F-8 如实登记，此处不把它读作"已由第三方复验"。
 
 ## 3. 发布门结果
 
@@ -65,8 +71,21 @@ bash scripts/release-gate.sh --version 0.12.1
 `RELEASE GATE SUMMARY` 原文：
 
 ```text
-（待填）
+RELEASE GATE SUMMARY  version=0.12.1 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 ```
+
+各步原文（2026-12-22，于 `3110e10`，耗时 540.1s）：
+
+- **2 GATE-ALL**：`GATE SUMMARY  passed=11 failed=0 not_implemented=0`（rc=0）。
+  逐项：`unit` / `coverage` / `conformance` / `smoke` / `perf` / `e2e` / `ci-check` / `standard` /
+  `locale-robust` / `mapping` / `i18n` 全 PASS。`standard` 与 `mapping` 本次**未**落 `not_implemented`，
+  因为执行前已把被 gitignore 管理的本地真源（`.pi/agents/*.md`、`docs/tasks/issue-3.md`、
+  `docs/agents/`、`AGENTS.md`）复制进临时 worktree。
+- **3 CONTRACT**：`CONTRACT COMPAT SUMMARY  passed=3 failed=0 warned=0` —— L2 由 ADR-068 满足；
+  L3 无 `.proto` 改动；L4 conformance 回放 rc=0（C-1~C-6）。
+- **4 NEGATIVE**：`NEGATIVE TESTS SUMMARY  passed=92 failed=0 skipped=0`；
+  `NOT-APPLICABLE count=4`（判据真源为内部流程文档，不随开源仓库分发 ⇒ 不计 passed/failed）。
 
 **`not_implemented` 处置**（必填，二选一）：
 
@@ -104,15 +123,25 @@ bash scripts/release-gate.sh --version 0.12.1
 | 早期信号 | 用户报告 `update skills` 报「不安全归档」但来源可信 ⇒ 检查 `check_tar_entry_names` 的判据是否过严（当前只拒绝对路径 / `..` / 空名）。 |
 | 回滚方案 | `git revert` 本批提交即可回到 0.12.0 行为；**不建议**保留 0.12.0 的守卫缺失状态（安全面）。若必须回滚，应在下一版以更窄的判据重新引入。 |
 
+**测试归属（如实记录，修正初版错述）**：`m1_symlink_entry_is_rejected`（文件级符号链接）与
+`m1_parent_dir_entry_is_rejected_by_name_check`（名称判据）各自断言自己的面；
+`m1_parent_dir_archive_fails_closed_end_to_end` **只**断言错误文本含 `parent-dir`
+（该路径在解包前就拒，本就不会碰 `official/`），**没有**落盘状态断言。
+「失败不得留下已落盘条目」的断言在第一条测试末尾，且它是弱断言
+（`!exists() || count == 0`，旧层被清空时同样为真）——本批新增的
+`f2_failed_update_keeps_previous_layer` 补上了「旧层与旧元数据都未变」这条强断言。
+
 **已知边界（如实记录）**：
 
 1. **已发布的 `v0.12.0` tag 不含本守卫**（实测 `grep -c check_tar_entry_names` = 0）。tag 是不可变历史，
    本批**不移动**它；0.12.1 是修复版。已安装 0.12.0 的用户在执行 `soxbot update skills` 前仍暴露于
    该缺陷，升级到 0.12.1 即修复。
-2. **本批不含品牌资产**。本地 `main` 上另有品牌线提交（`fb79b9a` / `b58ab68` / `f1196c5`，未推送），
-   与本安全修复无关，**刻意不混入**本补丁版（基线取 `505842e`，与 `origin/main` 同点）。
-3. 本地 `main` 领先 `origin/main` 3 笔（品牌线）。本批分支从 `505842e` 切出，合并回 `main` 时会与
-   品牌线共存；两者文件重叠为零（品牌线只动 `docs/design/brand/` 与 `scripts/gen-brand-assets.mjs`）。
+2. **本批不含品牌资产**。品牌线提交（`fb79b9a` / `b58ab68` / `f1196c5`）与本安全修复无关，
+   **刻意不混入**本补丁版（本批基线取 `505842e`）。
+3. **品牌线已推送**（修正初版错述）：实测 `git rev-parse main origin/main` 同为 `f1196c5`，
+   `git ls-remote origin refs/heads/main` = `f1196c5`。本批分支从 `505842e` 切出，合并回 `main` 时
+   会与品牌线共存；两者文件重叠为零（品牌线只动 `docs/design/brand/`、
+   `scripts/gen-brand-assets.mjs` 与 `scripts/gen-brand-png.mjs`）。
 
 ## 7. 发布动作清单
 
