@@ -1,6 +1,6 @@
 # Release Note — 0.12.1（补丁版：官方技能解包守卫 + 评审遗留处置）
 
-> **状态：发布门（round 1）passed=5 failed=0 not_implemented=0 manual=1** ——本文件为发布门（B 轨）唯一文档产出。
+> **状态：发布门（round 2）passed=5 failed=0 not_implemented=0 manual=1** ——本文件为发布门（B 轨）唯一文档产出。
 > 独立评审（MANUAL 步）的结论**以 [`docs/tasks/release-0.12.1-review.md`](release-0.12.1-review.md) 为准**（由评审方产出，实现者不预填）。
 
 - 版本：`0.12.1`
@@ -54,7 +54,8 @@ git log --oneline v0.12.0..HEAD
 | --- | --- | --- |
 | 2026-12-22 | `bash scripts/gate.sh all` | `passed=11 failed=0 not_implemented=0`（于 `12dcbdd`，109.4s） |
 | 2026-12-22 | `bash scripts/gate.sh all` | `passed=11 failed=0 not_implemented=0`（于 `505842e` 合并树，109.4s） |
-| 2026-12-22 | `bash scripts/release-gate.sh --version 0.12.1` | `passed=5 failed=0 not_implemented=0 manual=1`（于 `3110e10`，540.1s，含上项 GATE-ALL 复跑） |
+| 2026-12-22 | `bash scripts/release-gate.sh --version 0.12.1` | round 1 `passed=5 failed=0 not_implemented=0 manual=1`（于 `3110e10`，540.1s，含 GATE-ALL 复跑） |
+| 2026-12-22 | `bash scripts/release-gate.sh --version 0.12.1` | round 2 `passed=5 failed=0 not_implemented=0 manual=1`（于 `ae0b5c3`，529.1s，整改后重跑） |
 
 > 本批在 0.12.0 收口后立即进行，其间每次提交树均经过全量门禁。
 >
@@ -75,7 +76,16 @@ RELEASE GATE SUMMARY  version=0.12.1 passed=5 failed=0 not_implemented=0 manual=
 RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 ```
 
-各步原文（2026-12-22，于 `3110e10`，耗时 540.1s）：
+**round 1**（2026-12-22，于 `3110e10`，耗时 540.1s）：`passed=5 failed=0 not_implemented=0 manual=1`。
+评审给出 3 major / 5 minor / 1 nit（C 76/100，判不可发布）⇒ 整改后重跑。
+
+**round 2**（2026-12-22，于 `ae0b5c3`，耗时 529.1s）：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.1 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+```
+
+各步原文（round 2）：
 
 - **2 GATE-ALL**：`GATE SUMMARY  passed=11 failed=0 not_implemented=0`（rc=0）。
   逐项：`unit` / `coverage` / `conformance` / `smoke` / `perf` / `e2e` / `ci-check` / `standard` /
