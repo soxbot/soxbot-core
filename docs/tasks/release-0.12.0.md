@@ -1,0 +1,131 @@
+# Release Note — 0.12.0（官方技能可更新层 + 工具面瘦身 + 本地用户文档）
+
+> **状态：发布门（round 1）——待执行** ——本文件为发布门（B 轨）唯一文档产出。
+> 独立评审（MANUAL 步）的结论**以 [`docs/tasks/release-0.12.0-review.md`](release-0.12.0-review.md) 为准**（由评审方产出，实现者不预填）。
+
+- 版本：`0.12.0`（Cargo.toml 已抬升 0.11.1 → 0.12.0）
+- 用户友好版：`0-12-0`
+- Tag：`v0.12.0`
+- 分支：`release/0.12.0`
+- 触发条件：**业主明示**（2026-12-22 会话选 C：开新发布门批次）
+- 日期：2026-12-22
+
+## 1. 批次范围
+
+```console
+git log --oneline v0.11.1..HEAD   # 16 commits（含 1 个 merge）
+```
+
+| # | commit | 说明 |
+| --- | --- | --- |
+| 1 | `e271202` | feat(tools): S1 工具面瘦身——`mcp_` 前缀工具缺省 `deferred`，`tool_search` 命中上限 12 |
+| 2 | `a980267` | feat(skills): S2 技能层三子目录扫描（official / community / user） |
+| 3 | `4c9ee2e` | refactor(skills): S3 移除编译进二进制的内置技能层 |
+| 4 | `097c00f` | test(cli): 技能 copy 与生效模型两族测试与全局语言态隔离 |
+| 5 | `1a2a423` | test(cli): 补 S8 验收②（复制后 `/skills` 两层条目） |
+| 6 | `cc867aa` | feat(onboard): S5 官方技能拉取 + 增量覆盖率判据（业主批准） |
+| 7 | `7b9eb7c` | test(gate): TC-G-4c 改用真实 git 仓库夹具 |
+| 8 | `68aa9c1` | feat(skills): S6 `/update skills` 斜杠命令（与 CLI 同路径）+ ADR-065 |
+| 9 | `9b5e88a` | feat(skills): S7 启动后台检查官方技能更新 |
+| 10 | `70f63fe` | feat(docs): S9 本地用户文档（6 篇随二进制落盘 `~/.soxbot/docs/`） |
+| 11 | `15bdc0d` | feat(prompt): S10 基座提示 v9 → v10（一句英文指针） |
+| 12 | `bccbe93` | merge: `feat/tool-surface-defaults` → main（S1–S10 收口） |
+| 13 | `bd6abd0` | feat(onboard): OAuth 授权 URL 始终打印、Qwen 新端点、订阅型 OAuth（ChatGPT / Gemini Code Assist） |
+| 14 | `914a1dc` | docs(onboard): Google OAuth client 凭据来自环境变量 |
+| 15 | `24826b4` | docs(deploy): 平台矩阵记录发布二进制的分发路径 |
+| 16 | `ff7ec79` | docs(release-0.11.1): 关闭 0.11.1 发布清单 |
+| 17 | `0c443b0` | docs(release-0.11.1): 记录业主的发布裁定并关闭 MANUAL 步（tag 指向） |
+| 18 | `chore(release)` | 本提交：版本号 0.11.1 → 0.12.0 + ADR-066 + 本 Release Note |
+
+> 第 13–17 项是 0.11.1 发布后的收尾提交（tag `v0.11.1` 指向 `0c443b0`），随本批入库。
+> 真正的新能力批次是第 1–12 项（S1–S10，`feat/tool-surface-defaults` 分支 11 笔 + 合并提交）。
+
+**范围统计**（`git diff --shortstat v0.11.1..HEAD`，量于 `bccbe93`）：**57 文件，+7554 / −430**；
+其中源码 + 脚本 + 版本面（`crates/* scripts/* Cargo.toml`）：**44 文件，+6843 / −405**；
+文档面（`docs/*` + `README.md`）：**13 文件，+711 / −25**。
+
+> 数字随提交变动（本 Release Note 自身的修改也在 diff 里）；以本节标注的提交为准。
+
+**主要变化（按主题）**：
+
+| 主题 | commit |
+| --- | --- |
+| 工具面瘦身：`mcp_*` 缺省 `deferred`（120k token → 正常量级）+ `tool_search` 命中上限 12 | `e271202` |
+| 技能体系三层化：`official` / `community` / `user`；移除编译进二进制的内置层 | `a980267` `4c9ee2e` |
+| 官方技能更新通道：`soxbot update skills` / `--skills`（HTTPS tarball，不要求 git）+ `/update skills` + 启动后台检查 | `cc867aa` `68aa9c1` `9b5e88a` |
+| 本地用户文档：6 篇随二进制 `include_str!`，落盘 `~/.soxbot/docs/` + 系统提示 v10 指针 | `70f63fe` `15bdc0d` |
+| 增量覆盖率判据 `coverage_increment_enforce`（业主批准；整体阈值 94% 不下调） | `cc867aa` `7b9eb7c` |
+| OAuth 跟进：授权 URL 始终打印 + 订阅型 OAuth（ChatGPT Responses / Gemini Code Assist） | `bd6abd0` `914a1dc` |
+| 文档 / 版本号 / ADR | `24826b4` `ff7ec79` `0c443b0` `chore(release)` |
+
+**用户可见变化**（相对 v0.11.1）：
+
+- **工具面**：装了 MCP server 的用户，`mcp_*` 工具默认**不进** system prompt，模型用 `tool_search`
+  检索后按需加载；内建 15 个工具仍全量注入。要恢复旧行为，在 `config.json` 的
+  `tools.exposure` 里把工具名显式写 `"full"`。
+  （根因：单个 MCP server 可达数百工具，实测 288 个工具 → 477.8 KB tool JSON ≈ 12 万输入 token。）
+- **技能**：不再有编译进二进制、不可改的内置技能；7 条既有技能已推送到 `soxbot/skills`，
+  由 `soxbot update skills` 拉到 `~/.soxbot/skills/official/`。
+  层序 `official → community → user → workspace → extra`；`/skill copy <id>` 把 official / community
+  技能复制到 `user/` 层再改。平铺旧布局 `<id>/SKILL.md` **仍扫为用户层**（无需搬家）。
+- **新命令**：`soxbot update skills`（= `soxbot update --skills`）；TUI 里 `/update skills`。
+- **启动提示**：TUI 启动时后台查一次官方技能更新，有更新/离线各回一行提示，**不改文件、不阻塞启动**。
+- **本地用户文档**：`--init` 与启动时把 6 篇配置手册写到 `~/.soxbot/docs/`（版本一致时不重写，改过不会被覆盖）；
+  系统提示里只放一句指针指向该目录（不内联正文）。
+- **OAuth**：授权 URL 始终打印；Qwen 端点迁至 `auth.qwen.ai`；新增 ChatGPT（订阅）与
+  Gemini Code Assist 两条流。Gemini 的 Google OAuth client 须由用户自行导出
+  `SOXBOT_GOOGLE_OAUTH_CLIENT_ID` / `SOXBOT_GOOGLE_OAUTH_CLIENT_SECRET`（仓库不内嵌凭据）。
+
+**ADR 变动**：新增 **ADR-065**（`/update skills` 命令面）、**ADR-066**（0.12.0 契约兼容说明）。
+
+## 2. 防漂移证据（定期全量门禁）
+
+| 日期 | 命令 | 结果 |
+| --- | --- | --- |
+| 2026-12-22 | `bash scripts/gate.sh all`（于 `15bdc0d` / `= bccbe93` 树） | passed=11 failed=0 not_implemented=0 |
+| 2026-12-22 | 本发布门（见 §3） | 待填 |
+
+> 轻轨把完整验证推到发布前，故本批期间的定期全量门禁记录是**必需的防漂移证据**。
+> 本批每一切片提交前均跑过该切片受影响门禁（见 `docs/tasks/fastlane.md` 逐条记账）。
+
+## 3. 发布门结果
+
+（待执行 —— 本节在 `bash scripts/release-gate.sh --version 0.12.0` 运行后回填 SUMMARY 原文）
+
+## 4. 独立评审（MANUAL 步）
+
+| 项 | 内容 |
+| --- | --- |
+| 评审者 | 待定（独立于实现者的子代理 / 人） |
+| 评审范围 | `git diff v0.11.1..HEAD`（57 文件，+7554/−430，量于 `bccbe93`） |
+| 结论 | 以 `docs/tasks/release-0.12.0-review.md` 为准（实现者不预填） |
+| 产出文件 | `docs/tasks/release-0.12.0-review.md` |
+| 未决 finding | 以评审方产出的文件为准 |
+
+## 5. 评分与评级
+
+- 评级：由评审方在 `docs/tasks/release-0.12.0-review.md` 中给出（实现者不预填）。
+- 得分：同上。
+- 扣分台账：
+
+| 时间 | 阶段 | 事由 | 扣分 | 记录人 |
+| --- | --- | --- | --- | --- |
+| | | （待评审方填写） | | |
+
+## 6. 风险与回滚
+
+| 项 | 内容 |
+| --- | --- |
+| 主要风险 | ① `mcp_*` 缺省 deferred 改变既有用户行为（装了 MCP 的用户看不到工具，需 `tool_search`）；② 内置技能层移除后，未跑过 `update skills` 的用户技能列表为空（既有用户技能不受影响）；③ 新增 `~/.soxbot/docs/` 写盘面（版本一致时不写，失败只告警不阻断） |
+| 早期信号 | 启动后提示无技能（官方未安装）；模型看不到 MCP 工具；`/skills` 段头从 `builtin N` 变为 `official N`；`config.json` 未改却少了工具 |
+| 回滚方案 | tag 未打前 `git reset`；tag 后 `git revert` 本批提交。本批无协议改动（L3 零 proto），无需数据迁移；用户侧回滚只需 `git checkout` 到 `v0.11.1` 的二进制（`~/.soxbot/` 下的 `docs/` 与 `skills/official/` 为新增目录，回滚后可留可删） |
+| 已知未闭环 | ① 官方技能仓库 `soxbot/skills` 中 `to-backlog` / `socratic-plan` / `subagent-orchestration` 三篇正文含**本仓路径**（跨仓库内容需另案改写）；② 实账号验证 ChatGPT / Gemini OAuth 未做（订阅模型清单暂复制 API key 条目）；③ `crates/core/skills/` 目录已成孤儿（S3 后无引用），是否删除未决；④ 既有 time-based flake `attach_watch_approval_answer_roundtrip`（20s deadline，`crates/cli/tests/cli_entry.rs`，本批未触碰） |
+
+## 7. 发布动作清单
+
+- [ ] 发布门 `failed=0`
+- [ ] 独立评审完成且无未决 finding
+- [ ] `not_implemented` 已由业主明示接受（或本批无）
+- [ ] 版本号已按规则递增并提交
+- [ ] tag 已创建并推送
+- [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
