@@ -478,6 +478,11 @@
 判定链 `config.lang` > `LC_ALL` > `LC_MESSAGES` > `LANG` > 平台探测（macOS `AppleLocale` / Windows 用户默认 locale）> `en`；
 **列表外一律回落 `en`**（写入即 fail-closed，不留脏值）；`/settings` 的 `lang` 行同时给出**生效值与判定来源**。
 prompt 面（基座/能力/角色/技能/压缩模板/工具描述）**统一英文**，「按用户输入语言回答」由基座末段 `## Language` 承担；
+**本地用户文档指针（S10 / D5+D10）**：基座提示升 **v10**，层 1 新增 `## Local docs` 一段英文单句
+（`User configuration docs live in ~/.soxbot/docs/ (or $SOXBOT_HOME/docs/ when SOXBOT_HOME is set)…`
+——只给指针不内联正文；要求模型在用户问到配置时读对应文件而非猜键名）。指针句全英文，
+`t173_builtin_prompt_layers_are_ascii_english` 的「层 1–4 零 CJK」约束仍成立；
+`BASE_PROMPT_VERSION` 9→10 + 黄金前缀快照重钉。
 TUI **界面文案**的 i18n 不在本条范围（第二刀，另立 Issue）。
 
 **流活性看门狗配置（#152 回写）**：`config.json` 的 `timeoutTotalSecs`（可 `config set timeoutTotalSecs <n>`）——

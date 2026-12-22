@@ -57,7 +57,7 @@ mod tests {
     /// 门面重导出稳定性（下游只认此处签名；构造各公开类型证明可达）。
     #[test]
     fn reexports_are_stable() {
-        assert_eq!(BASE_PROMPT_VERSION, 9, "v9：层 4 追加能力卡片（#203）");
+        assert_eq!(BASE_PROMPT_VERSION, 10, "v10：层 1 新增 Local docs 指针（S10）");
         assert_eq!(ROLE, "general");
         assert_eq!(USER_AGENTS_REL, ".soxbot/AGENTS.md");
         assert_eq!(AssemblyConfig::DEFAULT_CONTEXT_LIMIT, 256 * 1024);
@@ -82,7 +82,21 @@ mod tests {
             note: None,
         };
         assert!(cf.note.is_none());
-        assert!(base_prompt(crate::i18n::Lang::En).starts_with("[Soxbot base prompt v9]"));
+        assert!(base_prompt(crate::i18n::Lang::En).starts_with("[Soxbot base prompt v10]"));
+        // S10：层 1 含一句英文指针指向本地用户文档目录（不内联正文）。
+        let base_en = base_prompt(crate::i18n::Lang::En);
+        assert!(
+            base_en.contains("~/.soxbot/docs/"),
+            "v10：层 1 必须有指向本地用户文档目录的英文指针"
+        );
+        assert!(
+            base_en.contains("$SOXBOT_HOME/docs/"),
+            "指针须如实给出 SOXBOT_HOME 覆盖后的路径"
+        );
+        assert!(
+            base_en.lines().any(|l| l.starts_with("User configuration docs live in")),
+            "指针须为完整英文单句"
+        );
         // #173：基座提示为**英文**（中文只允许出现在 Language 段的语种名里）。
         assert!(
             base_prompt(crate::i18n::Lang::En).contains("Reply in the language the user writes in"),
