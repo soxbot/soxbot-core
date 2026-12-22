@@ -500,8 +500,6 @@ fn cmd_init(force: bool) {
         }
         // S9 / D10=A：文档已同步 ⇒ 告诉用户它在哪（只在本次确有写入时才说，
         // 避免每次 `--init` 都重复一行——`UpToDate` 时静默）。
-        // S9 / D10=A：文档已同步 ⇒ 告诉用户它在哪（只在本次确有写入时才说，
-        // 避免每次 `--init` 都重复一行——`UpToDate` 时静默）。
         if report.docs_written {
             println!(
                 "{}",

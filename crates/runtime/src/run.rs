@@ -7142,7 +7142,7 @@ mod tests {
         let hits = soxbot_core::exposure::search_index(&idx, "utility tool");
         assert_eq!(hits.len(), 36, "检索面不丢（AC-2）");
         // S1 验收：缺省配置下工具段 < 20000 字符（全量 403 KB 的 MCP 场景由此收敛），
-        // 且内建工具 15 个全部仍在（缺省只降 MCP，不碰内建）。
+        // 且内建工具全部仍在（缺省只降 MCP，不碰内建）。
         assert!(
             chars_gov < 20_000,
             "缺省装配工具段须 < 20000 字符，实测 {chars_gov}"
@@ -7150,7 +7150,7 @@ mod tests {
         assert_eq!(
             defs_gov.len(),
             soxbot_core::tools::registry::tool_names().len(),
-            "缺省配置下内建工具应全部保持 full（15 个）"
+            "缺省配置下内建工具应全部保持 full（TOOL_TABLE 全量）"
         );
         // 阈值落在两值之间 ⇒ 全量 fail / 治理过：守卫口径与实测一致。
         let mid = (chars_full + chars_gov) / 2;
