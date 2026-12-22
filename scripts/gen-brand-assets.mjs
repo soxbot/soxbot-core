@@ -43,11 +43,17 @@ function mark(t = T) {
   const dotCx = maxSx + gap + dotR;
   const dotCy = B + r2;
 
-  const inkW = 2 * r1 + t; // = t·φ³
-  const inkH = 2 * (r1 + r2) + t; // = t·(2φ+3)
+  // ⚠ 画布必须同时包住 **S 和点**。早期版本只算 S（inkW = 2r1 + t），
+  //   结果点在 x 方向越界 161.8 个单位、被整块裁掉 —— 而「点」是品牌唯一
+  //   不可消失的元素。下面用两者的并集求包围盒（已加 --check 断言）。
+  const minYAll = minY;
+  const maxYAll = Math.max(r2 + t / 2, dotCy + dotR);
+  const maxXAll = Math.max(maxSx, dotCx + dotR);
+  const inkW = maxXAll - minX;
+  const inkH = maxYAll - minYAll;
 
   const ox = -minX;
-  const oy = -minY;
+  const oy = -minYAll;
   const d = [
     `M ${n(r1 + ox)} ${n(oy)}`,
     `A ${n(r1)} ${n(r1)} 0 0 0 ${n(-r1 + ox)} ${n(oy)}`, // 上碗：过顶的半圆，开口朝下
@@ -55,7 +61,7 @@ function mark(t = T) {
     `A ${n(r2)} ${n(r2)} 0 0 1 ${n(-r2 + ox)} ${n(B + oy)}`, // 下碗：过底的半圆
   ].join(" ");
 
-  return { t, r1, r2, gap, dotR, inkW, inkH, d, dot: [n(dotCx + ox), n(dotCy + oy)] };
+  return { t, r1, r2, gap, dotR, inkW: n(inkW), inkH: n(inkH), d, dot: [n(dotCx + ox), n(dotCy + oy)] };
 }
 
 /* ── 小尺寸简化形（favicon 16/32） ─────────────────────────────────
@@ -67,14 +73,17 @@ function markSmall(t = 20) {
   const r2 = t;
   const B = r1 + r2;
   const gap = t / 3;
-  const dotR = (t / 2) * 1.2 / 2 * 2; // 点直径 ×1.2 ⇒ 半径 = t/2 × 1.2
+  const dotR = (t / 2) * 1.2; // 点直径 ×1.2 ⇒ 半径 = t/2 × 1.2
   const minX = -(r1 + t / 2);
   const minY = -(r1 + t / 2);
   const maxSx = r1 + t / 2;
   const dotCx = maxSx + gap + dotR;
   const dotCy = B + r2;
-  const inkW = dotCx + dotR - minX;
-  const inkH = 2 * (r1 + r2) + t;
+  // 同 mark()：包围盒必须取 S 与点的**并集**（否则点在纵向被切 2 个单位）
+  const maxYAll = Math.max(r2 + t / 2, dotCy + dotR);
+  const maxXAll = Math.max(maxSx, dotCx + dotR);
+  const inkW = maxXAll - minX;
+  const inkH = maxYAll - minY;
   const ox = -minX;
   const oy = -minY;
   const d = [
@@ -83,10 +92,39 @@ function markSmall(t = 20) {
     `L ${n(r2 + ox)} ${n(B + oy)}`,
     `A ${n(r2)} ${n(r2)} 0 0 1 ${n(-r2 + ox)} ${n(B + oy)}`,
   ].join(" ");
-  return { t, inkW, inkH, d, dot: [n(dotCx + ox), n(dotCy + oy)], dotR };
+  return { t, inkW: n(inkW), inkH: n(inkH), d, dot: [n(dotCx + ox), n(dotCy + oy)], dotR };
 }
 
-/* ── 色彩 token ────────────────────────────────────────────────────── */
+/* ── 几何断言 ───────────────────────────────────────────────────────
+   这几条断言的存在理由：早期版本曾把「点」整块裁出画布（点在 x 方向越界
+   161.8 单位），而所有 φ 比例断言**全绿** —— 因为像素级裁剪不在比例断言
+   的覆盖面上。断言必须直接检查「点真在画布内」这类**可见性**条件。 */
+function assertGeometry(m, label) {
+  // 容差 = 坐标四舍五入到 4 位小数的误差量级（实测最大 4.1e-5，取 1e-3 更稳）。
+  // 曾用 1e-6 ⇒ 断言在「恰好贴边」时误报越界，属于断言自身缺陷，不是几何缺陷。
+  const eps = 1e-3;
+  const [cx, cy] = m.dot;
+  const r = m.dotR;
+  const fails = [];
+  if (!(cx - r >= -eps)) fails.push(`点在 x 左越界：cx-r=${n(cx - r)} < 0`);
+  if (!(cx + r <= m.inkW + eps)) fails.push(`点在 x 右越界：cx+r=${n(cx + r)} > inkW=${n(m.inkW)}`);
+  if (!(cy - r >= -eps)) fails.push(`点在 y 上越界：cy-r=${n(cy - r)} < 0`);
+  if (!(cy + r <= m.inkH + eps)) fails.push(`点在 y 下越界：cy+r=${n(cy + r)} > inkH=${n(m.inkH)}`);
+  if (!(m.inkW > 0 && m.inkH > 0)) fails.push(`画布非正：${n(m.inkW)}×${n(m.inkH)}`);
+  // φ 自洽（仅完整形校验；简化形刻意偏离 t/φ 间隙）
+  if (label === "mark") {
+    if (Math.abs(m.r1 / m.r2 - PHI) > 1e-6) fails.push(`r1:r2 ≠ φ（${n(m.r1 / m.r2)}）`);
+    if (Math.abs((m.r1 + m.r2) / m.t - PHI * PHI) > 1e-6) fails.push(`斜段:t ≠ φ²`);
+  }
+  if (fails.length) {
+    console.error(`GEOMETRY ASSERT FAIL [${label}]\n  - ${fails.join("\n  - ")}`);
+    process.exitCode = 1;
+    return false;
+  }
+  return true;
+}
+
+
 const C = {
   ink: "#0B0B0D", // 墨（浅底上的标记）
   paper: "#F4F1EA", // 纸（深底上的标记）
@@ -157,6 +195,16 @@ if (process.argv[1] && process.argv[1].endsWith("gen-brand-assets.mjs")) {
     "logo-mark-small.svg": svgMarkSmall(),
     "favicon.svg": svgFavicon(),
   };
+
+  // 生成前先跑几何断言：点必须在画布内（这是曾被裁掉的缺陷，必须有守卫）
+  const geometryOk = [
+    assertGeometry(mark(T), "mark"),
+    assertGeometry(markSmall(), "markSmall"),
+  ].every(Boolean);
+  if (!geometryOk) {
+    console.error("几何断言未通过 —— 拒绝写出 SVG。");
+    process.exit(1);
+  }
 
   for (const [name, body] of Object.entries(files)) {
     const p = path.join(outDir, name);

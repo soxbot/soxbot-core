@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 423.6068 623.6068" width="423.6068" height="623.6068" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 585.4102 623.6068" width="585.4102" height="623.6068" fill="none">
   <!-- φ-S · 一点 — sox.bot 主标记（生成器产出，勿手改：scripts/gen-brand-assets.mjs）
        t=100 · r1=tφ=161.8034 · r2=t=100 · 斜段=tφ²=261.8034 · 间隙=t/φ=61.8034
-       墨迹 423.6068 × 623.6068 = tφ³ × t(2φ+3) -->
+       墨迹 585.4102 × 623.6068 = tφ³ × t(2φ+3) -->
   <path d="M 373.6068 211.8034 A 161.8034 161.8034 0 0 0 50 211.8034 L 311.8034 473.6068 A 100 100 0 0 1 111.8034 473.6068" stroke="#F4F1EA" stroke-width="100" stroke-linecap="round" stroke-linejoin="round"/>
   <circle cx="535.4102" cy="573.6068" r="50" fill="#F4F1EA"/>
 </svg>
