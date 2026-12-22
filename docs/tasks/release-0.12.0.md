@@ -1,8 +1,9 @@
 # Release Note — 0.12.0（官方技能可更新层 + 工具面瘦身 + 本地用户文档）
 
-> **状态：发布门（round 2）passed=5 failed=0 not_implemented=0 manual=1** ——本文件为发布门（B 轨）唯一文档产出。
+> **状态：已发布（2026-12-22）** ——发布门（round 2）passed=5 failed=0 not_implemented=0 manual=1，本文件为发布门（B 轨）唯一文档产出。
 > 独立评审（MANUAL 步）已执行，报告见 [`docs/tasks/release-0.12.0-review.md`](release-0.12.0-review.md)（评审方产出，实现者不预填结论）；
 > round 1 的 8 条 finding 已在打 tag 前逐条处置（处置表见 §4），round 2 发布门在修复后重跑为全绿。
+> tag `v0.12.0` 已推送（指向 `def59b6`，即发布门通过的那棵树）；`release/0.12.0` 已合并进 `main`（`d246188`）并删除。
 
 - 版本：`0.12.0`（Cargo.toml 已抬升 0.11.1 → 0.12.0）
 - 用户友好版：`0-12-0`
@@ -196,5 +197,5 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
   round 2 结论 **可发布 B 87/100**，0 blocker / 0 major；1 minor + 2 nit 已在本批以文字修订收口）
 - [x] `not_implemented` 已由业主明示接受（或本批无）——本批**无** `not_implemented`
 - [x] 版本号已按规则递增并提交（0.11.1 → 0.12.0，`2b055bd`）
-- [ ] tag 已创建并推送（待业主指令）
-- [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）（待 tag 之后）
+- [x] tag 已创建并推送（`v0.12.0` 指向发布门通过的 `def59b6`，已推送到 `origin`）
+- [x] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
