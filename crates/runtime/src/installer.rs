@@ -643,7 +643,10 @@ fn run_cmd_bounded(
                     // 读取线程会因管道关闭而返回；join 掉以免泄漏。
                     let _ = out_handle.join();
                     let _ = err_handle.join();
-                    return Err(RuntimeError::config(ConfigKind::OfficialUnpackFailed {
+                    // 超时 IS NOT "不可解包"：错误分类必须可区分（复评 m-2②）。
+                    // 不新增 `ConfigKind` 变体（那会牵动 66 变体计数守卫与三语文案）；
+                    // 复用 `StartTarFailed`（"tar 调用未能正常完成"）并在 source 里点名超时。
+                    return Err(RuntimeError::config(ConfigKind::StartTarFailed {
                         source: format!("tar timed out after {timeout_secs}s"),
                     }));
                 }
@@ -658,8 +661,16 @@ fn run_cmd_bounded(
             }
         }
     };
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
+    // **不得** `unwrap_or_default()`：读取线程 panic 会静默得到空 stdout，而
+    // `tar_list_entries` 把空输出解析成「零条目」⇒ 解包前的名称守卫空转通过
+    // （`check_tar_entry_names(&[])` 恒 Ok），把"内部故障"伪装成"合法空集"。
+    // 这里显式转成错误，宁可 fail-closed。
+    let stdout = out_handle.join().map_err(|_| {
+        RuntimeError::config(start_kind("tar stdout reader thread panicked".to_string()))
+    })?;
+    let stderr = err_handle.join().map_err(|_| {
+        RuntimeError::config(start_kind("tar stderr reader thread panicked".to_string()))
+    })?;
     Ok(std::process::Output {
         status,
         stdout,
@@ -1622,6 +1633,28 @@ mod tests {
         std::fs::read(&out).expect("读 tgz")
     }
 
+    /// **m-2（复评）**：超时必须是**可区分**的错误分类，不得伪装成「不可解包」。
+    ///
+    /// 用 `sleep` 冒充 tar 触发超时（`run_cmd_bounded` 的二进制可注入）：
+    /// 断言返回 `StartTarFailed` 且 source 含 `timed out`，**不是** `OfficialUnpackFailed`。
+    #[test]
+    fn m2_timeout_is_classified_as_start_failure() {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        let e = run_cmd_bounded(cmd, 1, |source| ConfigKind::StartTarFailed { source })
+            .expect_err("1s 预算 vs sleep 30 ⇒ 必超时");
+        let msg = format!("{e}");
+        assert!(
+            msg.contains("timed out"),
+            "错误须点名超时（不得只说不可解包）：{msg}"
+        );
+        // 分类可区分：`OfficialUnpackFailed` 的文案是「解包」相关，不含 timed out。
+        assert!(
+            !msg.contains("无法解包") && !msg.contains("unpack"),
+            "超时不得被分类成 unpack 失败：{msg}"
+        );
+    }
+
     /// **F-6 回归**：输出很大的归档不得被误判为超时（管道死锁守卫）。
     ///
     /// `run_cmd_bounded` 若只在主线程 `try_wait` 而不排空管道，子进程会阻塞在 write 上，
@@ -1687,12 +1720,17 @@ mod tests {
         assert!(st.success(), "tar 打包成功");
 
         let entries = tar_list_entries(&out).expect("列表成功");
-        // 不变量 1：条目数 = 打包的条目数（3：顶层目录 / skills / alpha / 那个文件 —— 至少不多出拆行）。
-        // 以"没有那两行形态"为判据：若被拆行，会出现以 `..b.md` 或 `a` 结尾的独立条目。
-        assert!(
-            !entries.iter().any(|e| e == "skills-abc1234/skills/alpha/..b.md"),
-            "换行名被拆成两行（前段 + ..b.md）⇒ 按行解析的前提不成立：{entries:?}"
-        );
+        // 不变量 1：不得出现「拆行后**第二行**」那种形态。
+        //
+        // 真实拆行会把 `a\n..b.md` 变成两行：前段以 `.../a` 结尾、后段是**裸** `..b.md`。
+        // 因此判据必须盯**后段**（裸 `..b.md`）——初版误写成整路径
+        // `skills-abc1234/skills/alpha/..b.md`，那个字符串在拆行后根本不会出现（复评 n-1）。
+        for e in &entries {
+            assert!(
+                !e.ends_with("/a") && e != "..b.md",
+                "换行名被拆成两行（前段 .../a + 后段 ..b.md）⇒ 按行解析的前提不成立：{entries:?}"
+            );
+        }
         // 不变量 2：拆行后若第二段恰好是 `..` 段才会被拒；`..b.md` 是**合法文件名**
         // （段 != `..`）⇒ 判据放行。此处如实断言当前口径，不假装它被拒。
         assert!(

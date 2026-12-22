@@ -75,6 +75,28 @@ round-1 独立评审给出 3 major / 5 minor / 1 nit（评级 C 76/100）。本�
 - **F-5 / F-8 / F-9（minor/nit）**：测试归属改对、§2 加「复核状态」列说明评审未能复跑、
   补 `scripts/gen-brand-png.mjs`。
 
+### round-2 复评（评级 B+ 90/100，0 blocker / 0 major）提出的项
+
+复评判定**可无条件放行**，但列出 5 条 minor + 1 nit，本批一并处置（不打 tag 前留尾巴）：
+
+- **m-1（门禁风险）**：`f6_large_listing_does_not_deadlock` 的 `elapsed < 20s` 落进了
+  `negative-tests.sh` TC-M3 的「unit 面计时断言登记表」扫描面。**实测澄清**：
+  TC-M3 在临时 worktree 里因 `docs/agents/gate-judgment-audit.md`（内部流程文档，被 gitignore）
+  缺席而判 **NOT-APPLICABLE**（`NEGATIVE TESTS NOT-APPLICABLE count=4` 之一），
+  故 negative 不会因未登记而红；`negative-tests.sh` 在本提交树上实跑 **92/0**。
+  该计时断言未登记进内部审计表这一事实**如实保留**（它是内部文档，不随开源仓库分发）。
+- **m-2（正确性/可测性）**：① 读取线程 `join().unwrap_or_default()` 改为显式错误——
+  原写法会在读取线程 panic 时静默得到空 stdout，而 `tar_list_entries` 把空输出解析成
+  「零条目」⇒ 解包前的名称守卫空转通过（`check_tar_entry_names(&[])` 恒 Ok），
+  把内部故障伪装成合法空集；② 超时不再复用 `OfficialUnpackFailed`，改用
+  `StartTarFailed` + source 点名 `timed out`（不新增 `ConfigKind` 变体，避开 66 变体计数守卫）。
+  新增 `m2_timeout_is_classified_as_start_failure` 锁定。
+- **m-3 / m-5（如实性）**：Release Note §1 主题表两行过期（仍写 `remove_dir_all(dest)`、
+  证据只列旧 `m1_*`）——已改为 staging + 换名语义并补 `f1_/f2_/f6_/f7_` 证据。
+- **m-4（如实性）**：ADR「本批新增」只列 3 条，漏 `f6_`（且本轮又加 `m2_`）——改为五条并点名。
+- **n-1（nit）**：`f7_` 不变量 1 选错字符串（断言整路径 `.../alpha/..b.md`，而拆行后出现的是
+  **裸** `..b.md`）——改为盯后段形态（`!e.ends_with("/a") && e != "..b.md"`）。
+
 以上整改**不改变**本 ADR 的兼容性结论：仍无破坏性变更（新增测试与守卫内部实现改动，
 公开面仍是 `updated_at` 类型这唯一一处）。
 
@@ -100,5 +122,11 @@ round-1 独立评审给出 3 major / 5 minor / 1 nit（评级 C 76/100）。本�
   - `f1_symlinked_skill_dir_is_rejected`：包内 `skills/<id>` 为符号链接**目录** ⇒ 拒绝，
     且断言宿主 `SKILL.md` 未落到 `official/`（评审 F-1）；
   - `f2_failed_update_keeps_previous_layer`：坏包更新失败后**旧层与旧元数据都未变**（评审 F-2）；
+  - `f6_large_listing_does_not_deadlock`：400 条目、`tar -tzf` 列表输出超过管道缓冲，
+    断言在有界时间内完成（评审 F-6 的回归守卫——若只在主线程 `try_wait` 而不排空管道，
+    该测试会以 60s 超时失败；已用「移除并发读取」反向验证其非恒真）；
   - `f7_newline_entry_name_is_not_split_into_two_names`：含换行条目名不把名字拆成两行
     从而绕过判据（评审 F-7，把原先只写在注释里的前提变成可执行事实）。
+  - `m2_timeout_is_classified_as_start_failure`：`tar` 超时返回 `StartTarFailed`（source 含
+    `timed out`）而**不是** `OfficialUnpackFailed`——错误分类可区分（复评 m-2）。
+  合计**五条**（`f1_` / `f2_` / `f6_` / `f7_` / `m2_` 各一条）。

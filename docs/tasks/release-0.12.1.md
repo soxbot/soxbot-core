@@ -33,8 +33,10 @@ git log --oneline v0.12.0..HEAD
 
 | 主题 | 判据 / 证据 |
 | --- | --- |
-| **官方技能解包守卫**（`tar -tzf` 先列条目 → `check_tar_entry_names` 拒绝绝对路径与 `..` 段；`copy_dir` 拒非普通文件） | `m1_symlink_entry_is_rejected` / `m1_parent_dir_entry_is_rejected_by_name_check` / `m1_parent_dir_archive_fails_closed_end_to_end` |
-| **拷贝失败回滚**（不在 `official/` 留半成品） | `m1_symlink_entry_is_rejected` 末尾断言「失败不得留下已落盘条目」；代码位于 `update_official_skills` 的 `copy_dir` 失败分支（`remove_dir_all(dest)` + `remove_dir_all(tmp)`） |
+| **官方技能解包守卫**（`tar -tzf` 先列条目 → `check_tar_entry_names` 拒绝绝对路径与 `..` 段；`copy_dir` 拒非普通文件与**符号链接目录**） | `m1_symlink_entry_is_rejected` / `m1_parent_dir_entry_is_rejected_by_name_check` / `m1_parent_dir_archive_fails_closed_end_to_end` / **`f1_symlinked_skill_dir_is_rejected`** |
+| **更新失败不破坏旧层**（staging + 整体换名；旧层与 `.official.json` 不被触碰） | **`f2_failed_update_keeps_previous_layer`**（断言旧 `alpha/SKILL.md` 仍在 **且** 旧元数据逐字段相等） |
+| **`tar` 调用有界**（`tar -tzf` / `tar -xzf` 均 60s 上限；并发排空管道防死锁） | **`f6_large_listing_does_not_deadlock`**（400 条目、列表输出超管道缓冲，断言完成而非超时） |
+| **换行条目名不拆行**（按行解析的前提变成可执行事实） | **`f7_newline_entry_name_is_not_split_into_two_names`** |
 | `OfficialMeta::updated_at` → `Option<u64>`，时钟不可信时省略键 | ADR-067 + 单测 |
 | TUI 启动检查线程回收（Drop 守卫覆盖全部退出路径） | 单测 + 门禁 |
 | 删除孤儿 `crates/core/skills/`（7 篇） | 全仓零引用核验 |
