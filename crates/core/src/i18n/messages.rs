@@ -1652,11 +1652,22 @@ catalog! { Key:
         en: "installed: {} → {} ({} source, {} files; added to registry)",
         ja: "インストール完了：{} → {}（{} ソース、{} ファイル；registry に登録済み）"
     },
-    /// `update self`：属包管理器职责。
+    /// `update self`：指向**真实可用**的升级渠道（安装器，拉 latest 并校验 SHA-256）。
+    ///
+    /// 2026-12 修正：旧文案写 `brew upgrade soxbot / cargo install soxbot-cli`，实测两者
+    /// 都不存在（crates.io 404、brew formula 404、tap 仓库 404）——面上承诺做不到 = 撒谎。
+    /// 唯一可用渠道是 `https://sox.bot/install.sh`（实测 200，与仓库 `web/install/install.sh`
+    /// 逐字节相同，解析 releases/latest 并做 SHA-256 校验）。
     UpdateSelfManager = {
-        zh: "self 更新属包管理器职责：brew upgrade soxbot / cargo install soxbot-cli",
-        en: "updating self is the package manager's job: brew upgrade soxbot / cargo install soxbot-cli",
-        ja: "self の更新はパッケージマネージャの役割です：brew upgrade soxbot / cargo install soxbot-cli"
+        zh: "升级渠道：重跑安装器 curl -fsSL https://sox.bot/install.sh | sh（拉取 latest 并校验 SHA-256）",
+        en: "to upgrade, re-run the installer: curl -fsSL https://sox.bot/install.sh | sh (fetches latest, verifies SHA-256)",
+        ja: "更新するには、インストーラを再実行してください：curl -fsSL https://sox.bot/install.sh | sh（latest を取得し SHA-256 を検証）"
+    },
+    /// 启动版本检查：远端有更新的发布时推一行（只在这一态推；离线/已最新静默）。
+    RtInstVersionCheckHint = {
+        zh: "有新版本 {}（当前 {}）：重跑安装器升级 curl -fsSL https://sox.bot/install.sh | sh",
+        en: "new release {} available (you have {}): re-run the installer to upgrade: curl -fsSL https://sox.bot/install.sh | sh",
+        ja: "新バージョン {} が利用可能です（現在 {}）：インストーラを再実行して更新してください：curl -fsSL https://sox.bot/install.sh | sh"
     },
     /// `update self`：零下载零执行边界。
     UpdateSelfNoExec = {

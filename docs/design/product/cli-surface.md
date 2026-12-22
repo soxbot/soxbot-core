@@ -485,6 +485,17 @@ prompt 面（基座/能力/角色/技能/压缩模板/工具描述）**统一英
 `BASE_PROMPT_VERSION` 9→10 + 黄金前缀快照重钉。
 TUI **界面文案**的 i18n 不在本条范围（第二刀，另立 Issue）。
 
+**升级渠道与启动版本检查（0.12.2）**：`soxbot update --self` 只打印当前版本与升级命令
+（零下载、零执行），升级命令是**重跑安装器** `curl -fsSL https://sox.bot/install.sh | sh`
+（解析 `releases/latest` 并校验 SHA-256）。旧文案指向的 `brew upgrade soxbot` /
+`cargo install soxbot-cli` 实测均不存在（crates.io 404、brew formula 404），已改正。
+TUI 启动另起一条**独立的**后台版本检查（`runtime::version_check`：`GET
+https://api.github.com/repos/soxbot/soxbot-core/releases/latest`，6 s 超时、64 KB 上限、
+零下载零写盘）——比 `CARGO_PKG_VERSION` 新才在会话开头推一行（`RtInstVersionCheckHint`）；
+`UpToDate` / `Offline` 均静默。**仅正式构建启用**（`has_build_hash()`；开发二进制与测试
+二进制不查——否则 `run_tui` 的 93 个测试调用点每个都要等一次 6 s 超时）。可达性边界：
+对已装机的 0.12.0 无效（它的二进制里没有这段代码）。
+
 **流活性看门狗配置（#152 回写）**：`config.json` 的 `timeoutTotalSecs`（可 `config set timeoutTotalSecs <n>`）——
 缺省 `300`（秒，单轮总预算 `T_total`；`T_first_byte` 30s / `T_idle` 60s 固定缺省，无独立键）；`n>0` 覆写 `T_total`；`0` **关闭看门狗**（回退无看门狗行为）。超时/banner/断流下自动重试至上限 `retryMaxAttempts`（缺省 10，`0` = 关闭；ADR-041 Amended）并逐次提示 `⟳ 第 N 次重试：原因`；错误细分（400 诊断/401·403·余额暂停/429-限流退避）详见 [core-usage.md §2.2.1](core-usage.md) 与 [ADR-041](decisions/adr-041-orchestrator-transient-retry.md)。
 

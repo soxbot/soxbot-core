@@ -24,7 +24,10 @@
 use std::path::{Path, PathBuf};
 
 /// 文档内容版本。**改任何一篇内容都要递增**（见模块文档「落盘与重写判据」）。
-pub const DOCS_VERSION: u32 = 1;
+///
+/// v1 → v2（0.12.2）：`README.md` 增「升级」节（`update --self` 与 `sox.bot/install.sh`
+/// 渠道）——旧用户磁盘上已有 v1 标记，不递增就永远看不到这一节。
+pub const DOCS_VERSION: u32 = 2;
 
 /// 版本标记文件名（点前缀 ⇒ 不会被当作文档条目）。
 pub const VERSION_FILE_NAME: &str = ".version";

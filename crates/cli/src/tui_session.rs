@@ -3130,6 +3130,67 @@ impl Drop for StartupCheckGuard {
     }
 }
 
+/// **启动版本检查**的「结果 → 提示行」（纯函数，可离线测）。
+///
+/// 只有 `Update` 回一行；`UpToDate` 与 `Offline` 都返回 `None`（**静默**）。
+///
+/// 为什么 `Offline` 这里静默、而技能检查的 `Offline` 要推一行：技能检查回答的是
+/// "我的技能是不是旧的"（用户关心），版本检查回答的是"有没有新发布"（不紧急）；
+/// 每次离线启动都刷一行"查不到新版本"只是噪音。
+#[must_use]
+fn version_check_line(
+    status: &soxbot_runtime::version_check::VersionCheck,
+    lang: soxbot_core::i18n::Lang,
+) -> Option<String> {
+    use soxbot_runtime::version_check::VersionCheck;
+    match status {
+        VersionCheck::Update { current, latest } => Some(
+            soxbot_core::i18n::Key::RtInstVersionCheckHint.render(lang, &[latest, current]),
+        ),
+        VersionCheck::UpToDate | VersionCheck::Offline => None,
+    }
+}
+
+/// 版本检查的**本地前置条件**：只有正式构建的二进制才查（`SOXBOT_BUILD_HASH` 已注入）。
+///
+/// 两条理由：
+/// 1. **语义**：`cargo build` 出来的开发二进制不是安装器装的，拿它的版本去比
+///    "最新发布"没有意义（本地改动可能已经有/没有发布的修复）。
+/// 2. **测试**：`run_tui` 有 93 个测试调用点，而回收守卫会 `join` 线程——若测试二进制
+///    也去查，每个用例都要等一次 6 s 超时。
+///
+/// 注意：这条判据只挡"没注入 build hash 的构建"，**不**挡正式二进制——
+/// 发布流水线（`SOXBOT_BUILD_HASH=<short>`）恒满足它。
+#[must_use]
+fn version_check_is_enabled() -> bool {
+    crate::has_build_hash()
+}
+
+/// **启动版本检查**的接线（可测——注入 fetch/env，线程内只调一次）。
+///
+/// 与技能检查（[`spawn_startup_official_check`]）**同构**但**独立通道**：两者判据不同
+/// （技能 = commit sha；版本 = 发布 tag）、离线语义不同（技能告警、版本静默），
+/// 合并会逼出一个"谁都不对"的状态机。
+///
+/// 返回 `None` = 没起线程（前置条件不满足 / `skill_roots.user` 无 ⇒ 反推不出 `RuntimePaths`）。
+#[must_use]
+fn spawn_startup_version_check(
+    skill_roots: &soxbot_core::prompt::SkillRoots,
+    fetch: impl Fn(&str, &[(&str, String)], u64, u64) -> Result<Vec<u8>, String> + Send + 'static,
+    env: impl Fn(&str) -> Option<String> + Send + 'static,
+    tx: &std::sync::mpsc::Sender<soxbot_runtime::version_check::VersionCheck>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let paths = runtime_paths_for_check(skill_roots)?;
+    let tx = tx.clone();
+    let current = crate::PLACEHOLDER_VERSION.to_string();
+    Some(std::thread::spawn(move || {
+        let status = soxbot_runtime::version_check::check_latest_version_status(
+            &paths, fetch, env, &current,
+        );
+        let _ = tx.send(status);
+    }))
+}
+
 /// **S6**：`/update skills` 的核心（**可测**——注入 fetch/env，主循环两处只调用它）。
 ///
 /// 与 `soxbot update skills`（CLI，`main.rs::cmd_update`）**同一路径**：
@@ -6809,6 +6870,21 @@ pub fn run_tui(
         soxbot_runtime::installer::official_env,
         &official_check_tx,
     ));
+    // **启动版本检查**（0.12.2）：`/releases/latest` 与 `CARGO_PKG_VERSION` 比对，只在
+    // 远端更新时推一行（离线/已最新静默）。独立通道（判据/离线语义都与技能检查不同）。
+    // 仅正式构建启用（`version_check_is_enabled`）——开发二进制与测试都不查。
+    let (version_check_tx, version_check_rx) =
+        std::sync::mpsc::channel::<soxbot_runtime::version_check::VersionCheck>();
+    let _version_check_guard = StartupCheckGuard(if version_check_is_enabled() {
+        spawn_startup_version_check(
+            &skill_roots,
+            soxbot_runtime::installer::official_fetch,
+            soxbot_runtime::installer::official_env,
+            &version_check_tx,
+        )
+    } else {
+        None
+    });
     // 审批桥（ask_rx/ans_tx）由调用方注入：生产 = main.rs 的 y/a/n 键桥；测试 = 直答钩子。
 
     // **#198 T4**：价格源后台线程——TTL 预热 + 定时续期，主循环只读缓存零阻塞
@@ -7726,6 +7802,18 @@ pub fn run_tui(
         // `UpToDate`/`NotInstalled` ⇒ 静默（不推、不打扰）。只读，不改任何文件。
         if let Ok(status) = official_check_rx.try_recv() {
             if let Some(line) = startup_check_line(&status, crate::tui_style::lang()) {
+                sb.push(&format!("{line}\n"));
+                if fullscreen {
+                    committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+                }
+                frame_dirty = true;
+            }
+        }
+        // 1.4e) **启动版本检查**（0.12.2）：非阻塞拉 version_check_rx。
+        // 只有"远端有更新发布"才推一行（含升级命令）；离线/已最新静默。
+        // 与技能检查同一套消费形态；同样只读、不改任何文件。
+        if let Ok(status) = version_check_rx.try_recv() {
+            if let Some(line) = version_check_line(&status, crate::tui_style::lang()) {
                 sb.push(&format!("{line}\n"));
                 if fullscreen {
                     committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
@@ -21652,6 +21740,91 @@ mod tests {
         );
         assert!(spawned.is_none(), "无 user 根不应起线程");
         assert!(rx.try_recv().is_err(), "不应有任何发送");
+    }
+
+    /// **版本检查提示行**（纯函数）：只有 `Update` 回一行；`UpToDate` / `Offline` 静默。
+    ///
+    /// 特别锁定「Offline 静默」——与技能检查的 Offline 告警刻意相反（见 `version_check_line` 注释）。
+    #[test]
+    fn version_check_line_only_speaks_on_update() {
+        use soxbot_runtime::version_check::VersionCheck;
+        let lang = crate::tui_style::lang();
+        let line = version_check_line(
+            &VersionCheck::Update {
+                current: "0.12.1".into(),
+                latest: "v0.12.2".into(),
+            },
+            lang,
+        )
+        .expect("有更新必须回一行");
+        assert!(line.contains("v0.12.2"), "{line}");
+        assert!(line.contains("0.12.1"), "{line}");
+        assert!(line.contains("https://sox.bot/install.sh"), "必须给出可执行的升级渠道：{line}");
+        assert_eq!(version_check_line(&VersionCheck::UpToDate, lang), None);
+        assert_eq!(version_check_line(&VersionCheck::Offline, lang), None, "离线必须静默");
+    }
+
+    /// **启动版本检查**接线：有 user 根 ⇒ 起线程并经通道回传三态；无根 ⇒ 不起线程。
+    #[test]
+    fn spawn_startup_version_check_wires_through_channel() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let root = dir.path().join("soxbot");
+        let skills = root.join("skills");
+        std::fs::create_dir_all(&skills).expect("建 skills");
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: Some(skills.clone()),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = spawn_startup_version_check(
+            &roots,
+            |_u: &str, _h: &[(&str, String)], _t: u64, _m: u64| {
+                Ok(br#"{"tag_name":"v99.0.0"}"#.to_vec())
+            },
+            |_k: &str| None,
+            &tx,
+        );
+        assert!(spawned.is_some(), "有 user 根应起线程");
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("通道应收到状态");
+        assert_eq!(
+            got,
+            soxbot_runtime::version_check::VersionCheck::Update {
+                current: crate::PLACEHOLDER_VERSION.to_string(),
+                latest: "v99.0.0".to_string(),
+            }
+        );
+        join_startup_official_check(spawned);
+        // 无 user 根 ⇒ 不起线程。
+        let none = soxbot_core::prompt::SkillRoots {
+            user: None,
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let (tx2, _rx2) = std::sync::mpsc::channel();
+        assert!(
+            spawn_startup_version_check(
+                &none,
+                |_u: &str, _h: &[(&str, String)], _t: u64, _m: u64| Ok(b"{}".to_vec()),
+                |_k: &str| None,
+                &tx2,
+            )
+            .is_none(),
+            "无 user 根不应起线程"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 版本检查的本地前置条件：测试二进制没注入 build hash ⇒ **不得**启用。
+    ///
+    /// 这条同时锁住一个性能事实：`run_tui` 的 93 个调用点都会 join 线程；若测试态也查，
+    /// 每个用例都要等一次 6 s 超时。
+    #[test]
+    fn version_check_is_disabled_in_test_binary() {
+        assert!(!crate::has_build_hash(), "测试二进制不应有 build hash");
+        assert!(!version_check_is_enabled());
     }
 
     /// **m3 验收**：回收守卫在 Drop 时 join——用「线程睡眠」让「未回收」可观测。

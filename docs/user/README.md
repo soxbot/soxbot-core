@@ -49,6 +49,21 @@
   但 `concurrency.*` 内部的三个键**是 snake_case**（`max_concurrent_runs` /
   `per_session_max` / `queue_policy`）。这是规格事实，不要"顺手统一"。
 
+## 升级
+
+```text
+soxbot update --self     # 只看当前版本与升级命令（零下载、零执行）
+```
+
+真正的升级动作是**重跑安装器**（它会拉 latest 并校验 SHA-256）：
+
+```text
+curl -fsSL https://sox.bot/install.sh | sh
+```
+
+TUI 里启动时会后台查一次新发布：只有远端确实有更新时才在会话开头推一行提示
+（含上面这条命令）；离线或已是最新则静默，不打扰。
+
 ## 出问题时
 
 ```text

@@ -40,8 +40,10 @@ pub mod state;
 pub mod steer;
 /// **ADR-033 D2（B 批次）**:进程内子代理注册表(`/send` 三态路由 / `/wait` / `/subagents`)。
 pub mod subagent;
-/// #171 T3:模型 / 思考级热切换(config_ops::set 单一真源;失败不变)。
+/// **ADR-033 T3**：模型 / 思考级热切换(config_ops::set 单一真源;失败不变)。
 pub mod switch;
+/// 启动版本检查（`/releases/latest` 只读比对 —— 见模块文档）。
+pub mod version_check;
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
