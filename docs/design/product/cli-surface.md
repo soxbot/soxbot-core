@@ -105,7 +105,7 @@
 | `soxbot onboard` | 首次引导：选供应商 → 填 key/登录 → 选默认模型（写 models.json / config.json） | M1c |
 | `soxbot config <get\|set\|edit\|path\|list>` | 配置读写（对齐 pi 的 `pi config`） | M1c |
 | `soxbot install <source>` | 安装技能/扩展包（对齐 pi 的 `pi install`；支持 npm/git/path） | M1c |
-| `soxbot update [--all\|--skills\|--models\|--self]` | 更新（对齐 pi 的 `pi update`） | M1c |
+| `soxbot update [--all\|--skills\|--models\|--self]`（`update skills` 与 `--skills` 同义） | 更新（对齐 pi 的 `pi update`）。`--skills` = 拉官方技能到 `skills/official/`（`soxbot/skills`，可用 `SOXBOT_SKILLS_REPO` / `SOXBOT_SKILLS_REF` 覆盖）+ 按 registry 重拉已装技能 | M1c |
 | `soxbot runtime <start\|stop\|status\|restart\|logs>` | **常驻运行时管理**（架构强制新增） | M1a |
 | `soxbot doctor [--export]` | 环境自检 / 诊断包导出 | M1c |
 | `soxbot gui` | 启动 GUI 客户端（**仅启动器**，不含编辑功能） | M2+ |
@@ -450,7 +450,7 @@
 ├─ models.json                  # provider 与模型目录（云 / 本地 / 局域网）★沿用 pi schema
 ├─ roles/                       # 角色预设（数据：role.toml + prompt.md + skills 列表）
 ├─ skills/                      # 技能（说明 + 提示 + 可选脚本）；三层子目录见下
-├─ skills/official/             # 官方层：`soxbot update skills` 拉到（S2；D1=1B）
+├─ skills/official/             # 官方层：`soxbot update skills` 拉到（S2；D1=1B）；更新判据 = official/.official.json 的 commit sha
 ├─ skills/community/            # 社区层（目录保留，手工放入）
 ├─ skills/user/                 # 用户层（可改）；平铺 `<id>/SKILL.md` 旧布局仍扫为用户层（D6=A）
 ├─ mcp.json                     # MCP server 配置

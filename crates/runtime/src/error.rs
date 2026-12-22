@@ -480,6 +480,23 @@ pub enum ConfigKind {
         /// 底层 reason。
         source: String,
     },
+    /// 官方技能拉取：网络请求失败（URL + 底层 reason，原样）。
+    OfficialFetchFailed {
+        /// 请求 URL（原样，不译）。
+        url: String,
+        /// 底层 reason。
+        source: String,
+    },
+    /// 官方技能拉取：tarball 解包失败（stderr 原文）。
+    OfficialUnpackFailed {
+        /// 底层 reason / stderr 原文。
+        source: String,
+    },
+    /// 官方技能拉取：解包后未找到预期的 `skills/` 子树。
+    OfficialLayoutUnexpected {
+        /// 实际解包根（调试串）。
+        root: String,
+    },
 }
 
 impl ConfigKind {
@@ -563,6 +580,9 @@ impl ConfigKind {
             Self::StartTarFailed { .. } => Key::RtCfgStartTarFailed,
             Self::TarUnpackFailed { .. } => Key::RtCfgTarUnpackFailed,
             Self::ReadFileMissingInit { .. } => Key::RtCfgReadFileMissingInit,
+            Self::OfficialFetchFailed { .. } => Key::RtCfgOfficialFetchFailed,
+            Self::OfficialUnpackFailed { .. } => Key::RtCfgOfficialUnpackFailed,
+            Self::OfficialLayoutUnexpected { .. } => Key::RtCfgOfficialLayoutUnexpected,
         }
     }
 
@@ -661,6 +681,9 @@ impl ConfigKind {
             Self::StartNpmFailed { bin, source } => vec![bin.clone(), source.clone()],
             Self::NpmPackFailed { stderr } => vec![stderr.clone()],
             Self::TarUnpackFailed { stderr } => vec![stderr.clone()],
+            Self::OfficialFetchFailed { url, source } => vec![url.clone(), source.clone()],
+            Self::OfficialUnpackFailed { source } => vec![source.clone()],
+            Self::OfficialLayoutUnexpected { root } => vec![root.clone()],
         }
     }
 
@@ -1042,11 +1065,9 @@ mod tests {
     /// ★ 变异验证：把任一 `en` 面写成中文 ⇒ 本条红并点出变体名。
     #[test]
     fn t4b_every_runtime_warning_renders_cjk_free_english() {
-        let all = [
-            RuntimeWarning::ConfigUnknownKey {
-                key: "futureSection".into(),
-            },
-        ];
+        let all = [RuntimeWarning::ConfigUnknownKey {
+            key: "futureSection".into(),
+        }];
         for w in &all {
             for lang in soxbot_core::i18n::Lang::ALL {
                 let text = w.message(lang);
@@ -1067,9 +1088,7 @@ mod tests {
     /// #169 T4-B：`render_warnings` 批量入口按语言渲染（消费点不得自行拼前缀）。
     #[test]
     fn t4b_render_warnings_batch_follows_lang() {
-        let ws = [
-            RuntimeWarning::ConfigUnknownKey { key: "x".into() },
-        ];
+        let ws = [RuntimeWarning::ConfigUnknownKey { key: "x".into() }];
         let en = render_warnings(&ws, soxbot_core::i18n::Lang::En);
         assert_eq!(en.len(), 1);
         assert!(en[0].contains("unknown"), "{en:?}");
@@ -1435,12 +1454,15 @@ mod t4d_tests {
                         | Key::RtCfgStartTarFailed
                         | Key::RtCfgTarUnpackFailed
                         | Key::RtCfgReadFileMissingInit
+                        | Key::RtCfgOfficialFetchFailed
+                        | Key::RtCfgOfficialUnpackFailed
+                        | Key::RtCfgOfficialLayoutUnexpected
                 )
             })
             .count();
         assert_eq!(
-            cfg_keys, 66,
-            "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 66"
+            cfg_keys, 69,
+            "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 69"
         );
     }
 

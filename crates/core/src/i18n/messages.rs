@@ -298,6 +298,12 @@ catalog! { Key:
         en: "\nTargets (exactly one required):\n",
         ja: "\n対象（いずれか 1 つ必須）：\n"
     },
+    /// `update` 子命令：`skills` 无横线形态与 `--skills` 同义（S5/D8=B）。
+    HelpUpdateSkillsAlias = {
+        zh: "\n  skills       与 --skills 同义：拉取官方技能并按 registry 重拉\n",
+        en: "\n  skills       alias of --skills: fetch official skills and re-pull from the registry\n",
+        ja: "\n  skills       --skills と同義：公式スキルを取得し registry から再取得\n"
+    },
     /// `config` 子命令专有段头 `\n动作：\n`。
     HelpConfigActionsHeader = {
         zh: "\n动作：\n",
@@ -4916,6 +4922,36 @@ catalog! { Key:
         en: "providers section missing or not an object",
         ja: "providers セクションが欠落しているかオブジェクトではありません"
     },
+    RtInstOfficialUpdated = {
+        zh: "✔ 官方技能已更新：{} 个条目（{}）",
+        en: "✔ official skills updated: {} entr(ies) ({})",
+        ja: "✔ 公式スキルを更新しました：{} 件（{}）"
+    },
+    RtInstOfficialUpToDate = {
+        zh: "✔ 官方技能已是最新：{} 个条目（{}）",
+        en: "✔ official skills already up to date: {} entr(ies) ({})",
+        ja: "✔ 公式スキルは最新です：{} 件（{}）"
+    },
+    RtInstOfficialFetchFailed = {
+        zh: "✘ 本次无法检查官方技能更新：{}（已装的技能仍可用）",
+        en: "✘ could not check official skill updates this time: {} (installed skills still work)",
+        ja: "✘ 今回、公式スキルの更新を確認できませんでした：{}（インストール済みのスキルは引き続き利用可能）"
+    },
+    RtInstOfficialUnavailable = {
+        zh: "✘ 官方技能未安装，且本次拉取失败：{}（稍后重试 soxbot update skills）",
+        en: "✘ official skills are not installed and this fetch failed: {} (retry later with soxbot update skills)",
+        ja: "✘ 公式スキルが未インストールで、今回の取得も失敗しました：{}（後で soxbot update skills を再実行）"
+    },
+    RtInstOfficialNoEntry = {
+        zh: "✘ 官方技能包内没有找到任何 <id>/SKILL.md——检查仓库布局",
+        en: "✘ no <id>/SKILL.md found in the official skills archive — check the repository layout",
+        ja: "✘ 公式スキルアーカイブに <id>/SKILL.md が 1 件もありません——リポジトリ構成を確認してください"
+    },
+    RtInstOfficialCheckHint = {
+        zh: "官方技能有 {} 个更新（{} → {}）：/update skills 应用",
+        en: "{} official skill update(s) available ({} → {}): apply with /update skills",
+        ja: "公式スキルの更新が {} 件あります（{} → {}）：/update skills で適用"
+    },
     RtOpsKeyUpdated = {
         zh: "「{}」已更新（复验通过）",
         en: "\"{}\" updated (re-validation passed)",
@@ -5125,6 +5161,21 @@ catalog! { Key:
         zh: "读取 {} 失败：{}（不存在？先 soxbot --init）",
         en: "failed to read {}: {} (missing? run soxbot --init first)",
         ja: "{} の読み取りに失敗：{}（ありませんか？先に soxbot --init を実行）"
+    },
+    RtCfgOfficialFetchFailed = {
+        zh: "拉取官方技能失败：{}（{}）",
+        en: "failed to fetch official skills: {} ({})",
+        ja: "公式スキルの取得に失敗：{}（{}）"
+    },
+    RtCfgOfficialUnpackFailed = {
+        zh: "官方技能包解包失败：{}",
+        en: "failed to unpack the official skills archive: {}",
+        ja: "公式スキルアーカイブの展開に失敗：{}"
+    },
+    RtCfgOfficialLayoutUnexpected = {
+        zh: "官方技能包布局不符合预期（缺少 skills/ 子树）：{}",
+        en: "the official skills archive has an unexpected layout (no skills/ subtree): {}",
+        ja: "公式スキルアーカイブのレイアウトが想定外です（skills/ サブツリーがありません）：{}"
     },
 
     // ── 外层模板（`RuntimeError::Display` 的 5 个变体 + 协议 detail） ──

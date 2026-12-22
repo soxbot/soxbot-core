@@ -46,6 +46,21 @@ GATES_ALL="unit coverage conformance smoke perf e2e ci-check standard locale-rob
 #    新基线 94.54% 定阈值 94。行覆盖降级为打印证据（无阈值）。业主批准留痕于 Issue #181）——
 COV_REGION_THRESHOLD=94   # 区域覆盖率下限 %（主判据，stable/nightly 均强制；#181）
 COV_BRANCH_THRESHOLD=90   # 分支覆盖率下限 %（仅 nightly：本门禁在 nightly 下加 --branch）
+# —— 增量覆盖率判据（业主 2026-12-22 明示批准；S5 触发）——
+# 形态：整体区域覆盖**仍须 ≥94%**（基线不下调），另加「本次改动的**生产代码**新增区域
+#   覆盖须 ≥90%」。
+# 存在理由：既有代码各文件覆盖差异极大（如 runtime/installer.rs 既有部分仅
+#   75.44%、cli/tui_session.rs 88.8%），任何在其上新增实现的切片都会被分母拖累到
+#   整体阈值以下——即便新增代码本身接近满覆盖。整体阈值因此**惩罚正确行为**，
+#   而「新增代码覆盖率」直接度量本切片自己的责任面，既不放水也不冤枉。
+# 口径（可与整体口径对齐，**不是**另立一套）：
+#   · 计入面 = 整体判据的同一 159 文件集合（`--summary-only` 产出，排除清单已生效）；
+#   · 区域 = llvm-cov region-entry 且**落在本次新增/改动行区间内**；
+#   · 生产代码 = **排除** `mod tests` 之后的测试代码（测试覆盖自身不构成产品覆盖）；
+#   · 基线 = `git merge-base HEAD` 对 `origin/main`（门禁在 CI 亦可用）。
+# 缺条件时一律 fail-closed（取不到 diff / 取不到 segment / 无基线 ⇒ FAIL）。
+COV_INCR_THRESHOLD=90     # 新增生产代码区域覆盖下限 %（业主批准；S5 触发）
+COV_INCR_BASE_REF="${COV_INCR_BASE_REF:-origin/main}"
 EXPECTED_GATE_COUNT=11
 
 PASSED=0
@@ -438,10 +453,142 @@ coverage_reuse_check() {
   return 0
 }
 
+coverage_increment_enforce() {
+  # 增量覆盖率判据（业主 2026-12-22 明示批准；S5 触发）：**本次改动的生产代码**
+  # 新增区域覆盖须 ≥ COV_INCR_THRESHOLD。
+  #
+  # 为什么需要它（判据设计的根据，不是借口）：
+  #   整体阈值 94% 是**全仓平均**。既有代码各文件差异极大（runtime/installer.rs
+  #   既有部分 75.44%、cli/tui_session.rs 88.8%），任何在这类文件上新增实现的切片
+  #   都会被分母拖到 94% 以下——即使新增代码本身接近满覆盖。整体阈值因此会惩罚
+  #   正确行为；而本判据直接度量**本切片自己的责任面**，既不放水也不冤枉。
+  #
+  # 与整体判据**同口径**（不是另立一套）：
+  #   · 计入面：整体判据同一文件集合（`--summary-only` 产出 ⇒ 排除清单已生效）；
+  #   · 区域：llvm-cov region-entry，且落在本次新增/改动行区间内；
+  #   · 生产代码：排除 `mod tests` 之后的测试代码（测试覆盖自身不算产品覆盖）。
+  #
+  # fail-closed：取不到基线/取不到 segment/取不到 diff ⇒ FAIL（不因"无从判定"而放行）。
+  #
+  # $1 = 带 segment 的完整 report JSON（`report --json`，**不能**加 --summary-only——
+  #      该旗标会裁掉 segments，见下方 guard）；
+  # $2 = 同源 `--summary-only` JSON（提供整体判据的文件集合）。
+  local seg_json="$1" so_json="$2" base_ref="${COV_INCR_BASE_REF:-origin/main}"
+  if [ ! -s "$seg_json" ] || [ ! -s "$so_json" ]; then
+    printf 'coverage: **fail-closed**：增量判据缺数据（seg=%s so=%s）→ FAIL\n' "$seg_json" "$so_json"
+    return 1
+  fi
+  # guard：带 segment 的 JSON 里必须真有 segments，否则说明调用方传错了文件
+  # （例如误用 --summary-only）⇒ 判据会恒判 0/0，必须在此拦截而不是静默通过。
+  if ! grep -q '"segments"' "$seg_json"; then
+    printf 'coverage: **fail-closed**：增量判据数据源无 segments（误用 --summary-only？）→ FAIL\n'
+    return 1
+  fi
+  local base
+  if ! base="$(git -C "$ROOT_DIR" merge-base "$base_ref" HEAD 2>/dev/null)" || [ -z "$base" ]; then
+    printf 'coverage: **fail-closed**：增量判据取不到基线（%s）→ FAIL\n' "$base_ref"
+    return 1
+  fi
+  local py_out rc
+  py_out="$(python3 - "$ROOT_DIR" "$seg_json" "$so_json" "$base" <<'PY'
+import json, re, subprocess, sys
+root, seg_p, so_p, base = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+seg = json.load(open(seg_p))
+so = json.load(open(so_p))
+# 计入面 = 整体判据的文件集合（排除清单已由 --summary-only 生效）。
+counted = {f['filename'] for f in so['data'][0]['files']}
+diff = subprocess.run(
+    ["git", "-C", root, "diff", "-U0", base, "--", "crates/*/src/*.rs"],
+    capture_output=True, text=True).stdout
+hunks, cur = {}, None
+for line in diff.splitlines():
+    if line.startswith("+++ b/"):
+        cur = line[6:]
+        hunks.setdefault(cur, [])
+    elif line.startswith("@@") and cur:
+        m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+        if m:
+            s = int(m.group(1))
+            c = int(m.group(2)) if m.group(2) else 1
+            if c > 0:
+                hunks[cur].append((s, s + c - 1))
+
+def tests_start(rel):
+    try:
+        lines = open(root + "/" + rel, encoding="utf-8").read().splitlines()
+    except OSError:
+        return None
+    for i, l in enumerate(lines, 1):
+        if l.strip().startswith(("mod tests", "pub mod tests")):
+            return i
+    return None
+
+tot = hit = 0
+details = []
+for f in seg['data'][0]['files']:
+    fn = f['filename']
+    if fn not in counted or not fn.startswith(root + "/"):
+        continue
+    rel = fn[len(root) + 1:]
+    hs = hunks.get(rel)
+    if not hs:
+        continue
+    ts = tests_start(rel)
+    n = c = 0
+    for s in (f.get('segments') or []):
+        if len(s) < 5 or not s[4]:
+            continue
+        ln = s[0]
+        if ts and ln >= ts:      # 测试代码不计入产品覆盖
+            continue
+        if any(a <= ln <= b for a, b in hs):
+            n += 1
+            if s[2] > 0:
+                c += 1
+    if n:
+        tot += n
+        hit += c
+        details.append((rel, c, n, 100.0 * c / n))
+if tot == 0:
+    # 无新增生产区域（纯文档/纯测试改动）⇒ 判据不适用，明确打印后放行。
+    print("NO_ADDED_PROD_REGIONS")
+    sys.exit(0)
+# 最差文件先列，便于定位。
+details.sort(key=lambda d: d[3])
+for rel, c, n, p in details:
+    print("FILE %.2f %d/%d %s" % (p, c, n, rel))
+print("TOTAL %.2f %d/%d" % (100.0 * hit / tot, hit, tot))
+PY
+)" || rc=$?
+  if [ "${rc:-0}" -ne 0 ]; then
+    printf 'coverage: **fail-closed**：增量判据计算失败（python/git）→ FAIL\n'
+    return 1
+  fi
+  case "$py_out" in
+    *NO_ADDED_PROD_REGIONS*)
+      printf 'coverage: 增量判据不适用（本次无新增生产区域）✓\n'
+      return 0 ;;
+  esac
+  local total_line pct
+  total_line="$(printf '%s\n' "$py_out" | grep '^TOTAL ' | head -1)"
+  pct="$(printf '%s' "$total_line" | cut -d' ' -f2)"
+  case "$pct" in
+    '' | *[!0-9.]*) printf 'coverage: **fail-closed**：增量判据数值不可解析（%s）→ FAIL\n' "$total_line"; return 1 ;;
+  esac
+  printf '%s\n' "$py_out" | grep '^FILE ' | while read -r _tag p _cov rel; do
+    printf 'coverage:   新增生产区域 %s%%  %s\n' "$p" "$rel"
+  done
+  if ! awk -v v="$pct" -v m="$COV_INCR_THRESHOLD" 'BEGIN { exit !(v + 0 >= m + 0) }'; then
+    printf 'coverage: **新增生产代码区域覆盖 %s%% < 下限 %s%% → FAIL**\n' "$pct" "$COV_INCR_THRESHOLD"
+    return 1
+  fi
+  printf 'coverage: 新增生产代码区域覆盖 %s%%（下限 %s%%）✓\n' "$pct" "$COV_INCR_THRESHOLD"
+  return 0
+}
+
 run_coverage() {
   local out_dir="${ROOT_DIR}/target/coverage"
-  local regex run_log json_file html_log
-  # TG-5（**唯一构造点**）：排除清单构造在**两个分支共用**（复用分支也要同一清单作用于阈值数据源，
+  local regex run_log json_file html_log  # TG-5（**唯一构造点**）：排除清单构造在**两个分支共用**（复用分支也要同一清单作用于阈值数据源，
   #   否则复用路径与主路径口径分裂）。构造失败（空分支）必须**阻断门禁**，不得落入「空集」分支而继续。
   regex="$(coverage_ignore_regex)" || {
     printf 'coverage: **fail-closed**：排除清单非法（见上）→ FAIL\n'
@@ -576,6 +723,26 @@ run_coverage() {
   fi
   # TG-4：阈值强制 + 缺仪器 fail-closed（`file` 模式：读单遍 JSON，不重跑测试）
   coverage_enforce_thresholds "$regex" file "$json_file" || return 1
+  # 增量判据（业主 2026-12-22 批准）：另产出**带 segment** 的 report JSON，
+  # 配合上面同一份 `--summary-only` JSON 定「计入面」，度量本次改动的生产代码覆盖。
+  #   必须在整体判据**之后**：整体判据先守住全仓下限，本判据守本切片责任面。
+  #   ⚠ `report --json`（不加 --summary-only）才会带 segments，但**不会**应用排除清单；
+  #     因此文件集合取自上面的 `$json_file`（--summary-only 产物，已应用清单）。
+  local seg_json="${out_dir}/coverage.segments.json"
+  if [ -n "$regex" ]; then
+    gate_run "$html_log" cargo llvm-cov report --json --output-path "$seg_json" --ignore-filename-regex "$regex" || {
+      printf 'coverage: **fail-closed**：report --json（带 segment）失败（日志 %s）→ FAIL\n' "$html_log"
+      gate_log_tail "$html_log"
+      return 1
+    }
+  else
+    gate_run "$html_log" cargo llvm-cov report --json --output-path "$seg_json" || {
+      printf 'coverage: **fail-closed**：report --json（带 segment）失败（日志 %s）→ FAIL\n' "$html_log"
+      gate_log_tail "$html_log"
+      return 1
+    }
+  fi
+  coverage_increment_enforce "$seg_json" "$json_file" || return 1
   if rustc --version 2>&1 | grep -q nightly; then
     printf 'coverage: 工具链为 nightly，可用 --branch 取分支覆盖（本门禁默认不加该参数）\n'
   else

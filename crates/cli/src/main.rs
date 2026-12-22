@@ -1528,6 +1528,25 @@ fn cmd_update(target: UpdateTarget) {
     };
     match target {
         UpdateTarget::Skills | UpdateTarget::All => {
+            // S5：官方层先拉（`soxbot/skills` → `~/.soxbot/skills/official/`）。
+            // 网络失败只回一行告警，不让 `update` 整体失败——用户装过的技能仍然有效。
+            match soxbot_runtime::installer::update_official_skills(
+                &paths,
+                now_secs(),
+                soxbot_runtime::installer::official_fetch,
+                soxbot_runtime::installer::official_env,
+            ) {
+                Ok(lines) => {
+                    for l in lines {
+                        println!("{l}");
+                    }
+                }
+                Err(e) => {
+                    // 结构性失败（解包布局不对等）才在这里报错退出。
+                    eprintln!("soxbot update skills: {e}");
+                    std::process::exit(1);
+                }
+            }
             match soxbot_runtime::installer::update_skills(&paths, now_secs()) {
                 Ok(lines) => {
                     for l in lines {

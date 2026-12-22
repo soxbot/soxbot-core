@@ -374,20 +374,24 @@ pub fn discover(roots: &SkillRoots) -> Scan {
 /// （`.registry.json` / `.official.json` 等元数据文件不进错误清单）。
 fn scan_user_root(user: &Path, scan: &mut Scan) {
     scan_root(&user.join(LAYER_DIR_OFFICIAL), SkillSource::Official, scan);
-    scan_root(&user.join(LAYER_DIR_COMMUNITY), SkillSource::Community, scan);
+    scan_root(
+        &user.join(LAYER_DIR_COMMUNITY),
+        SkillSource::Community,
+        scan,
+    );
     scan_root(&user.join(LAYER_DIR_USER), SkillSource::User, scan);
     // 平铺旧布局：跳过保留子目录与点前缀条目（元数据文件）。
-    scan_root_filtered(
-        user,
-        SkillSource::User,
-        scan,
-        |name| !LAYER_SUBDIRS.contains(&name) && !name.starts_with('.'),
-    );
+    scan_root_filtered(user, SkillSource::User, scan, |name| {
+        !LAYER_SUBDIRS.contains(&name) && !name.starts_with('.')
+    });
 }
 
 /// 扫描单个根目录：缺失 = 0 技能（合法）；坏条目跳过 + 清单（不中断其余）。
+///
+/// 点前缀条目（`.registry.json` / `.official.json` 等元数据文件）**一律跳过**，
+/// 不进错误清单——它们是本仓自己写的元数据，不是技能条目。
 fn scan_root(root: &Path, source: SkillSource, scan: &mut Scan) {
-    scan_root_filtered(root, source, scan, |_| true);
+    scan_root_filtered(root, source, scan, |name| !name.starts_with('.'));
 }
 
 /// 带条目名过滤的扫描（`keep` = 该条目名是否参与扫描；不通过者静默跳过）。
@@ -787,11 +791,7 @@ mod tests {
         let ids: Vec<String> = scan.skills.iter().map(|s| s.label()).collect();
         assert_eq!(
             ids,
-            vec![
-                "user/askill",
-                "user/zskill",
-                "workspace/mskill",
-            ],
+            vec!["user/askill", "user/zskill", "workspace/mskill",],
             "用户级在前 + 同级字典序（S3：内置层已移除）：{ids:?}"
         );
         assert_eq!(scan.skills[0].source, SkillSource::User);
@@ -929,12 +929,7 @@ mod tests {
             workspace: Some(same),
             extra: Vec::new(),
         });
-        assert_eq!(
-            scan.skills.len(),
-            1,
-            "同径只扫一次：{:?}",
-            scan.skills
-        );
+        assert_eq!(scan.skills.len(), 1, "同径只扫一次：{:?}", scan.skills);
         assert_eq!(scan.skills[0].source, SkillSource::User);
     }
 
@@ -960,7 +955,10 @@ mod tests {
         make_skill(&root, "fresh", "新技能\n");
         let report = lib.reload(&roots);
 
-        assert_eq!(report.count, 3, "重载后 3 个：keep/edit/fresh（S3：无内置层）");
+        assert_eq!(
+            report.count, 3,
+            "重载后 3 个：keep/edit/fresh（S3：无内置层）"
+        );
         assert_eq!(report.added, vec!["user/fresh".to_string()]);
         assert_eq!(report.removed, vec!["user/gone".to_string()]);
         assert_eq!(report.modified, vec!["user/edit".to_string()]);
@@ -1044,10 +1042,7 @@ mod tests {
             lib.skills()
         );
         let labels: Vec<String> = lib.skills().iter().map(Skill::label).collect();
-        assert_eq!(
-            labels,
-            vec!["user/dup", "workspace/dup"]
-        );
+        assert_eq!(labels, vec!["user/dup", "workspace/dup"]);
         // 只改用户级内容 ⇒ 修改只报 user/dup。
         fs::write(
             home.path().join("skills").join("dup").join(SKILL_FILE),
@@ -1404,11 +1399,41 @@ mod tests {
     /// **S2 验收**（D1/D6=A）：用户技能根三子目录 `official/` `community/` `user/` 各自成层，
     /// 平铺旧布局 `<id>/SKILL.md` 仍扫为 `user`；层标签字面量正确。
     #[test]
+    /// S5 回归：**层子目录内**的元数据点文件也不得进错误清单。
+    ///
+    /// 真实场景：`soxbot update skills` 把 `.official.json` 写在
+    /// `skills/official/` **里面**（与技能条目同级）。`scan_root` 若不过滤点前缀，
+    /// 这个元数据文件就会被当成「不是目录」报成 fail-loud 错误——实测出现过。
+    #[test]
+    fn s5_meta_file_inside_layer_dir_is_not_an_error() {
+        let d = tempfile::tempdir().expect("tmp");
+        let user_root = d.path().join("skills");
+        make_skill(&user_root.join("official"), "socratic-plan", "官方技能\n");
+        fs::write(user_root.join("official").join(".official.json"), "{}").expect("official meta");
+        let roots = SkillRoots {
+            user: Some(user_root),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let scan = discover(&roots);
+        assert!(
+            scan.errors.is_empty(),
+            "层内元数据点文件不得报错：{:?}",
+            scan.errors
+        );
+        assert_eq!(scan.skills.len(), 1, "只应发现 1 个技能");
+        assert_eq!(scan.skills[0].source, SkillSource::Official);
+    }
+
     fn s2_layer_subdirectories_scan_into_their_own_sources() {
         let d = tempfile::tempdir().expect("tmp");
         let user_root = d.path().join("skills");
         make_skill(&user_root.join("official"), "socratic-plan", "官方技能\n");
-        make_skill(&user_root.join("community"), "community-skill", "社区技能\n");
+        make_skill(
+            &user_root.join("community"),
+            "community-skill",
+            "社区技能\n",
+        );
         make_skill(&user_root.join("user"), "user-skill", "用户技能\n");
         // 平铺旧布局（D6=A 兼容）：`<user>/<id>/SKILL.md` 仍扫为 user。
         make_skill(&user_root, "flat-skill", "平铺旧布局\n");
