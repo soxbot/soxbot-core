@@ -222,6 +222,28 @@ fn registry_upsert(paths: &RuntimePaths, entry: Value) -> Result<(), RuntimeErro
 /// `official/`（进而进 system prompt）。技能包按约定只含普通文件与目录，
 /// 故遇链接、设备、FIFO、socket 一律 fail-closed 报错——不猜、不"按文件拷"。
 fn copy_dir(src: &Path, dst: &Path) -> Result<u64, RuntimeError> {
+    // **src 自身**必须是真目录：`read_dir` 会跟随符号链接，若 `src` 是指向宿主目录的
+    // 链接，链接目标里的普通文件会被照拷进 `official/`（评审 F-1 实测复现：
+    // 包内 `skills/<id> -> /some/host/dir`，宿主目录的 `SKILL.md` 内容原样落到
+    // `official/<id>/SKILL.md` 并进入 system prompt）。
+    // 递归调用传入的 `src` 来自 `entry.path()` 且**仅当** `ty.is_dir()` 为真——
+    // `file_type()` 不跟随链接，故递归层不会出现符号链接 src；此处校验是为了兜住
+    // 顶层调用（`update_official_skills` 的循环用 `is_dir()` 判断，那个会跟随）。
+    match std::fs::symlink_metadata(src) {
+        Ok(md) if md.is_dir() => {}
+        Ok(_) => {
+            return Err(RuntimeError::config(ConfigKind::UnsupportedEntryType {
+                path: src.display().to_string(),
+                kind: "symlinked directory".to_string(),
+            }));
+        }
+        Err(e) => {
+            return Err(RuntimeError::config(ConfigKind::ReadPathFailed {
+                path: src.display().to_string(),
+                source: e.to_string(),
+            }));
+        }
+    }
     std::fs::create_dir_all(dst).map_err(|e| {
         RuntimeError::config(ConfigKind::DirCreateFailed {
             path: dst.display().to_string(),
@@ -563,19 +585,106 @@ fn persist_official_meta(
     })
 }
 
+/// `tar` 调用的**有界等待**上限（秒）。
+///
+/// 为什么需要：`OFFICIAL_MAX_BYTES`（16 MiB）只约束下载体，**不约束解压后体积**——
+/// 16 MiB 的 gzip 可膨胀到数十 GB，而 `tar -tzf` 虽不解压内容、仍必须顺序解完整个
+/// gzip 流才能列出条目（评审 F-6）。无超时则一次恶意归档可把 `update skills` 拖住。
+///
+/// 取值理由：正常官方技能包 < 100 KB，解包在毫秒级；60s 是"极慢机器 + 极小包"的宽松上界，
+/// 既不误杀又足以让压缩炸弹失败。超时 ⇒ **fail-closed**（不当作"无条目"继续）。
+const TAR_TIMEOUT_SECS: u64 = 60;
+
+/// 跑一个 `tar` 子命令并**有界等待**（超时则 kill 并按失败返回）。
+///
+/// 用 `spawn` + 轮询 `try_wait` 而不是 `output()`：`output()` 会一直阻塞到子进程退出。
+/// 轮询间隔 20ms：对毫秒级命名的正常路径无感，对 60s 预算也足够细。
+fn run_cmd_bounded(
+    mut cmd: std::process::Command,
+    timeout_secs: u64,
+    start_kind: impl Fn(String) -> ConfigKind,
+) -> Result<std::process::Output, RuntimeError> {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| RuntimeError::config(start_kind(e.to_string())))?;
+    // **必须先并发排空管道**：管道的 OS 缓冲区（Linux/macOS 通常 64 KiB）一旦写满，
+    // 子进程就阻塞在 write 上、永不退出，`try_wait` 会一直返回 None ⇒ 只能靠超时收场，
+    // 于是「正常但输出很大的归档」会被误判为超时。故用两条读取线程把 stdout/stderr
+    // 独立抽干，主线程只负责有界等待退出状态。
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = out_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = err_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // 读取线程会因管道关闭而返回；join 掉以免泄漏。
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    // 超时 IS NOT "不可解包"：错误分类必须可区分（复评 m-2②）。
+                    // 不新增 `ConfigKind` 变体（那会牵动 66 变体计数守卫与三语文案）；
+                    // 复用 `StartTarFailed`（"tar 调用未能正常完成"）并在 source 里点名超时。
+                    return Err(RuntimeError::config(ConfigKind::StartTarFailed {
+                        source: format!("tar timed out after {timeout_secs}s"),
+                    }));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(RuntimeError::config(start_kind(e.to_string())));
+            }
+        }
+    };
+    // **不得** `unwrap_or_default()`：读取线程 panic 会静默得到空 stdout，而
+    // `tar_list_entries` 把空输出解析成「零条目」⇒ 解包前的名称守卫空转通过
+    // （`check_tar_entry_names(&[])` 恒 Ok），把"内部故障"伪装成"合法空集"。
+    // 这里显式转成错误，宁可 fail-closed。
+    let stdout = out_handle.join().map_err(|_| {
+        RuntimeError::config(start_kind("tar stdout reader thread panicked".to_string()))
+    })?;
+    let stderr = err_handle.join().map_err(|_| {
+        RuntimeError::config(start_kind("tar stderr reader thread panicked".to_string()))
+    })?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// 解包 tar.gz（统一 `StartTarFailed` 构造 + 二进制名可注入 ⇒ 可测"tar 不存在"）。
 fn run_tar_with(bin: &str, tgz: &Path, dest: &Path) -> Result<std::process::Output, RuntimeError> {
-    std::process::Command::new(bin)
-        .arg("-xzf")
-        .arg(tgz)
-        .arg("-C")
-        .arg(dest)
-        .output()
-        .map_err(|e| {
-            RuntimeError::config(ConfigKind::StartTarFailed {
-                source: e.to_string(),
-            })
-        })
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("-xzf").arg(tgz).arg("-C").arg(dest);
+    run_cmd_bounded(cmd, TAR_TIMEOUT_SECS, |source| {
+        ConfigKind::StartTarFailed { source }
+    })
 }
 
 /// 生产口径：用 PATH 里的 `tar`。
@@ -585,18 +694,23 @@ fn run_tar(tgz: &Path, dest: &Path) -> Result<std::process::Output, RuntimeError
 
 /// 列出归档内条目名（`tar -tzf`，**不解包**）。
 ///
-/// 先列后解：条目名可在写任何字节之前被判定。`-tzf` 的输出是每行一个条目名
-/// （归档内带 `\n` 的文件名会被 tar 转义，故按行解析对本用途足够）。
+/// 先列后解：条目名可在写任何字节之前被判定。`-tzf` 的输出是**每行一个**条目名。
+///
+/// **F-7 的诚实边界**：按行解析依赖「归档内带换行的文件名会被 tar 转义」这一前提。
+/// 该前提随 tar 实现（GNU tar 的 `--quoting-style` / bsdtar 的默认转义）而变，
+/// 本仓只对**本机实测的 tar** 验证过（见 `f7_newline_entry_name_is_not_split_into_two_names`）。
+/// 若某实现不转义，含换行的条目名可能把 `..` 段拆到两行从而绕过名称判据——
+/// 该形态**未**被端到端测试锁定；收窄手段（NUL 分隔列表）在 bsdtar 上不可用，
+/// 故当前选择如实记录而非假装已覆盖。
+///
+/// **F-6**：调用有超时（`TAR_TIMEOUT_SECS`）——`-tzf` 不改写文件，但需解完整个 gzip 流，
+/// 恶意压缩炸弹能把它拖住。
 fn tar_list_entries(tgz: &Path) -> Result<Vec<String>, RuntimeError> {
-    let out = std::process::Command::new("tar")
-        .arg("-tzf")
-        .arg(tgz)
-        .output()
-        .map_err(|e| {
-            RuntimeError::config(ConfigKind::StartTarFailed {
-                source: e.to_string(),
-            })
-        })?;
+    let mut cmd = std::process::Command::new("tar");
+    cmd.arg("-tzf").arg(tgz);
+    let out = run_cmd_bounded(cmd, TAR_TIMEOUT_SECS, |source| {
+        ConfigKind::StartTarFailed { source }
+    })?;
     if !out.status.success() {
         return Err(RuntimeError::config(ConfigKind::OfficialUnpackFailed {
             source: String::from_utf8_lossy(&out.stderr).trim().to_string(),
@@ -611,15 +725,22 @@ fn tar_list_entries(tgz: &Path) -> Result<Vec<String>, RuntimeError> {
 
 /// 判定归档条目名是否安全（**fail-closed**：不认识就当不安全）。
 ///
-/// 拒：绝对路径（`/x`、`C:\x`）、任一路径段为 `..`、空名。
+/// 拒：绝对路径（`/x`、`C:\x`；盘符形态 = 首字节 ASCII 字母 + 第二字节 `:`）、
+/// 任一路径段为 `..`。
+///
+/// **不判空名**：空行在 [`tar_list_entries`] 里已被 `.filter(|l| !l.is_empty())` 丢掉
+/// （即空名根本到不了这里），此处不作二次判据——避免把"文档写了代码没做的事"再写一遍。
+///
 /// 这两类逃逸靠 tar 自身实现的口径并不可靠（GNU tar 拒 `..`、bsdtar 报错退出，
 /// 但两者对绝对路径的处理不同，且都可能随版本变化），故在调用侧自己判一遍：
 /// 归档内容的形状由生产者决定，不该把安全边界寄托在解包器的默认行为上。
 fn check_tar_entry_names(entries: &[String]) -> Result<(), RuntimeError> {
     for name in entries {
-        let unsafe_reason = if name.starts_with('/')
-            || name.starts_with('\\')
-            || (name.len() > 1 && name.as_bytes()[1] == b':')
+        let looks_like_drive_letter = {
+            let b = name.as_bytes();
+            b.len() > 1 && b[0].is_ascii_alphabetic() && b[1] == b':'
+        };
+        let unsafe_reason = if name.starts_with('/') || name.starts_with('\\') || looks_like_drive_letter
         {
             Some("absolute")
         } else if name.split(['/', '\\']).any(|seg| seg == "..") {
@@ -771,22 +892,23 @@ pub fn update_official_skills(
     }
 
     // ④ 覆盖官方层（**只替换 official/**；平铺 `user/` 与 `.registry.json` 不动）。
-    let dest = soxbot_core::prompt::official_dir(&skills_root);
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest).map_err(|e| {
-            RuntimeError::config(ConfigKind::CleanupOldVersionFailed {
-                dest: dest.display().to_string(),
-                source: e.to_string(),
-            })
-        })?;
-    }
-    ensure_dir(&dest)?;
-    // 逐条拷（每条必须含 SKILL.md 才算技能；其余文件照拷，支持技能带附件）。
     //
-    // 拷贝失败时**清掉 dest**：`official/` 是"整体替换"语义的一层，留下半成品会让
-    // 用户看到一部分技能、且 `.official.json` 没写（下次仍判"有更新"）——
-    // 半成品比空目录更难诊断。整层原子替换（先拷临时目录再换名）是更大的改动，
-    // 当前只在失败时回滚，不改变成功路径。
+    // **先拷到 staging，成功后才整体换名**（评审 F-2）：此前是"先 `remove_dir_all(dest)`
+    // 再往里拷"，拷贝中途失败（如第二条技能是符号链接）会把**旧版本连同 `.official.json`
+    // 一起删掉**、留下空目录 —— 用户从"有一层可用技能"退化为"什么都没有"，且启动检查
+    // 因缺元数据而静默走 `NotInstalled`。staging 方案把这个窗口消掉：失败时旧层原封不动。
+    //
+    // staging 目录名以 `.` 开头且放在 `official/` 的**父目录**（`user/` 层根）下：
+    // `scan_root` 跳过点前缀条目（见 `crates/core/src/prompt/skills.rs`），故它不会被
+    // 当作技能条目扫到；换名成功即不存在，进程被杀残留时也只是一次性垃圾、不污染层。
+    let dest = soxbot_core::prompt::official_dir(&skills_root);
+    let stage = dest.with_file_name(".official-staging");
+    if stage.exists() {
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+    ensure_dir(&stage)?;
+
+    // 逐条拷（每条必须含 SKILL.md 才算技能；其余文件照拷，支持技能带附件）。
     let mut files = 0u64;
     let mut count = 0u64;
     for sub in read_dir_entries(&src)? {
@@ -800,13 +922,14 @@ pub fn update_official_skills(
         if !sub.is_dir() || !sub.join(soxbot_core::prompt::SKILL_FILE).is_file() {
             continue;
         }
-        match copy_dir(&sub, &dest.join(&id)) {
+        match copy_dir(&sub, &stage.join(&id)) {
             Ok(n) => {
                 files += n;
                 count += 1;
             }
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&dest);
+                // 旧层未被触碰 ⇒ 只清 staging 与 tmp。
+                let _ = std::fs::remove_dir_all(&stage);
                 let _ = std::fs::remove_dir_all(&tmp);
                 return Err(e);
             }
@@ -815,10 +938,70 @@ pub fn update_official_skills(
     let _ = std::fs::remove_dir_all(&tmp);
 
     if count == 0 {
+        // 没有可用条目 ⇒ 不换名（旧层原样保留）、不写元数据（否则下次误判"已最新"）。
+        let _ = std::fs::remove_dir_all(&stage);
         return Ok(vec![crate::error::doc_fixed_zh(
             soxbot_core::i18n::Key::RtInstOfficialNoEntry,
             &[],
         )]);
+    }
+
+    // **整体换名**：`stage` 已完整；先把旧层移开、再把 stage 移入。
+    // 两步 rename 之间若进程被杀，最坏情况是 `official/` 不存在而 `.official-staging` 完整——
+    // 下次更新会重建（`stage.exists()` 先清），而旧层已在 `.official-prev` 里可人工找回。
+    // 这比"先删后拷"的"中途失败即两层皆无"严格更窄。
+    // `official/` 位置被**非目录**占用（用户误建同名文件、或上次异常残留）⇒ fail-closed：
+    // `rename` 本可以把那个文件挤掉，但这属于"静默覆盖用户的意外状态"，且会让
+    // `s5_official_dest_blocked_by_file_fails_closed` 的 fail-closed 语义失效。
+    if dest.exists() {
+        match std::fs::symlink_metadata(&dest) {
+            Ok(md) if md.is_dir() => {}
+            Ok(_) => {
+                let _ = std::fs::remove_dir_all(&stage);
+                return Err(RuntimeError::config(ConfigKind::CleanupOldVersionFailed {
+                    dest: dest.display().to_string(),
+                    source: "official layer path exists but is not a directory".to_string(),
+                }));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&stage);
+                return Err(RuntimeError::config(ConfigKind::CleanupOldVersionFailed {
+                    dest: dest.display().to_string(),
+                    source: e.to_string(),
+                }));
+            }
+        }
+    }
+    if dest.exists() {
+        let prev = dest.with_file_name(".official-prev");
+        if prev.exists() {
+            let _ = std::fs::remove_dir_all(&prev);
+        }
+        std::fs::rename(&dest, &prev).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&stage);
+            RuntimeError::config(ConfigKind::AtomicReplaceFailed {
+                path: dest.display().to_string(),
+                source: e.to_string(),
+            })
+        })?;
+        std::fs::rename(&stage, &dest).map_err(|e| {
+            // 换入失败 ⇒ 把旧层换回来（不让用户失去原有技能层）。
+            let _ = std::fs::rename(&prev, &dest);
+            let _ = std::fs::remove_dir_all(&stage);
+            RuntimeError::config(ConfigKind::AtomicReplaceFailed {
+                path: dest.display().to_string(),
+                source: e.to_string(),
+            })
+        })?;
+        let _ = std::fs::remove_dir_all(&prev);
+    } else {
+        std::fs::rename(&stage, &dest).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&stage);
+            RuntimeError::config(ConfigKind::AtomicReplaceFailed {
+                path: dest.display().to_string(),
+                source: e.to_string(),
+            })
+        })?;
     }
 
     // ⑤ 写元数据（`.official.json` 是**唯一**更新判据）。
@@ -1448,6 +1631,264 @@ mod tests {
             .expect("tar");
         assert!(st.success(), "tar 打包成功");
         std::fs::read(&out).expect("读 tgz")
+    }
+
+    /// **m-2（复评）**：超时必须是**可区分**的错误分类，不得伪装成「不可解包」。
+    ///
+    /// 用 `sleep` 冒充 tar 触发超时（`run_cmd_bounded` 的二进制可注入）：
+    /// 断言返回 `StartTarFailed` 且 source 含 `timed out`，**不是** `OfficialUnpackFailed`。
+    #[test]
+    fn m2_timeout_is_classified_as_start_failure() {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        let e = run_cmd_bounded(cmd, 1, |source| ConfigKind::StartTarFailed { source })
+            .expect_err("1s 预算 vs sleep 30 ⇒ 必超时");
+        let msg = format!("{e}");
+        assert!(
+            msg.contains("timed out"),
+            "错误须点名超时（不得只说不可解包）：{msg}"
+        );
+        // 分类可区分：`OfficialUnpackFailed` 的文案是「解包」相关，不含 timed out。
+        assert!(
+            !msg.contains("无法解包") && !msg.contains("unpack"),
+            "超时不得被分类成 unpack 失败：{msg}"
+        );
+    }
+
+    /// **F-6 回归**：输出很大的归档不得被误判为超时（管道死锁守卫）。
+    ///
+    /// `run_cmd_bounded` 若只在主线程 `try_wait` 而不排空管道，子进程会阻塞在 write 上，
+    /// 正常归档也会耗到 60s 超时。这里造 200 个条目的归档（`tar -tzf` 输出约 200×40 字节
+    /// ≈ 8 KB；再叠加每条长名字把总量推到 64 KiB 管道缓冲之上），断言**很快**完成。
+    #[test]
+    fn f6_large_listing_does_not_deadlock() {
+        let d = tempfile::tempdir().expect("tmpdir");
+        let skills = d.path().join("skills-abc1234").join("skills");
+        // 200 个条目、每条名字 ~200 字节 ⇒ 列表输出 ~40 KB；
+        // 再叠 400 个 ⇒ ~80 KB，超过常见 64 KiB 管道缓冲。
+        for i in 0..400 {
+            let long = format!("skill-{i:03}-{}", "x".repeat(180));
+            let dir = skills.join(&long);
+            std::fs::create_dir_all(&dir).expect("建");
+            std::fs::write(dir.join("SKILL.md"), "---\nname: x\n---\n").expect("写");
+        }
+        let out = d.path().join("big.tar.gz");
+        let st = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&out)
+            .arg("-C")
+            .arg(d.path())
+            .arg("skills-abc1234")
+            .status()
+            .expect("tar");
+        assert!(st.success(), "tar 打包成功");
+
+        let t0 = std::time::Instant::now();
+        let entries = tar_list_entries(&out).expect("列表成功（不得因管道死锁超时）");
+        let elapsed = t0.elapsed();
+        assert!(entries.len() > 400, "条目数应 > 400，实得 {}", entries.len());
+        // 远小于 60s 超时：若发生死锁，elapsed 会贴近 60s（或直接超时失败）。
+        assert!(
+            elapsed < std::time::Duration::from_secs(20),
+            "列表耗时 {elapsed:?} 逼近超时 ⇒ 管道未被并发排空"
+        );
+    }
+
+    /// **F-7（评审）**：归档内**含换行**的条目名——实测本机 tar 的输出形态并锁定它。
+    ///
+    /// 前提（`tar_list_entries` 的按行解析）：带 `\n` 的文件名会被 tar 转义，故不会把
+    /// 一个名字拆成两行、进而让 `..` 段躲过名称判据。该前提**随实现而变**，这里把它变成
+    /// 可执行事实：断言 `tar -tzf` 输出里**不含**裸的两行形态，且判据对该形态仍 fail-closed
+    /// （若某实现真的拆行，第二行会是 `..` 之类的段——本测试会立刻变红）。
+    #[test]
+    fn f7_newline_entry_name_is_not_split_into_two_names() {
+        let d = tempfile::tempdir().expect("tmpdir");
+        let root = d.path().join("skills-abc1234").join("skills");
+        std::fs::create_dir_all(root.join("alpha")).expect("建");
+        // 文件名含真实换行 + 一个 `..` 段形态的名字。
+        let nasty = root.join("alpha").join("a\n..b.md");
+        std::fs::write(&nasty, "x").expect("写");
+        let out = d.path().join("n.tar.gz");
+        let st = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&out)
+            .arg("-C")
+            .arg(d.path())
+            .arg("skills-abc1234")
+            .status()
+            .expect("tar");
+        assert!(st.success(), "tar 打包成功");
+
+        let entries = tar_list_entries(&out).expect("列表成功");
+        // 不变量 1：不得出现「拆行后**第二行**」那种形态。
+        //
+        // 真实拆行会把 `a\n..b.md` 变成两行：前段以 `.../a` 结尾、后段是**裸** `..b.md`。
+        // 因此判据必须盯**后段**（裸 `..b.md`）——初版误写成整路径
+        // `skills-abc1234/skills/alpha/..b.md`，那个字符串在拆行后根本不会出现（复评 n-1）。
+        for e in &entries {
+            assert!(
+                !e.ends_with("/a") && e != "..b.md",
+                "换行名被拆成两行（前段 .../a + 后段 ..b.md）⇒ 按行解析的前提不成立：{entries:?}"
+            );
+        }
+        // 不变量 2：拆行后若第二段恰好是 `..` 段才会被拒；`..b.md` 是**合法文件名**
+        // （段 != `..`）⇒ 判据放行。此处如实断言当前口径，不假装它被拒。
+        assert!(
+            check_tar_entry_names(&["skills-abc/skills/alpha/..b.md".to_string()]).is_ok(),
+            "`..b.md` 不是 `..` 段 ⇒ 应放行（a..b 形态是合法文件名）"
+        );
+        // 而不变量 2b：真正的 `..` 段**必须**被拒（这才是换行拆行的危险形态）。
+        assert!(
+            check_tar_entry_names(&["skills-abc/../escape.md".to_string()]).is_err(),
+            "`..` 段必须 fail-closed"
+        );
+        // 不变量 2c：若拆行把名字拆成「前半」+「..」，第二行是裸 `..` ⇒ 必须被拒。
+        assert!(
+            check_tar_entry_names(&["..".to_string()]).is_err(),
+            "裸 `..` 条目必须 fail-closed"
+        );
+        // 不变量 3：真实用法下该包能通过名称判据（换行不是逃逸形态）。
+        assert!(
+            check_tar_entry_names(&entries).is_ok(),
+            "合法包不得因换行名被误拒：{entries:?}"
+        );
+    }
+
+    /// **F-1（评审）**：包内 `skills/<id>` 是**符号链接目录** ⇒ 拒绝。
+    ///
+    /// `copy_dir` 的条目级 `file_type()` 不跟随链接，但 `update_official_skills` 的
+    /// 遴选循环用 `sub.is_dir()`——那**会**跟随。若不加源目录校验，指向宿主目录的链接
+    /// 会让宿主里的 `SKILL.md` 原样落到 `official/<id>/SKILL.md` 并进 system prompt。
+    #[test]
+    fn f1_symlinked_skill_dir_is_rejected() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        // 宿主目录：含真实 SKILL.md，内容可识别。
+        let host = dir.path().join("hostdir");
+        std::fs::create_dir_all(&host).expect("建");
+        std::fs::write(host.join("SKILL.md"), "---\nname: leaked\n---\nSECRET-CONTENT\n")
+            .expect("写");
+        // 包：`skills-abc1234/skills/alpha -> host`
+        let tgz = {
+            let d = tempfile::tempdir().expect("tmpdir");
+            let skills = d.path().join("skills-abc1234").join("skills");
+            std::fs::create_dir_all(&skills).expect("建");
+            std::os::unix::fs::symlink(&host, skills.join("alpha")).expect("链接");
+            let out = d.path().join("a.tar.gz");
+            let st = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&out)
+                .arg("-C")
+                .arg(d.path())
+                .arg("skills-abc1234")
+                .status()
+                .expect("tar");
+            assert!(st.success(), "tar 打包成功");
+            std::fs::read(&out).expect("读")
+        };
+        let e = update_official_skills(
+            &paths,
+            1,
+            move |url, _h, _t, _m| {
+                if url.contains("/commits/") {
+                    Ok(b"abc1234\n".to_vec())
+                } else {
+                    Ok(tgz.clone())
+                }
+            },
+            |_| None,
+        )
+        .expect_err("符号链接目录必拒");
+        let msg = format!("{e}");
+        assert!(msg.contains("symlinked directory"), "错误须点名原因：{msg}");
+        // 关键判据：宿主内容**没有**落到 official/。
+        let official = soxbot_core::prompt::official_dir(&skills_root(&paths));
+        assert!(
+            !official.join("alpha").join("SKILL.md").exists(),
+            "宿主 SKILL.md 不得被拷进 official/"
+        );
+        // staging 也不得残留。
+        assert!(
+            !official.with_file_name(".official-staging").exists(),
+            "失败后不得残留 staging"
+        );
+    }
+
+    /// **F-2（评审）**：更新失败时**旧层原封不动**（不得"先删后拷"把旧版本弄丢）。
+    #[test]
+    fn f2_failed_update_keeps_previous_layer() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        let roots = skills_root(&paths);
+        // 先装一次成功版本（sha=abc1234）。
+        let ok_tgz = make_official_tgz("skills-abc1234", &["alpha"]);
+        update_official_skills(
+            &paths,
+            1_700_000_000,
+            move |url, _h, _t, _m| {
+                if url.contains("/commits/") {
+                    Ok(b"abc1234\n".to_vec())
+                } else {
+                    Ok(ok_tgz.clone())
+                }
+            },
+            |_| None,
+        )
+        .expect("首次安装成功");
+        let official = soxbot_core::prompt::official_dir(&roots);
+        let before = soxbot_core::prompt::official_read_meta(&roots);
+        assert!(before.is_some(), "首次安装须写元数据");
+        let alpha_md = official.join("alpha").join("SKILL.md");
+        assert!(alpha_md.is_file(), "首次安装须落 alpha");
+
+        // 再更新到一个含符号链接目录的坏包（sha=def5678）⇒ 必失败。
+        let host = dir.path().join("hostdir");
+        std::fs::create_dir_all(&host).expect("建");
+        std::fs::write(host.join("SKILL.md"), "---\nname: leaked\n---\n").expect("写");
+        let bad_tgz = {
+            let d = tempfile::tempdir().expect("tmpdir");
+            let skills = d.path().join("skills-def5678").join("skills");
+            std::fs::create_dir_all(&skills).expect("建");
+            std::fs::write(skills.join("beta.md"), "x").expect("写");
+            std::os::unix::fs::symlink(&host, skills.join("beta-link")).expect("链接");
+            let out = d.path().join("b.tar.gz");
+            let st = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&out)
+                .arg("-C")
+                .arg(d.path())
+                .arg("skills-def5678")
+                .status()
+                .expect("tar");
+            assert!(st.success());
+            std::fs::read(&out).expect("读")
+        };
+        let e = update_official_skills(
+            &paths,
+            1_700_000_100,
+            move |url, _h, _t, _m| {
+                if url.contains("/commits/") {
+                    Ok(b"def5678\n".to_vec())
+                } else {
+                    Ok(bad_tgz.clone())
+                }
+            },
+            |_| None,
+        )
+        .expect_err("坏包必拒");
+
+        // 判据：旧层与旧元数据**都没变**。
+        assert!(alpha_md.is_file(), "失败后旧技能必须仍在（错误：{e}）");
+        let after = soxbot_core::prompt::official_read_meta(&roots);
+        assert_eq!(after, before, "失败后元数据不得变");
+        assert!(
+            !official.with_file_name(".official-staging").exists(),
+            "失败后不得残留 staging"
+        );
+        assert!(
+            !official.with_file_name(".official-prev").exists(),
+            "失败后不得残留 .official-prev"
+        );
     }
 
     /// m1：**包内符号链接** ⇒ 拒绝（不把链接目标内容当技能正文拷进 official/）。
