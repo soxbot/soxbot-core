@@ -1396,9 +1396,6 @@ mod tests {
         assert_eq!(SKILL_FILE, "SKILL.md");
     }
 
-    /// **S2 验收**（D1/D6=A）：用户技能根三子目录 `official/` `community/` `user/` 各自成层，
-    /// 平铺旧布局 `<id>/SKILL.md` 仍扫为 `user`；层标签字面量正确。
-    #[test]
     /// S5 回归：**层子目录内**的元数据点文件也不得进错误清单。
     ///
     /// 真实场景：`soxbot update skills` 把 `.official.json` 写在
@@ -1425,6 +1422,9 @@ mod tests {
         assert_eq!(scan.skills[0].source, SkillSource::Official);
     }
 
+    /// **S2 验收**（D1/D6=A）：用户技能根三子目录 `official/` `community/` `user/` 各自成层，
+    /// 平铺旧布局 `<id>/SKILL.md` 仍扫为 `user`；层标签字面量正确。
+    #[test]
     fn s2_layer_subdirectories_scan_into_their_own_sources() {
         let d = tempfile::tempdir().expect("tmp");
         let user_root = d.path().join("skills");
