@@ -744,19 +744,47 @@ pub fn update_official_skills(
     )])
 }
 
-/// 只查更新、**不写任何文件**（S7 启动后台检查用；D3=A）。
+/// S7 启动检查的三态结果——**关键**：`None` 无法区分「无更新」与「网络失败」，
+/// 而 S7 验收要求「离线时有一行告警」。故显式区分三态：
+/// - `Update { from, to }`：有更新（`from` 本地 sha / `to` 远端 sha）；
+/// - `UpToDate`：有本地记录且远端 sha 相同（静默，不打扰）；
+/// - `Offline`：取远端 sha 失败（网络/超时/解析）——调用方据此回一行告警；
+/// - `NotInstalled`：无本地记录（从未装过）——**静默**：这不是"有更新"，是该先装一次。
 ///
-/// 返回 `Some((本地 sha, 远端 sha))` = 有更新；`None` = 无更新 / 无本地记录 / 网络失败。
-/// **调用方不得据此改文件**——应用更新只走 [`update_official_skills`]。
+/// 只查、不写（调用方不得据此改文件，应用更新只走 [`update_official_skills`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfficialCheck {
+    /// 有更新（本地 sha, 远端 sha）。
+    Update {
+        /// 本地 `.official.json` 记录的 sha。
+        from: String,
+        /// 远端当前 sha。
+        to: String,
+    },
+    /// 已有本地记录且与远端一致（静默）。
+    UpToDate,
+    /// 取远端 sha 失败（网络/超时/解析）；回一行告警。
+    Offline,
+    /// 无本地记录，从未装过（静默：不算"有更新"）。
+    NotInstalled,
+}
+
+/// 只查更新的**三态原语**（S7 启动后台检查 + 测试用）。
+///
+/// 与 [`check_official_update`] 的差别：**区分 `Offline` 与 `UpToDate`**（后者 `None` 兼容两义）。
+/// 网络层失败在这里被显式建模为 `Offline`，而不是被折叠成 `None`——否则调用方无法分辨
+/// 「已是最新」与「连不上」，S7 的"离线一行告警"就兑现不了。
 #[must_use]
-pub fn check_official_update(
+pub fn check_official_update_status(
     paths: &RuntimePaths,
     fetch: impl Fn(&str, &[(&str, String)], u64, u64) -> Result<Vec<u8>, String>,
     env: impl Fn(&str) -> Option<String>,
-) -> Option<(String, String)> {
+) -> OfficialCheck {
     let skills_root = skills_root(paths);
-    // 无本地记录（从未装过）⇒ 不提示：这不是"有更新"，而是"该装一次"（首次 `--init` 已覆盖）。
-    let prev = soxbot_core::prompt::official_read_meta(&skills_root)?;
+    // 无本地记录（从未装过）⇒ NotInstalled（静默）。
+    let Some(prev) = soxbot_core::prompt::official_read_meta(&skills_root) else {
+        return OfficialCheck::NotInstalled;
+    };
     let repo = soxbot_core::prompt::official_repo(&env);
     let git_ref = soxbot_core::prompt::official_git_ref(&env);
     let remote = fetch(
@@ -767,11 +795,30 @@ pub fn check_official_update(
     )
     .ok()
     .and_then(|b| String::from_utf8(b).ok())
-    .and_then(|s| soxbot_core::prompt::official_parse_sha(&s).ok())?;
-    if remote == prev.sha {
-        None
-    } else {
-        Some((prev.sha, remote))
+    .and_then(|s| soxbot_core::prompt::official_parse_sha(&s).ok());
+    match remote {
+        None => OfficialCheck::Offline,
+        Some(remote) if remote == prev.sha => OfficialCheck::UpToDate,
+        Some(remote) => OfficialCheck::Update {
+            from: prev.sha,
+            to: remote,
+        },
+    }
+}
+
+/// 只查更新、**不写任何文件**（`Option` 兼容包装；S7 用 [`check_official_update_status`]）。
+///
+/// 返回 `Some((本地 sha, 远端 sha))` = 有更新；`None` = 无更新 / 无本地记录 / 网络失败。
+/// **调用方不得据此改文件**——应用更新只走 [`update_official_skills`]。
+#[must_use]
+pub fn check_official_update(
+    paths: &RuntimePaths,
+    fetch: impl Fn(&str, &[(&str, String)], u64, u64) -> Result<Vec<u8>, String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<(String, String)> {
+    match check_official_update_status(paths, fetch, env) {
+        OfficialCheck::Update { from, to } => Some((from, to)),
+        OfficialCheck::UpToDate | OfficialCheck::Offline | OfficialCheck::NotInstalled => None,
     }
 }
 
@@ -1553,6 +1600,112 @@ mod tests {
         assert_eq!(
             check_official_update(&paths, |_u, _h, _t, _m| Ok(b"def5678\n".to_vec()), |_| None),
             None
+        );
+    }
+
+    /// S7 核心：三态 `check_official_update_status` 必须把 `Offline` 与 `UpToDate` 分开。
+    /// 存在理由：`Option` 包装把这两义都压成 `None`，S7 的"离线一行告警"就无从兑现。
+    #[test]
+    fn s7_status_distinguishes_offline_from_up_to_date() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        // 先装一次（写 .official.json，sha=abc1234）。
+        let tgz = make_official_tgz("skills-abc1234", &["alpha"]);
+        let _ = update_official_skills(
+            &paths,
+            1,
+            move |url, _h, _t, _m| {
+                if url.contains("/commits/") {
+                    Ok(b"abc1234\n".to_vec())
+                } else {
+                    Ok(tgz.clone())
+                }
+            },
+            |_| None,
+        )
+        .expect("首次装");
+
+        // ① 网络失败 ⇒ Offline（不是 UpToDate）。
+        assert_eq!(
+            check_official_update_status(&paths, |_u, _h, _t, _m| Err("down".into()), |_| None),
+            OfficialCheck::Offline
+        );
+        // ② 远端同 sha ⇒ UpToDate（静默）。
+        assert_eq!(
+            check_official_update_status(
+                &paths,
+                |_u, _h, _t, _m| Ok(b"abc1234\n".to_vec()),
+                |_| None
+            ),
+            OfficialCheck::UpToDate
+        );
+        // ③ 远端新 sha ⇒ Update{from,to}。
+        assert_eq!(
+            check_official_update_status(
+                &paths,
+                |_u, _h, _t, _m| Ok(b"def5678\n".to_vec()),
+                |_| None
+            ),
+            OfficialCheck::Update {
+                from: "abc1234".to_string(),
+                to: "def5678".to_string(),
+            }
+        );
+    }
+
+    /// S7：从未装过 ⇒ 三态原语返回 `NotInstalled`（静默，不是"离线"也非"有更新"）。
+    #[test]
+    fn s7_status_without_local_meta_is_not_installed() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        assert_eq!(
+            check_official_update_status(
+                &paths,
+                |_u, _h, _t, _m| Ok(b"def5678\n".to_vec()),
+                |_| None
+            ),
+            OfficialCheck::NotInstalled
+        );
+    }
+
+    /// S7 契约：三态原语**只查不写**——查前后 `official/` 下字节完全不变。
+    #[test]
+    fn s7_status_reads_do_not_mutate_files() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        let tgz = make_official_tgz("skills-abc1234", &["alpha"]);
+        let _ = update_official_skills(
+            &paths,
+            1,
+            move |url, _h, _t, _m| {
+                if url.contains("/commits/") {
+                    Ok(b"abc1234\n".to_vec())
+                } else {
+                    Ok(tgz.clone())
+                }
+            },
+            |_| None,
+        )
+        .expect("首次装");
+        let off = soxbot_core::prompt::official_dir(&skills_root(&paths));
+        let before_skill = std::fs::read(off.join("alpha").join("SKILL.md")).expect("读前");
+        let before_meta = std::fs::read(soxbot_core::prompt::official_meta_path(&skills_root(&paths)))
+            .expect("读 meta 前");
+        // 查一次"有更新"（最坏情形：最容易被误写成落盘）。
+        let _ = check_official_update_status(
+            &paths,
+            |_u, _h, _t, _m| Ok(b"def5678\n".to_vec()),
+            |_| None,
+        );
+        assert_eq!(
+            std::fs::read(off.join("alpha").join("SKILL.md")).expect("读后"),
+            before_skill,
+            "查更新不得改技能字节"
+        );
+        assert_eq!(
+            std::fs::read(soxbot_core::prompt::official_meta_path(&skills_root(&paths))).expect("读 meta 后"),
+            before_meta,
+            "查更新不得改元数据"
         );
     }
 

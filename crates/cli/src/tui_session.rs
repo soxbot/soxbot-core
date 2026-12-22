@@ -3024,6 +3024,85 @@ fn verify_capability(id: &str) -> (bool, String) {
     (true, format!("registered + dual-face + {evidence}"))
 }
 
+/// **S7**：启动后台检查的「结果 → 提示行」（**纯函数**，可离线测；主循环消费臂只调用它）。
+///
+/// 输入是三态 [`soxbot_runtime::installer::OfficialCheck`] 与当前语言，返回**至多一行**：
+/// - `Update{from,to}` ⇒ `RtInstOfficialCheckHint`（说明 sha 变了，提示 `/update skills`）；
+/// - `Offline` ⇒ `RtInstOfficialCheckOffline`（S7 验收：离线时有一行告警）；
+/// - `UpToDate` / `NotInstalled` ⇒ `None`（静默：不打扰、不误报"有更新"）。
+///
+/// 注意：D7 只比对 40 字节的 commit sha，**无法得知具体几个技能变了**——所以文案只说
+/// "有更新（sha → sha）"，不写"N 个"（写了就是撒谎）。真实条目数要等 `/update skills`
+/// 落盘时才知道。
+#[must_use]
+fn startup_check_line(
+    status: &soxbot_runtime::installer::OfficialCheck,
+    lang: soxbot_core::i18n::Lang,
+) -> Option<String> {
+    use soxbot_runtime::installer::OfficialCheck;
+    match status {
+        OfficialCheck::Update { from, to } => Some(
+            soxbot_core::i18n::Key::RtInstOfficialCheckHint
+                .render(lang, &[from, to]),
+        ),
+        OfficialCheck::Offline => {
+            Some(soxbot_core::i18n::Key::RtInstOfficialCheckOffline.get(lang).to_string())
+        }
+        OfficialCheck::UpToDate | OfficialCheck::NotInstalled => None,
+    }
+}
+
+/// **S7**：从技能根推出后台检查要用的 `RuntimePaths`。
+///
+/// 启动检查需要 `RuntimePaths`（`check_official_update_status` 的第一参），而 `run_tui`
+/// 入参里能直接对照的是 `skill_roots.user`（生产 = `RuntimePaths::root()/skills`）。
+/// 这里做**纯字符串反推**：`<root>/skills` ⇒ `<root>`，再 `RuntimePaths::from_root`。
+/// 非 `<...>/skills` 形状或 `None` ⇒ `None`（该测试/异常装配下不跑启动检查——不猜）。
+#[must_use]
+fn runtime_paths_for_check(
+    skill_roots: &soxbot_core::prompt::SkillRoots,
+) -> Option<soxbot_runtime::paths::RuntimePaths> {
+    let user = skill_roots.user.as_ref()?;
+    // `user` 应恰为 `<root>/skills`；剥最后一层得到 `<root>`。
+    let parent = user.parent()?;
+    if user.file_name().and_then(|n| n.to_str()) != Some("skills") {
+        return None;
+    }
+    Some(soxbot_runtime::paths::RuntimePaths::from_root(parent))
+}
+
+/// **S7**：启动后台检查的接线（**可测**——注入 fetch/env，线程内只调一次）。
+///
+/// 语义：起一个**后台线程**做 `check_official_update_status`（6 s 超时、40 字节请求），
+/// 把三态结果经 `tx` 回主循环；主循环非阻塞 `try_recv` 拿到后，用**当前语言**渲染一行
+/// 再 `sb.push`（渲染放消费侧 ⇒ 用户中途切语言也能跟上）。这样：
+/// - **不阻塞启动**（检查在后台线程里跑，主循环照常渲染/收键）；
+/// - **不写文件**（只调 `check_official_update_status`，它按契约不改字节）；
+/// - 无更新/未装 ⇒ `UpToDate`/`NotInstalled`，消费侧渲染为 `None`，什么都不推（静默）。
+///
+/// `fetch`/`env` 注入：生产传 [`soxbot_runtime::installer::official_fetch`] /
+/// [`soxbot_runtime::installer::official_env`]；测试传假实现（**不打真实网络**）。
+/// 无 `skill_roots.user`（测试/异常装配）⇒ 不起线程（返回 `false`）。
+#[must_use]
+fn spawn_startup_official_check(
+    skill_roots: &soxbot_core::prompt::SkillRoots,
+    fetch: impl Fn(&str, &[(&str, String)], u64, u64) -> Result<Vec<u8>, String> + Send + 'static,
+    env: impl Fn(&str) -> Option<String> + Send + 'static,
+    tx: &std::sync::mpsc::Sender<soxbot_runtime::installer::OfficialCheck>,
+) -> bool {
+    let Some(paths) = runtime_paths_for_check(skill_roots) else {
+        return false;
+    };
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let status =
+            soxbot_runtime::installer::check_official_update_status(&paths, fetch, env);
+        // 发送失败（主循环已退出）忽略。
+        let _ = tx.send(status);
+    });
+    true
+}
+
 /// **S6**：`/update skills` 的核心（**可测**——注入 fetch/env，主循环两处只调用它）。
 ///
 /// 与 `soxbot update skills`（CLI，`main.rs::cmd_update`）**同一路径**：
@@ -6692,6 +6771,16 @@ pub fn run_tui(
                 let _ = tx.send(r.map(|s| (id_t.clone(), s)).map_err(|e| (id_t, e)));
             });
         };
+    // **S7**：启动后台检查官方技能更新的通道与线程（不阻塞启动、不写文件；
+    // 主循环非阻塞 `try_recv`，有更新/离线才 push 一行，`UpToDate`/`NotInstalled` 静默）。
+    let (official_check_tx, official_check_rx) =
+        std::sync::mpsc::channel::<soxbot_runtime::installer::OfficialCheck>();
+    let _official_check_spawned = spawn_startup_official_check(
+        &skill_roots,
+        soxbot_runtime::installer::official_fetch,
+        soxbot_runtime::installer::official_env,
+        &official_check_tx,
+    );
     // 审批桥（ask_rx/ans_tx）由调用方注入：生产 = main.rs 的 y/a/n 键桥；测试 = 直答钩子。
 
     // **#198 T4**：价格源后台线程——TTL 预热 + 定时续期，主循环只读缓存零阻塞
@@ -7603,6 +7692,18 @@ pub fn run_tui(
             }
             frame_dirty = true;
             chain_running = None;
+        }
+        // 1.4d) **S7**：启动后台检查官方技能更新（非阻塞拉 official_check_rx）。
+        // 有更新 ⇒ 一行提示「sha→sha，/update skills 应用」；离线 ⇒ 一行告警；
+        // `UpToDate`/`NotInstalled` ⇒ 静默（不推、不打扰）。只读，不改任何文件。
+        if let Ok(status) = official_check_rx.try_recv() {
+            if let Some(line) = startup_check_line(&status, crate::tui_style::lang()) {
+                sb.push(&format!("{line}\n"));
+                if fullscreen {
+                    committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
+                }
+                frame_dirty = true;
+            }
         }
         // 1.4c) **ADR-033 M3 slice 2**：/ask / /handover 手动面结果轮询（非阻塞拉
         // ask_done_rx；Ok = 已装配文案，Err = 失败文案——三态判定已在 worker 线程
@@ -21395,7 +21496,128 @@ mod tests {
         assert!(logout_from(&kc, "bad account").contains("F4"));
     }
 
-    /// **S7**：`probe_cred_state` 必须认 `auth`。此前只看 `api_key_ref`，于是 OAuth
+    /// **S7 验收①**：三态 → 提示行（纯函数）。`Update` 只说「sha→sha，/update skills 应用」，
+    /// **不写"N 个"**（D7 只比 sha，具体几个未知，写了就是撒谎）。
+    #[test]
+    fn s7_startup_line_maps_three_states() {
+        use soxbot_runtime::installer::OfficialCheck;
+        let lang = crate::tui_style::lang();
+        // ① 有更新 ⇒ 一行含两 sha + /update skills 提示，且**不含"N 个"式计数**。
+        let line = startup_check_line(
+            &OfficialCheck::Update {
+                from: "abc1234".into(),
+                to: "def5678".into(),
+            },
+            lang,
+        )
+        .expect("有更新必须回一行");
+        assert!(line.contains("abc1234"), "{line}");
+        assert!(line.contains("def5678"), "{line}");
+        assert!(line.contains("/update skills"), "{line}");
+        assert!(!line.contains("个更新"), "不得声称数量（只比了 sha）：{line}");
+        // ② 离线 ⇒ 一行告警（S7 验收：离线时有一行）。
+        let off = startup_check_line(&OfficialCheck::Offline, lang).expect("离线必须回一行");
+        assert!(!off.is_empty(), "离线告警非空");
+        // ③ 已最新 / 未装 ⇒ 静默（None）。
+        assert_eq!(startup_check_line(&OfficialCheck::UpToDate, lang), None);
+        assert_eq!(startup_check_line(&OfficialCheck::NotInstalled, lang), None);
+    }
+
+    /// **S7**：`runtime_paths_for_check` 只认 `<root>/skills` 形状；其它/无 user ⇒ None。
+    #[test]
+    fn s7_runtime_paths_for_check_shape() {
+        // 正常：`<root>/skills` ⇒ 反推出 `<root>`。
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: Some(std::path::PathBuf::from("/tmp/home/.soxbot/skills")),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let p = runtime_paths_for_check(&roots).expect("应能反推");
+        assert_eq!(p.root(), std::path::Path::new("/tmp/home/.soxbot"));
+        // 非 skills 结尾 ⇒ None（不猜）。
+        let bad = soxbot_core::prompt::SkillRoots {
+            user: Some(std::path::PathBuf::from("/tmp/home/.soxbot/other")),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        assert!(runtime_paths_for_check(&bad).is_none());
+        // 无 user 根 ⇒ None。
+        let none = soxbot_core::prompt::SkillRoots {
+            user: None,
+            workspace: None,
+            extra: Vec::new(),
+        };
+        assert!(runtime_paths_for_check(&none).is_none());
+    }
+
+    /// **S7 验收②**：接线 `spawn_startup_official_check` 起后台线程，结果经通道回传；
+    /// 注入假 fetch（**不打真实网络**）。有更新 ⇒ 通道收到 `Update{from,to}`。
+    #[test]
+    fn s7_spawn_startup_check_delivers_update_over_channel() {
+        let dir = std::env::temp_dir().join(format!(
+            "soxbot-s7-spawn-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        // 造 `<root>/skills` 形状 + 预置 `.official.json`（sha=abc1234）。
+        let root = dir.join("soxbot");
+        let skills = root.join("skills");
+        let off = skills.join("official");
+        std::fs::create_dir_all(&off).expect("建 official");
+        std::fs::write(
+            off.join(".official.json"),
+            "{\n  \"sha\": \"abc1234\",\n  \"repo\": \"soxbot/skills\",\n  \"updated_at\": 0,\n  \"skills\": 1\n}\n",
+        )
+        .expect("写 meta");
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: Some(skills.clone()),
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = spawn_startup_official_check(
+            &roots,
+            |_u: &str, _h: &[(&str, String)], _t: u64, _m: u64| Ok(b"def5678\n".to_vec()),
+            |_k: &str| None,
+            &tx,
+        );
+        assert!(spawned, "有 user 根应起线程");
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("通道应收到状态");
+        assert_eq!(
+            got,
+            soxbot_runtime::installer::OfficialCheck::Update {
+                from: "abc1234".into(),
+                to: "def5678".into()
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **S7**：无 user 根 ⇒ 不起线程（返回 false）；通道永远收不到东西。
+    #[test]
+    fn s7_spawn_startup_check_skips_without_user_root() {
+        let roots = soxbot_core::prompt::SkillRoots {
+            user: None,
+            workspace: None,
+            extra: Vec::new(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = spawn_startup_official_check(
+            &roots,
+            |_u: &str, _h: &[(&str, String)], _t: u64, _m: u64| Ok(b"x".to_vec()),
+            |_k: &str| None,
+            &tx,
+        );
+        assert!(!spawned, "无 user 根不应起线程");
+        assert!(rx.try_recv().is_err(), "不应有任何发送");
+    }
+
+
     /// provider（`auth` 有、`apiKey` 无）恒判 `NoAuth` ⇒ `/login` 选不了它、也不走授权。
     ///
     /// 用 `MemoryKeychain` 注入（不碰真实系统 keychain——`default_store` 在 macOS 上

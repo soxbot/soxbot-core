@@ -4948,9 +4948,14 @@ catalog! { Key:
         ja: "✘ 公式スキルアーカイブに <id>/SKILL.md が 1 件もありません——リポジトリ構成を確認してください"
     },
     RtInstOfficialCheckHint = {
-        zh: "官方技能有 {} 个更新（{} → {}）：/update skills 应用",
-        en: "{} official skill update(s) available ({} → {}): apply with /update skills",
-        ja: "公式スキルの更新が {} 件あります（{} → {}）：/update skills で適用"
+        zh: "官方技能有更新（{} → {}）：/update skills 应用",
+        en: "official skill update available ({} → {}): apply with /update skills",
+        ja: "公式スキルの更新があります（{} → {}）：/update skills で適用"
+    },
+    RtInstOfficialCheckOffline = {
+        zh: "本次无法检查官方技能更新（离线或超时）：已装的技能仍可用",
+        en: "could not check official skill updates this time (offline or timed out): installed skills still work",
+        ja: "今回、公式スキルの更新を確認できませんでした（オフラインまたはタイムアウト）：インストール済みのスキルは引き続き利用可能"
     },
     RtOpsKeyUpdated = {
         zh: "「{}」已更新（复验通过）",
