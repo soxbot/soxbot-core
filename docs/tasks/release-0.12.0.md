@@ -4,6 +4,7 @@
 > 独立评审（MANUAL 步）已执行，报告见 [`docs/tasks/release-0.12.0-review.md`](release-0.12.0-review.md)（评审方产出，实现者不预填结论）；
 > round 1 的 8 条 finding 已在打 tag 前逐条处置（处置表见 §4），round 2 发布门在修复后重跑为全绿。
 > tag `v0.12.0` 已推送（指向 `def59b6`，即发布门通过的那棵树）；`release/0.12.0` 已合并进 `main`（`d246188`）并删除。
+> GitHub Release 已发布但**显式非 latest**：本版缺解包守卫，`/releases/latest` 保持指向修复版 `v0.12.1`。
 
 - 版本：`0.12.0`（Cargo.toml 已抬升 0.11.1 → 0.12.0）
 - 用户友好版：`0-12-0`
@@ -200,3 +201,31 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 - [x] 版本号已按规则递增并提交（0.11.1 → 0.12.0，`2b055bd`）
 - [x] tag 已创建并推送（`v0.12.0` 指向发布门通过的 `def59b6`，已推送到 `origin`）
 - [x] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
+- [x] GitHub Release 已创建并上传 4 平台资产 + `SHA256SUMS.txt`（`v0.12.0`，**显式非 latest**：`/releases/latest` 保持指向修复版 `v0.12.1`）
+
+## 8. 分发产物台账（GitHub Release `v0.12.0`）
+
+构建基线：tag `v0.12.0`（annotated → `def59b6`）；四目标各自从该 tag 独立构建，**未复用** v0.12.1 产物
+（校验和与 0.12.1 全部不同，见下）。`SOXBOT_BUILD_HASH=def59b6` 注入，版本形态 `soxbot 0.12.0-def59b6`。
+
+| 平台 | 架构 | 资产 | 构建方式 | 大小 | SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| macOS | arm64 | `soxbot-aarch64-apple-darwin.tar.gz` | 本机 `cargo build --release` | 7,093,213 | `c6865c82926fa7f0dfa12da77e73b34c2829e49dd7b6c08b05dd69df16ccf313` |
+| macOS | x86_64 | `soxbot-x86_64-apple-darwin.tar.gz` | 本机交叉 `cargo build --release --target` | 7,444,790 | `0671533fcb90748fb67206871d728f758b85bdcae304ef0daee0d5b419f71cdd` |
+| Linux | x86_64 | `soxbot-x86_64-linux.tar.gz` | `cargo zigbuild --target x86_64-unknown-linux-gnu.2.17` | 6,912,942 | `3857c77d311b0863745af9cc3e7868e26527d8cedbd9e2e39f6378cd658c3f87` |
+| Linux | aarch64 | `soxbot-aarch64-linux.tar.gz` | `cargo zigbuild --target aarch64-unknown-linux-gnu.2.17` | 6,441,976 | `f8619b35910697b1cbb27f0238b6f1c0dac63a14748599e9e00ee304ec1f8372` |
+
+校验文件 `SHA256SUMS.txt`（388 字节）随 Release 上传。
+
+**发布形态决策（如实记录）**：本版 GitHub Release **显式设为非 latest**（`gh release create --latest=false`），
+因本版缺解包守卫（见 §6 已知边界 1）；`/releases/latest` 必须指向修复版 `v0.12.1`，否则
+`curl -fsSL https://sox.bot/install.sh | sh` 会装出带缺陷的版本。实测 `gh api .../releases/latest` → `v0.12.1`。
+
+**验收证据（实跑，非声明）**：
+
+1. **版本形态**：本机实跑 `soxbot --version` → `soxbot 0.12.0-def59b6`。
+2. **归档形态**：`tar -tzf` 仅一个条目 `soxbot`；解包后实跑通过。
+3. **线上端到端**：从 `releases/download/v0.12.0` 直取 `SHA256SUMS.txt` 与资产，比对 SHA-256 → `CHECKSUM OK (v0.12.0)`。
+
+**未覆盖（如实记录）**：同 0.12.1——本机 Rosetta 不可用且无容器，`x86_64-apple-darwin` 与两个 Linux 目标
+只做构建与形态核验（`file`），未在对应架构实跑。
