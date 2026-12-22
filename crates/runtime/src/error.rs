@@ -497,6 +497,16 @@ pub enum ConfigKind {
         /// 实际解包根（调试串）。
         root: String,
     },
+    /// 官方技能包内含不安全条目（`..` 路径、绝对路径、符号链接等）。
+    ///
+    /// 发生在**解包之前**（`tar -tzf` 先列条目）或**拷贝时**（`copy_dir` 查条目类型），
+    /// 见 [`crate::installer`] 的两处守卫。技能包按约定只含普通文件与目录。
+    UnsupportedEntryType {
+        /// 违规条目（归档内路径 / 落盘路径）。
+        path: String,
+        /// 条目类型或违规原因（`symlink` / `special file` / `absolute` / `parent-dir`）。
+        kind: String,
+    },
 }
 
 impl ConfigKind {
@@ -583,6 +593,7 @@ impl ConfigKind {
             Self::OfficialFetchFailed { .. } => Key::RtCfgOfficialFetchFailed,
             Self::OfficialUnpackFailed { .. } => Key::RtCfgOfficialUnpackFailed,
             Self::OfficialLayoutUnexpected { .. } => Key::RtCfgOfficialLayoutUnexpected,
+            Self::UnsupportedEntryType { .. } => Key::RtCfgUnsupportedEntryType,
         }
     }
 
@@ -684,6 +695,7 @@ impl ConfigKind {
             Self::OfficialFetchFailed { url, source } => vec![url.clone(), source.clone()],
             Self::OfficialUnpackFailed { source } => vec![source.clone()],
             Self::OfficialLayoutUnexpected { root } => vec![root.clone()],
+            Self::UnsupportedEntryType { path, kind } => vec![path.clone(), kind.clone()],
         }
     }
 
@@ -1457,12 +1469,13 @@ mod t4d_tests {
                         | Key::RtCfgOfficialFetchFailed
                         | Key::RtCfgOfficialUnpackFailed
                         | Key::RtCfgOfficialLayoutUnexpected
+                        | Key::RtCfgUnsupportedEntryType
                 )
             })
             .count();
         assert_eq!(
-            cfg_keys, 69,
-            "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 69"
+            cfg_keys, 70,
+            "文案表 RtCfg* 键数 {cfg_keys} != ConfigKind 变体数 70"
         );
     }
 

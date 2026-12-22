@@ -45,6 +45,14 @@ pub const OFFICIAL_ARCHIVE_SUBDIR: &str = "skills";
 /// 归档体上限（官方技能仓库现在 < 100 KB；16 MiB 足够宽松又能拦住误配 URL）。
 pub const OFFICIAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
+/// 可信纪元秒下限（2020-01-01T00:00:00Z）。
+///
+/// 用于识别**时钟不可信**：`SystemTime` 早于 UNIX_EPOCH（或系统时间被设回出厂值）时，
+/// `duration_since` 会失败或给出荒谬小的值。把这种值写进 `.official.json` 的
+/// `updated_at` 会让"最旧"与"从未记录"混在一起，故低于此下限一律视为"不可信"⇒
+/// 不落该字段（见 [`OfficialMeta::updated_at`]）。
+pub const MIN_PLAUSIBLE_EPOCH_SECS: u64 = 1_577_836_800;
+
 /// sha 请求的超时（秒）——启动后台检查用它，**不得拖住启动**（D3）。
 pub const OFFICIAL_SHA_TIMEOUT_SECS: u64 = 6;
 
@@ -114,20 +122,30 @@ pub struct OfficialMeta {
     /// 拉取时使用的仓库坐标（镜像/自建时与 [`OFFICIAL_REPO`] 不同）。
     pub repo: String,
     /// 拉取时刻（纪元秒；仅 trace 用途，不参与判据）。
-    pub updated_at: u64,
+    ///
+    /// `None` = 时钟不可信（系统时间早于 2020-01-01，见 [`crate::prompt::MIN_PLAUSIBLE_EPOCH_SECS`]）。
+    /// 此时 `to_json` **省略**该键，而不是写 `0`：盘上的"0"会被将来任何按时间排序的
+    /// 消费者读成"最旧"，而"字段缺失"至少能如实表达"这件事还没被可靠记录过"。
+    pub updated_at: Option<u64>,
     /// 落位后的技能条目数（目录数）。
     pub skills: u64,
 }
 
 impl OfficialMeta {
     /// 序列化为 JSON 文本（键序固定 ⇒ 同内容同字节，便于比对与快照）。
+    ///
+    /// `updated_at` 为 `None` 时整行省略（不留 `null`）——见字段注释的理由。
     #[must_use]
     pub fn to_json(&self) -> String {
+        let updated_line = match self.updated_at {
+            Some(t) => format!(",\n  \"updated_at\": {t}"),
+            None => String::new(),
+        };
         format!(
-            "{{\n  \"sha\": {},\n  \"repo\": {},\n  \"updated_at\": {},\n  \"skills\": {}\n}}\n",
+            "{{\n  \"sha\": {},\n  \"repo\": {}{},\n  \"skills\": {}\n}}\n",
             json_str(&self.sha),
             json_str(&self.repo),
-            self.updated_at,
+            updated_line,
             self.skills
         )
     }
@@ -146,7 +164,10 @@ impl OfficialMeta {
                 .and_then(|x| x.as_str())
                 .unwrap_or(OFFICIAL_REPO)
                 .to_string(),
-            updated_at: v.get("updated_at").and_then(|x| x.as_u64()).unwrap_or(0),
+            updated_at: v
+                .get("updated_at")
+                .and_then(|x| x.as_u64())
+                .filter(|&t| t >= MIN_PLAUSIBLE_EPOCH_SECS),
             skills: v.get("skills").and_then(|x| x.as_u64()).unwrap_or(0),
         })
     }
@@ -259,13 +280,43 @@ mod tests {
         let m = OfficialMeta {
             sha: "dc1bb2d87dc965763a735e94436aaf5efa2fdb20".into(),
             repo: "soxbot/skills".into(),
-            updated_at: 1_700_000_000,
+            updated_at: Some(1_700_000_000),
             skills: 7,
         };
         let a = m.to_json();
         let b = m.to_json();
         assert_eq!(a, b, "同内容必须同字节");
         assert_eq!(OfficialMeta::from_json(&a).expect("可解析"), m);
+    }
+
+    /// **n3**：时钟不可信 ⇒ `updated_at` 为 `None`，序列化时**整行省略**（不写 0、不写 null）。
+    ///
+    /// 为什么落 0 是错的：盘上的 `0` 会被任何按时间排序的消费者读成"最旧"，
+    /// 与"从未可靠记录"混为一谈；省略则让"这段历史缺失"成为可区分的事实。
+    #[test]
+    fn n3_absent_updated_at_omits_the_key_entirely() {
+        let m = OfficialMeta {
+            sha: "dc1bb2d87dc965763a735e94436aaf5efa2fdb20".into(),
+            repo: "soxbot/skills".into(),
+            updated_at: None,
+            skills: 3,
+        };
+        let json = m.to_json();
+        assert!(
+            !json.contains("updated_at"),
+            "不可信时钟不得落该键（也不得落 null）：{json}"
+        );
+        assert!(json.contains("\"skills\": 3"), "其它键不受影响：{json}");
+        assert!(!json.contains("null"), "不写 null，直接省略：{json}");
+        // 往返：省略后的 JSON 仍可解析，且读回仍是 None。
+        assert_eq!(OfficialMeta::from_json(&json).expect("可解析"), m);
+
+        // 旧文件里写死的 `0`（本字段曾是 u64）同样视为"未记录"——不冒充 1970 年。
+        let legacy = OfficialMeta::from_json(
+            r#"{"sha":"dc1bb2d","repo":"soxbot/skills","updated_at":0,"skills":1}"#,
+        )
+        .expect("可解析");
+        assert_eq!(legacy.updated_at, None, "盘上的 0 不得冒充可信时间");
     }
 
     /// S5：坏元数据等同"无记录"（不得 panic，也不得冒充"已是最新"）。
@@ -292,7 +343,7 @@ mod tests {
             &OfficialMeta {
                 sha: "dc1bb2d".into(),
                 repo: OFFICIAL_REPO.into(),
-                updated_at: 0,
+                updated_at: None,
                 skills: 0,
             },
         )
@@ -383,7 +434,7 @@ mod tests {
         let meta = OfficialMeta {
             sha: "dc1bb2d87d8f3a52a1b0c9e4d5f60718293a4b5c".to_string(),
             repo: OFFICIAL_REPO.to_string(),
-            updated_at: 0,
+            updated_at: None,
             skills: 0,
         };
         let err = write_meta(root, &meta).expect_err("写目录必失败");

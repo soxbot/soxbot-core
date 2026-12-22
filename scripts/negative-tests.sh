@@ -4962,12 +4962,49 @@ g4c_setup() { # $1=covered(1/0)  $2=是否把新增区域放进 mod tests
   git -C "$repo" update-ref refs/remotes/origin/main HEAD
   # 新增 2 行（真实 hunk 为 +2,2 ⇒ 第 2–3 行）。
   { printf '// base\n'; printf 'fn f() {\n'; printf '}\n'; } >"$repo/crates/x/src/a.rs"
-  # segment 必须落在真实新增行区间内（2..3）；否则判据按设计走「不适用」。
-  local seg1=2 seg2=3
   if [ "$intests" = "tests" ]; then
     # 把新增行推到 mod tests 之后：判据须把它当测试代码排除（⇒ 无新增生产区域）。
     printf '// base\nmod tests {\nfn f() {\n}\n' >"$repo/crates/x/src/a.rs"
   fi
+  # segment 必须落在**真实**新增行区间内（否则判据按设计走「不适用」）。
+  #
+  # 行号**从 git diff 实测**，不手算：手算的 `2..3` 一旦与夹具写入形状脱钩
+  # （少一个 `\n`、base 多一行、`-U0` hunk 口径变化），segment 就落在不重叠区间
+  # ⇒ 判据走 `NO_ADDED_PROD_REGIONS` ⇒ (ii) 零覆盖负例与 (iv) 测试代码负例
+  # **一起静默转绿**，而负例自己不会红。这与 `7b9eb7c` 修的「桩 diff 与判据脱钩」
+  # 是同一类问题，只是从「桩 git」变成了「手算行号」。
+  #
+  # 解析：`@@ -a[,b] +S[,C] @@` ⇒ 取 `+S,C`（缺 `,C` 时为 1）。只取**第一个** hunk
+  # （夹具只有一个，多 hunk 说明夹具形状已变，下面的断言会当场红）。
+  local hunk_start hunk_count seg1 seg2
+  read -r hunk_start hunk_count <<EOF_HUNK
+$(git -C "$repo" diff -U0 -- crates/x/src/a.rs | awk '/^@@ /{
+    for (i = 1; i <= NF; i++) {
+      if (substr($i, 1, 1) == "+") {
+        split(substr($i, 2), a, ",");
+        print a[1], ((2 in a) ? a[2] : 1);
+        exit;
+      }
+    }
+  }')
+EOF_HUNK
+  if [ -z "${hunk_start:-}" ] || [ -z "${hunk_count:-}" ]; then
+    ko "$CASE g4c_setup 解析不出真实 hunk（夹具与 git diff 脱钩）⇒ 判据会静默走「不适用」"
+    return 1
+  fi
+  # **自检**：JSON 里报的 segment 区间必须与 git 实测 hunk 逐字相等。
+  # 这样夹具形状一漂，本组当场红——而不是让 (ii)/(iv) 假绿。
+  seg1="$hunk_start"
+  seg2=$((hunk_start + hunk_count - 1))
+  if [ "$hunk_count" != "2" ]; then
+    ko "$CASE g4c_setup 实测 hunk 行数 $hunk_count != 2（夹具写入形状已变，需同步负例断言）"
+    return 1
+  fi
+  # 显式登记「手算值 == 实测值」：本行是夹具形状的**唯一**真源断言。
+  # 手算（`2..3`）今天仍对，但它只是事后核对的锚点，不再是喂给判据的输入——
+  # 输入一律来自上面的 `git diff` 实测，故夹具写入形状变化时本组会先红。
+  assert_eq "2" "$seg1" "g4c 夹具：实测 hunk 起点与手算值一致"
+  assert_eq "3" "$seg2" "g4c 夹具：实测 hunk 终点与手算值一致"
   printf '{"data":[{"files":[{"filename":"%s/crates/x/src/a.rs","segments":[[%s,1,%s,true,true,false],[%s,1,%s,true,true,false]],"summary":{"regions":{"count":2,"covered":0,"notcovered":2,"percent":0}}}]}]}' \
     "$repo" "$seg1" "$cov" "$seg2" "$cov" >"${TMP_BASE}/g4c_seg.json"
   printf '{"data":[{"files":[{"filename":"%s/crates/x/src/a.rs","summary":{}}]}]}' "$repo" >"${TMP_BASE}/g4c_so.json"

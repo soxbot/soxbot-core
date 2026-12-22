@@ -5194,6 +5194,11 @@ catalog! { Key:
         en: "the official skills archive has an unexpected layout (no skills/ subtree): {}",
         ja: "公式スキルアーカイブのレイアウトが想定外です（skills/ サブツリーがありません）：{}"
     },
+    RtCfgUnsupportedEntryType = {
+        zh: "官方技能包内含不支持的条目（技能包应只含普通文件与目录）：{}（{}）",
+        en: "the official skills archive contains an unsupported entry (skill packages should hold only regular files and directories): {} ({})",
+        ja: "公式スキルアーカイブに未対応のエントリが含まれています（スキルパッケージは通常ファイルとディレクトリのみ）：{}（{}）"
+    },
 
     // ── 外层模板（`RuntimeError::Display` 的 5 个变体 + 协议 detail） ──
     RtErrIoWithPath = {

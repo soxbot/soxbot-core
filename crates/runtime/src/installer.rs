@@ -215,7 +215,12 @@ fn registry_upsert(paths: &RuntimePaths, entry: Value) -> Result<(), RuntimeErro
     Ok(())
 }
 
-/// 递归拷贝目录（返回文件数；`std::fs::copy` 跟随符号链接——技能包内不应有链接，若有按文件拷）。
+/// 递归拷贝目录（返回文件数）。
+///
+/// **拒绝符号链接**：`std::fs::copy` 会**跟随**链接，若技能包内含
+/// `SKILL.md -> /etc/passwd` 形态的条目，链接目标的内容会被当作技能正文拷进
+/// `official/`（进而进 system prompt）。技能包按约定只含普通文件与目录，
+/// 故遇链接、设备、FIFO、socket 一律 fail-closed 报错——不猜、不"按文件拷"。
 fn copy_dir(src: &Path, dst: &Path) -> Result<u64, RuntimeError> {
     std::fs::create_dir_all(dst).map_err(|e| {
         RuntimeError::config(ConfigKind::DirCreateFailed {
@@ -246,7 +251,7 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<u64, RuntimeError> {
         })?;
         if ty.is_dir() {
             files += copy_dir(&entry.path(), &to)?;
-        } else {
+        } else if ty.is_file() {
             std::fs::copy(entry.path(), &to).map_err(|e| {
                 RuntimeError::config(ConfigKind::CopyFailed {
                     path: format!("{:?}", entry.path()),
@@ -254,6 +259,16 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<u64, RuntimeError> {
                 })
             })?;
             files += 1;
+        } else {
+            // 符号链接 / FIFO / socket / 设备：技能包内不应存在（见函数注释）。
+            return Err(RuntimeError::config(ConfigKind::UnsupportedEntryType {
+                path: entry.path().display().to_string(),
+                kind: if ty.is_symlink() {
+                    "symlink".to_string()
+                } else {
+                    "special file".to_string()
+                },
+            }));
         }
     }
     Ok(files)
@@ -533,7 +548,8 @@ fn persist_official_meta(
         &soxbot_core::prompt::OfficialMeta {
             sha: sha.to_string(),
             repo: repo.to_string(),
-            updated_at: now,
+            // n3：时钟不可信（早于 2020-01-01 ⇒ 疑似回拨/出厂时间）时不落该字段。
+            updated_at: (now >= soxbot_core::prompt::MIN_PLAUSIBLE_EPOCH_SECS).then_some(now),
             skills: count,
         },
     )
@@ -565,6 +581,60 @@ fn run_tar_with(bin: &str, tgz: &Path, dest: &Path) -> Result<std::process::Outp
 /// 生产口径：用 PATH 里的 `tar`。
 fn run_tar(tgz: &Path, dest: &Path) -> Result<std::process::Output, RuntimeError> {
     run_tar_with("tar", tgz, dest)
+}
+
+/// 列出归档内条目名（`tar -tzf`，**不解包**）。
+///
+/// 先列后解：条目名可在写任何字节之前被判定。`-tzf` 的输出是每行一个条目名
+/// （归档内带 `\n` 的文件名会被 tar 转义，故按行解析对本用途足够）。
+fn tar_list_entries(tgz: &Path) -> Result<Vec<String>, RuntimeError> {
+    let out = std::process::Command::new("tar")
+        .arg("-tzf")
+        .arg(tgz)
+        .output()
+        .map_err(|e| {
+            RuntimeError::config(ConfigKind::StartTarFailed {
+                source: e.to_string(),
+            })
+        })?;
+    if !out.status.success() {
+        return Err(RuntimeError::config(ConfigKind::OfficialUnpackFailed {
+            source: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        }));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim_end_matches('/').to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
+
+/// 判定归档条目名是否安全（**fail-closed**：不认识就当不安全）。
+///
+/// 拒：绝对路径（`/x`、`C:\x`）、任一路径段为 `..`、空名。
+/// 这两类逃逸靠 tar 自身实现的口径并不可靠（GNU tar 拒 `..`、bsdtar 报错退出，
+/// 但两者对绝对路径的处理不同，且都可能随版本变化），故在调用侧自己判一遍：
+/// 归档内容的形状由生产者决定，不该把安全边界寄托在解包器的默认行为上。
+fn check_tar_entry_names(entries: &[String]) -> Result<(), RuntimeError> {
+    for name in entries {
+        let unsafe_reason = if name.starts_with('/')
+            || name.starts_with('\\')
+            || (name.len() > 1 && name.as_bytes()[1] == b':')
+        {
+            Some("absolute")
+        } else if name.split(['/', '\\']).any(|seg| seg == "..") {
+            Some("parent-dir")
+        } else {
+            None
+        };
+        if let Some(kind) = unsafe_reason {
+            return Err(RuntimeError::config(ConfigKind::UnsupportedEntryType {
+                path: name.clone(),
+                kind: kind.to_string(),
+            }));
+        }
+    }
+    Ok(())
 }
 
 /// 写文件（统一 `DirCreateFailed` 构造——同 [`ensure_dir`] 的收敛口径）。
@@ -671,6 +741,8 @@ pub fn update_official_skills(
     ensure_dir(&tmp)?;
     let tgz = tmp.join("official.tar.gz");
     write_file(&tgz, &tarball)?;
+    // **解包前**先列条目：绝对路径 / `..` 段一律 fail-closed，不写任何字节出去。
+    check_tar_entry_names(&tar_list_entries(&tgz)?)?;
     let extract = tmp.join("x");
     ensure_dir(&extract)?;
     let unpacked = run_tar(&tgz, &extract)?;
@@ -710,6 +782,11 @@ pub fn update_official_skills(
     }
     ensure_dir(&dest)?;
     // 逐条拷（每条必须含 SKILL.md 才算技能；其余文件照拷，支持技能带附件）。
+    //
+    // 拷贝失败时**清掉 dest**：`official/` 是"整体替换"语义的一层，留下半成品会让
+    // 用户看到一部分技能、且 `.official.json` 没写（下次仍判"有更新"）——
+    // 半成品比空目录更难诊断。整层原子替换（先拷临时目录再换名）是更大的改动，
+    // 当前只在失败时回滚，不改变成功路径。
     let mut files = 0u64;
     let mut count = 0u64;
     for sub in read_dir_entries(&src)? {
@@ -723,8 +800,17 @@ pub fn update_official_skills(
         if !sub.is_dir() || !sub.join(soxbot_core::prompt::SKILL_FILE).is_file() {
             continue;
         }
-        files += copy_dir(&sub, &dest.join(&id))?;
-        count += 1;
+        match copy_dir(&sub, &dest.join(&id)) {
+            Ok(n) => {
+                files += n;
+                count += 1;
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dest);
+                let _ = std::fs::remove_dir_all(&tmp);
+                return Err(e);
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(&tmp);
 
@@ -1336,6 +1422,123 @@ mod tests {
         std::fs::read(&out).expect("读 tgz")
     }
 
+    /// 构造一个把任意条目塞进 `skills/<top>/skills/` 的 tar.gz（离线夹具）。
+    ///
+    /// 用**真实 symlink** 打包（`tar` 保留链接类型），不靠 Python——测试不引入新依赖。
+    /// `rel` 是要额外塞进去的**相对**路径（如 `x/passwd`）。
+    fn make_official_tgz_with_symlink(top: &str, id: &str, rel: &str, target: &str) -> Vec<u8> {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let skills = dir.path().join(top).join("skills");
+        let d = skills.join(id);
+        std::fs::create_dir_all(&d).expect("建技能目录");
+        std::fs::write(d.join("SKILL.md"), format!("---\nname: {id}\n---\n")).expect("写");
+        let link_path = d.join(rel);
+        if let Some(parent) = link_path.parent() {
+            std::fs::create_dir_all(parent).expect("建链接父目录");
+        }
+        std::os::unix::fs::symlink(target, &link_path).expect("建符号链接");
+        let out = dir.path().join("a.tar.gz");
+        let st = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&out)
+            .arg("-C")
+            .arg(dir.path())
+            .arg(top)
+            .status()
+            .expect("tar");
+        assert!(st.success(), "tar 打包成功");
+        std::fs::read(&out).expect("读 tgz")
+    }
+
+    /// m1：**包内符号链接** ⇒ 拒绝（不把链接目标内容当技能正文拷进 official/）。
+    ///
+    /// 这是评审 m1 的核心面：`std::fs::copy` 会跟随链接，若放行，
+    /// `~/.soxbot/skills/official/<id>/passwd` 就是 `/etc/passwd` 的副本，
+    /// 并可经 `/skill` 工具进入 system prompt。
+    #[test]
+    fn m1_symlink_entry_is_rejected() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        let tgz = make_official_tgz_with_symlink("skills-abc1234", "alpha", "passwd", "/etc/passwd");
+        let e = update_official_skills(
+            &paths,
+            1,
+            move |url, _h, _t, _m| {
+                if url.contains("/commits/") {
+                    Ok(b"abc1234\n".to_vec())
+                } else {
+                    Ok(tgz.clone())
+                }
+            },
+            |_| None,
+        )
+        .expect_err("含符号链接的包必拒");
+        let msg = format!("{e}");
+        assert!(msg.contains("symlink"), "错误须点名链接类型：{msg}");
+        // 且**没有**任何内容被落下（失败不写半成品）。
+        assert!(
+            !soxbot_core::prompt::official_dir(&skills_root(&paths)).exists()
+                || soxbot_core::prompt::official_count_entries(&skills_root(&paths)) == 0,
+            "失败不得留下已落盘条目"
+        );
+    }
+
+    /// m1：归档条目含 `..` 段 ⇒ **解包前**就拒（不依赖 tar 自身对 `..` 的口径）。
+    #[test]
+    fn m1_parent_dir_entry_is_rejected_by_name_check() {
+        assert!(check_tar_entry_names(&["skills-abc/../../escape.txt".to_string()]).is_err());
+        assert!(check_tar_entry_names(&["skills-abc/skills/x/SKILL.md".to_string()]).is_ok());
+        // 绝对路径同样拒（`/x`、`C:\x`）。
+        assert!(check_tar_entry_names(&["/etc/passwd".to_string()]).is_err());
+        assert!(check_tar_entry_names(&["C:\\Windows\\x".to_string()]).is_err());
+        // 名字里含 `..` 但不作为独立段的**不**误伤（`a..b` 是合法文件名）。
+        assert!(check_tar_entry_names(&["skills-abc/a..b.md".to_string()]).is_ok());
+    }
+
+    /// m1：真实归档里带 `..` 的条目 ⇒ `update_official_skills` 返回点名错误的 fail-closed。
+    #[test]
+    fn m1_parent_dir_archive_fails_closed_end_to_end() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        // 用 `tar -s` 造一条带 `..` 的条目名（`-s` 在 bsdtar 与 GNU tar 上都支持，
+        // `--transform` 是 GNU 专有，macOS 的 bsdtar 会直接拒绝）。
+        let tgz = {
+            let d = tempfile::tempdir().expect("tmpdir");
+            let skills = d.path().join("skills-abc1234").join("skills");
+            std::fs::create_dir_all(skills.join("alpha")).expect("建");
+            std::fs::write(skills.join("alpha").join("SKILL.md"), "---\nname: alpha\n---\n")
+                .expect("写");
+            let out = d.path().join("a.tar.gz");
+            let st = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&out)
+                .arg("-s")
+                .arg("|^skills-abc1234/skills/alpha/SKILL.md|skills-abc1234/../escape.txt|")
+                .arg("-C")
+                .arg(d.path())
+                .arg("skills-abc1234")
+                .status()
+                .expect("tar");
+            assert!(st.success(), "tar 打包成功");
+            std::fs::read(&out).expect("读")
+        };
+        let e = update_official_skills(
+            &paths,
+            1,
+            move |url, _h, _t, _m| {
+                if url.contains("/commits/") {
+                    Ok(b"abc1234\n".to_vec())
+                } else {
+                    Ok(tgz.clone())
+                }
+            },
+            |_| None,
+        )
+        .expect_err("含 .. 条目的包必拒");
+        let msg = format!("{e}");
+        assert!(msg.contains("parent-dir"), "错误须点名原因：{msg}");
+    }
+
     /// S5：拉取成功——`official/<id>/SKILL.md` 落盘 + `.official.json` 记 sha 与条目数。
     #[test]
     fn s5_update_official_skills_installs_and_writes_meta() {
@@ -1365,7 +1568,7 @@ mod tests {
         let meta = soxbot_core::prompt::official_read_meta(&skills_root(&paths)).expect("元数据");
         assert_eq!(meta.sha, sha);
         assert_eq!(meta.skills, 2);
-        assert_eq!(meta.updated_at, 1_700_000_000);
+        assert_eq!(meta.updated_at, Some(1_700_000_000));
         // registry 不被官方拉取污染（两个函数语义分离）。
         assert!(registry_load(&paths).expect("registry").is_empty());
     }
@@ -1994,13 +2197,24 @@ mod tests {
             .expect_err("skills 是文件时必拒");
         assert!(format!("{e}").contains("skills"), "{e}");
         // 正常路径：可写时必须写成功。
+        // n3：这里必须用**可信**的纪元秒——旧的 `7`（1970-01-01 后 7 秒）按新判据属
+        // "时钟不可信"，会被有意省略；本测试要验的是"可写时写得进去"，不是退化值。
         let sk2 = dir.path().join("skills2");
         std::fs::create_dir_all(&sk2).expect("建");
-        persist_official_meta(&sk2, "abc1234", "soxbot/skills", 7, 3).expect("可写时必成功");
+        let trusted = soxbot_core::prompt::MIN_PLAUSIBLE_EPOCH_SECS + 7;
+        persist_official_meta(&sk2, "abc1234", "soxbot/skills", trusted, 3).expect("可写时必成功");
         let m = soxbot_core::prompt::official_read_meta(&sk2).expect("读回");
         assert_eq!(m.sha, "abc1234");
         assert_eq!(m.skills, 3);
-        assert_eq!(m.updated_at, 7);
+        assert_eq!(m.updated_at, Some(trusted));
+
+        // n3 反向对照：不可信时钟 ⇒ 键被省略（读回 None），但**写入本身仍成功**
+        // ——退化时间不是失败理由，只是"这条记录不可作为时间依据"。
+        let sk3 = dir.path().join("skills3");
+        std::fs::create_dir_all(&sk3).expect("建");
+        persist_official_meta(&sk3, "def5678", "soxbot/skills", 7, 1).expect("不可信时钟仍应写成功");
+        let m3 = soxbot_core::prompt::official_read_meta(&sk3).expect("读回");
+        assert_eq!(m3.updated_at, None, "不可信时钟不得落成时间值");
     }
 
     /// S5：元数据写入失败 ⇒ 结构化错误（在 `write_meta` 这一层触发，稳定可测）。
@@ -2015,7 +2229,7 @@ mod tests {
             &soxbot_core::prompt::OfficialMeta {
                 sha: "abc1234".to_string(),
                 repo: "soxbot/skills".to_string(),
-                updated_at: 0,
+                updated_at: None,
                 skills: 1,
             },
         )
