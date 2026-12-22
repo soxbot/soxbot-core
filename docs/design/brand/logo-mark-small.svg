@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 115.388 124.7214" width="115.388" height="124.7214" fill="none">
+  <!-- φ-S · 一点 — 简化形（用于 < 24px：favicon 16/32）
+       t=20，间隙压到 t/3，点直径 ×1.2。零 filter、零渐变。 -->
+  <path d="M 74.7214 42.3607 A 32.3607 32.3607 0 0 0 10 42.3607 L 62.3607 94.7214 A 20 20 0 0 1 22.3607 94.7214" stroke="#0B0B0D" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="103.388" cy="114.7214" r="12" fill="#0B0B0D"/>
+</svg>

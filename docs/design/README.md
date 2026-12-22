@@ -13,6 +13,7 @@
 | `diagrams/issue-{ID}/` | 复杂图表的自包含 HTML（Issue 中链接引用） |
 | [`decisions/`](decisions/README.md) | **架构决策记录（ADR）**：背景、选项、决策、后果、替代方案、待验证事项 |
 | [`product/`](product/README.md) | **产品设计**：术语表、功能清单与 CLI/TUI 外部契约、用户与场景、各 Studio 细化 |
+| [`brand/`](brand/brand-spec.md) | **品牌规范**（sox.bot 标记 / 色彩 / 字标 / 与 FastSox 的家族边界 / 拒做清单）。几何唯一真相源 `scripts/gen-brand-assets.mjs`，位图由 `scripts/gen-brand-png.mjs` 派生 |
 
 ## 与 Issue 的关系
 

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 780" width="1500" height="780">
+  <rect width="1500" height="780" fill="#F4F1EA"/>
+  <text x="750" y="72" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="34" font-weight="600" fill="#0B0B0D">家族并排验收图 — 同一家族，两个产品</text>
+  <text x="750" y="112" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="19" fill="#6b6b6b">都读作 S —— 一个锐利（闪电），一个几何（等线 + 45°）；一个渐变橙，一个单色墨 + 一个点</text>
+
+  <line x1="750" y1="170" x2="750" y2="700" stroke="#0B0B0D" stroke-opacity="0.15" stroke-width="1.5"/>
+
+  <!-- sox.bot -->
+  <g transform="translate(190 210) scale(0.72)">
+    <path d="M 373.6068 211.8034 A 161.8034 161.8034 0 0 0 50 211.8034 L 311.8034 473.6068 A 100 100 0 0 1 111.8034 473.6068" stroke="#0B0B0D" stroke-width="100" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="535.4102" cy="573.6068" r="50" fill="#0B0B0D"/>
+  </g>
+  <text x="375" y="640" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="52" font-weight="600" letter-spacing="-1.5" fill="#0B0B0D">sox.bot</text>
+  <text x="375" y="690" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="20" fill="#6b6b6b">几何等线 S · 圆端 · 无锐角 · 单色 · 独立点</text>
+
+  <!-- FastSox -->
+  <defs>
+    <linearGradient id="lightningGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#FF9500"/>
+      <stop offset="100%" style="stop-color:#F7EED8"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(1080 330)">
+    <g transform="scale(4.2)"><path d="M22 -38 L-8 -38 L-22 -5 L8 -5 L-28 42 L2 42 L22 5 L-8 5 Z" 
+          fill="url(#lightningGrad)"/></g>
+  </g>
+  <text x="1080" y="640" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="52" font-weight="600" letter-spacing="-1.5" fill="#FF9500">FastSox</text>
+  <text x="1080" y="690" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="20" fill="#6b6b6b">直线多边形闪电 S · 锐角 · 渐变橙→香草（既有，不改）</text>
+</svg>
