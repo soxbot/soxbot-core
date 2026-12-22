@@ -3082,25 +3082,52 @@ fn runtime_paths_for_check(
 ///
 /// `fetch`/`env` 注入：生产传 [`soxbot_runtime::installer::official_fetch`] /
 /// [`soxbot_runtime::installer::official_env`]；测试传假实现（**不打真实网络**）。
-/// 无 `skill_roots.user`（测试/异常装配）⇒ 不起线程（返回 `false`）。
+/// 无 `skill_roots.user`（测试/异常装配）⇒ 不起线程（返回 `None`）。
+///
+/// 返回 `JoinHandle` 而非丢弃：`run_tui` 正常返回前 `join()` 一次（线程内最多阻塞
+/// `OFFICIAL_SHA_TIMEOUT_SECS`，有界不卡死）——否则进程退出时可能仍有线程在跑，
+/// 属"有界但不可观测"的资源面。**同时**这也让「线程是否起来了」在调用侧可见
+/// （`None` = 没起），调用方据此可在 `--verbose` 下区分「没起线程」与「线程离线」。
 #[must_use]
 fn spawn_startup_official_check(
     skill_roots: &soxbot_core::prompt::SkillRoots,
     fetch: impl Fn(&str, &[(&str, String)], u64, u64) -> Result<Vec<u8>, String> + Send + 'static,
     env: impl Fn(&str) -> Option<String> + Send + 'static,
     tx: &std::sync::mpsc::Sender<soxbot_runtime::installer::OfficialCheck>,
-) -> bool {
-    let Some(paths) = runtime_paths_for_check(skill_roots) else {
-        return false;
-    };
+) -> Option<std::thread::JoinHandle<()>> {
+    let paths = runtime_paths_for_check(skill_roots)?;
     let tx = tx.clone();
-    std::thread::spawn(move || {
+    Some(std::thread::spawn(move || {
         let status =
             soxbot_runtime::installer::check_official_update_status(&paths, fetch, env);
         // 发送失败（主循环已退出）忽略。
         let _ = tx.send(status);
-    });
-    true
+    }))
+}
+
+/// **m3**：回收启动检查线程（有界——线程内单次请求 ≤ `OFFICIAL_SHA_TIMEOUT_SECS`）。
+///
+/// `run_tui` 在**每条退出路径**上调用它：先 `join` 再返回，避免"进程退出时线程仍在跑"。
+/// 若线程 panic 则吞掉（检查失败不该升级成退出路径的 panic；用户已收到或本就不需提示）。
+fn join_startup_official_check(handle: Option<std::thread::JoinHandle<()>>) {
+    if let Some(h) = handle {
+        let _ = h.join();
+    }
+}
+
+/// 启动检查线程的**回收守卫**：`run_tui` 的局部变量，随函数退出（含早退/`?`/panic 展开）
+/// 自动 `join`。
+///
+/// 为什么用 Drop 而不是在每个 `return` 前面写一句 `join`：`run_tui` 有 3 条返回路径
+/// （两处 `TuiExit::Error` + 末尾 `TuiExit::Quit`），逐点写会漏——而"漏一个"等于没做，
+/// 且将来新增返回路径时不会有任何提示。Drop 守卫把「必须回收」变成结构性的，
+/// 新增退出路径无需同步修改。
+struct StartupCheckGuard(Option<std::thread::JoinHandle<()>>);
+
+impl Drop for StartupCheckGuard {
+    fn drop(&mut self) {
+        join_startup_official_check(self.0.take());
+    }
 }
 
 /// **S6**：`/update skills` 的核心（**可测**——注入 fetch/env，主循环两处只调用它）。
@@ -6775,12 +6802,13 @@ pub fn run_tui(
     // 主循环非阻塞 `try_recv`，有更新/离线才 push 一行，`UpToDate`/`NotInstalled` 静默）。
     let (official_check_tx, official_check_rx) =
         std::sync::mpsc::channel::<soxbot_runtime::installer::OfficialCheck>();
-    let _official_check_spawned = spawn_startup_official_check(
+    // m3：守卫持句柄 ⇒ `run_tui` 任一退出路径（含早退/panic 展开）都会 join 回收线程。
+    let _official_check_guard = StartupCheckGuard(spawn_startup_official_check(
         &skill_roots,
         soxbot_runtime::installer::official_fetch,
         soxbot_runtime::installer::official_env,
         &official_check_tx,
-    );
+    ));
     // 审批桥（ask_rx/ans_tx）由调用方注入：生产 = main.rs 的 y/a/n 键桥；测试 = 直答钩子。
 
     // **#198 T4**：价格源后台线程——TTL 预热 + 定时续期，主循环只读缓存零阻塞
@@ -21591,7 +21619,7 @@ mod tests {
             |_k: &str| None,
             &tx,
         );
-        assert!(spawned, "有 user 根应起线程");
+        assert!(spawned.is_some(), "有 user 根应起线程");
         let got = rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("通道应收到状态");
@@ -21602,6 +21630,8 @@ mod tests {
                 to: "def5678".into()
             }
         );
+        // m3：构造侧一并验回收（线程已发完，join 立即返回）。
+        join_startup_official_check(spawned);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -21620,8 +21650,35 @@ mod tests {
             |_k: &str| None,
             &tx,
         );
-        assert!(!spawned, "无 user 根不应起线程");
+        assert!(spawned.is_none(), "无 user 根不应起线程");
         assert!(rx.try_recv().is_err(), "不应有任何发送");
+    }
+
+    /// **m3 验收**：回收守卫在 Drop 时 join——用「线程睡眠」让「未回收」可观测。
+    ///
+    /// 手法：线程内睡 120ms 后置位原子旗；守卫 drop 后旗必须**已为 true**。
+    /// 若守卫不 join（旧实现直接丢弃句柄），drop 返回时线程通常仍在睡 ⇒ 旗为 false ⇒ 红。
+    #[test]
+    fn m3_startup_check_guard_joins_on_drop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let done = Arc::new(AtomicBool::new(false));
+        let d2 = Arc::clone(&done);
+        {
+            let handle = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                d2.store(true, Ordering::SeqCst);
+            });
+            let _guard = StartupCheckGuard(Some(handle));
+            assert!(!done.load(Ordering::SeqCst), "drop 之前线程应还在睡");
+        }
+        assert!(
+            done.load(Ordering::SeqCst),
+            "守卫 drop 后线程必须已结束（否则 run_tui 退出时线程仍在跑）"
+        );
+
+        // `None`（没起线程）也必须安全——不能 panic、不能等。
+        drop(StartupCheckGuard(None));
     }
 
 

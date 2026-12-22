@@ -189,6 +189,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | 早期信号 | 启动后提示无技能（官方未安装）；模型看不到 MCP 工具；`/skills` 段头从 `builtin N` 变为 `official N`；`config.json` 未改却少了工具 |
 | 回滚方案 | tag 未打前 `git reset`；tag 后 `git revert` 本批提交。本批无协议改动（L3 零 proto），无需数据迁移；用户侧回滚只需 `git checkout` 到 `v0.11.1` 的二进制（`~/.soxbot/` 下的 `docs/` 与 `skills/official/` 为新增目录，回滚后可留可删） |
 | 已知未闭环 | ① 官方技能仓库 `soxbot/skills` 中 `to-backlog` / `socratic-plan` / `subagent-orchestration` 三篇正文含**本仓路径**（跨仓库内容需另案改写）；② 实账号验证 ChatGPT / Gemini OAuth 未做（订阅模型清单暂复制 API key 条目）；③ `crates/core/skills/` 目录已成孤儿（S3 后无引用），是否删除未决；④ 既有 time-based flake `attach_watch_approval_answer_roundtrip`（20s deadline，`crates/cli/tests/cli_entry.rs`，本批未触碰）；⑤ 独立评审 4 条未在本批修的 minor/nit（m1 解包路径守卫 / m3 线程回收 / m4 夹具行号 / n3 `updated_at` 退化值）已转轻轨待办并记 `fastlane.md`；⑥ **增量覆盖率判据的适用边界**（见 §3 「诚实边界」块）：它只在「`merge-base` 与 `HEAD` 之间有新增生产区域」时求值；代码先并回 `main` 再跑发布门的批次形态下会打印 `NO_ADDED_PROD_REGIONS`，届时须按本批的处理方式在 §3 如实留痕 |
+| 发布后处置（2026-12-22，轻轨 `5893eac` / `4b6989c`） | 上表 ①③⑤ 已闭环，②④⑥ 仍开放：① `soxbot/skills` 三篇正文已去本仓化（`4369352`：具体路径标注为 soxbot 默认值、按"角色"而非"位置"命名、项目专有机制改为条件式），并删掉 `crates/core/skills/`（②③）——删除前逐篇比对确认其内容在官方仓库中完整保留（4 篇逐字相同，3 篇差异正是上述去本仓化，即官方版本更新）；⑤ 四条 minor/nit 全部处置（m1 加解包前条目名校验 + `copy_dir` 拒非普通文件 + 拷贝失败回滚 `official/`；m3 `JoinHandle` 经 Drop 守卫回收，覆盖全部退出路径；m4 夹具 hunk 由 `git diff` 实测并断言等于手算值；n3 `updated_at` 改 `Option`，见 **ADR-067**——该改动落在不可逆面清单的路径近似盲区，故未走自动契约判定而由 ADR 显式登记）。② **实账号 OAuth 验证**仍需真实订阅账号；④ 既有 flake 未触碰；⑥ 判据边界本身不变。 |
 
 ## 7. 发布动作清单
 

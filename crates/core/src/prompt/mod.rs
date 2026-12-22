@@ -22,13 +22,13 @@ pub use assembly::{
 pub use builtin::{BASE_PROMPT_VERSION, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
 pub use official::{
-    OFFICIAL_ARCHIVE_SUBDIR, OFFICIAL_DEFAULT_REF, OFFICIAL_MAX_BYTES, OFFICIAL_META_FILE,
-    OFFICIAL_REF_ENV, OFFICIAL_REPO, OFFICIAL_REPO_ENV, OFFICIAL_SHA_TIMEOUT_SECS,
-    OFFICIAL_TARBALL_TIMEOUT_SECS, OfficialMeta, count_entries as official_count_entries,
-    git_ref as official_git_ref, meta_path as official_meta_path, official_dir,
-    parse_sha as official_parse_sha, read_meta as official_read_meta, repo as official_repo,
-    sha_url as official_sha_url, tarball_url as official_tarball_url,
-    write_meta as official_write_meta,
+    MIN_PLAUSIBLE_EPOCH_SECS, OFFICIAL_ARCHIVE_SUBDIR, OFFICIAL_DEFAULT_REF, OFFICIAL_MAX_BYTES,
+    OFFICIAL_META_FILE, OFFICIAL_REF_ENV, OFFICIAL_REPO, OFFICIAL_REPO_ENV,
+    OFFICIAL_SHA_TIMEOUT_SECS, OFFICIAL_TARBALL_TIMEOUT_SECS, OfficialMeta,
+    count_entries as official_count_entries, git_ref as official_git_ref,
+    meta_path as official_meta_path, official_dir, parse_sha as official_parse_sha,
+    read_meta as official_read_meta, repo as official_repo, sha_url as official_sha_url,
+    tarball_url as official_tarball_url, write_meta as official_write_meta,
 };
 pub use roles::{
     RoleError, RoleSection, list_roles, load_role, load_role_can_delegate, load_role_policy,
