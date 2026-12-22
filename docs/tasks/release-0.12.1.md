@@ -1,6 +1,6 @@
 # Release Note — 0.12.1（补丁版：官方技能解包守卫 + 评审遗留处置）
 
-> **状态：发布门（round 2）passed=5 failed=0 not_implemented=0 manual=1** ——本文件为发布门（B 轨）唯一文档产出。
+> **状态：发布门（第 4 次执行）passed=5 failed=0 not_implemented=0 manual=1**；独立评审 round-2 复评 **B+ 90/100，0 blocker / 0 major，判定可放行** ——本文件为发布门（B 轨）唯一文档产出。
 > 独立评审（MANUAL 步）的结论**以 [`docs/tasks/release-0.12.1-review.md`](release-0.12.1-review.md) 为准**（由评审方产出，实现者不预填）。
 
 - 版本：`0.12.1`
@@ -57,7 +57,9 @@ git log --oneline v0.12.0..HEAD
 | 2026-12-22 | `bash scripts/gate.sh all` | `passed=11 failed=0 not_implemented=0`（于 `12dcbdd`，109.4s） |
 | 2026-12-22 | `bash scripts/gate.sh all` | `passed=11 failed=0 not_implemented=0`（于 `505842e` 合并树，109.4s） |
 | 2026-12-22 | `bash scripts/release-gate.sh --version 0.12.1` | round 1 `passed=5 failed=0 not_implemented=0 manual=1`（于 `3110e10`，540.1s，含 GATE-ALL 复跑） |
-| 2026-12-22 | `bash scripts/release-gate.sh --version 0.12.1` | round 2 `passed=5 failed=0 not_implemented=0 manual=1`（于 `ae0b5c3`，529.1s，整改后重跑） |
+| 2026-12-22 | `bash scripts/release-gate.sh --version 0.12.1` | round 2 `passed=5 failed=0 not_implemented=0 manual=1`（于 `ae0b5c3`，529.1s，round-1 整改后重跑） |
+| 2026-12-22 | `bash scripts/release-gate.sh --version 0.12.1` | round 3 `passed=4 failed=1`（164.7s）——负例干净树守卫拒绝（报告未提交），**非代码缺陷** |
+| 2026-12-22 | `bash scripts/release-gate.sh --version 0.12.1` | round 4 `passed=5 failed=0 not_implemented=0 manual=1`（380.9s，round-2 整改后重跑） |
 
 > 本批在 0.12.0 收口后立即进行，其间每次提交树均经过全量门禁。
 >
@@ -81,7 +83,14 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 **round 1**（2026-12-22，于 `3110e10`，耗时 540.1s）：`passed=5 failed=0 not_implemented=0 manual=1`。
 评审给出 3 major / 5 minor / 1 nit（C 76/100，判不可发布）⇒ 整改后重跑。
 
-**round 2**（2026-12-22，于 `ae0b5c3`，耗时 529.1s）：
+**round 2**（2026-12-22，于 `ae0b5c3`，耗时 529.1s）—— 复评判 B+ 90/100 可放行，但列 5 minor + 1 nit
+（m-1~m-5、n-1）⇒ 本批一并处置后重跑。
+
+**round 3**（于 `35c26bb`，耗时 **164.7s**）: `passed=4 failed=1` —— **阻塞**，
+原因是 `NEGATIVE: negative-tests.sh rc=2 工作区不干净`（我把 round-2 复评报告搬进 worktree 后
+未提交，负例的干净树守卫 fail-closed）。**非代码缺陷**；提交该报告后重跑。
+
+**round 4**（2026-12-22，于 `35c26bb` 之后的工作树，耗时 380.9s）：
 
 ```text
 RELEASE GATE SUMMARY  version=0.12.1 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
@@ -111,21 +120,30 @@ RELEASE GATE SUMMARY  version=0.12.1 passed=5 failed=0 not_implemented=0 manual=
 
 | 项 | 内容 |
 | --- | --- |
-| 评审者 | （待派发只读子代理） |
+| 评审者 | 两个独立只读子代理（round 1 与 round 2），均独立于实现者 |
 | 评审范围 | `v0.12.0..HEAD` diff（安全 / 资源 / 架构偏离） |
-| 结论 | （待填） |
-| 产出文件 | `docs/tasks/release-0.12.1-review.md` |
-| 未决 finding | （待填） |
+| 结论 | **round 1**：不可发布，C 76/100（0 blocker / 3 major / 5 minor / 1 nit）<br>**round 2（复评）**：**可放行（无条件）**，B+ 90/100（0 blocker / 0 major / 5 minor / 1 nit） |
+| 产出文件 | `docs/tasks/release-0.12.1-review.md`（round 1）<br>`docs/tasks/release-0.12.1-review-round2.md`（round 2） |
+| 未决 finding | **无**。round-1 的 3 major 全部关闭（F-1/F-2/F-3）；round-2 的 5 minor + 1 nit 由本批一并处置（m-1 如实记录为门禁 NOT-APPLICABLE 而非缺陷，见 ADR-068 附段） |
 
 ## 5. 评分与评级
 
-- 评级：（待填）
-- 得分：（待填） / 100
+- 评级：**B+**（以 round-2 复评为准：可放行、0 major）
+- 得分：**90** / 100
 - 扣分台账：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 | --- | --- | --- | --- | --- |
-| | | | | |
+| 2026-12-22 | round 1 | F-1 符号链接目录逃逸（守卫只拦文件级链接） | −8 | 评审 round 1 |
+| 2026-12-22 | round 1 | F-2 更新失败会先删旧层（数据丢失窗口） | −6 | 评审 round 1 |
+| 2026-12-22 | round 1 | F-3 Release Note 称品牌线未推送（实际已推送） | −4 | 评审 round 1 |
+| 2026-12-22 | round 1 | F-4~F-8 五项 minor 各 −1 | −5 | 评审 round 1 |
+| 2026-12-22 | round 1 | F-9 nit | −1 | 评审 round 1 |
+| 2026-12-22 | round 2 | m-2 读取线程 panic 被静默成空输出（解包前守卫可空转） | −4 | 评审 round 2 |
+| 2026-12-22 | round 2 | m-3/m-5 主题表过期、m-4 ADR 漏列、n-1 断言选错字符串 | −4 | 评审 round 2 |
+| 2026-12-22 | round 2 | m-1 计时断言未登记进内部审计表（判 NOT-APPLICABLE，如实保留） | −2 | 评审 round 2 |
+
+> round-1 扣分后为 76；整改关闭 3 major 后在 round 2 回升至 90。
 
 ## 6. 风险与回滚
 
@@ -157,9 +175,9 @@ RELEASE GATE SUMMARY  version=0.12.1 passed=5 failed=0 not_implemented=0 manual=
 
 ## 7. 发布动作清单
 
-- [ ] 发布门 `failed=0`
-- [ ] 独立评审完成且无未决 finding
-- [ ] `not_implemented` 已由业主明示接受（或本批无）
-- [ ] 版本号已按规则递增并提交
+- [x] 发布门 `failed=0`（第 4 次执行 `passed=5 failed=0 not_implemented=0 manual=1`）
+- [x] 独立评审完成且无未决 finding（round-1 3 major 全闭；round-2 判可放行）
+- [x] `not_implemented` 已由业主明示接受（或本批无）—— **本批无**
+- [x] 版本号已按规则递增并提交（0.12.0 → 0.12.1，`z` 段）
 - [ ] tag 已创建并推送
 - [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
