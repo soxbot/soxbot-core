@@ -4996,15 +4996,14 @@ EOF_HUNK
   # 这样夹具形状一漂，本组当场红——而不是让 (ii)/(iv) 假绿。
   seg1="$hunk_start"
   seg2=$((hunk_start + hunk_count - 1))
-  if [ "$hunk_count" != "2" ]; then
-    ko "$CASE g4c_setup 实测 hunk 行数 $hunk_count != 2（夹具写入形状已变，需同步负例断言）"
-    return 1
-  fi
-  # 显式登记「手算值 == 实测值」：本行是夹具形状的**唯一**真源断言。
-  # 手算（`2..3`）今天仍对，但它只是事后核对的锚点，不再是喂给判据的输入——
-  # 输入一律来自上面的 `git diff` 实测，故夹具写入形状变化时本组会先红。
-  assert_eq "2" "$seg1" "g4c 夹具：实测 hunk 起点与手算值一致"
-  assert_eq "3" "$seg2" "g4c 夹具：实测 hunk 终点与手算值一致"
+  # 期望行数按模式区分（两种模式的新增行数**本就不同**——不是"允许漂移"）：
+  #   - notests：`// base` 三行 → 新增 2 行（hunk `+2,2` ⇒ 2..3）；
+  #   - tests  ：`// base` 四行 → 新增 3 行（hunk `+2,3` ⇒ 2..4），把新增行推到 mod tests 之后。
+  # 断言的是「实测 == 该模式下的手算值」；任何一侧变化都会让本组先红。
+  local want_start want_end
+  if [ "$intests" = "tests" ]; then want_start=2; want_end=4; else want_start=2; want_end=3; fi
+  assert_eq "$want_start" "$seg1" "g4c 夹具：实测 hunk 起点与手算值一致"
+  assert_eq "$want_end" "$seg2" "g4c 夹具：实测 hunk 终点与手算值一致"
   printf '{"data":[{"files":[{"filename":"%s/crates/x/src/a.rs","segments":[[%s,1,%s,true,true,false],[%s,1,%s,true,true,false]],"summary":{"regions":{"count":2,"covered":0,"notcovered":2,"percent":0}}}]}]}' \
     "$repo" "$seg1" "$cov" "$seg2" "$cov" >"${TMP_BASE}/g4c_seg.json"
   printf '{"data":[{"files":[{"filename":"%s/crates/x/src/a.rs","summary":{}}]}]}' "$repo" >"${TMP_BASE}/g4c_so.json"
