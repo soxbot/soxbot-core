@@ -128,10 +128,15 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 > 该判据本身是在本批内（`cc867aa`）随 S5 引入的，运行发布门时它的基线
 > `origin/main` 已含 `bccbe93`（S1–S10 全部内容）⇒ `git diff base HEAD` 对
 > `crates/*/src/*.rs` 为空 ⇒ 判据打印 `NO_ADDED_PROD_REGIONS` 并放行。
-> 该判据对**下一批**（基线已是本批之后的 `main`）起生效。
+> 该判据对**分支上的切片门禁**生效——只有在 `git merge-base origin/main HEAD` 与 `HEAD`
+> 之间确实存在 `crates/*/src/*.rs` 新增区域时，它才会求值。**任何已经把代码并回 `main`
+> 之后再跑的门禁**（本批就是这个形态：`bccbe93` 先并 `main` 再推 `origin/main`，
+> 随后才在 `release/0.12.0` 上跑发布门）本判据仍会打印 `NO_ADDED_PROD_REGIONS`。
+> 即：它不是「第一批之后自动生效」，而是「基线落后于改动时才生效」。
 > S1–S10 期间该切片的实际覆盖证据不是这条判据，而是每一切片提交前**逐条**测得的
-> 区域覆盖（94.00–94.02%）与新增生产代码覆盖（96.12–98.37%），逐条记在
-> `docs/tasks/fastlane.md`。**不得**把本节的「增量判据不适用」读作「本批新增代码已被该判据验证」。
+> 区域覆盖（94.00–94.02%）与新增生产代码覆盖（**95.47–98.37%**；下限值来自 S10
+> `15bdc0d`，最高值来自 S5 `cc867aa`），逐条记在 `docs/tasks/fastlane.md`。
+> **不得**把本节的「增量判据不适用」读作「本批新增代码已被该判据验证」。
 
 ## 4. 独立评审（MANUAL 步）
 
@@ -139,7 +144,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | --- | --- |
 | 评审者 | 独立评审子代理（reviewer 角色，只读，独立于实现者） |
 | 评审范围 | `git diff v0.11.1..HEAD`（61 文件，+7803/−437，量于 `8fe3576`） |
-| 结论 | 以 `docs/tasks/release-0.12.0-review.md` 为准（实现者不预填）；评审方给出 **0 blocker / 1 major / 4 minor / 3 nit**、评级 **C（需修改后放行）78/100**，并声明 M1（文档增补）为唯一放行条件 |
+| 结论 | 以 `docs/tasks/release-0.12.0-review.md` 为准（实现者不预填）；round 1：**0 blocker / 1 major / 4 minor / 3 nit**，评级 C 78/100；round 2 复评（§7）：**可发布，0 blocker / 0 major / 1 minor / 2 nit，评级 B 87/100** |
 | 产出文件 | `docs/tasks/release-0.12.0-review.md` |
 | 未决 finding | 无 blocker；以下 finding 已在打 tag 前处置（见下行） |
 
@@ -149,7 +154,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | --- | --- | --- |
 | M1 增量覆盖率判据未对本批求值、但 §3 把它写成门禁证据 | major | 已处置：§3 补「诚实边界」块说明该判据引入于本批内（`cc867aa`）⇒ 基线已含 S1–S10 ⇒ `NO_ADDED_PROD_REGIONS`，对下一批起生效；S1–S10 的实际覆盖证据逐条在 `fastlane.md`（区域 94.00–94.02%，新增生产 96.12–98.37%） |
 | n2 `skills.rs` 两条 `#[test]` 叠在同一函数上 ⇒ S2 层序验收测试**从未被测试框架收集** | nit | **已修**（代码）：拆回两条各自完整（S2 doc + `#[test]` 归位到它自己的函数）；修后实跑 `cargo test -p soxbot-core --lib s2_layer_subdirectories_scan_into_their_own_sources` → `1 passed` |
-| m2 「内建 15 个工具」与 `TOOL_TABLE` 实际 14 项不符 | minor | **已修**（文案）：Release Note §1 与 `runtime/run.rs`、`tools/registry.rs` 三处硬编码数字改为不写死数字（断言本就是 `tool_names().len()` 派生） |
+| m2 「内建 15 个工具」与 `TOOL_TABLE` 实际 14 项不符 | minor | **已修**：Release Note §1 的数字更正为 **14**（仍为硬编码——那是给人读的事实陈述，不给机器用）；两处代码注释（`runtime/run.rs`、`tools/registry.rs`）改为**不写死数字**，断言继续由 `tool_names().len()` 派生（不造第二个真源）。全仓复核：`15 个` 仅剩两处无关命中（`tui_session.rs` 的调用点数、§4 本表引用 round 1 原文） |
 | n1 `main.rs` 整段重复注释 | nit | **已修**（删重复两行） |
 | m1 官方 tarball 解包无路径遍历 / 符号链接守卫 | minor | 转轻轨待办（记 `fastlane.md`）；当前上限：压缩体 16 MiB（`http_get_bytes` 限长）+ 只从 codeload 固定域名取 |
 | m3 S7 启动检查线程无 `JoinHandle` / 回收 | minor | 转轻轨待办；有界：`timeout_global(6s)` + 单次请求 |
@@ -182,7 +187,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | 主要风险 | ① `mcp_*` 缺省 deferred 改变既有用户行为（装了 MCP 的用户看不到工具，需 `tool_search`）；② 内置技能层移除后，未跑过 `update skills` 的用户技能列表为空（既有用户技能不受影响）；③ 新增 `~/.soxbot/docs/` 写盘面（版本一致时不写，失败只告警不阻断） |
 | 早期信号 | 启动后提示无技能（官方未安装）；模型看不到 MCP 工具；`/skills` 段头从 `builtin N` 变为 `official N`；`config.json` 未改却少了工具 |
 | 回滚方案 | tag 未打前 `git reset`；tag 后 `git revert` 本批提交。本批无协议改动（L3 零 proto），无需数据迁移；用户侧回滚只需 `git checkout` 到 `v0.11.1` 的二进制（`~/.soxbot/` 下的 `docs/` 与 `skills/official/` 为新增目录，回滚后可留可删） |
-| 已知未闭环 | ① 官方技能仓库 `soxbot/skills` 中 `to-backlog` / `socratic-plan` / `subagent-orchestration` 三篇正文含**本仓路径**（跨仓库内容需另案改写）；② 实账号验证 ChatGPT / Gemini OAuth 未做（订阅模型清单暂复制 API key 条目）；③ `crates/core/skills/` 目录已成孤儿（S3 后无引用），是否删除未决；④ 既有 time-based flake `attach_watch_approval_answer_roundtrip`（20s deadline，`crates/cli/tests/cli_entry.rs`，本批未触碰）；⑤ 独立评审 4 条未在本批修的 minor/nit（m1 解包路径守卫 / m3 线程回收 / m4 夹具行号 / n3 `updated_at` 退化值）已转轻轨待办并记 `fastlane.md` |
+| 已知未闭环 | ① 官方技能仓库 `soxbot/skills` 中 `to-backlog` / `socratic-plan` / `subagent-orchestration` 三篇正文含**本仓路径**（跨仓库内容需另案改写）；② 实账号验证 ChatGPT / Gemini OAuth 未做（订阅模型清单暂复制 API key 条目）；③ `crates/core/skills/` 目录已成孤儿（S3 后无引用），是否删除未决；④ 既有 time-based flake `attach_watch_approval_answer_roundtrip`（20s deadline，`crates/cli/tests/cli_entry.rs`，本批未触碰）；⑤ 独立评审 4 条未在本批修的 minor/nit（m1 解包路径守卫 / m3 线程回收 / m4 夹具行号 / n3 `updated_at` 退化值）已转轻轨待办并记 `fastlane.md`；⑥ **增量覆盖率判据的适用边界**（见 §3 「诚实边界」块）：它只在「`merge-base` 与 `HEAD` 之间有新增生产区域」时求值；代码先并回 `main` 再跑发布门的批次形态下会打印 `NO_ADDED_PROD_REGIONS`，届时须按本批的处理方式在 §3 如实留痕 |
 
 ## 7. 发布动作清单
 
