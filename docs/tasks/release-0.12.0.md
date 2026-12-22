@@ -191,9 +191,10 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 ## 7. 发布动作清单
 
-- [ ] 发布门 `failed=0`
-- [ ] 独立评审完成且无未决 finding
-- [ ] `not_implemented` 已由业主明示接受（或本批无）
-- [ ] 版本号已按规则递增并提交
-- [ ] tag 已创建并推送
-- [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
+- [x] 发布门 `failed=0`（round 2，于 `6d4a8bb`：passed=5 failed=0 not_implemented=0 manual=1）
+- [x] 独立评审完成且无未决 finding（round 1 全量评审 + round 2 复评，见 `release-0.12.0-review.md`；
+  round 2 结论 **可发布 B 87/100**，0 blocker / 0 major；1 minor + 2 nit 已在本批以文字修订收口）
+- [x] `not_implemented` 已由业主明示接受（或本批无）——本批**无** `not_implemented`
+- [x] 版本号已按规则递增并提交（0.11.1 → 0.12.0，`2b055bd`）
+- [ ] tag 已创建并推送（待业主指令）
+- [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）（待 tag 之后）
