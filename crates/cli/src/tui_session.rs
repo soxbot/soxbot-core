@@ -3172,14 +3172,21 @@ fn version_check_is_enabled() -> bool {
 /// （技能 = commit sha；版本 = 发布 tag）、离线语义不同（技能告警、版本静默），
 /// 合并会逼出一个"谁都不对"的状态机。
 ///
-/// 返回 `None` = 没起线程（前置条件不满足 / `skill_roots.user` 无 ⇒ 反推不出 `RuntimePaths`）。
+/// 参数 `enabled`：生产传 [`version_check_is_enabled`]（见其注释：开发/测试二进制不查）。
+/// 做成参数而不是在函数内直接调，是为了让「关闭时确实不起线程」这一臂可被测试覆盖。
+///
+/// 返回 `None` = 没起线程（未启用 / `skill_roots.user` 无 ⇒ 反推不出 `RuntimePaths`）。
 #[must_use]
 fn spawn_startup_version_check(
+    enabled: bool,
     skill_roots: &soxbot_core::prompt::SkillRoots,
     fetch: impl Fn(&str, &[(&str, String)], u64, u64) -> Result<Vec<u8>, String> + Send + 'static,
     env: impl Fn(&str) -> Option<String> + Send + 'static,
     tx: &std::sync::mpsc::Sender<soxbot_runtime::version_check::VersionCheck>,
 ) -> Option<std::thread::JoinHandle<()>> {
+    if !enabled {
+        return None;
+    }
     let paths = runtime_paths_for_check(skill_roots)?;
     let tx = tx.clone();
     let current = crate::PLACEHOLDER_VERSION.to_string();
@@ -3189,6 +3196,18 @@ fn spawn_startup_version_check(
         );
         let _ = tx.send(status);
     }))
+}
+
+/// 从版本检查通道**非阻塞**取一条结果并渲染成提示行（主循环每帧调一次）。
+///
+/// 抽成函数的理由：主循环里那一臂（`try_recv` → `sb.push` → 全屏重绘）在测试里
+/// 跑不到（通道空），抽出来才能被覆盖——否则这段"推一行"的接线是**未验证**的。
+#[must_use]
+fn poll_version_check_line(
+    rx: &std::sync::mpsc::Receiver<soxbot_runtime::version_check::VersionCheck>,
+    lang: soxbot_core::i18n::Lang,
+) -> Option<String> {
+    rx.try_recv().ok().and_then(|s| version_check_line(&s, lang))
 }
 
 /// **S6**：`/update skills` 的核心（**可测**——注入 fetch/env，主循环两处只调用它）。
@@ -6875,16 +6894,13 @@ pub fn run_tui(
     // 仅正式构建启用（`version_check_is_enabled`）——开发二进制与测试都不查。
     let (version_check_tx, version_check_rx) =
         std::sync::mpsc::channel::<soxbot_runtime::version_check::VersionCheck>();
-    let _version_check_guard = StartupCheckGuard(if version_check_is_enabled() {
-        spawn_startup_version_check(
-            &skill_roots,
-            soxbot_runtime::installer::official_fetch,
-            soxbot_runtime::installer::official_env,
-            &version_check_tx,
-        )
-    } else {
-        None
-    });
+    let _version_check_guard = StartupCheckGuard(spawn_startup_version_check(
+        version_check_is_enabled(),
+        &skill_roots,
+        soxbot_runtime::installer::official_fetch,
+        soxbot_runtime::installer::official_env,
+        &version_check_tx,
+    ));
     // 审批桥（ask_rx/ans_tx）由调用方注入：生产 = main.rs 的 y/a/n 键桥；测试 = 直答钩子。
 
     // **#198 T4**：价格源后台线程——TTL 预热 + 定时续期，主循环只读缓存零阻塞
@@ -7812,14 +7828,12 @@ pub fn run_tui(
         // 1.4e) **启动版本检查**（0.12.2）：非阻塞拉 version_check_rx。
         // 只有"远端有更新发布"才推一行（含升级命令）；离线/已最新静默。
         // 与技能检查同一套消费形态；同样只读、不改任何文件。
-        if let Ok(status) = version_check_rx.try_recv() {
-            if let Some(line) = version_check_line(&status, crate::tui_style::lang()) {
-                sb.push(&format!("{line}\n"));
-                if fullscreen {
-                    committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
-                }
-                frame_dirty = true;
+        if let Some(line) = poll_version_check_line(&version_check_rx, crate::tui_style::lang()) {
+            sb.push(&format!("{line}\n"));
+            if fullscreen {
+                committed_lines = flush_sb_to_doc(&mut sb, &mut doc, committed_lines);
             }
+            frame_dirty = true;
         }
         // 1.4c) **ADR-033 M3 slice 2**：/ask / /handover 手动面结果轮询（非阻塞拉
         // ask_done_rx；Ok = 已装配文案，Err = 失败文案——三态判定已在 worker 线程
@@ -21778,6 +21792,7 @@ mod tests {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = spawn_startup_version_check(
+            true,
             &roots,
             |_u: &str, _h: &[(&str, String)], _t: u64, _m: u64| {
                 Ok(br#"{"tag_name":"v99.0.0"}"#.to_vec())
@@ -21797,7 +21812,20 @@ mod tests {
             }
         );
         join_startup_official_check(spawned);
-        // 无 user 根 ⇒ 不起线程。
+
+        // 未启用（开发/测试二进制）⇒ 不起线程（这条臂就是 93 个 run_tui 用例不卡的原因）。
+        let (tx3, rx3) = std::sync::mpsc::channel();
+        let disabled = spawn_startup_version_check(
+            false,
+            &roots,
+            |_u: &str, _h: &[(&str, String)], _t: u64, _m: u64| Ok(b"{}".to_vec()),
+            |_k: &str| None,
+            &tx3,
+        );
+        assert!(disabled.is_none(), "未启用时不得起线程");
+        assert!(rx3.try_recv().is_err(), "未启用时不应有任何发送");
+
+        // 无 user 根（即使启用）⇒ 不起线程。
         let none = soxbot_core::prompt::SkillRoots {
             user: None,
             workspace: None,
@@ -21806,6 +21834,7 @@ mod tests {
         let (tx2, _rx2) = std::sync::mpsc::channel();
         assert!(
             spawn_startup_version_check(
+                true,
                 &none,
                 |_u: &str, _h: &[(&str, String)], _t: u64, _m: u64| Ok(b"{}".to_vec()),
                 |_k: &str| None,
@@ -21815,6 +21844,32 @@ mod tests {
             "无 user 根不应起线程"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **主循环消费臂**：`poll_version_check_line` 非阻塞——空通道 ⇒ None；
+    /// `Update` ⇒ 一行；`UpToDate` / `Offline` ⇒ None（静默，与 `version_check_line` 同源）。
+    #[test]
+    fn poll_version_check_line_is_nonblocking_and_silent_when_not_update() {
+        use soxbot_runtime::version_check::VersionCheck;
+        let lang = crate::tui_style::lang();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // 空通道：立即返回 None（不阻塞主循环一帧）。
+        assert_eq!(poll_version_check_line(&rx, lang), None);
+        // Update ⇒ 有行。
+        tx.send(VersionCheck::Update {
+            current: "0.12.1".into(),
+            latest: "v0.12.2".into(),
+        })
+        .expect("send");
+        let line = poll_version_check_line(&rx, lang).expect("Update 应回一行");
+        assert!(line.contains("v0.12.2"), "{line}");
+        // 通道已空 ⇒ 再调为 None（不重复推同一行）。
+        assert_eq!(poll_version_check_line(&rx, lang), None);
+        // UpToDate / Offline ⇒ 有消息但静默。
+        for st in [VersionCheck::UpToDate, VersionCheck::Offline] {
+            tx.send(st).expect("send");
+            assert_eq!(poll_version_check_line(&rx, lang), None);
+        }
     }
 
     /// 版本检查的本地前置条件：测试二进制没注入 build hash ⇒ **不得**启用。

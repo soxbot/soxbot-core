@@ -180,6 +180,12 @@ mod tests {
         assert_eq!(parse_version("0.12.1.4"), None);
         assert_eq!(parse_version("0.12.x"), None);
         assert_eq!(parse_version(""), None);
+        // `+<meta>` 后缀同样被忽略（semver 形态）。
+        assert_eq!(parse_version("v0.12.1+build.7"), Some((0, 12, 1)));
+        // 缺段 / 非数字段 —— 各臂都走到 None。
+        assert_eq!(parse_version("0"), None);
+        assert_eq!(parse_version("0.12"), None);
+        assert_eq!(parse_version("0.12.x"), None);
     }
 
     /// `is_newer`：严格大于才算；相等/更旧/解析失败 ⇒ false（解析失败不得当作有更新）。
