@@ -275,6 +275,14 @@ fi
 printf '\n===== 2 GATE-ALL =====\n'
 GATE_OUT="$(rg_run "${RG_TIMEOUT_GATE_ALL}" bash "${ROOT_DIR}/scripts/gate.sh" all 2>&1)" || GATE_RC=$?
 GATE_RC="${GATE_RC:-0}"
+# 全量输出落盘：原先把 GATE_OUT 捕获后只 grep PASS/FAIL 行，其余（含失败测试名、
+# 断言输出、stderr）全部丢弃 ⇒ unit 一类“失败但无详细日志”的轮次事后无法取证。
+# 落盘路径 = ${ROOT_DIR}/target/gate-logs/release-gate-all.log（target/ 已被 .gitignore）。
+RG_LOG_DIR="${ROOT_DIR}/target/gate-logs"
+RG_GATE_LOG="${RG_LOG_DIR}/release-gate-all.log"
+mkdir -p "${RG_LOG_DIR}" 2>/dev/null || true
+printf '%s\n' "${GATE_OUT}" >"${RG_GATE_LOG}" 2>/dev/null || true
+printf 'INFO  完整输出：%s（rc=%s）\n' "${RG_GATE_LOG}" "${GATE_RC}"
 printf '%s\n' "${GATE_OUT}" | grep -E '^\[(PASS|FAIL|NOT IMPLEMENTED)\]|^GATE SUMMARY' || true
 if rg_is_timeout "${GATE_RC}"; then
   bad "GATE-ALL: 超过 ${RG_TIMEOUT_GATE_ALL}s 预算被终止（exit 124）——门禁本身挂住，须先修门禁"

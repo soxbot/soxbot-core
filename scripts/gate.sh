@@ -185,7 +185,24 @@ probe_unit() {
 }
 
 run_unit() {
-  cargo test --workspace
+  # 【为什么】原先裸跑 `cargo test --workspace`：无超时包装（不同干 coverage 的 gate_run），
+  # 也不留日志 ⇒ 失败时只在 stdout 一闪而过（发布门把 GATE-ALL 输出捕获成变量后
+  # 只 grep PASS/FAIL 行，其余丢弃），事后无法查哪条测试红、为何红。
+  # 现在：输出同时上终端（供实时看）与落盘（供诊断），rc 取被包装命令自身（不从 tee 取）。
+  local log rc
+  log="$(gate_log unit-run)"
+  : >"$log" 2>/dev/null || true
+  "${SCRIPT_DIR}/run-with-timeout.sh" "$GATE_CMD_TIMEOUT" cargo test --workspace 2>&1 | tee "$log"
+  rc=${PIPESTATUS[0]}
+  if [ "$rc" -ne 0 ]; then
+    if gate_is_timeout "$rc"; then
+      printf 'unit: 超时（%ss 预算，exit 124）——完整日志 %s\n' "$GATE_CMD_TIMEOUT" "$log"
+    else
+      printf 'unit: 执行失败（rc=%s）——完整日志 %s\n' "$rc" "$log"
+    fi
+    gate_log_tail "$log"
+  fi
+  return "$rc"
 }
 
 probe_coverage() {

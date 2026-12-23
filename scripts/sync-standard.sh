@@ -22,10 +22,19 @@
 #     或 `--list-orphans` 仅列出并以非 0 退出；**差集清理在"无变更早退"之前执行**
 #   · **B7**：去项目化替换清单见 scripts/standard-replacements.txt
 #
-# 用法: sync-standard.sh [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans] [--allow-global-write]
+# 用法: sync-standard.sh [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans] [--allow-global-write] [--allow-untracked-sources]
 #
-# fail-closed：映射表缺失/无有效条目/条目非法/真源缺失/真源不在 HEAD/真源为符号链接/
-#              真源有未提交改动（默认）/存在外来同名文件（A3）→ 非零退出
+# fail-closed：映射表缺失/无有效条目/条目非法/真源缺失/真源不在 HEAD（除非显式
+#              --allow-untracked-sources）/真源为符号链接/真源有未提交改动（默认）/
+#              存在外来同名文件（A3）→ 非零退出
+#
+# --allow-untracked-sources（本仓开源化后新增）：`docs/agents/**` 与 `.pi/agents/**`
+#   已在开源化提交里被移出 Git 跟踪（.gitignore:22/61）⇒ 15 条映射中有 14 条真源不在
+#   HEAD 中 ⇒ 默认口径下整个同步永久 fail-closed，只能手工 cp（无溯源、无备份、无差集清理）。
+#   开启本旗标后：真源在 HEAD 中 ⇒ 清单哈希仍取 `HEAD:<src>` 提交对象（与默认口径一致）；
+#   真源不在 HEAD 中 ⇒ 取工作树内容哈希，并在清单该行第 4 列标记 `worktree`，
+#   同时在清单头部记 `untracked_source_files=N`，让「哪几条不可溯源」显式可见。
+#   默认（不带本旗标）行为**逐字节不变**，仍拒绝未跟踪真源（负例 TC-8-7 即测此默认）。
 # bash 兼容性：只用 bash 3.2 可用特性（macOS /bin/bash）。
 # ============================================================================
 set -euo pipefail
@@ -39,15 +48,17 @@ DRY=0
 ALLOW_DIRTY=0
 UNINSTALL=0
 LIST_ORPHANS=0
+ALLOW_UNTRACKED=0
 for arg in "$@"; do
   case "$arg" in
   --dry-run) DRY=1 ;;
   --allow-dirty) ALLOW_DIRTY=1 ;;
   --uninstall) UNINSTALL=1 ;;
   --list-orphans) LIST_ORPHANS=1 ;;
+  --allow-untracked-sources) ALLOW_UNTRACKED=1 ;;
   *)
     if [ "${arg}" = "--allow-global-write" ]; then continue; fi
-    printf '用法: %s [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans] [--allow-global-write]\n' "$0" >&2
+    printf '用法: %s [--dry-run] [--allow-dirty] [--uninstall] [--list-orphans] [--allow-global-write] [--allow-untracked-sources]\n' "$0" >&2
     exit 2
     ;;
   esac
@@ -217,8 +228,12 @@ while IFS="$TAB" read -r src dst || [ -n "${src:-}" ]; do
     exit 1
   }
   git -C "$ROOT" cat-file -e "HEAD:$src" 2>/dev/null || {
-    printf 'ERROR: 真源不在 HEAD 中（git 无法判定：非 git 上下文，或未提交/未跟踪）→ 生成物无法溯源: %q\n' "$src" >&2
-    exit 1
+    if [ "$ALLOW_UNTRACKED" -eq 0 ]; then
+      printf 'ERROR: 真源不在 HEAD 中（git 无法判定：非 git 上下文，或未提交/未跟踪）→ 生成物无法溯源: %q\n' "$src" >&2
+      exit 1
+    fi
+    # 显式豁免：真源不在 HEAD，但仍要过**工作树**侧的符号链接检查（下方 if [ -L "$S" ]），
+    # 且清单里该行会标 `worktree`（不可溯源，见头部 untracked_source_files）。
   }
   mode="$(git -C "$ROOT" ls-files -s -- "$src" | awk '{print $1}')"
   if [ "$mode" = "120000" ]; then
@@ -462,9 +477,24 @@ done <"$CHANGED"
   printf 'allow_dirty=%s\n' "$ALLOW_DIRTY"
   printf 'working_tree_dirty=%s\n' "$dirty_seen"
   printf 'orphans_removed=%s\n' "$n_orphans"
+  # 不可溯源条数（仅 --allow-untracked-sources 下可能非 0）：显式可见，不静默。
+  untracked_sources=0
   while IFS="$TAB" read -r src dst; do
     if [ -z "$src" ]; then continue; fi
-    printf 'file\t%s\t%s\n' "$dst" "$(git -C "$ROOT" show "HEAD:$src" | shasum -a 256 | awk '{print $1}')"
+    if git -C "$ROOT" cat-file -e "HEAD:$src" 2>/dev/null; then
+      continue
+    fi
+    untracked_sources=$((untracked_sources + 1))
+  done <"$TODO"
+  printf 'untracked_source_files=%s\n' "$untracked_sources"
+  while IFS="$TAB" read -r src dst; do
+    if [ -z "$src" ]; then continue; fi
+    if git -C "$ROOT" cat-file -e "HEAD:$src" 2>/dev/null; then
+      printf 'file\t%s\t%s\n' "$dst" "$(git -C "$ROOT" show "HEAD:$src" | shasum -a 256 | awk '{print $1}')"
+    else
+      # 第 4 列 `worktree`：本行哈希取自**工作树**而非提交对象 ⇒ 不可提交级溯源。
+      printf 'file\t%s\t%s\tworktree\n' "$dst" "$(shasum -a 256 "$ROOT/$src" | awk '{print $1}')"
+    fi
   done <"$TODO"
 } >"$MANIFEST"
 
