@@ -186,8 +186,15 @@ cleanup() {
 trap cleanup EXIT
 
 # 复用已存在的缓存 worktree（不重建、不刷新 mtime）；否则新建。
+#
+# ★★ 基点必须是**根仓的 HEAD**，不是 `HEAD`（评审 F-1，实测）：
+#   `git -C "$WT" ... HEAD` 里的 `HEAD` 解析到**子 worktree 自己**的 detached HEAD
+#   （不是 $ROOT_DIR 的）⇒ 复用分支会停在「首次建缓存那次」的旧提交上，缓存开启时
+#   跑的其实是旧源码树。隔离实验：root c1→c2→c3、WT 停 c1，跑该命令后 WT 仍 c1。
+#   故显式取 `$(git -C "$ROOT_DIR" rev-parse HEAD)`，并在复用后断言两者相等。
+ROOT_HEAD="$(git -C "$ROOT_DIR" rev-parse HEAD)"
 if [ "${NEG_CACHE_ACTIVE:-0}" = "1" ] && [ -e "${WT}/.git" ]; then
-  if ! git -C "$WT" checkout --detach --force HEAD >/dev/null 2>&1; then
+  if ! git -C "$WT" checkout --detach --force "${ROOT_HEAD}" >/dev/null 2>&1; then
     # 缓存 worktree 已损坏 ⇒ 丢弃重建（宁可冷编译一次，不要半坏缓存）。
     git -C "$ROOT_DIR" worktree remove --force "$WT" >/dev/null 2>&1 || true
     git -C "$ROOT_DIR" worktree prune >/dev/null 2>&1 || true
@@ -197,10 +204,18 @@ if [ "${NEG_CACHE_ACTIVE:-0}" = "1" ] && [ -e "${WT}/.git" ]; then
     }
   fi
 else
-  if ! git -C "$ROOT_DIR" worktree add --detach "$WT" HEAD >/dev/null 2>&1; then
+  if ! git -C "$ROOT_DIR" worktree add --detach "$WT" "${ROOT_HEAD}" >/dev/null 2>&1; then
     printf 'negative-tests: ERROR 无法创建临时 git worktree（%s）\n' "$WT"
     exit 2
   fi
+fi
+# ★断言 WT 的 HEAD 就是根仓的 HEAD（评审 F-1 的判据：同一输入两处答案必须相等）。
+#   不复用旧树、不静默跑旧源码 —— 不相等即 fail-closed（exit 2，不是继续跑）。
+WT_HEAD="$(git -C "$WT" rev-parse HEAD 2>/dev/null || printf '')"
+if [ "${WT_HEAD}" != "${ROOT_HEAD}" ]; then
+  printf 'negative-tests: ERROR 缓存 worktree 未推进到当前 HEAD（WT=%s，root=%s）\n' \
+    "${WT_HEAD:-?}" "${ROOT_HEAD}"
+  exit 2
 fi
 printf 'negative-tests: worktree = %s（HEAD=%s，编译缓存=%s）\n' \
   "$WT" "$(git -C "$ROOT_DIR" rev-parse --short HEAD)" \
@@ -212,8 +227,19 @@ printf 'negative-tests: worktree = %s（HEAD=%s，编译缓存=%s）\n' \
 #   `$NEG_TARGET/llvm-cov-target/`。缓存保留后两处都会跨运行累积 —— 未清理的累积
 #   profraw 会让测量被历史运行污染（#169 T5-C：591 个旧 profraw 曾把覆盖率压到
 #   88.96% 假值）。故**在每次运行开头**把两处的 profraw/profdata 都删干净。
-find "${NEG_TARGET}/llvm-cov-target" "${WT}/target/llvm-cov-target" \
-  -maxdepth 1 \( -name '*.profraw' -o -name '*.profdata' \) -delete 2>/dev/null || true
+#   ★评审 F-5：这里原先 `2>/dev/null || true` 把「路径不存在（find rc=1）」也吞了
+#   （首轮两目录都不存在 ⇒ 静默不清理，与 gate.sh 的 fail-closed 不同口径；实测曾残留
+#   95 个 profraw）。改为先 `mkdir -p` 再 `find`，并**不吞失败**（删不掉即 fail-closed）。
+for d in "${NEG_TARGET}/llvm-cov-target" "${WT}/target/llvm-cov-target"; do
+  mkdir -p "$d" || {
+    printf 'negative-tests: ERROR 无法创建 profraw 清理目录（%s）\n' "$d"
+    exit 2
+  }
+  if ! find "$d" -maxdepth 1 \( -name '*.profraw' -o -name '*.profdata' \) -delete 2>/dev/null; then
+    printf 'negative-tests: ERROR profraw 清理失败（%s）\n' "$d"
+    exit 2
+  fi
+done
 
 reset_worktree() {
   git -C "$WT" checkout -- . >/dev/null 2>&1 || true

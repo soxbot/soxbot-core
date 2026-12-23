@@ -28,9 +28,17 @@ git log --oneline v0.12.2..HEAD
 | 8 | `df71f6f` | 有界 flake 复现器 `scripts/load-flake-repro.sh` |
 | 9 | `b1daa29` | negative-tests 编译缓存跨运行复用（`NEGATIVE` 326s → 191s） |
 
-**本批 = 第 3–9 笔**（7 笔）。范围统计（`git diff --stat v0.12.2..HEAD`）：**15 文件 / +1595 −74**；
-其中 `crates/` 3 文件 +317 −17、`scripts/` 4 文件 +682 −40、`docs/` 8 文件 +596 −17。
-（本 Note 与 ADR-076 写就后数字会再变，范围归属以逐笔 `git show --stat` 为准。）
+**本批 = 第 3–9 笔**（7 笔）。范围统计（评审 F-3 改正：三个区间的数字各不相同，须写准）：
+
+| 区间 | 实测（`git diff --numstat`） |
+| --- | --- |
+| **本批 7 笔** `fe5b646^..b1daa29` | **15 文件 / +1558 −71** |
+| `v0.12.2..b1daa29`（含两笔 0.12.2 收口） | 15 文件 / +1595 −74 |
+| `v0.12.2..HEAD`（含本 Note / ADR-076 / 发布门记录） | 19 文件 / +1856 −81 |
+
+逐面（本批 7 笔）：`crates/` 3 文件 +317 −17、`scripts/` 4 文件 +682 −40、`docs/` 8 文件 +596 −17。
+（`git log --oneline v0.12.2..HEAD` 实测 **12** 行，不是 9 —— 上表只列「有实质改动」的 9 条，
+另 3 条为 `8ad82f7` / `f26217f` / `de6c0b7`，见 §3 与下。）
 
 **用户可见变化**（相对 v0.12.2）：**唯一行为变化是两处环境变量形状校验收紧**——
 `SOXBOT_SKILLS_REPO` 须形如 `owner/name`、`SOXBOT_SKILLS_REF` 须是合法 git ref；
@@ -106,28 +114,41 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 | 项 | 内容 |
 | --- | --- |
-| 评审者 | （独立于实现者的子代理 / 人） |
-| 评审范围 | 自 `v0.12.2` 以来的 diff（安全 / 资源 / 架构偏离） |
-| 结论 | |
+| 评审者 | 独立子代理（发布门 MANUAL 步，独立于实现者） |
+| 评审范围 | `v0.12.2..de6c0b7`（本批 7 笔 + 版本号/ADR/Release Note） |
+| 结论 | **round 1：需修改**，B 84/100（0 blocker / 3 major / 2 minor / 1 nit） |
 | 产出文件 | `docs/tasks/release-0.12.3-review.md` |
-| 未决 finding | |
+| 未决 finding | round 1 的 6 条（F-1..F-6）全部整改，见下；复评见 §4b |
 
 ## 5. 评分与评级
 
-- 评级：
-- 得分： / 100
-- 扣分台账：
+- 评级：**B**（round 1，待复评）
+- 得分：**84** / 100
+- 扣分台账（round 1）：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 | --- | --- | --- | --- | --- |
-| | | | | |
+| 2026-12-23 | 发布门 MANUAL | F-1 缓存 worktree 未推进到新 HEAD（`HEAD` 自解析）⇒ 缓存开启时 NEGATIVE 跑旧源码树 | −9 | 独立评审 |
+| 2026-12-23 | 发布门 MANUAL | F-2 文档承诺不存在的旗标 `--print-pub-use-files` | −4 | 独立评审 |
+| 2026-12-23 | 发布门 MANUAL | F-3 文档数字/计数与实况不符（3 处） | −3 | 独立评审 |
+
+## 4b. round 1 整改（全部已修，逐条附证据）
+
+| id | 严重度 | 整改 | 证据 |
+| --- | --- | --- | --- |
+| F-1 | major | `negative-tests.sh` 复用分支由 `HEAD` 改为 `$(git -C "$ROOT_DIR" rev-parse HEAD)`，并在之后**断言** `WT HEAD == root HEAD`（不等即 exit 2 fail-closed） | 实测：`target/neg-cache/wt` 之前停在 `b1daa29`（`Cargo.toml` 仍是 0.12.2），修复后 `git -C target/neg-cache/wt rev-parse HEAD` = `de6c0b7`、`Cargo.toml` = `0.12.3` |
+| F-2 | major | 文档旗标名 `--print-pub-use-files` → `--pub-use-files`（与 `classify-change.sh` 一致） | `grep -rn 'print-pub-use-files' docs scripts` 现在只在评审报告里（引用原文） |
+| F-3 | major | §1 改为三行区间表（本批 7 笔 `fe5b646^..b1daa29` = 15 文件 / +1558 −71；`v0.12.2..b1daa29` = 15 / +1595 −74；`v0.12.2..HEAD` = 19 / +1856 −81），注明 `git log --oneline v0.12.2..HEAD` 实测 **12** 行；ADR-076 的 `s5_repo_env_shape_validation` 由「12 畸形」改为 **11 畸形** | 三个区间数字均 `git diff --numstat` 实测；`bad` 数组逐条数得 11 |
+| F-4 | minor | `line_has_top_pub_use` 放宽为 `pub` 后**至少一个**空白再 `use`（`pub  use` / `pub<TAB>use` 现命中）；自检 25 → 28 例（㉖㉗㉘） | **反向验证非恒真**：换回旧判据后 `26 passed / 2 failed`（㉖㉗ 转红）；恢复后 28/0 |
+| F-5 | minor | profraw 清理改 `mkdir -p` + **不吞失败**（删不掉即 exit 2 fail-closed，与 `gate.sh` 同口径），不再 `2>/dev/null \|\| true` | 实测清理前 `target/neg-cache/target/llvm-cov-target` 有 **95** 个 profraw 残留；新实现会清空并在失败时报错 |
+| F-6 | nit | 删除从未被读取的死常量 `WALL_SECS=900`，并在注释说明 D3 的墙钟由调用方 `run-with-timeout.sh` 提供 | `grep WALL_SECS` 仅剩注释里的说明行 |
 
 ## 6. 风险与回滚
 
 | 项 | 内容 |
 | --- | --- |
 | 主要风险 | ① 两处环境变量形状校验是**行为收紧**：`SOXBOT_SKILLS_REPO` / `SOXBOT_SKILLS_REF` 的非法值现在回落缺省。缓解：此前这类值无法形成合法 GitHub API URL（`?`/`#`/`%`/`@`/`:` 与跨段 `..` 会改写或截断）。② 判据面变严：改 `crates/*/src/**/mod.rs` 或增删 `pub use` 现在会被要求同批带 ADR（`contract_check=1`）。缓解：按内容判（`pub use`），实测误触发约 2/200 笔，仅受限于路径近似（`mod.rs` 路径判约 100/200 笔，见 ADR-073）。③ 新增 `scripts/load-flake-repro.sh` 不进门禁（无机制替它兜底），故其自终止循环与 `trap` 已写入脚本注释与教训 L-X。 |
-| 早期信号 | `soxbot update skills` 走非缺省仓库/ref 时行为变化 ⇒ 检查 `is_repo_coord` / `is_git_ref` 是否误拒；贡献者提交被要求 ADR 而实际未改公开面 ⇒ 检查 `pub use` 判据（`--print-pub-use-files` 可查命中集合）。 |
+| 早期信号 | `soxbot update skills` 走非缺省仓库/ref 时行为变化 ⇒ 检查 `is_repo_coord` / `is_git_ref` 是否误拒；贡献者提交被要求 ADR 而实际未改公开面 ⇒ 检查 `pub use` 判据（`--pub-use-files` 可查命中集合；`classify-change.sh --help` 有登记）。 |
 | 回滚方案 | `git revert b1daa29` 等逐笔回退，或整体 revert 本批 7 笔；无盘上格式变化、无迁移，回滚无残留。 |
 
 **诚实边界（如实记录）**：

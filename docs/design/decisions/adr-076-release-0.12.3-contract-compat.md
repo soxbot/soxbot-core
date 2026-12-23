@@ -91,7 +91,7 @@
 - 全量门禁 `gate.sh all`：`passed=11 failed=0 not_implemented=0`
 - 契约兼容：`check-contract-compat.sh` rc=0
 - 区域覆盖 94.04%（下限 94）；新增生产代码区域覆盖 100.00%（下限 90）
-- 新增测试：`s5_repo_env_shape_validation`（12 畸形）、`s5_ref_env_shape_validation`
+- 新增测试：`s5_repo_env_shape_validation`（**11 畸形** —— 评审 F-3 改正；另有 2 条合法值断言）、`s5_ref_env_shape_validation`
   （8 合法 + 17 畸形 + 255/256 边界）、`both_channels_agree_on_repo_coord_validation`、
   `both_channels_agree_on_offline_causes`、`sha_timeout_matches_version_check_timeout`
   —— 每条均已**反向验证非恒真**（改坏实现后转红）
