@@ -195,6 +195,40 @@ round-1 整改内容（`76fcec4`）：
 - [x] 独立评审完成且无未决 finding（round-1 的 2 major + 5 minor + 1 nit 全部闭合；round-2 复评可放行）
 - [x] `not_implemented` 已由业主明示接受（或本批无）—— **本批无**
 - [x] 版本号已按规则递增并提交（0.12.1 → 0.12.2，`z` 段）
-- [ ] tag 已创建并推送
-- [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
-- [ ] GitHub Release 已创建（含 4 平台资产 + `SHA256SUMS.txt`，设为 latest）
+- [x] tag 已创建并推送（`v0.12.2` annotated → `6b74fad`，`git ls-remote` 命中 `fe9d2d83`）
+- [x] 分支已删除（`release/0.12.2` was `6b74fad`；`git branch -a` 仅 `main` + `origin/main`；`git worktree list` 仅主工作树）
+- [x] GitHub Release 已创建（`v0.12.2`，5 个资产，已设为 latest；见 §8）
+
+## 8. 分发产物台账（GitHub Release `v0.12.2`）
+
+构建基线：tag `v0.12.2`（annotated → `6b74fad`）；四目标各自从该 tag 的临时 worktree 独立构建
+（`/tmp/soxbot-rel-0122`，detached HEAD `6b74fad`）。`SOXBOT_BUILD_HASH=6b74fad` 注入，
+产物版本形态 `soxbot 0.12.2-6b74fad`（完整版 `x.y.z-{hash}`，符合 §5）。
+
+| 平台 | 架构 | 资产 | 构建方式 | 大小 | SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| macOS | arm64 | `soxbot-aarch64-apple-darwin.tar.gz` | 本机 `cargo build --release` | 7,106,206 | `2171f560d4a86faa5c2f6b5f43245ce42df86369ea91decc38fadc13914a8223` |
+| macOS | x86_64 | `soxbot-x86_64-apple-darwin.tar.gz` | 本机交叉 `cargo build --release --target` | 7,466,438 | `890ab3a86bd56b8bb17b43382c823ca55fa5dbbe5c26219516cebcd5bd8d5b0b` |
+| Linux | x86_64 | `soxbot-x86_64-linux.tar.gz` | `cargo zigbuild --target x86_64-unknown-linux-gnu.2.17` | 6,924,725 | `1bb20f2d27101d9c447b026110c943b684767b907652f1189c568688dbf83ed0` |
+| Linux | aarch64 | `soxbot-aarch64-linux.tar.gz` | `cargo zigbuild --target aarch64-unknown-linux-gnu.2.17` | 6,456,626 | `13c0465ba95d966e9c33783dcfc45bfed7b29db530312c8ed71dc5c52aeee84f` |
+
+校验文件 `SHA256SUMS.txt`（388 字节，每行 `<sha256>  <asset>`；自身 digest `ee7eadeff58d5bf06af3e09812fb4cc0cfb5d2d888bbe50cd5e04afc899baf9d`）随 Release 上传。
+**设为 latest**：`gh api repos/soxbot/soxbot-core/releases/latest` → `v0.12.2`（实测）。
+
+**验收证据（实跑，非声明）**：
+
+1. **版本形态**：本机 `aarch64-apple-darwin` 产物实跑 `./soxbot --version` → `soxbot 0.12.2-6b74fad`。
+2. **归档形态**：`tar -tzf` 四个资产**均只有一个条目 `soxbot`**。
+3. **二进制形态**：`file` 实测 —— x86_64 Mach-O、x86_64 ELF（pie）、aarch64 ELF（pie）。
+4. **glibc 上限**：`objdump -T` 实测两 Linux 目标最高 `GLIBC_2.17`，与平台矩阵「≥ 2.17」一致。
+5. **线上端到端**：按 `web/install/install.sh` 逻辑实跑 —— 从 `/releases/latest` 解析下载基址 →
+   取 `SHA256SUMS.txt` → 取资产 → 比对 SHA-256 → 解包 → 冒烟。结果 `CHECKSUM OK` +
+   `soxbot 0.12.2-6b74fad`。
+6. **平台大小与 digest 一致**：`gh release view v0.12.2 --json assets` 的 5 项 size 与 digest
+   逐一与上表及 `SHA256SUMS.txt` 相符。
+
+**未覆盖（如实记录）**：本机 Rosetta 不可用且无容器，故 `x86_64-apple-darwin` 与两个 Linux 目标
+**只做了构建与二进制形态核验**（`file` / `objdump`），未在对应架构实跑（与 v0.12.1 / v0.11.1
+既有口径一致）。**TUI 启动版本检查的正式构建 + 真实网络端到端未实跑**：今天远端 latest 即
+`v0.12.2`，正式构建会得到 `UpToDate` 静默，该路径无可观测输出；「启动时推一行」仍只在单测层面
+用注入 fetch 验证（见 §6 诚实边界）。
