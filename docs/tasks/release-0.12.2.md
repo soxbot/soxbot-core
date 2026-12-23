@@ -26,17 +26,30 @@ git log --oneline v0.12.1..HEAD
 | 4 | `9297449` | 0.12.1 合并回 `main`（收口动作，上一轮） |
 | 5 | `fb79b9a` / `b58ab68` / `f1196c5` | **并行品牌线**（logo 几何生成器 + 规范 + 站点接入）：不属于本批，见下方「范围必须分开读」 |
 
-**范围统计**（按统计时点：写本 Note 时 `af738e7`）：
-`git diff --stat v0.12.1..HEAD` = **26 文件 / +1292 −9**。
-其中 **15 个**（13 个 `docs/design/brand/**` + `scripts/gen-brand-assets.mjs` +
-`scripts/gen-brand-png.mjs`）属于**并行品牌线**——它们不在 `v0.12.1` tag 的树上
-（实测 `git ls-tree -r --name-only v0.12.1 | grep -c design/brand` = **0**），
-所以会随本版一并出现在 diff 里。剔除后其余为 **11 文件 / +713 −9**。
+**范围统计**（按统计时点；三个时点都算过，复评 nit 已改正时点错配）：
+`git diff --stat v0.12.1..<tree>` 全量与剔除品牌线后的数字：
 
-> 上两个数字随 HEAD 变动（评审期新增了本 Note、ADR-070、评审报告）。**评审时**
-> （HEAD `413323e`）实测为 **30 文件 / +1509 −16**，剔除品牌线后 **15 文件 / +930 −16**。
-> 范围归属判断不依赖这两个数字，依据是「品牌线只增 `docs/design/brand/**`、
+| 时点 | 全量 | 剔除品牌线（16 文件 / +580 −0） |
+| --- | --- | --- |
+| `f97f967`（本批功能面最后一笔） | **26 文件 / +1292 −9** | **10 文件 / +712 −9** |
+| `af738e7`（写本 Note 时） | 30 文件 / +1485 −16 | 14 文件 / +905 −16 |
+| 评审时 HEAD `413323e` | 30 文件 / +1509 −16 | 14 文件 / +929 −16 |
+
+其中 **16 个**（13 个 `docs/design/brand/**` + `scripts/gen-brand-assets.mjs` +
+`scripts/gen-brand-png.mjs` + `docs/design/README.md`）属于**并行品牌线**——
+它们不在 `v0.12.1` tag 的树上（实测 `git ls-tree -r --name-only v0.12.1 | grep -c design/brand` = **0**），
+所以会随本版一并出现在 diff 里。
+
+> 数字随 HEAD 变动（评审/整改期新增了本 Note、ADR-070、评审报告等）。**评审时**
+> （HEAD `413323e`）实测为 **30 文件 / +1509 −16**，剔除品牌线后 **14 文件 / +929 −16**。
+> 范围归属判断不依赖这些数字，依据是「品牌线只增 `docs/design/brand/**`、
 > `scripts/gen-brand-*.mjs`、`docs/design/README.md`，不触碰 `crates/**`」。
+>
+> 算法（可复算）：`git diff --numstat v0.12.1..<tree>` 全量求和；品牌线子集用路径过滤
+> `docs/design/brand/`、`scripts/gen-brand-assets.mjs`、`scripts/gen-brand-png.mjs`、
+> `docs/design/README.md` 求和（PNG 为二进制，numstat 记 `-`，不计入 add/del）。
+> 注：`docs/design/README.md` 是**品牌线**改的（`fb79b9a` 给它加了 1 行），
+> 早期版本把它漏在品牌线之外 ⇒ 那一档的「剔除后」数字偏高 (1 文件 / +1 行)。
 
 > **范围必须分开读**：本批**只对 `d41e460` + `f97f967` 负责**。品牌线由另一条工作线
 > （`feat/brand-logo`）合入 `main`，只增 `docs/design/brand/**`、`scripts/gen-brand-*.mjs`
@@ -111,7 +124,8 @@ round-1 整改内容（`76fcec4`）：
 - **m-3**：`release_repo` 加 `owner/name` 形状校验（不合形状 ⇒ 回落默认，不把畸形值拼进 URL），
   新增 `release_repo_shape_validation`（12 例畸形输入）。
 - **m-4**：统计数字补「统计时点」，并记入评审时 HEAD 实测值（30 文件 / +1509 −16；
-  剔除品牌线 15 文件 / +930 −16）。
+  剔除品牌线 14 文件 / +929 −16）。数字后来按复评 nit 重算过（品牌线是 **16 文件 / +580**
+  —— 含 `docs/design/README.md`，早期漏剔它 ⇒ 当时写的 15 文件 / +930 偏高 1 文件 / +1 行）。
 - **m-5**：改正错误陈述——`-rc1` 后缀**不会**「解析不出」（`split(['-','+'])` 砍掉后缀 ⇒
   `parse_version("0.12.1-rc1") == Some((0,12,1))`，按正式版比较）；已写入 ADR-069/070 与
   Release Note，并加断言锁定该行为。
@@ -232,3 +246,34 @@ round-1 整改内容（`76fcec4`）：
 既有口径一致）。**TUI 启动版本检查的正式构建 + 真实网络端到端未实跑**：今天远端 latest 即
 `v0.12.2`，正式构建会得到 `UpToDate` 静默，该路径无可观测输出；「启动时推一行」仍只在单测层面
 用注入 fetch 验证（见 §6 诚实边界）。
+
+## 9. 发布后处置（复评 2 nit + 卫生项 ①②）
+
+业主 2026-12-23 选择「处理复评的 2 nit + C 项卫生项」。本节记录处置结果；**不改发布物**
+（tag `v0.12.2` 与 Release 资产未动），改动落到 `main` 后续提交。
+
+| # | 来源 | 内容 | 处置 |
+| --- | --- | --- | --- |
+| 1 | 复评 nit-1 | Release Note 范围统计「统计时点 = `af738e7`，26 文件 / +1292 −9」错位一层（26/+1292−9 实为 `f97f967`） | 改为三行时点表（`f97f967` / `af738e7` / `413323e`），并给出可复算的算法；**同时改正了两处更早的算术错误**：品牌线是 **16 文件 / +580**（含 `docs/design/README.md`，早先漏剔 ⇒ 当时写的 15 文件 / +930 偏高 1 文件 / +1 行），剔除后各档为 10 / 14 / 14 文件 |
+| 2 | 复评 nit-2 | `parse_version` 多 `v` 前缀宽容（`"vv0.12.1"` 也解析成功）未在文档里点名 | `parse_version` doc 注释 + ADR-069 诚实边界写明（`trim_start_matches(['v','V'])` 全剥）；新增行为断言 `parse_version("vv0.12.1")`、`parse_version("VV1.2.3")` 钉死 |
+| 3 | 卫生项 ① | `official::repo`（`SOXBOT_SKILLS_REPO`）与 `release_repo`（`SOXBOT_RELEASE_REPO`）的 `owner/name` 判据口径分叉 | **判据收敛单点**：`is_repo_coord` 上移到 `core::prompt::official` 并 `pub use` 重导出 `official_is_repo_coord`；`runtime::version_check::is_repo_coord` 改为一行委托；`official::repo` 的过滤条件由「非空」改为 `is_repo_coord`（**收紧**：畸形坐标回落 `OFFICIAL_REPO`）；新增 `s5_repo_env_shape_validation`（core 侧，12 个畸形输入）—— **已反向验证非恒真**（把过滤改回 `!v.is_empty()` ⇒ 该测试 FAILED） |
+| 4 | 卫生项 ② | 两条通道对 `Offline` 的成因归类缺相等断言 | 新增 `both_channels_agree_on_offline_causes`（fetch 失败 / 坏体两种输入，两通道都归 `Offline`）与 `both_channels_agree_on_repo_coord_validation`（12 畸形 + 3 合法，两通道答案相等） |
+
+**契约面**：新增公开项 `soxbot_core::prompt::official_is_repo_coord`、`official::repo` 行为收紧 ⇒
+`classify` 报 `contract_check=0`（清单以 `crates/*/src/lib.rs` 作路径近似，覆盖不到
+`prompt/mod.rs` 的公开重导出）。按 R3 不以机械判定代替事实核查，补 **ADR-071** 显式登记。
+
+**门禁（本轮，`classify` → `gates=unit,coverage,ci-check,i18n,doc-flags`）**：
+
+| 门禁 | 结果 |
+| --- | --- |
+| `unit` | PASS |
+| `coverage` | PASS：区域覆盖 **94.04%**（下限 94）；**新增生产区域 100.00%**（`official.rs` 与 `version_check.rs`，下限 90） |
+| `ci-check` | PASS |
+| `i18n` | PASS：实测 0 行 == 基线 0 行 |
+| `doc-flags` | 违规 **0**（扫描 .md=182 ｜ 已知旗标=68 ｜ 命中=35） |
+| `check-contract-compat.sh` | rc=0（`passed=2 failed=0`） |
+
+**本轮未做（如实记录）**：未重跑发布门（发布物已冻结，本批为发布后处置，走轻轨）；
+未为「两通道超时值必须相等」加断言（同为 6 是实现巧合非约定，属另一个决定）；
+未给 `SOXBOT_SKILLS_REF` 加形状校验（ref 与 `owner/name` 不是同一事实）。

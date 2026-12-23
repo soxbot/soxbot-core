@@ -60,12 +60,39 @@ pub const OFFICIAL_SHA_TIMEOUT_SECS: u64 = 6;
 pub const OFFICIAL_TARBALL_TIMEOUT_SECS: u64 = 120;
 
 /// 解析实际使用的仓库坐标（`SOXBOT_SKILLS_REPO` 优先，缺省官方仓库）。
+///
+/// **形状校验**（评审卫生项 ①）：值必须经 [`is_repo_coord`]——不合形状 ⇒ 回落
+/// [`OFFICIAL_REPO`]（不猜、不把畸形值拼进 URL）。与 `runtime::version_check::release_repo`
+/// 共用同一判据函数（原先是两处各写一份、口径分叉）。
 #[must_use]
 pub fn repo(env: impl Fn(&str) -> Option<String>) -> String {
     env(OFFICIAL_REPO_ENV)
         .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+        .filter(|v| is_repo_coord(v))
         .unwrap_or_else(|| OFFICIAL_REPO.to_string())
+}
+
+/// `owner/name` 形状判据：恰好两段，每段非空、只含 ASCII 字母数字与 `_ . -`。
+///
+/// 排除 `.` / `..` 段（它们在 URL 里会被归一化 ⇒ 路径穿越的原料）。
+///
+/// 这是**全仓唯一**的仓库坐标判据：`prompt::official::repo`（`SOXBOT_SKILLS_REPO`）与
+/// `runtime::version_check::release_repo`（`SOXBOT_RELEASE_REPO`）都走它。两者读的
+/// 环境变量不同（是两件事），但「什么算合法的 `owner/name`」是同一件事 ⇒ 只留一个算点。
+#[must_use]
+pub fn is_repo_coord(v: &str) -> bool {
+    let mut it = v.split('/');
+    let (Some(owner), Some(name), None) = (it.next(), it.next(), it.next()) else {
+        return false;
+    };
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+    };
+    ok(owner) && ok(name)
 }
 
 /// 解析实际使用的 ref（`SOXBOT_SKILLS_REF` 优先，缺省 `main`）。
@@ -384,6 +411,42 @@ mod tests {
         };
         assert_eq!(repo(custom), "me/mirror");
         assert_eq!(git_ref(custom), "v1.2.3");
+    }
+
+    /// 卫生项 ①（评审 round-2 备注）：`SOXBOT_SKILLS_REPO` 也走 `owner/name` 形状校验 ——
+    /// 与 `runtime::version_check::release_repo` 共用同一判据（原先这里只 `trim()`）。
+    #[test]
+    fn s5_repo_env_shape_validation() {
+        let with = |v: &str| {
+            let s = v.to_string();
+            repo(move |k| (k == OFFICIAL_REPO_ENV).then(|| s.clone()))
+        };
+        // 合法 ⇒ 采用。
+        assert_eq!(with("me/mirror"), "me/mirror");
+        assert_eq!(with("  a.b-c_d/e.f-g_h  "), "a.b-c_d/e.f-g_h");
+        // 畸形 ⇒ 回落缺省（不把畸形值拼进 URL）。
+        for bad in [
+            "noslash",
+            "a/b/c",
+            "/name",
+            "owner/",
+            "owner/na me",
+            "owner/na@me",
+            "owner/na?me",
+            "../etc",
+            "owner/..",
+            "./x",
+            "owner/na#me",
+        ] {
+            assert_eq!(with(bad), OFFICIAL_REPO, "畸形坐标 {bad:?} 必须回落缺省");
+        }
+        // 与运行时的判据是同一函数（相等断言，防两处各写一份漂移）。
+        for probe in ["me/mirror", "a/b/c", "../etc", "owner/..", "  "] {
+            assert_eq!(
+                is_repo_coord(probe),
+                crate::prompt::official_is_repo_coord(probe)
+            );
+        }
     }
 
     /// S5：JSON 转义——引号/反斜杠/控制字符必须转义（否则元数据写坏后静默失效）。

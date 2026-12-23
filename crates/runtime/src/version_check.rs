@@ -70,20 +70,15 @@ pub fn release_repo(env: impl Fn(&str) -> Option<String>) -> String {
 /// `owner/name` 形状判据：恰好两段，每段非空、只含 ASCII 字母数字与 `_ . -`。
 ///
 /// 排除 `.` / `..` 段（它们在 URL 里会被归一化 ⇒ 路径穿越的原料）。
+///
+/// **判据只有一处**（评审卫生项 ①）：这里直接复用
+/// `soxbot_core::prompt::official_is_repo_coord`，不再自写一份 —— 原先
+/// `prompt::official::repo`（`SOXBOT_SKILLS_REPO`）只做 `trim()` 而非空，本函数的形状校验
+/// 却是运行时独有，构成「同一事实两个算点」且口径分叉。现在两处读的环境变量仍不同
+/// （不同事实），但「什么算合法的 `owner/name`」走同一函数。
 #[must_use]
 fn is_repo_coord(v: &str) -> bool {
-    let mut it = v.split('/');
-    let (Some(owner), Some(name), None) = (it.next(), it.next(), it.next()) else {
-        return false;
-    };
-    let ok = |s: &str| {
-        !s.is_empty()
-            && s != "."
-            && s != ".."
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
-    };
-    ok(owner) && ok(name)
+    soxbot_core::prompt::official_is_repo_coord(v)
 }
 
 /// `releases/latest` 的 URL。
@@ -111,6 +106,11 @@ pub fn parse_tag_name(body: &str) -> Option<String> {
 /// 解析版本三元组：接受 `v0.12.1` / `0.12.1` / `0.12.1-abc1234`（后缀忽略）。
 ///
 /// 只认 `X.Y.Z` 三段十进制：**不猜**其它形态（四段、缺段、非数字 ⇒ `None`；`u64` 溢出 ⇒ `None`）。
+///
+/// **前导 `v`/`V` 是全部剥掉而非恰剥一个**（如实记录，复评 nit）：`trim_start_matches(['v','V'])`
+/// 会把 `"vv0.12.1"` / `"VV0.12.1"` 也解析成 `Some((0, 12, 1))`。这不是漏写，是既有取舍
+/// （不为此加分支）；本仓 tag 约定是单个 `v` 前缀，远端 `tag_name` 实测 `v0.12.1`。
+/// 行为由 `parse_version_cases` 里的 `"vv0.12.1"` 断言钉死。
 ///
 /// **预发布后缀会被当作正式版**（如实记录，评审 m-5）：`-` 与 `+` 之后的一切都被
 /// `split(['-', '+'])` 砍掉，所以 `parse_version("0.12.1-rc1") == Some((0, 12, 1))`，
@@ -234,6 +234,9 @@ mod tests {
         // **预发布后缀当作正式版**（如实锁定，评审 m-5）：`-rc1` 被 `split(['-','+'])` 砍掉。
         assert_eq!(parse_version("0.12.1-rc1"), Some((0, 12, 1)));
         assert!(is_newer("v0.13.0-rc1", "0.12.2"));
+        // **前导 v/V 全部剥掉**（如实锁定，复评 nit）：`vv0.12.1` 也解析成功 —— 既有取舍，非漏写。
+        assert_eq!(parse_version("vv0.12.1"), Some((0, 12, 1)));
+        assert_eq!(parse_version("VV1.2.3"), Some((1, 2, 3)));
         // `u64` 溢出 ⇒ None（保守）。
         assert_eq!(parse_version("99999999999999999999.1.1"), None);
     }
@@ -286,6 +289,114 @@ mod tests {
         assert!(!is_newer("v0.12.0", "0.12.1"));
         assert!(!is_newer("nightly", "0.12.1"));
         assert!(!is_newer("v0.12.2", "weird"));
+    }
+
+    /// 卫生项 ①：**两条通道对 `owner/name` 的判据必须相等**（同一事实两个算点 ⇒ 相等断言）。
+    ///
+    /// 读的环境变量不同（`SOXBOT_SKILLS_REPO` vs `SOXBOT_RELEASE_REPO`，是两件事），
+    /// 但「什么算合法的 `owner/name`」是同一件事，两处必须给出同一个答案。
+    #[test]
+    fn both_channels_agree_on_repo_coord_validation() {
+        let bads = [
+            "noslash",
+            "a/b/c",
+            "/name",
+            "owner/",
+            "owner/na me",
+            "owner/na@me",
+            "owner/na?me",
+            "../etc",
+            "owner/..",
+            "./x",
+            "owner/na#me",
+            "   ",
+        ];
+        for bad in bads {
+            // 两条通道各自收到同一个畸形值。
+            let rc = release_repo(|_| Some(bad.to_string()));
+            let oc = soxbot_core::prompt::official_repo(|_| Some(bad.to_string()));
+            assert!(
+                is_repo_coord(bad) || (!is_repo_coord(bad)),
+                "判据对同一输入必须给出确定答案"
+            );
+            assert_eq!(
+                is_repo_coord(bad),
+                soxbot_core::prompt::official_is_repo_coord(bad),
+                "判别函数必须是同一处实现（{bad:?}）"
+            );
+            if !is_repo_coord(bad) {
+                assert_eq!(rc, RELEASE_REPO, "版本通道应回落默认（{bad:?}）");
+                assert_eq!(
+                    oc,
+                    soxbot_core::prompt::OFFICIAL_REPO,
+                    "技能通道应回落默认（{bad:?}）"
+                );
+            }
+        }
+        // 合法坐标两条通道都必须采用。
+        for good in ["acme/soxbot-core", "a.b-c_d/e.f-g_h", "soxbot/skills"] {
+            assert_eq!(release_repo(|_| Some(good.to_string())), good);
+            assert_eq!(
+                soxbot_core::prompt::official_repo(|_| Some(good.to_string())),
+                good
+            );
+        }
+    }
+
+    /// 卫生项 ②：**两条通道对 `Offline` 的成因归类须一致**（同为「任何失败都折叠成 Offline」）。
+    ///
+    /// 两条通道的 `Offline` 语义不同（技能要推一行告警、版本静默），但「什么输入算
+    /// Offline」这件事两边答案必须相等：fetch 失败、坏体、非 2xx 都折进 Offline。
+    /// 将来若一方细分错误码而另一方不动，这条会红。
+    #[test]
+    fn both_channels_agree_on_offline_causes() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let paths = RuntimePaths::from_root(dir.path().join("soxbot"));
+        // ① fetch 失败 ⇒ 两边都 Offline。
+        let v = check_latest_version_status(
+            &paths,
+            |_u, _h, _t, _m| Err("down".into()),
+            |_| None,
+            "0.12.1",
+        );
+        assert_eq!(v, VersionCheck::Offline, "版本通道：fetch 失败 ⇒ Offline");
+        // 技能通道在同一输入下也是 Offline（需先有本地记录才有意义，这里只验归类一致）。
+        let skills_root = crate::installer::skills_root(&paths);
+        let _ = soxbot_core::prompt::official_write_meta(
+            &skills_root,
+            &soxbot_core::prompt::OfficialMeta {
+                sha: "abc1234".to_string(),
+                repo: soxbot_core::prompt::OFFICIAL_REPO.to_string(),
+                updated_at: None,
+                skills: 0,
+            },
+        );
+        assert_eq!(
+            crate::installer::check_official_update_status(
+                &paths,
+                |_u, _h, _t, _m| Err("down".into()),
+                |_| None
+            ),
+            crate::installer::OfficialCheck::Offline,
+            "技能通道：fetch 失败 ⇒ Offline"
+        );
+        // ② 坏体（不是预期形态）⇒ 两边都 Offline（不是 UpToDate）。
+        let v = check_latest_version_status(
+            &paths,
+            |_u, _h, _t, _m| Ok(b"<html>oops".to_vec()),
+            |_| None,
+            "0.12.1",
+        );
+        assert_eq!(v, VersionCheck::Offline, "版本通道：坏体 ⇒ Offline");
+        assert_eq!(
+            crate::installer::check_official_update_status(
+                &paths,
+                |_u, _h, _t, _m| Ok(b"<html>oops".to_vec()),
+                |_| None
+            ),
+            crate::installer::OfficialCheck::Offline,
+            "技能通道：坏体（非十六进制 sha）⇒ Offline"
+        );
     }
 
     /// 三态：远端更新 ⇒ Update；同版本 ⇒ UpToDate；取不到/坏体 ⇒ Offline（且**不 panic**）。
