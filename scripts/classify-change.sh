@@ -58,6 +58,9 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 #   内容判据的边界（不得读作已穷尽）：只看 diff 行 ⇒ 已存在但从未被 diff 过的历史
 #   `pub use` 不在判定内（它们当年就该带 ADR）；注释掉的 `pub use` 不命中（前导 `//`/`*`）。
 #   `pub(crate) use` / `pub(super) use` 不算对外公开面，故不命中。
+#   ADR-075 起判据是**语句级**（`line_has_top_pub_use`）：同行紧排
+#   `use foo::{a}; pub use bar;` 与带属性 `#[cfg(test)] pub use bar;` 也命中，
+#   不再要求 `pub use` 在行首。已知边界见 ADR-075「边界」段。
 SENSITIVE_CONTRACT_LIST='
 proto/
 crates/protocol/
@@ -176,11 +179,64 @@ is_crate_src_rs() {
   return 1
 }
 
+# $1=一行源码正文（已去 diff 前缀）⇒ 0 表示这一行里出现「顶层 `pub use` 声明」。
+#   ADR-075 起按**语句**判而不是只按行首判（旧判据漏 `use foo::{a}; pub use bar;` 这类同行紧排）：
+#     · 先按 `;` 切成语句，每段去掉前导空白与属性 `#[...]`；
+#     · 段首是 `//` 或 `*` ⇒ 该段在注释里（`// pub use x;`、块注释续行 `* pub use x;`），跳过；
+#     · 段首是 `pub use` 且紧跟空白或段尾 ⇒ 命中；`pub(crate) use` / `pub(super) use` 不命中。
+#   **不做字符串字面量识别**（已知边界，见 ADR-075）：
+#     · 行内注释后紧跟的代码会被多判（`// x; pub use y;` 判命中）——方向是**多要求**
+#       （要求写契约说明），不是漏检，故取这一侧；
+#     · `pub use "x";` 这类字符串里的假声明不会出现（Rust 的 `use` 不接受字符串）。
+line_has_top_pub_use() {
+  local line="${1}" rest seg
+  rest="${line}"
+  while [ -n "${rest}" ]; do
+    seg="${rest%%;*}"
+    case "${rest}" in
+    *';'*) rest="${rest#*;}" ;;
+    *) rest="" ;;
+    esac
+    # 去前导空白，再反复去属性 `#[...]`（`#[cfg(test)] pub use x;` 这种同行写法）
+    seg="$(printf '%s' "${seg}" | sed 's/^[[:space:]]*//')"
+    while :; do
+      case "${seg}" in
+      '#['*']'*)
+        seg="${seg#*']'}"
+        seg="$(printf '%s' "${seg}" | sed 's/^[[:space:]]*//')"
+        ;;
+      *) break ;;
+      esac
+    done
+    # 注释段：`//...` 与块注释续行 `*...`（含 `///`、`//!`）
+    case "${seg}" in
+    '//'* | '*'*) continue ;;
+    esac
+    case "${seg}" in
+    'pub use' | 'pub use'[[:space:]]*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# $1=文件路径 ⇒ 0 表示该文件里有顶层 `pub use`（逐行复用 `line_has_top_pub_use`，
+#   与 diff 行判据同一份口径，不另写一套正则）。
+file_has_top_pub_use() {
+  local f="${1}" line
+  [ -f "${f}" ] || return 1
+  while IFS= read -r line || [ -n "${line}" ]; do
+    if line_has_top_pub_use "${line}"; then
+      return 0
+    fi
+  done <"${f}"
+  return 1
+}
+
 # 内容判据（ADR-074）：`pub use` 重导出面。读 unified diff 文本，打印「增删了顶层
 #   `pub use` 声明的 crate 源码路径」（每行一个，已去重）。
 #   · 只认以 `+` / `-` 开头的行（diff 增删行），不认上下文行；
-#   · `pub use` 必须**行首**（允许前导空白）：`// pub use`、`* pub use` 不命中；
-#   · `pub(crate) use` / `pub(super) use` 不命中（`pub` 后紧跟 `(` ⇒ 不匹配 `pub use`）；
+#   · 语句判定见 `line_has_top_pub_use`（行首、同行紧排、带属性三种写法都命中；
+#     `// pub use`、`pub(crate) use` / `pub(super) use` 不命中）；
 #   · 路径必须过 `is_crate_src_rs`（只判 crates 的 src 源码，不判 tests/ 与文档）。
 pub_use_paths_from_diff() {
   local diff="${1}" cur=""
@@ -208,8 +264,8 @@ pub_use_paths_from_diff() {
       '+++'* | '---'*) continue ;;
       esac
       local body="${line#?}"
-      # 行首 `pub use`（允许前导空白），且不是 `pub(crate)` / `pub(super)`
-      if printf '%s' "${body}" | grep -Eq '^[[:space:]]*pub use[[:space:]]'; then
+      # 这一行是否含顶层 `pub use` 声明（语句级判据，ADR-075）
+      if line_has_top_pub_use "${body}"; then
         if [ -n "${cur}" ] && is_crate_src_rs "${cur}"; then
           printf '%s\n' "${cur}"
         fi
@@ -233,7 +289,7 @@ collect_pub_use_renames() {
     case "${st}" in
     R* | C*)
       [ -n "${new}" ] || continue
-      if grep -Eq '^[[:space:]]*pub use[[:space:]]' "${new}" 2>/dev/null; then
+      if file_has_top_pub_use "${new}"; then
         if is_crate_src_rs "${old}"; then printf '%s\n' "${old}"; fi
         if is_crate_src_rs "${new}"; then printf '%s\n' "${new}"; fi
       fi
@@ -257,7 +313,7 @@ collect_pub_use_paths() {
   while IFS= read -r f; do
     [ -n "${f}" ] || continue
     is_crate_src_rs "${f}" || continue
-    if grep -Eq '^[[:space:]]*pub use[[:space:]]' "${f}" 2>/dev/null; then
+    if file_has_top_pub_use "${f}"; then
       out="${out}${out:+
 }${f}"
     fi
@@ -624,6 +680,33 @@ assert_case '⑮普通 src/foo.rs + pub use 命中 ⇒ 契约面' 'crates/core/s
 assert_case '⑯反向对照：同文件无 pub use 命中 ⇒ 非契约面' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check,i18n' '1'
 assert_case '⑰tests/ 里的 pub use 不算公开面' 'crates/core/tests/t.rs' '0' 'unit,coverage,ci-check,i18n' '1' 'crates/core/tests/t.rs'
 assert_case '⑱文档里的 pub use 不算公开面' 'docs/x.md' '0' 'ci-check,doc-flags' '1' 'docs/x.md'
+
+# ⑲～㉕：`pub use` 重导出面的**语句级判据**（ADR-075）——直接喂合成的 unified diff 文本给
+#   `pub_use_paths_from_diff`，断言它给的路径集合。锚点：`pub use` 不再要求行首。
+#   ⑲ 同行紧排命中（这是本轮修的这个边界）；⑳ 只有 `use` 不命中（反向对照）；
+#   ㉑ 带属性命中；㉒ `pub(crate) use` 不命中；㉓ 注释不命中；㉔ 块注释续行不命中；
+#   ㉕ 字符串字面量里含 `//` 不再让后面的真声明漏掉（旧「遇 `//` 截断」写法会漏）。
+assert_diff_case() { # $1=例名 $2=diff 文本 $3=期望命中路径（空格分隔，可为空）
+  local name="${1}" diff="${2}" want="${3}" got
+  got="$(printf '%s\n' "${diff}" | pub_use_paths_from_diff "$(cat)" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+  if [ "${got}" = "${want}" ]; then
+    ok "${name}: 命中集合=[${got}]"
+  else
+    bad "${name}: 实得=[${got}] 期望=[${want}]"
+  fi
+}
+D_HEAD='diff --git a/crates/core/src/foo.rs b/crates/core/src/foo.rs
+--- a/crates/core/src/foo.rs
++++ b/crates/core/src/foo.rs
+@@ -1,1 +1,2 @@
+'
+assert_diff_case '⑲同行紧排（use ...; pub use ...;）命中' "${D_HEAD}+use foo::{a}; pub use bar;" 'crates/core/src/foo.rs'
+assert_diff_case '⑳反向对照：只有 use 无 pub use 不命中' "${D_HEAD}+use foo::{a};" ''
+assert_diff_case '㉑带属性 `#[cfg(test)] pub use` 命中' "${D_HEAD}+    #[cfg(test)] pub use bar;" 'crates/core/src/foo.rs'
+assert_diff_case '㉒pub(crate) use 不命中' "${D_HEAD}+pub(crate) use bar;" ''
+assert_diff_case '㉓注释 `// pub use` 不命中' "${D_HEAD}+// pub use bar;" ''
+assert_diff_case '㉔块注释续行 ` * pub use` 不命中' "${D_HEAD}+ * pub use bar;" ''
+assert_diff_case '㉕字符串含 // 后紧跟 pub use 仍命中' "${D_HEAD}+let u = \"http://x\"; pub use y;" 'crates/core/src/foo.rs'
 
 if [ "${FAILED}" -eq 0 ]; then
   printf 'CLASSIFY SELF-TEST SUMMARY  passed=%s failed=%s\n' "${PASSED}" "${FAILED}"
