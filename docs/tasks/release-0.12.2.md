@@ -68,7 +68,31 @@ git log --oneline v0.12.1..HEAD
 bash scripts/release-gate.sh --version 0.12.2
 ```
 
-（待填 —— 发布门当前执行中）
+`RELEASE GATE SUMMARY` 原文：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.2 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+```
+
+**round 1**（2026-12-23，于 `af738e7`，耗时 **928.9 s**，峰值 RSS 17.1 MiB）：
+`passed=5 failed=0 not_implemented=0 manual=1`。
+
+各步原文摘要：
+
+- **1 PREFLIGHT**：工作区干净；触发条件 = 分支 `release/0.12.2`；Release Note 存在。
+- **2 GATE-ALL**：`GATE SUMMARY  passed=11 failed=0 not_implemented=0`（rc=0）。
+  逐项 `unit` / `coverage` / `conformance` / `smoke` / `perf` / `e2e` / `ci-check` /
+  `standard` / `locale-robust` / `mapping` / `i18n` 全 PASS。
+- **3 CONTRACT**：`CONTRACT COMPAT SUMMARY  passed=3 failed=0 warned=0` ——
+  L2 由 ADR-070 + ADR-069 满足；L3 无 `.proto` 改动；L4 conformance 回放 rc=0（C-1~C-6）。
+- **4 NEGATIVE**：`NEGATIVE TESTS SUMMARY  passed=92 failed=0 skipped=0`；
+  `NOT-APPLICABLE count=4`（判据真源为内部流程文档，不随开源仓库分发 ⇒ 不计 passed/failed）。
+- **5 MANUAL**：见 §4。
+
+**`not_implemented` 处置**（必填，二选一）：
+
+- [x] 本批**无** `not_implemented`；
 
 ## 4. 独立评审（MANUAL 步）
 
