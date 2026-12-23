@@ -91,3 +91,21 @@ ADR-074 的内容判据只看「行首 `pub use`」（`^[[:space:]]*pub use[[:sp
 
 - 不做「按 token/词法解析 Rust 源码」（见边界 1；当前形态的多判方向是安全侧）。
 - 不改 `check-contract-compat.sh`（它消费路径集合，与文本判据解耦）。
+
+## 后续（2026-12-23，0.12.3 评审 F-4 整改）
+
+评审实测发现判据另有一处**漏判**：`pub` 与 `use` 之间只认恰好一个空格，
+`pub  use x;`（两空格）与 `pub<TAB>use x;` 都 MISS（方向是漏检 ⇒ 真实公开面增删不进契约面）。
+已改为「`pub` 后**至少一个**空白再 `use`」：
+
+```sh
+case "${seg}" in
+pub[[:space:]]*)
+  after_pub="$(printf '%s' "${seg#pub}" | sed 's/^[[:space:]]*//')"
+  case "${after_pub}" in 'use' | 'use'[[:space:]]*) return 0 ;; esac ;;
+esac
+```
+
+`pub(crate) use` / `pub(super) use` 段首是 `pub(` ⇒ `after_pub` 以 `(` 开头，仍不命中。
+自检 25 → **28 例**（新增 ㉖ 两空格命中 / ㉗ TAB 命中 / ㉘ `pub   struct` 反向对照）。
+**已反向验证非恒真**：换回旧判据后自检 `26 passed / 2 failed`（㉖㉗ 转红）。

@@ -41,7 +41,10 @@ cd "$ROOT" || exit 2
 MAX_ITER=10
 MAX_HOG_SECS=60
 MAX_HOGS=4
-WALL_SECS=900
+# 注：墙钟上限**不在这里**实现——本脚本自身不设墙钟（评审 F-6 指出早先的
+#   `WALL_SECS=900` 是个从未被读取的死常量，已删）。D3 的墙钟由调用方套
+#   `scripts/run-with-timeout.sh <秒> bash scripts/load-flake-repro.sh …` 提供
+#   （超时 124），所以这里不再写一个看起来生效、实际无效的数字。
 
 iterations="${1:-3}"
 hog_secs="${2:-20}"

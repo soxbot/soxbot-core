@@ -212,8 +212,18 @@ line_has_top_pub_use() {
     case "${seg}" in
     '//'* | '*'*) continue ;;
     esac
+    # 段首 `pub` 后**至少一个**空白再 `use`（评审 F-4：`pub  use`（两空格）与
+    #   `pub<TAB>use` 原先漏判 ⇒ 真实公开面增删不进契约面）。`pub(crate) use` /
+    #   `pub(super) use` 段首是 `pub(` ⇒ 走后不匹配 `use`，仍不命中。
     case "${seg}" in
-    'pub use' | 'pub use'[[:space:]]*) return 0 ;;
+    pub[[:space:]]*)
+      local after_pub
+      after_pub="${seg#pub}"
+      after_pub="$(printf '%s' "${after_pub}" | sed 's/^[[:space:]]*//')"
+      case "${after_pub}" in
+      'use' | 'use'[[:space:]]*) return 0 ;;
+      esac
+      ;;
     esac
   done
   return 1
@@ -707,6 +717,11 @@ assert_diff_case '㉒pub(crate) use 不命中' "${D_HEAD}+pub(crate) use bar;" '
 assert_diff_case '㉓注释 `// pub use` 不命中' "${D_HEAD}+// pub use bar;" ''
 assert_diff_case '㉔块注释续行 ` * pub use` 不命中' "${D_HEAD}+ * pub use bar;" ''
 assert_diff_case '㉕字符串含 // 后紧跟 pub use 仍命中' "${D_HEAD}+let u = \"http://x\"; pub use y;" 'crates/core/src/foo.rs'
+# ㉖～㉘：`pub` 与 `use` 之间的**空白形态**（评审 F-4：原先只认恰好一个空格 ⇒ 两空格与
+#   TAB 漏判）。㉖ 两空格、㉗ TAB 命中；㉘ `pub   struct` 反向对照（不是 `use` ⇒ 不命中）。
+assert_diff_case '㉖pub 与 use 间两个空格仍命中' "${D_HEAD}+pub  use bar;" 'crates/core/src/foo.rs'
+assert_diff_case '㉗pub 与 use 间 TAB 仍命中' "$(printf '%s+pub	use bar;' "${D_HEAD}")" 'crates/core/src/foo.rs'
+assert_diff_case '㉘反向对照：pub   struct 不命中' "${D_HEAD}+pub   struct X;" ''
 
 if [ "${FAILED}" -eq 0 ]; then
   printf 'CLASSIFY SELF-TEST SUMMARY  passed=%s failed=%s\n' "${PASSED}" "${FAILED}"
