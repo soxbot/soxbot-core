@@ -68,6 +68,29 @@ RELEASE GATE: 阻塞（failed）
 ⇒ 判定为**高并发下的偶发失败**（本仓既有登记：并发 lib 测试偶发，前 0.12.1 / 0.12.2 两批均出现过
 `91/1` 型偶发），**非代码缺陷**；未据此放宽任何断言（R3）。重跑发布门（round 2）。
 
+**round 2**（2026-12-23，于 `f26217f`，耗时 **297.0 s**，峰值 RSS 14.7 MiB）：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.3 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+```
+
+各步原文摘要：
+
+- **1 PREFLIGHT**：工作区干净；触发条件 = 分支 `release/0.12.3`；Release Note 存在。
+- **2 GATE-ALL**：`GATE SUMMARY  passed=11 failed=0 not_implemented=0`（rc=0）。
+  逐项 `unit` / `coverage` / `conformance` / `smoke` / `perf` / `e2e` / `ci-check` /
+  `standard` / `locale-robust` / `mapping` / `i18n` 全 PASS。
+- **3 CONTRACT**：`CONTRACT COMPAT SUMMARY  passed=3 failed=0 warned=0` ——
+  L2 由 ADR-076 + ADR-071/072 满足；L3 无 `.proto` 改动；L4 conformance 回放 rc=0（C-1~C-6）。
+- **4 NEGATIVE**：`NEGATIVE TESTS SUMMARY  passed=92 failed=0 skipped=0`；
+  `NOT-APPLICABLE count=4`（判据真源为内部流程文档，不随开源仓库分发 ⇒ 不计 passed/failed）。
+- **5 MANUAL**：见 §4。
+
+**耗时 297.0 s vs 0.12.2 的 797.9 s**：主要来自本批 `b1daa29` 的 negative 编译缓存复用
+（`NEGATIVE` 一段从 328 s 降到热跑 ~191 s；且 `coverage` 侧 profraw 清理保留）。
+这是本批唯一一项「用管线换时间」的改动，**未删除任何用例、未改任何判据**（92/0 不变）。
+
 **`not_implemented` 处置**（必填，二选一）：
 
 - [ ] 本批**无** `not_implemented`；
