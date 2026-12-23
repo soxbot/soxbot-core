@@ -40,7 +40,10 @@
 #
 # 前置：当前工作区必须已提交（干净）——worktree 从 HEAD 建立，未提交改动不会进入。
 #
-# 副作用：仅在 mktemp 临时目录 + 临时 worktree 内写入；退出时全部清理。
+# 副作用：仅在 mktemp 临时目录 + 临时 worktree 内写入；退出时清理临时目录。
+#   ★ 例外：**编译缓存跨运行保留**（见下方「编译缓存」段）——只有 target/neg-cache/ 下的
+#     缓存 worktree 与 CARGO_TARGET_DIR 目录会留下来（都在 .gitignore 的 target/ 内）。
+#     `SOXBOT_NEG_NO_CACHE=1` ⇒ 回到「每次全新 mktemp 目录 + 结束后删光」的旧形态。
 #
 # ★★ 路径约定（改本脚本前必读）——夹具路径一律从 map **机械派生** ★★
 #   （Issue #87 TW-1 T1 修订；#72 方案 a：安装布局与真源**同深度**——`templates/` 段在**两侧**都保留，
@@ -142,26 +145,83 @@ if [ -n "$(git -C "$ROOT_DIR" status --porcelain)" ]; then
 fi
 
 TMP_BASE="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-negatives.XXXXXX")" || exit 2
-WT="${TMP_BASE}/wt"
-NEG_TARGET="${TMP_BASE}/target"
+
+# ---------------------------------------------------------------- 编译缓存
+# 【为什么】每次运行都从全新 mktemp 目录编译 ⇒ 每轮全量冷编译（实测一次发布门的
+#   NEGATIVE 步骤 ~330s，其中编译占大头；同一套 unit/coverage 在 BEFORE/AFTER 各跑
+#   一次，等于把同一份冷编译付三遍）。改为固定缓存目录（都在 .gitignore 的 target/
+#   内，不污染工作区），跨运行保留 worktree 与 CARGO_TARGET_DIR。
+#
+# 【为什么 WT 与 NEG_TARGET 必须**同时**固定】cargo 的增量指纹**不认包路径**：实测
+#   两个不同路径、同名同版本的包共用一个 CARGO_TARGET_DIR 时会互相复用产物
+#   （w1 应输出 1，实际输出 2）。若只固定 target 而 WT 仍是随机路径，新 WT 会复用到
+#   上一轮同名 crate 的旧产物 ⇒ 判据静默失真（比慢更糟）。
+# 【为什么 WT 必须**跨运行保留**】`git worktree add` 写出的文件 mtime 全为「现在」
+#   ⇒ 比缓存产物新 ⇒ cargo 判定全部重编，缓存白留。因此复用已存在的 WT（只做
+#   checkout -f 到新 HEAD），不删除不重建。
+# 【判据不变】本段只换「在哪编译/在哪检出」，不删用例、不改任何断言。
+# 【逃生】SOXBOT_NEG_NO_CACHE=1 ⇒ 回到旧形态（mktemp 全新目录、结束删光、每次冷编译）。
+NEG_CACHE_DIR="${ROOT_DIR}/target/neg-cache"
+if [ -n "${SOXBOT_NEG_NO_CACHE:-}" ]; then
+  WT="${TMP_BASE}/wt"
+  NEG_TARGET="${TMP_BASE}/target"
+  NEG_CACHE_ACTIVE=0
+else
+  WT="${NEG_CACHE_DIR}/wt"
+  NEG_TARGET="${NEG_CACHE_DIR}/target"
+  NEG_CACHE_ACTIVE=1
+  mkdir -p "$NEG_CACHE_DIR" || exit 2
+fi
 
 cleanup() {
-  git -C "$ROOT_DIR" worktree remove --force "$WT" >/dev/null 2>&1 || true
-  git -C "$ROOT_DIR" worktree prune >/dev/null 2>&1 || true
+  if [ "${NEG_CACHE_ACTIVE:-0}" = "1" ]; then
+    # 缓存保留：只 unregister 失败残留不删目录（目录留着供下次增量）。
+    :
+  else
+    git -C "$ROOT_DIR" worktree remove --force "$WT" >/dev/null 2>&1 || true
+    git -C "$ROOT_DIR" worktree prune >/dev/null 2>&1 || true
+  fi
   rm -rf "$TMP_BASE"
 }
 trap cleanup EXIT
 
-if ! git -C "$ROOT_DIR" worktree add --detach "$WT" HEAD >/dev/null 2>&1; then
-  printf 'negative-tests: ERROR 无法创建临时 git worktree（%s）\n' "$WT"
-  exit 2
+# 复用已存在的缓存 worktree（不重建、不刷新 mtime）；否则新建。
+if [ "${NEG_CACHE_ACTIVE:-0}" = "1" ] && [ -e "${WT}/.git" ]; then
+  if ! git -C "$WT" checkout --detach --force HEAD >/dev/null 2>&1; then
+    # 缓存 worktree 已损坏 ⇒ 丢弃重建（宁可冷编译一次，不要半坏缓存）。
+    git -C "$ROOT_DIR" worktree remove --force "$WT" >/dev/null 2>&1 || true
+    git -C "$ROOT_DIR" worktree prune >/dev/null 2>&1 || true
+    git -C "$ROOT_DIR" worktree add --detach "$WT" HEAD >/dev/null 2>&1 || {
+      printf 'negative-tests: ERROR 无法创建缓存 git worktree（%s）\n' "$WT"
+      exit 2
+    }
+  fi
+else
+  if ! git -C "$ROOT_DIR" worktree add --detach "$WT" HEAD >/dev/null 2>&1; then
+    printf 'negative-tests: ERROR 无法创建临时 git worktree（%s）\n' "$WT"
+    exit 2
+  fi
 fi
-printf 'negative-tests: 临时 worktree = %s（HEAD=%s）\n' "$WT" "$(git -C "$ROOT_DIR" rev-parse --short HEAD)"
+printf 'negative-tests: worktree = %s（HEAD=%s，编译缓存=%s）\n' \
+  "$WT" "$(git -C "$ROOT_DIR" rev-parse --short HEAD)" \
+  "$([ "${NEG_CACHE_ACTIVE:-0}" = "1" ] && printf 'on' || printf 'off')"
+
+# ★ profraw 清理（只有缓存开启时才需要，但做了无害）：
+#   gate.sh 的 profraw 清理用的是**相对路径** `target/llvm-cov-target`（相对 WT）；
+#   而本脚本设了 CARGO_TARGET_DIR ⇒ cargo-llvm-cov 实际把 profraw 写在
+#   `$NEG_TARGET/llvm-cov-target/`。缓存保留后两处都会跨运行累积 —— 未清理的累积
+#   profraw 会让测量被历史运行污染（#169 T5-C：591 个旧 profraw 曾把覆盖率压到
+#   88.96% 假值）。故**在每次运行开头**把两处的 profraw/profdata 都删干净。
+find "${NEG_TARGET}/llvm-cov-target" "${WT}/target/llvm-cov-target" \
+  -maxdepth 1 \( -name '*.profraw' -o -name '*.profdata' \) -delete 2>/dev/null || true
 
 reset_worktree() {
   git -C "$WT" checkout -- . >/dev/null 2>&1 || true
   git -C "$WT" clean -fd >/dev/null 2>&1 || true
 }
+
+# ★缓存跨运行复用 ⇒ 上一次若在注入中途被中断，WT 里会留着补丁。开工先复位一次。
+reset_worktree
 
 # 把某个门禁的「判据探测」（可含「执行体」）替换为恒真桩（TC-AC3-2 / 补充用例）
 # ★目标门禁由**调用方按基线机械选定**（见 TC-AC3-2），本函数**不写死** conformance。
@@ -453,7 +513,10 @@ version = "0.0.1"
 edition = "2024"
 EOF
 printf 'pub fn f() {}\n' >"${TMP_BASE}/outside/ext/src/lib.rs"
-printf '\next = { path = "../../../outside/ext" }\n' >>"${WT}/crates/host/Cargo.toml"
+# ★路径用**绝对**形式：本夹具原用 `../../../outside/ext`（依赖「WT 的父目录 = TMP_BASE」
+#   这个结构）。编译缓存开启后 WT 挪到 target/neg-cache/wt ⇒ 相对路径解析到别处 ⇒ 静默失效。
+#   绝对路径与 WT 位置无关（判据本身只看「path 依赖但不属 workspace 成员」）。
+printf '\next = { path = "%s/outside/ext" }\n' "${TMP_BASE}" >>"${WT}/crates/host/Cargo.toml"
 OUT_AC25="$(cd "$WT" && ./scripts/check-deps.sh 2>&1)"
 RC_AC25=$?
 printf '%s\n' "$OUT_AC25" | sed -e 's/^/        | /'
