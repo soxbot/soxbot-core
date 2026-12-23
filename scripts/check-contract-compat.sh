@@ -91,8 +91,11 @@ usage() {
 选项:
   --base REF        比较基线（默认 main）
   --files "a b c"   直接指定改动文件列表（空格**或**换行分隔；默认由 classify-change.sh 从 git 推导）
+  --pub-use-files "a b c"
+                    仅 `--files` 入口用：给出「diff 里增删了顶层 `pub use` 的 file」集合
+                    （内容判据，ADR-074）。git 推导入口自动从 diff 算，无需本参数。
   --no-conformance  跳过 L4（gate.sh conformance）；跳过时输出会显式标注
-  --self-test       跑四例自检后退出（不依赖 git / cargo）
+  --self-test       跑自检后退出（用例数以 SUMMARY 为准；不依赖 git / cargo）
   --help, -h        打印本帮助
 
 判定层: L1 前置 → L2 兼容说明 → L3 协议字段扫描（机械近似）→ L4 conformance 回放
@@ -253,8 +256,9 @@ compare_proto() {
 
 # ---------------------------------------------------------------- 主检查
 # $1=换行分隔的文件列表 $2=base ref $3=是否触及不可逆面（0/1；来自 classify-change.sh）
+# $4=内容判据命中集合（换行分隔；`PUB_USE` 行，ADR-074 的 `pub use` 重导出面）
 run_check() {
-  local list="${1}" base="${2}" sens_any="${3:-0}"
+  local list="${1}" base="${2}" sens_any="${3:-0}" pub_use="${4:-}"
   local f has_note=0 contract=0 nchecked=0
 
   while IFS= read -r f; do
@@ -266,6 +270,11 @@ run_check() {
     docs/schema/* | docs/design/decisions/*) has_note=1 ;;
     esac
     if needs_note "${f}"; then
+      contract=1
+    fi
+    # 内容判据（ADR-074）：`src/foo.rs` 里的 `pub use` 不在路径清单里，
+    #   由 classify 从 diff 算出（`PUB_USE` 行）⇒ 命中即契约面。
+    if [ -n "${pub_use}" ] && printf '%s\n' "${pub_use}" | grep -Fxq "${f}"; then
       contract=1
     fi
   done <<<"${list}"
@@ -316,6 +325,9 @@ run_check() {
 BASE_REF="main"
 FILES_ARG=""
 FILES_GIVEN=0
+# `pub use` 重导出面的内容判据命中集合（ADR-074）；仅 `--files` 入口需要显式给出。
+PUB_USE_ARG=""
+PUB_USE_LIST=""
 RUN_CONFORMANCE=1
 MODE="run"
 
@@ -336,6 +348,14 @@ while [ "$#" -gt 0 ]; do
     fi
     FILES_ARG="${2}"
     FILES_GIVEN=1
+    shift 2
+    ;;
+  --pub-use-files)
+    if [ "$#" -lt 2 ]; then
+      printf 'ERROR: --pub-use-files 缺少参数\n' >&2
+      exit 2
+    fi
+    PUB_USE_ARG="${2}"
     shift 2
     ;;
   --no-conformance)
@@ -495,6 +515,54 @@ if [ "${MODE}" = "self-test" ]; then
     bad '⑦b 跨 message reserved 顶替 ⇒ 竟判合规'
   fi
 
+  # ⑧ `pub use` 重导出面（内容判据，ADR-074）：`src/foo.rs` 不在路径清单里，
+  #    但 `PUB_USE` 集合里出现它就构成契约面 ⇒ 无兼容说明须判违规（非恒真），
+  #    带上决策文档则通过（非恒假）。
+  BP="${PASSED}"
+  BF="${FAILED}"
+  BW="${WARNED}"
+  run_check 'crates/core/src/foo.rs' "${BASE_REF}" '1' 'crates/core/src/foo.rs' >/dev/null 2>&1
+  PROBE_FAILED=$((FAILED - BF))
+  PASSED="${BP}"
+  FAILED="${BF}"
+  WARNED="${BW}"
+  if [ "${PROBE_FAILED}" -gt 0 ]; then
+    ok '⑧内容判据：pub use 命中但无决策文档 ⇒ L2 判违规（非恒真）'
+  else
+    bad '⑧内容判据：pub use 命中但无决策文档 ⇒ 竟未判违规（内容判据没接上）'
+  fi
+
+  BP="${PASSED}"
+  BF="${FAILED}"
+  BW="${WARNED}"
+  run_check "$(printf 'crates/core/src/foo.rs\ndocs/design/decisions/adr-981-x.md')" \
+    "${BASE_REF}" '1' 'crates/core/src/foo.rs' >/dev/null 2>&1
+  PROBE_FAILED=$((FAILED - BF))
+  PASSED="${BP}"
+  FAILED="${BF}"
+  WARNED="${BW}"
+  if [ "${PROBE_FAILED}" -eq 0 ]; then
+    ok '⑧内容判据：pub use 命中 + 决策文档同批 ⇒ L2 通过（非恒假）'
+  else
+    bad '⑧内容判据：pub use 命中 + 决策文档同批 ⇒ 竟判违规'
+  fi
+
+  # ⑧b 反向对照：**同样文件、空 PUB_USE 集合** ⇒ 契约面不再成立 ⇒ 判无事可做（不红）。
+  #    证明⑧的红来自内容判据而非别的路径判据（否则「命中集合」参数是个摆设）。
+  BP="${PASSED}"
+  BF="${FAILED}"
+  BW="${WARNED}"
+  run_check 'crates/core/src/foo.rs' "${BASE_REF}" '0' '' >/dev/null 2>&1
+  PROBE_FAILED=$((FAILED - BF))
+  PASSED="${BP}"
+  FAILED="${BF}"
+  WARNED="${BW}"
+  if [ "${PROBE_FAILED}" -eq 0 ]; then
+    ok '⑧b 反向对照：空 PUB_USE 集合 ⇒ 该文件不算契约面（判无事可做）'
+  else
+    bad '⑧b 反向对照：空 PUB_USE 集合 ⇒ 竟仍判违规（判据来源不是内容判据）'
+  fi
+
   printf 'CONTRACT COMPAT SELF-TEST SUMMARY  passed=%s failed=%s warned=%s\n' "${PASSED}" "${FAILED}" "${WARNED}"
   if [ "${FAILED}" -eq 0 ]; then
     exit 0
@@ -519,6 +587,10 @@ if [ "${FILES_GIVEN}" -eq 1 ]; then
     printf 'ERROR: classify-change.sh --sensitive-stdin 判定失败 → fail-closed\n' >&2
     exit 2
   }
+  # 内容判据（ADR-074）：`--files` 入口拿不到 diff 内容 ⇒ 只有显式 `--pub-use-files`
+  #   才给出命中集合（调用方按自己的证据给，例如发布门从 `git diff` 取）。
+  #   不给 ⇒ 空集（该入口不判内容判据，但路径判据仍生效）。
+  PUB_USE_LIST="${PUB_USE_ARG:-}"
 else
   CLS_OUT="$(bash "${CLASSIFY}" --base "${BASE_REF}" 2>&1)" || {
     printf 'ERROR: classify-change.sh 判定失败 → fail-closed\n%s\n' "${CLS_OUT}" >&2
@@ -531,10 +603,14 @@ else
     exit 2
   fi
   SENS_ANY="${CC}"
-  printf 'INFO  classify-change.sh: contract_check=%s files=%s\n' "${CC}" "$(printf '%s\n' "${LIST}" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
+  # 内容判据命中集合：classify 在 git 推导入口自己算，这里回收 `PUB_USE` 行。
+  PUB_USE_LIST="$(printf '%s\n' "${CLS_OUT}" | sed -n 's/^PUB_USE \([^ ]*\)$/\1/p')"
+  printf 'INFO  classify-change.sh: contract_check=%s files=%s pub_use=%s\n' \
+    "${CC}" "$(printf '%s\n' "${LIST}" | sed '/^$/d' | wc -l | tr -d '[:space:]')" \
+    "$(printf '%s\n' "${PUB_USE_LIST}" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
 fi
 
-run_check "${LIST}" "${BASE_REF}" "${SENS_ANY}"
+run_check "${LIST}" "${BASE_REF}" "${SENS_ANY}" "${PUB_USE_LIST}"
 
 # ---- L4 conformance 回放 ----
 if [ "${RUN_CONFORMANCE}" -eq 1 ]; then

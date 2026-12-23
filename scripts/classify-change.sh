@@ -50,8 +50,14 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 #   `crates/*/src/lib.rs` 只覆盖 crate 根的 pub 签名；`pub use` 重导出可以出现在**任何**
 #   `mod.rs`（`pub mod` + `pub use` 组合即对外公开面），旧近似覆盖不到 ⇒ 曾实际漏检
 #   （ADR-071/072 两批都是靠人工补 ADR 才没漏）。现补 `mod.rs` 两条模式。
-#   **边界仍不声称穷尽**：`src/foo.rs` 里的 `pub use`（如 `pub use crate::provider::retry::RETRY_BACKOFF`）
-#   同样是公开面，仍能绕过本清单；该缺口登记在 ADR-073，未修。
+#   **路径判据的边界**：`src/foo.rs` 里的 `pub use` 是公开面，但路径近似覆盖不到
+#   （现存两处：`crates/core/src/agent/run.rs`、`crates/runtime/src/run.rs`）。
+#   ADR-074 起由**内容判据**接管这一面（见下 `pub_use_paths_from_diff`）：
+#   按 diff 判定「`pub use` 顶层声明被增删」的 crates 源码即契约面，
+#   而不是把这两个高频变动路径塞进清单（实测那样会让 183/200 笔提交被要求写契约说明）。
+#   内容判据的边界（不得读作已穷尽）：只看 diff 行 ⇒ 已存在但从未被 diff 过的历史
+#   `pub use` 不在判定内（它们当年就该带 ADR）；注释掉的 `pub use` 不命中（前导 `//`/`*`）。
+#   `pub(crate) use` / `pub(super) use` 不算对外公开面，故不命中。
 SENSITIVE_CONTRACT_LIST='
 proto/
 crates/protocol/
@@ -124,6 +130,9 @@ usage() {
 
 选项:
   --files "a b c"   直接指定改动文件列表（默认从 git 推导；self-test 用）
+  --pub-use-files "a b c"
+                    仅 `--files` 入口用：给出「diff 里增删了顶层 `pub use` 的 file」集合（内容判据，
+                    ADR-074）。git 推导入口自动从 diff 算（含未跟踪新文件与纯改名），无需本参数。
   --base REF        比较基线（默认 main）
   --print-sensitive 打印不可逆面清单（单一真相源，契约类+治理类合并）后退出
   --print-contract-sensitive 只打印**契约类**不可逆面（需同一提交内兼容说明的那半）后退出；
@@ -136,12 +145,132 @@ usage() {
 输出:
   CLASSIFY DECISION files=<N> track=<light|release> contract_check=<0|1> gates=<a,b,c|none>
   AFFECTED <path> gates=<...> sensitive=<0|1>
+  PUB_USE <path>    内容判据命中的文件（`crates/*/src/*.rs` 里增删了顶层 `pub use` 的那些）
 
 退出码: 0 = 判定完成；2 = 前置不满足 / 参数非法
 USAGE
 }
 
 # ---------------------------------------------------------------- 判定核心
+# $1=换行或空格分隔的路径串 ⇒ 打印其中「crates 源码里的 .rs」子集（去重、排序）
+#   内容判据的**作用面守卫**：无论入口（`--pub-use-files` 还是 git 推导）给了什么，
+#   只有 crates 的 src 源码才会被判为契约面（`tests/`、`docs/` 一律不算）。
+filter_crate_src_rs() {
+  local s="${1}" f
+  {
+    # 入参既可能是空格分隔（--files 风格）也可能是换行分隔
+    printf '%s\n' "${s}" | tr ' ' '\n'
+  } | while IFS= read -r f; do
+    [ -n "${f}" ] || continue
+    is_crate_src_rs "${f}" || continue
+    printf '%s\n' "${f}"
+  done | sort -u
+}
+
+# $1=路径 ⇒ 0 表示「crate 源码里的 .rs」（内容判据的作用面）
+#   `case` 的 `*` 跨 `/`，故 `crates/*/src/*.rs` 覆盖任意深度（含 `src/a/b/c.rs`）。
+is_crate_src_rs() {
+  case "${1}" in
+  crates/*/src/*.rs) return 0 ;;
+  esac
+  return 1
+}
+
+# 内容判据（ADR-074）：`pub use` 重导出面。读 unified diff 文本，打印「增删了顶层
+#   `pub use` 声明的 crate 源码路径」（每行一个，已去重）。
+#   · 只认以 `+` / `-` 开头的行（diff 增删行），不认上下文行；
+#   · `pub use` 必须**行首**（允许前导空白）：`// pub use`、`* pub use` 不命中；
+#   · `pub(crate) use` / `pub(super) use` 不命中（`pub` 后紧跟 `(` ⇒ 不匹配 `pub use`）；
+#   · 路径必须过 `is_crate_src_rs`（只判 crates 的 src 源码，不判 tests/ 与文档）。
+pub_use_paths_from_diff() {
+  local diff="${1}" cur=""
+  local line path
+  while IFS= read -r line; do
+    case "${line}" in
+    '+++ '*)
+      # `+++ b/<path>`；`/dev/null` 表示删除文件（路径沿用前一个 `+++` 或 `---`）
+      path="${line#+++ }"
+      case "${path}" in
+      /dev/null) ;; # 删除整个文件：路径保留为上一段的 b/ 值
+      b/*) cur="${path#b/}" ;;
+      *) cur="${path#* }" ;; # 无 a/ b/ 前缀（--no-index 形态）兜底
+      esac
+      ;;
+    '--- '*)
+      path="${line#--- }"
+      case "${path}" in
+      a/*) cur="${path#a/}" ;;
+      esac
+      ;;
+    '+'* | '-'*)
+      # 只认增删行；`+++`/`---` 已在上面分支处理过
+      case "${line}" in
+      '+++'* | '---'*) continue ;;
+      esac
+      local body="${line#?}"
+      # 行首 `pub use`（允许前导空白），且不是 `pub(crate)` / `pub(super)`
+      if printf '%s' "${body}" | grep -Eq '^[[:space:]]*pub use[[:space:]]'; then
+        if [ -n "${cur}" ] && is_crate_src_rs "${cur}"; then
+          printf '%s\n' "${cur}"
+        fi
+      fi
+      ;;
+    esac
+  done <<<"${diff}"
+}
+
+# 改名/移动（Q3(c)：内容不变也算契约面）。
+#   `git diff -U0` 对「纯改名」（similarity 100%）**不输出任何 `+`/`-` 内容行**，
+#   只输出 `diff --git` / `rename from` / `rename to` ⇒ 上一条内容判据看不见它。
+#   这里补一路：`--name-status -M` 的 `R*` 行，若**目标文件**含行首 `pub use`，
+#   则源路径与目标路径都算命中（公开面换了路径，两边都变）。
+collect_pub_use_renames() {
+  local base="${1}" st old new
+  {
+    git diff -M --name-status "${base}...HEAD" 2>/dev/null || true
+    git diff -M --name-status HEAD 2>/dev/null || true
+  } | while IFS=$'\t' read -r st old new; do
+    case "${st}" in
+    R* | C*)
+      [ -n "${new}" ] || continue
+      if grep -Eq '^[[:space:]]*pub use[[:space:]]' "${new}" 2>/dev/null; then
+        if is_crate_src_rs "${old}"; then printf '%s\n' "${old}"; fi
+        if is_crate_src_rs "${new}"; then printf '%s\n' "${new}"; fi
+      fi
+      ;;
+    esac
+  done
+}
+
+# $1=base ref ⇒ 打印「本次改动里增删了 pub use 的 crate 源码路径」。
+#   覆盖面：已提交改动（base...HEAD）+ 工作区改动（含暂存）+ 未跟踪新文件（整文件视为新增）
+#   + 改名（纯改名无内容行，见 `collect_pub_use_renames`）。
+collect_pub_use_paths() {
+  local base="${1}" out="" f
+  out="$(
+    {
+      git diff -U0 --no-color "${base}...HEAD" 2>/dev/null || true
+      git diff -U0 --no-color HEAD 2>/dev/null || true
+    } | pub_use_paths_from_diff "$(cat)"
+  )"
+  # 未跟踪的新文件：整个文件都是新增行 ⇒ 有行首 `pub use` 即命中
+  while IFS= read -r f; do
+    [ -n "${f}" ] || continue
+    is_crate_src_rs "${f}" || continue
+    if grep -Eq '^[[:space:]]*pub use[[:space:]]' "${f}" 2>/dev/null; then
+      out="${out}${out:+
+}${f}"
+    fi
+  done <<<"$(git ls-files --others --exclude-standard 2>/dev/null | sed '/^$/d')"
+  # 纯改名（内容不变）
+  while IFS= read -r f; do
+    [ -n "${f}" ] || continue
+    out="${out}${out:+
+}${f}"
+  done <<<"$(collect_pub_use_renames "${base}")"
+  printf '%s\n' "${out}" | sed '/^$/d' | sort -u
+}
+
 # $1=路径 ⇒ 0 表示命中不可逆面
 is_sensitive() {
   local path="${1}" pat
@@ -219,6 +348,16 @@ canonical_gates() {
   printf '%s' "${out}"
 }
 
+# $1=路径（换行分隔的集合） ⇒ 0 表示该路径在内容判据命中集合内
+in_pub_use_set() {
+  local p="${1}" q
+  while IFS= read -r q; do
+    [ -n "${q}" ] || continue
+    [ "${q}" = "${p}" ] && return 0
+  done <<<"${PUB_USE_SET}"
+  return 1
+}
+
 # $1=文件列表（换行分隔）⇒ 汇总
 first_field_set() { # $1=文件列表 ⇒ ACC / SENS / NFILES
   local list="${1}" f g
@@ -229,6 +368,11 @@ first_field_set() { # $1=文件列表 ⇒ ACC / SENS / NFILES
     [ -n "${f}" ] || continue
     NFILES=$((NFILES + 1))
     if is_sensitive "${f}"; then
+      SENS=1
+    fi
+    # 内容判据（ADR-074）：`pub use` 重导出面。路径近似看不到它（清单不含
+    #   `crates/*/src/**/*.rs`），故按 diff 内容判定；命中即契约面。
+    if in_pub_use_set "${f}"; then
       SENS=1
     fi
     g="$(gates_for_path "${f}")"
@@ -263,6 +407,12 @@ detect_track() {
 # ---------------------------------------------------------------- 参数
 FILES_ARG=""
 FILES_GIVEN=0
+PUB_USE_ARG=""
+PUB_USE_GIVEN=0
+# 内容判据命中集合（ADR-074）：git 推导入口自动算，`--files` 入口由 `--pub-use-files` 给；
+#   两者都不给时为空集（纯路径判，与旧行为一致）。declare -a 不可用（bash 3.2 无关联数组，
+#   且 `set -u` 下未初始化变量会报 unbound）⇒ 先初始化为空串。
+PUB_USE_SET=""
 BASE_REF="main"
 MODE="run"
 
@@ -275,6 +425,18 @@ while [ "$#" -gt 0 ]; do
     fi
     FILES_ARG="${2}"
     FILES_GIVEN=1
+    shift 2
+    ;;
+  --pub-use-files)
+    # 内容判据的显式入口（ADR-074）：由调用方给出「diff 里增删了顶层 `pub use` 的文件」。
+    #   git 推导入口不需要它（自己从 diff 算）；`--files` 入口**拿不到 diff 内容** ⇒ 无此参数时
+    #   只能按路径判（与旧行为一致）。
+    if [ "$#" -lt 2 ]; then
+      printf 'ERROR: --pub-use-files 缺少参数\n' >&2
+      exit 2
+    fi
+    PUB_USE_ARG="${2}"
+    PUB_USE_GIVEN=1
     shift 2
     ;;
   --base)
@@ -365,14 +527,28 @@ decide() {
   while IFS= read -r f; do
     [ -n "${f}" ] || continue
     printf 'AFFECTED %s gates=%s sensitive=%s\n' \
-      "${f}" "$(canonical_gates "$(gates_for_path "${f}")")" "$(is_sensitive "${f}" && printf '1' || printf '0')"
+      "${f}" "$(canonical_gates "$(gates_for_path "${f}")")" "$(( is_sensitive "${f}" || in_pub_use_set "${f}" ) && printf '1' || printf '0')"
   done <<<"${list}"
+  # 内容判据命中面（ADR-074）：调用方（check-contract-compat.sh）需要它来判断
+  #   「这个改动要不要同一提交内兼容说明」——路径清单里没有这些文件。
+  local p
+  while IFS= read -r p; do
+    [ -n "${p}" ] || continue
+    printf 'PUB_USE %s\n' "${p}"
+  done <<<"${PUB_USE_SET}"
 }
 
 if [ "${MODE}" = "run" ]; then
   cd "${ROOT_DIR}" || exit 2
   if [ "${FILES_GIVEN}" -eq 1 ]; then
     LIST="$(printf '%s\n' "${FILES_ARG}" | tr ' ' '\n' | sed '/^$/d')"
+    # `--files` 入口拿不到 diff 内容 ⇒ 只有显式 `--pub-use-files` 才启用内容判据
+    #   （self-test 与 check-contract 的 --files 入口走这条；不给就退化成纯路径判，与旧行为一致）。
+    if [ "${PUB_USE_GIVEN}" -eq 1 ]; then
+      PUB_USE_SET="$(filter_crate_src_rs "${PUB_USE_ARG}")"
+    else
+      PUB_USE_SET=""
+    fi
   else
     if ! git rev-parse --git-dir >/dev/null 2>&1; then
       printf 'ERROR: 不在 git 仓库内，且未给 --files → fail-closed\n' >&2
@@ -383,6 +559,7 @@ if [ "${MODE}" = "run" ]; then
       exit 2
     fi
     LIST="$(collect_git_files "${BASE_REF}")"
+    PUB_USE_SET="$(filter_crate_src_rs "$(collect_pub_use_paths "${BASE_REF}")")"
   fi
   decide "${LIST}"
   exit 0
@@ -391,11 +568,21 @@ fi
 # ---------------------------------------------------------------- self-test（AC-1）
 # 逐例比对 contract_check 与 gates；用例数与断言数以输出 SUMMARY 为准（旧文案曾写死「七例」「九例」，
 #   增例后失准 ⇒ 现改为在 SUMMARY 里只报实测 passed/failed，文案不再声称具体例数）。
-assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 gates $5=期望 files
-  local name="${1}" list="${2}" want_cc="${3}" want_gates="${4}" want_files="${5}"
+assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 gates $5=期望 files [$6=pub-use 命中文件列表]
+  local name="${1}" list="${2}" want_cc="${3}" want_gates="${4}" want_files="${5}" pu="${6:-}"
   local out cc gates files
   FILES_ARG="${list}"
   FILES_GIVEN=1
+  # 内容判据（ADR-074）：不给第 6 参 ⇒ 空集（纯路径判）。
+  if [ -n "${pu}" ]; then
+    PUB_USE_ARG="${pu}"
+    PUB_USE_GIVEN=1
+    PUB_USE_SET="$(filter_crate_src_rs "${pu}")"
+  else
+    PUB_USE_ARG=""
+    PUB_USE_GIVEN=0
+    PUB_USE_SET=""
+  fi
   out="$(decide "${list}" 2>&1)"
   printf 'INFO  %s → %s\n' "${name}" "${out}" | sed -n '1,3p'
   files="$(printf '%s\n' "${out}" | sed -n 's/^CLASSIFY DECISION files=\([0-9]*\).*/\1/p')"
@@ -429,6 +616,14 @@ assert_case '⑪非文档/解析器面不选 doc-flags' 'crates/core/src/agent/s
 assert_case '⑫子目录 mod.rs 判契约面' 'crates/core/src/prompt/mod.rs' '1' 'unit,coverage,ci-check,i18n' '1'
 assert_case '⑬顶层 src/mod.rs 判契约面' 'crates/core/src/mod.rs' '1' 'unit,coverage,ci-check,i18n' '1'
 assert_case '⑭非 mod.rs 不判契约面' 'crates/core/src/prompt/skills.rs' '0' 'unit,coverage,ci-check,i18n' '1'
+
+# ⑮～⑱：`pub use` 重导出面的**内容判据**（ADR-074）——`src/foo.rs` 这类普通路径不在清单里，
+#   由「diff 里增删了顶层 `pub use`」判定。第 6 参就是给 `--files` 入口喂的命中集合；
+#   ⑯ 是反向对照（同一文件、空集合 ⇒ 不判契约面，证明 ⑮ 的红来自内容判据而非别的判据）。
+assert_case '⑮普通 src/foo.rs + pub use 命中 ⇒ 契约面' 'crates/core/src/foo.rs' '1' 'unit,coverage,ci-check,i18n' '1' 'crates/core/src/foo.rs'
+assert_case '⑯反向对照：同文件无 pub use 命中 ⇒ 非契约面' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check,i18n' '1'
+assert_case '⑰tests/ 里的 pub use 不算公开面' 'crates/core/tests/t.rs' '0' 'unit,coverage,ci-check,i18n' '1' 'crates/core/tests/t.rs'
+assert_case '⑱文档里的 pub use 不算公开面' 'docs/x.md' '0' 'ci-check,doc-flags' '1' 'docs/x.md'
 
 if [ "${FAILED}" -eq 0 ]; then
   printf 'CLASSIFY SELF-TEST SUMMARY  passed=%s failed=%s\n' "${PASSED}" "${FAILED}"
