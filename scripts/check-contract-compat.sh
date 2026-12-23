@@ -44,14 +44,28 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 CLASSIFY="${SCRIPT_DIR}/classify-change.sh"
 
-# 需要「兼容说明」的契约类路径（与治理类区分；理由见文件头 L2）
-NEEDS_NOTE_LIST='
-proto/
-crates/protocol/
-crates/*/src/lib.rs
-docs/schema/
-Cargo.toml
-'
+# 需要「兼容说明」的**契约类**路径。★**不再私抄**：由 classify-change.sh 的
+#   `--print-contract-sensitive` 派生（真正的单一真相源）。
+#   来历：本文件曾自带一份 5 行副本，而它的头部注释却声称「清单不在本文件」。
+#   两份各自可改 ⇒ 只改 classify 时，classify 判 contract_check=1，而本文件仍按旧副本
+#   判「未触及不可逆面 ⇒ 无事可做」并 PASS ⇒ **契约门被静默跳过**（fail-open，已实测复现）。
+#   fail-closed：派生出错或结果为空 ⇒ 直接 rc=2，不假装「无事可做」。
+derive_needs_note_list() {
+  local out rc=0
+  out="$(bash "${CLASSIFY}" --print-contract-sensitive 2>/dev/null)" || rc=$?
+  if [ "${rc}" -ne 0 ] || [ -z "${out}" ]; then
+    printf 'ERROR: 无法从 classify-change.sh --print-contract-sensitive 派生契约类清单（rc=%s）→ fail-closed\n' "${rc}" >&2
+    return 2
+  fi
+  printf '%s\n' "${out}"
+  return 0
+}
+
+NEEDS_NOTE_LIST="$(derive_needs_note_list)" || {
+  # self-test 不依赖 git，但**依赖**这个派生（它是判据的一部分）：派生失败仍须 fail-closed。
+  printf 'ERROR: 契约类清单派生失败 → fail-closed（见上）\n' >&2
+  exit 2
+}
 
 PASSED=0
 FAILED=0
@@ -497,14 +511,14 @@ fi
 
 if [ "${FILES_GIVEN}" -eq 1 ]; then
   LIST="$(printf '%s\n' "${FILES_ARG}" | tr ' ' '\n' | sed '/^$/d')"
-  SENS_ANY=0
-  while IFS= read -r f; do
-    [ -n "${f}" ] || continue
-    if needs_note "${f}"; then
-      SENS_ANY=1
-      break
-    fi
-  done <<<"${LIST}"
+  # SENS_ANY 只用于 L1 的**提示措辞**（契约类 / 治理类 / 未触及），不参与是否要求兼容说明的判定。
+  # ★两条入口（--files 与 git 推导）必须给出**同一答案**：两者都走 classify 的 `is_sensitive`，
+  #   而不是本文件自己拿 needs_note（仅契约类）算——否则同一组文件经两个入口得到不同 L1 提示
+  #   （实测：`--files scripts/classify-change.sh` 曾报「未触及不可逆面」，而 git 入口报「治理类」）。
+  SENS_ANY="$(printf '%s\n' "${LIST}" | bash "${CLASSIFY}" --sensitive-stdin 2>/dev/null)" || {
+    printf 'ERROR: classify-change.sh --sensitive-stdin 判定失败 → fail-closed\n' >&2
+    exit 2
+  }
 else
   CLS_OUT="$(bash "${CLASSIFY}" --base "${BASE_REF}" 2>&1)" || {
     printf 'ERROR: classify-change.sh 判定失败 → fail-closed\n%s\n' "${CLS_OUT}" >&2

@@ -37,14 +37,34 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 #   · 以 `/` 结尾 ⇒ 前缀匹配该目录下任意深度
 #   · 含 `*`     ⇒ shell glob 精确匹配
 #   · 其余       ⇒ 精确路径匹配
-# 诚实边界：`crates/*/src/lib.rs` 是"公共 API 变化"的**路径近似**——它只能覆盖
-#   `lib.rs` 内的 pub 签名变化，无法覆盖其它模块的 pub 重导出。该边界不得被读作"已穷尽"。
-SENSITIVE_LIST='
+#
+# ★为什么清单分两段（契约类 / 治理类）——这是**消除了双份真源**之后的形态：
+#   本清单原先只有一段，而 `check-contract-compat.sh` 为了区分「要不要同一提交内兼容说明」
+#   又私抄了一份 5 条的契约类清单。两份清单各改各的 ⇒ 只改本文件时，classify 判
+#   `contract_check=1`，而 check-contract 仍按旧清单判「未触及不可逆面 ⇒ 无事可做」并 PASS
+#   ⇒ **契约门被静默跳过**（方向 fail-open）。故把「契约 / 治理」这条二分**内建在唯一真相源**：
+#   `--print-sensitive` 仍输出合并清单（对既有消费者完全兼容），
+#   `--print-contract-sensitive` 输出契约类子集，供 check-contract 派生，不再私抄。
+#
+# 诚实边界（2026-12 修订，取代"`crates/*/src/lib.rs` 即公共 API 近似"的旧断言）：
+#   `crates/*/src/lib.rs` 只覆盖 crate 根的 pub 签名；`pub use` 重导出可以出现在**任何**
+#   `mod.rs`（`pub mod` + `pub use` 组合即对外公开面），旧近似覆盖不到 ⇒ 曾实际漏检
+#   （ADR-071/072 两批都是靠人工补 ADR 才没漏）。现补 `mod.rs` 两条模式。
+#   **边界仍不声称穷尽**：`src/foo.rs` 里的 `pub use`（如 `pub use crate::provider::retry::RETRY_BACKOFF`）
+#   同样是公开面，仍能绕过本清单；该缺口登记在 ADR-073，未修。
+SENSITIVE_CONTRACT_LIST='
 proto/
 crates/protocol/
 crates/*/src/lib.rs
+crates/*/src/mod.rs
+crates/*/src/*/mod.rs
 docs/schema/
 Cargo.toml
+'
+
+# 治理类：由 standard / locale-robust / ci-check 门禁覆盖，**不要求**协议兼容说明
+#   （协议兼容说明针对协议与数据契约，对治理面不适用——判据见 check-contract-compat.sh 文件头 L2）。
+SENSITIVE_GOVERN_LIST='
 docs/agents/
 .pi/agents/
 AGENTS.md
@@ -56,6 +76,9 @@ scripts/standard-map.txt
 scripts/sync-standard.sh
 .github/workflows/
 '
+
+# 合并视图（`is_sensitive` 与 `--print-sensitive` 用；顺序 = 契约类在前，与拆分前逐行一致）。
+SENSITIVE_LIST="${SENSITIVE_CONTRACT_LIST}${SENSITIVE_GOVERN_LIST}"
 
 # 判定器认识的**轻轨门禁**子集（release 专属的 smoke/perf/e2e 由 release-gate.sh 负责）。
 # `negative`（Issue #87 方案 C）：全量负例回放（scripts/negative-tests.sh），仅 scripts/** 变更触发
@@ -102,8 +125,12 @@ usage() {
 选项:
   --files "a b c"   直接指定改动文件列表（默认从 git 推导；self-test 用）
   --base REF        比较基线（默认 main）
-  --print-sensitive 打印不可逆面清单（单一真相源）后退出
-  --self-test       跑九例自检（清单内 / 清单外 / 纯文档 / 无改动 / scripts 面 / glob / tools 面）后退出
+  --print-sensitive 打印不可逆面清单（单一真相源，契约类+治理类合并）后退出
+  --print-contract-sensitive 只打印**契约类**不可逆面（需同一提交内兼容说明的那半）后退出；
+                    check-contract-compat.sh 经此派生，不另私抄清单
+  --sensitive-stdin 从 stdin 读文件列表（每行一个），输出整份列表的**合并敏感判定**：任一命中
+                    不可逆面 ⇒ 1，全未命中 ⇒ 0；供 check-contract-compat.sh 的 --files 入口用同一判据
+  --self-test       跑自检（用例数与断言项见输出 SUMMARY；逐例比对 contract_check 与 gates）后退出
   --help, -h        打印本帮助
 
 输出:
@@ -262,6 +289,14 @@ while [ "$#" -gt 0 ]; do
     MODE="print-sensitive"
     shift
     ;;
+  --print-contract-sensitive)
+    MODE="print-contract-sensitive"
+    shift
+    ;;
+  --sensitive-stdin)
+    MODE="sensitive-stdin"
+    shift
+    ;;
   --self-test)
     MODE="self-test"
     shift
@@ -279,6 +314,26 @@ done
 
 if [ "${MODE}" = "print-sensitive" ]; then
   printf '%s\n' "${SENSITIVE_LIST}" | sed '/^$/d'
+  exit 0
+fi
+
+if [ "${MODE}" = "print-contract-sensitive" ]; then
+  printf '%s\n' "${SENSITIVE_CONTRACT_LIST}" | sed '/^$/d'
+  exit 0
+fi
+
+if [ "${MODE}" = "sensitive-stdin" ]; then
+  # 与 decide 的 contract_check 同判据（is_sensitive = 契约类 + 治理类合并），
+  # 使 --files 与 git 推导两条入口对同一文件列表给出同一答案。
+  hit=0
+  while IFS= read -r f; do
+    [ -n "${f}" ] || continue
+    if is_sensitive "${f}"; then
+      hit=1
+      break
+    fi
+  done
+  printf '%s\n' "${hit}"
   exit 0
 fi
 
@@ -334,7 +389,8 @@ if [ "${MODE}" = "run" ]; then
 fi
 
 # ---------------------------------------------------------------- self-test（AC-1）
-# 七例：①清单内 ②清单外 ③纯文档 ④无改动 ⑤scripts 面 ⑥⑦glob 形敏感面（#127）。逐例比对 contract_check 与 gates。
+# 逐例比对 contract_check 与 gates；用例数与断言数以输出 SUMMARY 为准（旧文案曾写死「七例」「九例」，
+#   增例后失准 ⇒ 现改为在 SUMMARY 里只报实测 passed/failed，文案不再声称具体例数）。
 assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 gates $5=期望 files
   local name="${1}" list="${2}" want_cc="${3}" want_gates="${4}" want_files="${5}"
   local out cc gates files
@@ -352,7 +408,7 @@ assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 g
   fi
 }
 
-printf 'INFO  self-test：九例逐项比对\n'
+printf 'INFO  self-test：逐例逐项比对\n'
 assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'unit,coverage,conformance,ci-check' '1'
 assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check,i18n' '1'
 assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check,doc-flags' '1'
@@ -368,6 +424,11 @@ assert_case '⑨非审批面（agent/）不选 check-lane-c' 'crates/core/src/ag
 #      crate 源码（不碰文档/解析器）必须**不**选中（触发面不扩大）。
 assert_case '⑩解析器面（args.rs）选中 doc-flags' 'crates/cli/src/args.rs' '0' 'unit,coverage,ci-check,i18n,doc-flags' '1'
 assert_case '⑪非文档/解析器面不选 doc-flags' 'crates/core/src/agent/supervisor.rs' '0' 'unit,coverage,ci-check,i18n' '1'
+# ⑫～⑭：`pub use` 重导出面（ADR-073）——子目录 `mod.rs` / 顶层 `src/mod.rs` 都算公开面；
+#   普通 `src/foo.rs` 不算（与 `lib.rs` 同一模式族的既有边界；`foo.rs` 内的 `pub use` 仍漏，见 ADR-073）。
+assert_case '⑫子目录 mod.rs 判契约面' 'crates/core/src/prompt/mod.rs' '1' 'unit,coverage,ci-check,i18n' '1'
+assert_case '⑬顶层 src/mod.rs 判契约面' 'crates/core/src/mod.rs' '1' 'unit,coverage,ci-check,i18n' '1'
+assert_case '⑭非 mod.rs 不判契约面' 'crates/core/src/prompt/skills.rs' '0' 'unit,coverage,ci-check,i18n' '1'
 
 if [ "${FAILED}" -eq 0 ]; then
   printf 'CLASSIFY SELF-TEST SUMMARY  passed=%s failed=%s\n' "${PASSED}" "${FAILED}"
