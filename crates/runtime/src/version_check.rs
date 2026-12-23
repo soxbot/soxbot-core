@@ -47,6 +47,8 @@ pub const RELEASE_REPO_ENV: &str = "SOXBOT_RELEASE_REPO";
 ///
 /// 与 `OFFICIAL_SHA_TIMEOUT_SECS`（同为 6）相等；两者都打 `api.github.com`，
 /// 因此**共用**匿名 API 的限额池（60 次/小时/IP，每次启动各 1 次）。
+/// 两个常量**各自独立**（不是同一处的别名），相等由测试
+/// `sha_timeout_matches_version_check_timeout` 钉住：谁改了其中一个而没改另一个会变红。
 pub const VERSION_CHECK_TIMEOUT_SECS: u64 = 6;
 
 /// 版本检查响应的体上限（字节）。实测 `/releases/latest` 约 13.9 KB。
@@ -397,6 +399,37 @@ mod tests {
             crate::installer::OfficialCheck::Offline,
             "技能通道：坏体（非十六进制 sha）⇒ Offline"
         );
+    }
+
+    /// 卫生项 ④（0.12.2 后处置）：两条通道的超时值必须相等。
+    ///
+    /// 两个常量各自独立（`OFFICIAL_SHA_TIMEOUT_SECS` 在 core、`VERSION_CHECK_TIMEOUT_SECS`
+    /// 在 runtime），但**打同一个域、共用同一个匿名限额池**（60 次/小时/IP，每次启动各 1 次）。
+    /// 相等是设计意图而非巧合：只改其中一个会让某条通道在限流窗口里拖住启动。
+    ///
+    /// 这条测试同时也是「同一事实两个算点」的相等断言（项目纪律）：不是把两个常量合并
+    /// （它们分属不同模块、不同判据），而是钉住「同一输入下两处答案必须相等」。
+    #[test]
+    fn sha_timeout_matches_version_check_timeout() {
+        assert_eq!(
+            VERSION_CHECK_TIMEOUT_SECS,
+            soxbot_core::prompt::OFFICIAL_SHA_TIMEOUT_SECS,
+            "两条通道的 sha 请求超时必须相等（同为 api.github.com 的匿名调用）"
+        );
+        // 两条通道的 URL 都指向 api.github.com（共用限额池的前提）。
+        let vs = latest_release_url(RELEASE_REPO);
+        let os = soxbot_core::prompt::official_sha_url(
+            soxbot_core::prompt::OFFICIAL_REPO,
+            soxbot_core::prompt::OFFICIAL_DEFAULT_REF,
+        );
+        let host = |u: &str| u.split('/').nth(2).unwrap_or("").to_string();
+        assert_eq!(host(&vs), "api.github.com", "版本通道必须打 api.github.com");
+        assert_eq!(
+            host(&os),
+            "api.github.com",
+            "技能 sha 通道必须打 api.github.com"
+        );
+        assert_eq!(host(&vs), host(&os), "两条通道必须共域（共用匿名限额池）");
     }
 
     /// 三态：远端更新 ⇒ Update；同版本 ⇒ UpToDate；取不到/坏体 ⇒ Offline（且**不 panic**）。

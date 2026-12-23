@@ -277,3 +277,23 @@ round-1 整改内容（`76fcec4`）：
 **本轮未做（如实记录）**：未重跑发布门（发布物已冻结，本批为发布后处置，走轻轨）；
 未为「两通道超时值必须相等」加断言（同为 6 是实现巧合非约定，属另一个决定）；
 未给 `SOXBOT_SKILLS_REF` 加形状校验（ref 与 `owner/name` 不是同一事实）。
+
+## 10. 发布后处置（第二回：卫生项 ③④）
+
+业主 2026-12-23 选择「补 ADR 里的剩余边界」。本节记录处置；**不改发布物**
+（tag `v0.12.2` 与 Release 资产未动），改动落到 `main` 后续提交。
+
+| # | 来源 | 内容 | 处置 |
+| --- | --- | --- | --- |
+| 5 | ADR-071 边界 ② | `SOXBOT_SKILLS_REF` 无形状校验 ⇒ `?` `#` `%` `@` `:` 或跨段 `..` 会被原样拼进 `https://api.github.com/repos/{repo}/commits/{ref}` | 新增判据 `is_git_ref`（`prompt::official`，并经 `prompt` 重导出为 `official_is_git_ref`）；`git_ref` 的过滤由「非空」改为 `is_git_ref`（**收紧**：畸形 ref 回落 `main`）。规则：`/` 分段、每段非空、非 `.`/`..`、只含 ASCII 字母数字与 `_ . -`、整串 1..=255 字节。新增 `s5_ref_env_shape_validation`（8 合法 + 17 畸形 + 255/256 长度边界 + 5 probe 与重导出函数相等断言）—— **已反向验证非恒真**（把过滤改回 `!v.is_empty()` ⇒ 该测试 FAILED） |
+| 6 | ADR-071 边界 ① | 两通道超时值（`OFFICIAL_SHA_TIMEOUT_SECS` 与 `VERSION_CHECK_TIMEOUT_SECS`）同为 6 但无断言 | 新增 `sha_timeout_matches_version_check_timeout`：先断言两常量相等，再断言两条通道的 URL 主机同为 `api.github.com`（「共用匿名限额池」的前提可机械核验）—— **已反向验证非恒真**（把常量改成 7 ⇒ 该测试 FAILED） |
+
+**判据取舍（为什么不合并两个超时常量）**：两者分属不同模块、服务不同判据（commit sha vs
+发布 tag），合并会把「两个判据」耦合到一处；按项目纪律「同一事实两个算点 ⇒ 要么走同一函数，
+要么补一条两处答案必须相等的测试」，这里选后者（相等断言），并在
+`VERSION_CHECK_TIMEOUT_SECS` 的 doc 注释里写明「相等由该测试钉住」。
+
+**契约面**：新增公开项 `soxbot_core::prompt::official_is_git_ref` 与 `official_git_ref` 行为收紧
+⇒ `classify` 报 `contract_check=0`（同一路径近似盲区，见 ADR-071）。按 R3 补 **ADR-072** 显式登记。
+
+**门禁（本轮）**：见 fastlane 对应行（`classify` → `gates=unit,coverage,ci-check,i18n`）。

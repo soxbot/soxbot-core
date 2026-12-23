@@ -96,12 +96,42 @@ pub fn is_repo_coord(v: &str) -> bool {
 }
 
 /// 解析实际使用的 ref（`SOXBOT_SKILLS_REF` 优先，缺省 `main`）。
+///
+/// **形状校验**：值必须经 [`is_git_ref`]——不合形状 ⇒ 回落 [`OFFICIAL_DEFAULT_REF`]
+/// （不猜、不把畸形值拼进 `https://api.github.com/repos/{repo}/commits/{ref}`）。
+/// 此前这里只做 `trim()` 与非空，`?`/`#`/`%`/跨段 `..` 这类值会被原样拼进 URL。
 #[must_use]
 pub fn git_ref(env: impl Fn(&str) -> Option<String>) -> String {
     env(OFFICIAL_REF_ENV)
         .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+        .filter(|v| is_git_ref(v))
         .unwrap_or_else(|| OFFICIAL_DEFAULT_REF.to_string())
+}
+
+/// ref 形状判据（分支名 / tag / 短或全 sha 都合法）。
+///
+/// 规则：`/` 分隔的每一段都非空、不是 `.` 或 `..`、只含 ASCII 字母数字与 `_ . -`；
+/// 整串长度 1..=255。据此排除：
+///
+/// * 跨段 `..`（路径穿越原料）与首尾 `/`（空段）；
+/// * URL 控制字符 `?` `#` `%` `@` `:` 空白等（会把 commit sha 请求改写或截断）；
+/// * 非 ASCII（GitHub ref 规范本身也不允许）。
+///
+/// **与 [`is_repo_coord`] 不是同一判据**：`owner/name` 恰两段，ref 可以多段
+/// （`release/0.12`、`refs/tags/v1`）。两者共用的只是「每段字符集 + 排除 `.`/`..`」这条子规则。
+#[must_use]
+pub fn is_git_ref(v: &str) -> bool {
+    if v.is_empty() || v.len() > 255 {
+        return false;
+    }
+    v.split('/').all(|seg| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+    })
 }
 
 /// 取 commit sha 的 URL（`Accept: application/vnd.github.sha` ⇒ 纯 40 字节响应）。
@@ -446,6 +476,67 @@ mod tests {
                 is_repo_coord(probe),
                 crate::prompt::official_is_repo_coord(probe)
             );
+        }
+    }
+
+    /// 卫生项 ③（0.12.2 后处置）：`SOXBOT_SKILLS_REF` 走 ref 形状校验 ——
+    /// 此前只 `trim()` + 非空，`?`/`#`/跨段 `..` 会被原样拼进
+    /// `https://api.github.com/repos/{repo}/commits/{ref}`。
+    #[test]
+    fn s5_ref_env_shape_validation() {
+        let with = |v: &str| {
+            let s = v.to_string();
+            git_ref(move |k| (k == OFFICIAL_REF_ENV).then(|| s.clone()))
+        };
+        // 合法 ref 形态：分支名、多段、tag、短/全 sha 都必须仍被采用。
+        for good in [
+            "main",
+            "release/0.12",
+            "refs/tags/v1",
+            "v0.12.2",
+            "dc1bb2d",
+            "0123456789abcdef0123456789abcdef01234567",
+            "feat/tool-surface_defaults",
+            "  main  ",
+        ] {
+            assert_eq!(with(good), good.trim(), "合法 ref 必须被采用（{good:?}）");
+        }
+        // 畸形 ⇒ 回落缺省（不把畸形值拼进 URL）。
+        for bad in [
+            "",
+            "   ",
+            "a?b",
+            "a#b",
+            "a%2Fb",
+            "owner@evil.com:443/x",
+            "a b",
+            ".",
+            "..",
+            "../main",
+            "main/..",
+            "a//b",
+            "/main",
+            "main/",
+            "feat\\x",
+            "分支名",
+            "a\u{0000}b",
+        ] {
+            assert_eq!(
+                with(bad),
+                OFFICIAL_DEFAULT_REF,
+                "畸形 ref {bad:?} 必须回落缺省"
+            );
+        }
+        // 长度边界：255 合法、256 不合法（GitHub ref 上限 255）。
+        assert_eq!(with(&"a".repeat(255)), "a".repeat(255));
+        assert_eq!(
+            with(&"a".repeat(256)),
+            OFFICIAL_DEFAULT_REF,
+            "超长 ref 必须回落"
+        );
+        // 与公开重导出的判据是同一函数（相等断言，防两处漂移）。
+        for probe in ["main", "release/0.12", "a?b", "../main", "   "] {
+            assert_eq!(is_git_ref(probe), crate::prompt::official_is_git_ref(probe));
         }
     }
 

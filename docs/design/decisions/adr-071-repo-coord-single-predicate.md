@@ -63,8 +63,13 @@
 
 ## 未做/边界（如实记录）
 
+> **后续（同一批发布后处置的第二回，见 ADR-072）**：下面两条已补上——超时相等断言
+> 与 `SOXBOT_SKILLS_REF` 形状校验。保留原文以记录当时为何未做。
+
 - 没有为「两通道的超时值必须相等」加断言：`OFFICIAL_SHA_TIMEOUT_SECS` 与
   `VERSION_CHECK_TIMEOUT_SECS` 现同为 6，但它们是**各自的常量**（都打 `api.github.com`、
   共享匿名限额池）。相等是巧合而非约定；是否要合并为单点属另一个决定，本批不动。
+  ⇒ **已由 ADR-072 §2 处置**（补相等断言，仍不合并常量）。
 - 未给 `SOXBOT_SKILLS_REF`（ref 参数）加形状校验：ref 形态更多（分支名 / tag / 短 sha），
   与 `owner/name` 不是同一事实；`parse_sha` 已对 sha 形态有判据。
+  ⇒ **已由 ADR-072 §1 处置**（新增 `is_git_ref`，不误用 `is_repo_coord`）。
