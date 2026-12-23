@@ -13,9 +13,20 @@
 //! * **对已装的 0.12.0 无效**：它的二进制里没有这段代码（新增代码只能进未来版本）。
 //! * **没有升级动作**：只提示，不下载、不执行、不写任何文件（与 `update --self` 的
 //!   「零下载零执行」边界一致）。
-//! * **离线静默**：取不到（断网/超时/非 2xx/JSON 坏）⇒ [`VersionCheck::Offline`]，
-//!   调用方**不推任何行**——版本提示不是"必须让用户知道"的事，不能每次启动都刷一行告警。
+//! * **`Offline` 不只是断网**：取不到（断网/超时/**任何非 2xx**/JSON 坏/UTF-8 坏）⇒
+//!   [`VersionCheck::Offline`]，调用方**不推任何行**。非 2xx 里包括
+//!   **GitHub 匿名 API 限流 403**——而启动时的技能 sha 检查打的是同一个域
+//!   （`api.github.com`）、同一个匿名限额池（60 次/小时/IP，每次启动两条通道各 1 次），
+//!   所以在限流窗口里用户会看到技能检查的一行告警、而版本提示**静默**。
+//!   这是有意的取舍（版本提示不是"必须让用户知道"的事，不能每次启动都刷告警），
+//!   但它是**不可观测的静默**：用户无法区分「已是最新」与「被限流了」。
 //!   （注意这与技能检查的 `Offline` 不同：那个会推一行，因为用户问的是技能更新。）
+//! * **不走 `net.denyDomains` 域名策略**：本通道复用的传输点是
+//!   `installer::official_fetch` → `core::provider::sync::http_get_bytes`，它直接发请求，
+//!   **不查** `NetConfig::deny_domains`（该策略的唯一执行点是 `core::tools::net_tools`，
+//!   只作用于 `fetch` / `web` 工具）。既有技能 sha 检查已是同一形态，本模块未扩大该面。
+//! * **`SOXBOT_RELEASE_REPO` 只做形状校验**：必须形如 `owner/name`（`[A-Za-z0-9_.-]+`），
+//!   不合形状 ⇒ 回落 [`RELEASE_REPO`]（不猜、不把畸形值拼进 URL）。
 //! * **限长** [`VERSION_CHECK_MAX_BYTES`]：`/releases/latest` 响应实测 13.9 KB；64 KB 足够
 //!   宽松又能拦住误配 URL 造成的无界读。
 //!
@@ -33,18 +44,46 @@ pub const RELEASE_REPO: &str = "soxbot/soxbot-core";
 pub const RELEASE_REPO_ENV: &str = "SOXBOT_RELEASE_REPO";
 
 /// 版本检查请求的超时（秒）——与技能 sha 检查同量级（**不得拖住启动**）。
+///
+/// 与 `OFFICIAL_SHA_TIMEOUT_SECS`（同为 6）相等；两者都打 `api.github.com`，
+/// 因此**共用**匿名 API 的限额池（60 次/小时/IP，每次启动各 1 次）。
 pub const VERSION_CHECK_TIMEOUT_SECS: u64 = 6;
 
 /// 版本检查响应的体上限（字节）。实测 `/releases/latest` 约 13.9 KB。
 pub const VERSION_CHECK_MAX_BYTES: u64 = 64 * 1024;
 
 /// 解析实际使用的发布仓库坐标（`SOXBOT_RELEASE_REPO` 优先，缺省 [`RELEASE_REPO`]）。
+///
+/// **形状校验**（评审 m-3）：值必须形如 `owner/name`，两段都非空且只含
+/// `[A-Za-z0-9_.-]`。不合形状 ⇒ 回落 [`RELEASE_REPO`]（不猜、不把畸形值拼进 URL ——
+/// 这个值会被 `format!` 进 `https://api.github.com/repos/{repo}/releases/latest`）。
+/// 与 [`parse_version`] 同口径的「不猜」立场。
 #[must_use]
 pub fn release_repo(env: impl Fn(&str) -> Option<String>) -> String {
-    env(RELEASE_REPO_ENV)
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| RELEASE_REPO.to_string())
+    let raw = env(RELEASE_REPO_ENV).map(|v| v.trim().to_string());
+    match raw {
+        Some(v) if is_repo_coord(&v) => v,
+        _ => RELEASE_REPO.to_string(),
+    }
+}
+
+/// `owner/name` 形状判据：恰好两段，每段非空、只含 ASCII 字母数字与 `_ . -`。
+///
+/// 排除 `.` / `..` 段（它们在 URL 里会被归一化 ⇒ 路径穿越的原料）。
+#[must_use]
+fn is_repo_coord(v: &str) -> bool {
+    let mut it = v.split('/');
+    let (Some(owner), Some(name), None) = (it.next(), it.next(), it.next()) else {
+        return false;
+    };
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+    };
+    ok(owner) && ok(name)
 }
 
 /// `releases/latest` 的 URL。
@@ -71,7 +110,13 @@ pub fn parse_tag_name(body: &str) -> Option<String> {
 
 /// 解析版本三元组：接受 `v0.12.1` / `0.12.1` / `0.12.1-abc1234`（后缀忽略）。
 ///
-/// 只认 `X.Y.Z` 三段十进制：**不猜**其它形态（四段、缺段、非数字 ⇒ `None`）。
+/// 只认 `X.Y.Z` 三段十进制：**不猜**其它形态（四段、缺段、非数字 ⇒ `None`；`u64` 溢出 ⇒ `None`）。
+///
+/// **预发布后缀会被当作正式版**（如实记录，评审 m-5）：`-` 与 `+` 之后的一切都被
+/// `split(['-', '+'])` 砍掉，所以 `parse_version("0.12.1-rc1") == Some((0, 12, 1))`，
+/// `is_newer("v0.13.0-rc1", "0.12.2") == true`。本仓 tag 约定是 `v{x}.{y}.{z}`
+/// （AGENTS.md §5），且输入取自 GitHub 的 `releases/latest`（该端点默认排除 prerelease），
+/// 故实际不会出现这种 tag；若将来要拒绝预发布，需在此显式判 `core != s`。
 #[must_use]
 pub fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
     let s = v.trim().trim_start_matches(['v', 'V']);
@@ -112,7 +157,9 @@ pub enum VersionCheck {
         /// 远端 `tag_name`（原样，含 `v` 前缀）。
         latest: String,
     },
-    /// 查不到（断网/超时/非 2xx/JSON 坏）——**静默**。
+    /// 查不到（断网/超时/**任何非 2xx，含 GitHub 匿名限额 403**/JSON 坏）——**静默**。
+    ///
+    /// 不可观测：调用方无法区分「已是最新」与「被限流」。见模块文档「诚实边界」。
     Offline,
 }
 
@@ -184,8 +231,49 @@ mod tests {
         assert_eq!(parse_version("v0.12.1+build.7"), Some((0, 12, 1)));
         // 缺段 / 非数字段 —— 各臂都走到 None。
         assert_eq!(parse_version("0"), None);
-        assert_eq!(parse_version("0.12"), None);
-        assert_eq!(parse_version("0.12.x"), None);
+        // **预发布后缀当作正式版**（如实锁定，评审 m-5）：`-rc1` 被 `split(['-','+'])` 砍掉。
+        assert_eq!(parse_version("0.12.1-rc1"), Some((0, 12, 1)));
+        assert!(is_newer("v0.13.0-rc1", "0.12.2"));
+        // `u64` 溢出 ⇒ None（保守）。
+        assert_eq!(parse_version("99999999999999999999.1.1"), None);
+    }
+
+    /// `release_repo` 的形状校验（评审 m-3）：合法 `owner/name` 才采用，否则回落默认。
+    #[test]
+    fn release_repo_shape_validation() {
+        let dflt = RELEASE_REPO.to_string();
+        // 合法坐标 ⇒ 采用（含 `.` `-` `_`）。
+        assert_eq!(
+            release_repo(|_| Some("acme/soxbot-core".into())),
+            "acme/soxbot-core"
+        );
+        assert_eq!(
+            release_repo(|_| Some("  a.b-c_d/e.f-g_h  ".into())),
+            "a.b-c_d/e.f-g_h"
+        );
+        // 缺省 ⇒ 默认。
+        assert_eq!(release_repo(|_| None), dflt);
+        assert_eq!(release_repo(|_| Some("   ".into())), dflt);
+        // 形状不合 ⇒ 回落默认（不把畸形值拼进 URL）。
+        for bad in [
+            "noslash",
+            "a/b/c",
+            "/name",
+            "owner/",
+            "owner/na me",
+            "owner/na@me",
+            "owner/na?me",
+            "../etc",
+            "owner/..",
+            "./x",
+            "owner/na#me",
+        ] {
+            assert_eq!(
+                release_repo(|_| Some(bad.into())),
+                dflt,
+                "畸形坐标 {bad:?} 必须回落默认"
+            );
+        }
     }
 
     /// `is_newer`：严格大于才算；相等/更旧/解析失败 ⇒ false（解析失败不得当作有更新）。

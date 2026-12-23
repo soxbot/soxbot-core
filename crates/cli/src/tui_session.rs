@@ -3153,10 +3153,11 @@ fn version_check_line(
 
 /// 版本检查的**本地前置条件**：只有正式构建的二进制才查（`SOXBOT_BUILD_HASH` 已注入）。
 ///
-/// 两条理由：
+/// 两条理由（第一条是**语义**判据，第二条是**实现取舍**，不是能力承诺）：
 /// 1. **语义**：`cargo build` 出来的开发二进制不是安装器装的，拿它的版本去比
 ///    "最新发布"没有意义（本地改动可能已经有/没有发布的修复）。
-/// 2. **测试**：`run_tui` 有 93 个测试调用点，而回收守卫会 `join` 线程——若测试二进制
+/// 2. **实现取舍**：`run_tui` 有 93 个测试调用点（实测 `grep -c 'run_tui('`
+///    含定义共 94 处，其中定义 1 处），而回收守卫会 `join` 线程——若测试二进制
 ///    也去查，每个用例都要等一次 6 s 超时。
 ///
 /// 注意：这条判据只挡"没注入 build hash 的构建"，**不**挡正式二进制——
@@ -21876,10 +21877,46 @@ mod tests {
     ///
     /// 这条同时锁住一个性能事实：`run_tui` 的 93 个调用点都会 join 线程；若测试态也查，
     /// 每个用例都要等一次 6 s 超时。
+    ///
+    /// ★ 交代它的覆盖缺口（评审 m-1）：这条断言**在测试二进制里必然为真**（测试构建
+    /// 从不注入 `SOXBOT_BUILD_HASH`），因此它**不**覆盖「注入 build hash 后是否启用」
+    /// 那一臂。生产臂的绑定由 `version_check_enabled_is_bound_to_build_hash` 的结构断言
+    /// 钉住（见下）。
     #[test]
     fn version_check_is_disabled_in_test_binary() {
         assert!(!crate::has_build_hash(), "测试二进制不应有 build hash");
         assert!(!version_check_is_enabled());
+    }
+
+    /// **结构断言（评审 m-1）**：`version_check_is_enabled()` 必须绑在 `has_build_hash()` 上。
+    ///
+    /// 为什么必须是结构断言：测试二进制永远没有 build hash ⇒ 行为测试只能观察到
+    /// `enabled == false` 那一臂，「注入后启用」这条分支在测试里**结构上跑不到**。
+    /// 若有人把这一行改成常量 `false`（线上永不查版本）或 `true`（93 个 `run_tui`
+    /// 用例各等 6 s），任何行为测试都抓不住 ⇒ 用源码结构断言把绑定钉死。
+    ///
+    /// 非恒真：把该函数体改成 `false`/`true` 即红（本批已实测）。
+    #[test]
+    fn version_check_enabled_is_bound_to_build_hash() {
+        let src = include_str!("tui_session.rs");
+        // 只扫非测试区：本模块的断言文本里会出现函数名，自指会把判据变成恒真。
+        let body = src.split("mod tests {").next().expect("文件必有非测试区");
+        let start = body
+            .find("fn version_check_is_enabled()")
+            .expect("找不到 version_check_is_enabled");
+        let rest = &body[start..];
+        let open = rest.find('{').expect("无函数体");
+        let close = rest[open..].find('}').expect("无闭合") + open;
+        let fbody = &rest[open..=close];
+        assert!(
+            fbody.contains("has_build_hash()"),
+            "version_check_is_enabled 必须绑在 has_build_hash() 上（改成常量会让线上永不查或测试全卡 6s）：{fbody}"
+        );
+        // `run_tui` 里必须真的用这个判据，而不是就地写死。
+        assert!(
+            body.contains("version_check_is_enabled()"),
+            "run_tui 必须调用 version_check_is_enabled()（否则判据成为孤儿，接线被删也无人知）"
+        );
     }
 
     /// **m3 验收**：回收守卫在 Drop 时 join——用「线程睡眠」让「未回收」可观测。

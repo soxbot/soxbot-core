@@ -24,11 +24,17 @@ git log --oneline v0.12.1..HEAD
 | 4 | `9297449` | 0.12.1 合并回 `main`（收口动作，上一轮） |
 | 5 | `fb79b9a` / `b58ab68` / `f1196c5` | **并行品牌线**（logo 几何生成器 + 规范 + 站点接入）：不属于本批，见下方「范围必须分开读」 |
 
-**范围统计**：`git diff --stat v0.12.1..HEAD` = **26 文件 / +1292 −9**。
+**范围统计**（按统计时点：写本 Note 时 `af738e7`）：
+`git diff --stat v0.12.1..HEAD` = **26 文件 / +1292 −9**。
 其中 **15 个**（13 个 `docs/design/brand/**` + `scripts/gen-brand-assets.mjs` +
 `scripts/gen-brand-png.mjs`）属于**并行品牌线**——它们不在 `v0.12.1` tag 的树上
 （实测 `git ls-tree -r --name-only v0.12.1 | grep -c design/brand` = **0**），
 所以会随本版一并出现在 diff 里。剔除后其余为 **11 文件 / +713 −9**。
+
+> 上两个数字随 HEAD 变动（评审期新增了本 Note、ADR-070、评审报告）。**评审时**
+> （HEAD `413323e`）实测为 **30 文件 / +1509 −16**，剔除品牌线后 **15 文件 / +930 −16**。
+> 范围归属判断不依赖这两个数字，依据是「品牌线只增 `docs/design/brand/**`、
+> `scripts/gen-brand-*.mjs`、`docs/design/README.md`，不触碰 `crates/**`」。
 
 > **范围必须分开读**：本批**只对 `d41e460` + `f97f967` 负责**。品牌线由另一条工作线
 > （`feat/brand-logo`）合入 `main`，只增 `docs/design/brand/**`、`scripts/gen-brand-*.mjs`
@@ -106,7 +112,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 | 项 | 内容 |
 | --- | --- |
-| 主要风险 | ① 新增一次匿名只读请求（`api.github.com/.../releases/latest`，6 s 超时、64 KiB 上限、每次启动最多 1 次、零写盘）。缓解：超时/失败一律落到 `Offline` ⇒ 静默；无重试；与既有技能 sha 检查同域同量级。② 版本号解析只认 `X.Y.Z`：四段版本或 `-rc1` 后缀会被判「解析不出」⇒ 保守不提示（宁可漏报不误报）。当前远端 `tag_name` 为 `v0.12.1`，符合格式。 |
+| 主要风险 | ① 新增一次匿名只读请求（`api.github.com/.../releases/latest`，6 s 超时、64 KiB 上限、每次启动最多 1 次、零写盘）。缓解：超时/失败一律落到 `Offline` ⇒ 静默；无重试；与既有技能 sha 检查同域同量级。② 版本号解析只认 `X.Y.Z` 三段（四段/缺段/非数字 ⇒ 不提示）；**预发布后缀按正式版比较**（`parse_version("0.12.1-rc1") == Some((0,12,1))`）——需在发 rc tag 时注意。当前远端 `tag_name` 为 `v0.12.1`，符合格式。③ `Offline` 覆盖不止断网：含 GitHub 匿名 API 限流 403；且与技能 sha 检查**共用** 60 次/小时/IP 限额池（每次启动各 1 次）⇒ 限流窗口里版本提示静默且不可观测。④ 本通道**不经** `net.denyDomains` 域名策略（既有技能 sha 检查已如此）。 |
 | 早期信号 | 启动时多出一行提示但远端未更新 ⇒ 检查 `parse_version`/`is_newer` 判据；启动变慢 6 s ⇒ 版本检查没落到后台线程。 |
 | 回滚方案 | `git revert` `d41e460`（连带 `f97f967`）即回到 0.12.1 行为；无盘上格式变化、无迁移，回滚无残留。 |
 
@@ -117,8 +123,15 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 2. **正式构建 + 真实网络的 TUI 端到端未实跑**：「启动时真的推一行」只在单测层面用注入
    fetch 验证。今天跑正式构建会得到 `UpToDate` 静默（远端 latest 即 0.12.1），
    该路径本身无可观测输出，故未作为验收证据。
-3. **未新增依赖**：复用既有 `installer` 的 fetch/env 注入，域名 `api.github.com` 已在
-   既有域名策略内。
+3. **未新增依赖**：复用既有 `installer` 的 fetch/env 注入，传输面与技能 sha 检查同域同点
+   （`installer::official_fetch` → `core::provider::sync::http_get_bytes`）。
+   **该传输点不经 `net.denyDomains` 域名策略**（策略只作用于 `fetch`/`web` 工具；
+   既有技能 sha 检查已是同一形态，本批未扩大该面）。
+4. **`Offline` 覆盖的不止断网**：非 2xx（含 GitHub 匿名 API 限流 403）/超时/坏体全部折叠为
+   `Offline` 并静默，且与技能 sha 检查**共用**匿名限额池（60 次/小时/IP）——
+   用户无法区分「已是最新」与「被限流」。
+5. **`SOXBOT_RELEASE_REPO` 走形状校验**：必须形如 `owner/name`（`[A-Za-z0-9_.-]+`），
+   不合形状 ⇒ 回落默认坐标（不把畸形值拼进 URL）。
 
 ## 7. 发布动作清单
 
