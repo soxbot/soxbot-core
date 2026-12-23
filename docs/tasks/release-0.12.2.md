@@ -83,6 +83,39 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 **round 1**（2026-12-23，于 `af738e7`，耗时 **928.9 s**，峰值 RSS 17.1 MiB）：
 `passed=5 failed=0 not_implemented=0 manual=1`。
+MANUAL 步派独立 reviewer：**0 blocker / 2 major / 5 minor / 4 nit，B 84/100，判「需修改」**
+⇒ 整改（`76fcec4`）后重跑。
+
+**round 2**（2026-12-23，于 `76fcec4`，耗时 **797.9 s**，峰值 RSS 17.7 MiB）：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.2 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+```
+
+round-1 整改内容（`76fcec4`）：
+
+- **M-1**：`Offline` 的实际覆盖不止断网——任何非 2xx（含 GitHub 匿名 API 限流 403）都折叠为
+  `Offline` 并静默，且与技能 sha 检查**共用**同一域与同一匿名限额池（60 次/小时/IP）；
+  已在 `version_check.rs` 模块文档 / `Offline` 变体注释 / ADR-069 / ADR-070 / Release Note /
+  `cli-surface.md` 六处如实写明（并说明后果：限流窗口里用户无法区分「已是最新」与「被限流」）。
+- **M-2**：删除「`api.github.com` 已在既有域名策略内」的**错述**——该传输点
+  （`installer::official_fetch` → `core::provider::sync::http_get_bytes`）**不经**
+  `net.denyDomains`（该策略只作用于 `fetch`/`web` 工具）；既有技能 sha 检查已如此，本批未扩大该面。
+- **m-1**：新增源码结构断言 `version_check_enabled_is_bound_to_build_hash`（把
+  `version_check_is_enabled()` 绑在 `has_build_hash()` 上、且 `run_tui` 真调用它）；
+  **已实测非恒真**（把函数体改成 `false` 即红）。并在 `version_check_is_disabled_in_test_binary`
+  注明「这条在测试二进制里必然为真，不覆盖生产臂」。
+- **m-3**：`release_repo` 加 `owner/name` 形状校验（不合形状 ⇒ 回落默认，不把畸形值拼进 URL），
+  新增 `release_repo_shape_validation`（12 例畸形输入）。
+- **m-4**：统计数字补「统计时点」，并记入评审时 HEAD 实测值（30 文件 / +1509 −16；
+  剔除品牌线 15 文件 / +930 −16）。
+- **m-5**：改正错误陈述——`-rc1` 后缀**不会**「解析不出」（`split(['-','+'])` 砍掉后缀 ⇒
+  `parse_version("0.12.1-rc1") == Some((0,12,1))`，按正式版比较）；已写入 ADR-069/070 与
+  Release Note，并加断言锁定该行为。
+- **m-2**：把 `version_check_is_enabled()` 注释里「测试动机」标注为**实现取舍**而非能力边界，
+  并给出实测数字（93 调用点 / 1 定义）。
+- **n-1**：删除 `parse_version_cases` 里重复的两行断言。
 
 各步原文摘要：
 
@@ -102,11 +135,29 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 ## 4. 独立评审（MANUAL 步）
 
-（待填 —— 见 `docs/tasks/release-0.12.2-review.md`）
+| 项 | 内容 |
+| --- | --- |
+| 评审者 | 独立只读子代理（round 1），独立于实现者 |
+| 评审范围 | `v0.12.1..HEAD` diff（安全 / 资源 / 架构偏离） |
+| 结论 | **round 1**：需修改，B 84/100（0 blocker / 2 major / 5 minor / 4 nit）<br>**round 2（复评）**：见 §5 |
+| 产出文件 | `docs/tasks/release-0.12.2-review.md` |
+| 未决 finding | round-1 的 2 major（M-1/M-2）与 5 minor + 1 nit 已全部处置（见 §3 整改段）；复评待回填 |
 
 ## 5. 评分与评级
 
-（待填）
+- 评级：**B**（round 1：需修改）
+- 得分：**84** / 100（round 1）
+- 扣分台账：
+
+| 时间 | 阶段 | 事由 | 扣分 | 记录人 |
+| --- | --- | --- | --- | --- |
+| 2026-12-23 | round 1 | M-1 `Offline` 实际覆盖含 GitHub 限流 403（文档只写「离线静默」） | −6 | 评审 round 1 |
+| 2026-12-23 | round 1 | M-2 文档称域名策略生效，实际该传输点不经 `net.denyDomains` | −5 | 评审 round 1 |
+| 2026-12-23 | round 1 | m-1 生产启用臂无测试覆盖（结构上观察不到） | −2 | 评审 round 1 |
+| 2026-12-23 | round 1 | m-2 动机措辞（性能当设计理由）、m-3 repo 坐标无形状校验、m-4 统计数字过时、m-5 `-rc1` 行为与文档不符 | −2 | 评审 round 1 |
+| 2026-12-23 | round 1 | n-1..n-4 nit | −1 | 评审 round 1 |
+
+> 本表为 round-1 记录；**复评结论（含整改后评级与得分）待回填**。
 
 ## 6. 风险与回滚
 
