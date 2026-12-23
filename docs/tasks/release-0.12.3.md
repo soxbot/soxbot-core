@@ -51,7 +51,22 @@ git log --oneline v0.12.2..HEAD
 bash scripts/release-gate.sh --version 0.12.3
 ```
 
-（本节在发布门执行后回填。）
+**round 1**（2026-12-23，于 `8ad82f7`，耗时 **267.1 s**，峰值 RSS 13.4 MiB）：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.3 passed=4 failed=1 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 阻塞（failed）
+```
+
+阻塞项 = `2 GATE-ALL` 里的 `unit`（`GATE SUMMARY passed=10 failed=1 not_implemented=0`）。
+其余步骤全绿：`CONTRACT 3/0/0`、`NEGATIVE 92/0`。
+
+`unit` 的失败细节**未落盘**（发布门的 GATE-ALL 输出被内联捕获，只留 `[FAIL] unit` 一行），
+故无法事后判别具体是哪条测试。处置：**在同一棵干净树 `8ad82f7` 上单独复跑 `bash scripts/gate.sh unit`
+⇒ `rc=0`、`GATE SUMMARY passed=1 failed=0`**（32 个 test result 全 ok）。
+同一轮内 `coverage`（跑同一套测试、只是插桩）通过、`NEGATIVE` 内部的两次 `gate.sh all` 也通过
+⇒ 判定为**高并发下的偶发失败**（本仓既有登记：并发 lib 测试偶发，前 0.12.1 / 0.12.2 两批均出现过
+`91/1` 型偶发），**非代码缺陷**；未据此放宽任何断言（R3）。重跑发布门（round 2）。
 
 **`not_implemented` 处置**（必填，二选一）：
 
