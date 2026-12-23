@@ -34,11 +34,15 @@ git log --oneline v0.12.2..HEAD
 | --- | --- |
 | **本批 7 笔** `fe5b646^..b1daa29` | **15 文件 / +1558 −71** |
 | `v0.12.2..b1daa29`（含两笔 0.12.2 收口） | 15 文件 / +1595 −74 |
-| `v0.12.2..HEAD`（含本 Note / ADR-076 / 发布门记录） | 19 文件 / +1856 −81 |
+| `v0.12.2..de6c0b7`（写本 Note 时的锚点；含 Note/ADR/发布门记录） | 19 文件 / +1856 −81 |
 
-逐面（本批 7 笔）：`crates/` 3 文件 +317 −17、`scripts/` 4 文件 +682 −40、`docs/` 8 文件 +596 −17。
-（`git log --oneline v0.12.2..HEAD` 实测 **12** 行，不是 9 —— 上表只列「有实质改动」的 9 条，
-另 3 条为 `8ad82f7` / `f26217f` / `de6c0b7`，见 §3 与下。）
+逐面（本批 7 笔，复评 N-1 已改正）：`crates/` 3 文件 **+317 −17**、`scripts/` 4 文件 **+682 −40**、
+`docs/` 8 文件 **+559 −14**（三项相加 = 15 文件 / +1558 −71，与上表首行一致）。
+
+> 复评 N-2 提醒：上表是**写就时**的数字，随 HEAD 前进会变（每加一份文档就多几行）。
+> 打 tag 时的 `v0.12.2..HEAD` 实测见 §8 台账；**范围归属判断不依赖这些数字**，依据是逐笔
+> `git show --stat`。当前 `git log --oneline v0.12.2..HEAD` 的行数同理随 HEAD 增长
+> （写就时 12 行，复评时 14 行）。
 
 **用户可见变化**（相对 v0.12.2）：**唯一行为变化是两处环境变量形状校验收紧**——
 `SOXBOT_SKILLS_REPO` 须形如 `owner/name`、`SOXBOT_SKILLS_REF` 须是合法 git ref；
@@ -127,14 +131,14 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | --- | --- |
 | 评审者 | 独立子代理（发布门 MANUAL 步，独立于实现者） |
 | 评审范围 | `v0.12.2..de6c0b7`（本批 7 笔 + 版本号/ADR/Release Note） |
-| 结论 | **round 1：需修改**，B 84/100（0 blocker / 3 major / 2 minor / 1 nit） |
-| 产出文件 | `docs/tasks/release-0.12.3-review.md` |
-| 未决 finding | round 1 的 6 条（F-1..F-6）全部整改，见下；复评见 §4b |
+| 结论 | **round 1：需修改**，B 84/100（0 blocker / 3 major / 2 minor / 1 nit）<br>**round 2（复评）：可放行**，A 95/100（N-1/N-2 两条 minor 文档数字已改） |
+| 产出文件 | `docs/tasks/release-0.12.3-review.md`（round 1）<br>`docs/tasks/release-0.12.3-review-round2.md`（round 2） |
+| 未决 finding | **无**（round 1 的 6 条已全部闭合；复评新提 N-1/N-2 已改） |
 
 ## 5. 评分与评级
 
-- 评级：**B**（round 1，待复评）
-- 得分：**84** / 100
+- 评级：**A**（以 round 2 复评为准）
+- 得分：**95** / 100（round 1 为 B 84）
 - 扣分台账（round 1）：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
@@ -153,6 +157,13 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | F-4 | minor | `line_has_top_pub_use` 放宽为 `pub` 后**至少一个**空白再 `use`（`pub  use` / `pub<TAB>use` 现命中）；自检 25 → 28 例（㉖㉗㉘） | **反向验证非恒真**：换回旧判据后 `26 passed / 2 failed`（㉖㉗ 转红）；恢复后 28/0 |
 | F-5 | minor | profraw 清理改 `mkdir -p` + **不吞失败**（删不掉即 exit 2 fail-closed，与 `gate.sh` 同口径），不再 `2>/dev/null \|\| true` | 实测清理前 `target/neg-cache/target/llvm-cov-target` 有 **95** 个 profraw 残留；新实现会清空并在失败时报错 |
 | F-6 | nit | 删除从未被读取的死常量 `WALL_SECS=900`，并在注释说明 D3 的墙钟由调用方 `run-with-timeout.sh` 提供 | `grep WALL_SECS` 仅剩注释里的说明行 |
+
+**复评（round 2）的 2 条 minor（已改）**：
+
+| id | 事由 | 整改 |
+| --- | --- | --- |
+| N-1 | §1 逐面表 `docs/` 写 `+596 −17`，实测 **+559 −14**（三项相加才等于同段合计 +1558 −71） | 已改；并把「三项相加 = 首行合计」写进文中 |
+| N-2 | 标「`v0.12.2..HEAD`」的数字是写就时的（`de6c0b7`），随 HEAD 前进会变（复评时已是 20 文件 / +2071 −80、`git log` 14 行） | 锚点改写为 `v0.12.2..de6c0b7`，并注明数字随 HEAD 增长、范围归属不依赖数字 |
 
 ## 6. 风险与回滚
 
