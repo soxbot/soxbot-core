@@ -1,7 +1,9 @@
 # Release Note — 0.12.2（升级渠道纠正 + 启动版本提示）
 
-> **状态：发布门进行中** —— 本文件为发布门（B 轨）唯一文档产出。
-> 独立评审（MANUAL 步）的结论**以 `docs/tasks/release-0.12.2-review.md` 为准**（由评审方产出，实现者不预填）。
+> **状态：发布门通过、评审可放行（2026-12-23）** —— 发布门 round 2 `passed=5 failed=0 not_implemented=0 manual=1`（797.9 s，于 `76fcec4`）；
+> 独立评审 round 2 复评 **A− 91/100，可放行**（0 blocker / 0 major / 0 minor，2 nit 备注）。
+> 独立评审（MANUAL 步）的结论**以 [`docs/tasks/release-0.12.2-review.md`](release-0.12.2-review.md)（round 1）与
+> [`docs/tasks/release-0.12.2-review-round2.md`](release-0.12.2-review-round2.md)（round 2）为准**（由评审方产出，实现者不预填）。
 
 - 版本：`0.12.2`
 - 用户友好版：`0-12-2`
@@ -139,14 +141,14 @@ round-1 整改内容（`76fcec4`）：
 | --- | --- |
 | 评审者 | 独立只读子代理（round 1），独立于实现者 |
 | 评审范围 | `v0.12.1..HEAD` diff（安全 / 资源 / 架构偏离） |
-| 结论 | **round 1**：需修改，B 84/100（0 blocker / 2 major / 5 minor / 4 nit）<br>**round 2（复评）**：见 §5 |
-| 产出文件 | `docs/tasks/release-0.12.2-review.md` |
-| 未决 finding | round-1 的 2 major（M-1/M-2）与 5 minor + 1 nit 已全部处置（见 §3 整改段）；复评待回填 |
+| 结论 | **round 1**：需修改，B 84/100（0 blocker / 2 major / 5 minor / 4 nit）<br>**round 2（复评）**：**可放行**，A− 91/100（0 blocker / 0 major / 0 minor 未决，2 nit 备注） |
+| 产出文件 | `docs/tasks/release-0.12.2-review.md`（round 1）<br>`docs/tasks/release-0.12.2-review-round2.md`（round 2） |
+| 未决 finding | **无**。round-1 的 2 major（M-1/M-2）与 5 minor（m-1..m-5）+ n-1 全部有效闭合（复评逐条核对，**无一条用「删字」方式闭合**——都是把事实说出来）；复评 0 blocker / 0 major / 0 minor，仅 2 nit 备注 |
 
 ## 5. 评分与评级
 
-- 评级：**B**（round 1：需修改）
-- 得分：**84** / 100（round 1）
+- 评级：**A−**（以 round-2 复评为准：可放行）
+- 得分：**91** / 100（round 2）
 - 扣分台账：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
@@ -156,8 +158,11 @@ round-1 整改内容（`76fcec4`）：
 | 2026-12-23 | round 1 | m-1 生产启用臂无测试覆盖（结构上观察不到） | −2 | 评审 round 1 |
 | 2026-12-23 | round 1 | m-2 动机措辞（性能当设计理由）、m-3 repo 坐标无形状校验、m-4 统计数字过时、m-5 `-rc1` 行为与文档不符 | −2 | 评审 round 1 |
 | 2026-12-23 | round 1 | n-1..n-4 nit | −1 | 评审 round 1 |
+| 2026-12-23 | round 2 | 2 nit 备注（Release Note 统计时点标注、`parse_version` 多 `v` 前缀宽容） | −9 | 评审 round 2 |
 
-> 本表为 round-1 记录；**复评结论（含整改后评级与得分）待回填**。
+> round-1 扣分后 84；整改关闭 2 major + 5 minor + 1 nit 后，round 2 复评回到 **A− 91/100**。
+> 复评指出：整改「没有一条是用删字方式闭合的——M-1/M-2 都把事实说了出来而不是藏起来」，
+> 且「未引入新的失实」。
 
 ## 6. 风险与回滚
 
@@ -186,9 +191,9 @@ round-1 整改内容（`76fcec4`）：
 
 ## 7. 发布动作清单
 
-- [ ] 发布门 `failed=0`
-- [ ] 独立评审完成且无未决 finding
-- [ ] `not_implemented` 已由业主明示接受（或本批无）
+- [x] 发布门 `failed=0`（round 2，`passed=5 failed=0 not_implemented=0 manual=1`）
+- [x] 独立评审完成且无未决 finding（round-1 的 2 major + 5 minor + 1 nit 全部闭合；round-2 复评可放行）
+- [x] `not_implemented` 已由业主明示接受（或本批无）—— **本批无**
 - [x] 版本号已按规则递增并提交（0.12.1 → 0.12.2，`z` 段）
 - [ ] tag 已创建并推送
 - [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
