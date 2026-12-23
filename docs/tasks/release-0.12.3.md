@@ -99,6 +99,17 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 （`NEGATIVE` 一段从 328 s 降到热跑 ~191 s；且 `coverage` 侧 profraw 清理保留）。
 这是本批唯一一项「用管线换时间」的改动，**未删除任何用例、未改任何判据**（92/0 不变）。
 
+**round 3**（2026-12-23，于 `89ffa91`，耗时 **444.9 s**，峰值 RSS 14.6 MiB，评审 F-1..F-6 整改后重跑）：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.3 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+```
+
+`GATE SUMMARY passed=11 failed=0` / `CONTRACT 3/0/0` / `NEGATIVE 92/0`。
+（耗时高于 round 2 的 297.0 s：F-1 整改把缓存 worktree 从 `b1daa29` 推进到新 HEAD，
+触发一次增量重编；这是**修复换来的正确性代价**，不是回归。）
+
 **`not_implemented` 处置**（必填，二选一）：
 
 - [ ] 本批**无** `not_implemented`；
