@@ -1199,6 +1199,7 @@ pub fn models_summary(paths: &RuntimePaths) -> Result<String, RuntimeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::accept_with_retry;
 
     fn write_skill_fixture(root: &Path, name: &str) -> PathBuf {
         let dir = root.join(name);
@@ -2778,7 +2779,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
         let h = std::thread::spawn(move || {
-            if let Ok((mut s, _)) = listener.accept() {
+            if let Some((mut s, _)) = accept_with_retry(|| listener.accept()) {
                 let mut b = [0u8; 1024];
                 let _ = s.read(&mut b);
                 // 断言调用方确实把自定义头传了下来（sha 请求靠 Accept 头）。

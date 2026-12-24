@@ -994,6 +994,7 @@ mod tests {
 #[cfg(test)]
 mod tests2 {
     use super::*;
+    use crate::test_support::accept_with_retry;
 
     fn tmp_root() -> tempfile::TempDir {
         tempfile::tempdir().expect("tempdir")
@@ -1088,7 +1089,7 @@ mod tests2 {
         let sock = dir.path().join("eof.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
         let h = std::thread::spawn(move || {
-            if let Ok((s, _)) = listener.accept() {
+            if let Some((s, _)) = accept_with_retry(|| listener.accept()) {
                 drop(s); // 不应答,直接关
             }
         });
@@ -1119,7 +1120,7 @@ mod tests2 {
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
         let sock_t = sock.clone();
         let h = std::thread::spawn(move || {
-            if let Ok((mut s, _)) = listener.accept() {
+            if let Some((mut s, _)) = accept_with_retry(|| listener.accept()) {
                 use std::io::{Read, Write};
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
@@ -1171,7 +1172,7 @@ mod tests2 {
         let h = std::thread::spawn(move || {
             use soxbot_protocol::frame::encode;
             use soxbot_protocol::v1::{Envelope, envelope};
-            if let Ok((mut s, _)) = listener.accept() {
+            if let Some((mut s, _)) = accept_with_retry(|| listener.accept()) {
                 // 不读任何数据,先回 Ack(确保客户端第一 read 有帧),然后带未读
                 // 数据 close ⇒ 客户端下一次 read = ECONNRESET(Err 臂)。
                 let _ = s.write_all(&encode(&Envelope {
@@ -1216,7 +1217,7 @@ mod tests2 {
         let sock_t = sock.clone();
         let h = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            if let Ok((mut s, _)) = listener.accept() {
+            if let Some((mut s, _)) = accept_with_retry(|| listener.accept()) {
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
                 // 客户端握手+steer 可能**一次写入**(粘包)——读到解码出两帧为止
@@ -1294,7 +1295,7 @@ mod tests2 {
         let sock_t = sock.clone();
         let h = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            if let Ok((mut s, _)) = listener.accept() {
+            if let Some((mut s, _)) = accept_with_retry(|| listener.accept()) {
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
                 let mut dec = soxbot_protocol::frame::FrameDecoder::new();
@@ -1368,7 +1369,7 @@ mod tests2 {
         let sock_t = sock.clone();
         let h = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            if let Ok((mut s, _)) = listener.accept() {
+            if let Some((mut s, _)) = accept_with_retry(|| listener.accept()) {
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
                 let mut dec = soxbot_protocol::frame::FrameDecoder::new();
@@ -1529,7 +1530,7 @@ mod tests2 {
         let sock_t = sock.clone();
         let h = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            if let Ok((mut s, _)) = listener.accept() {
+            if let Some((mut s, _)) = accept_with_retry(|| listener.accept()) {
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
                 let mut dec = soxbot_protocol::frame::FrameDecoder::new();
@@ -1586,7 +1587,7 @@ mod tests2 {
         let sock = dir.path().join("ask-eof.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
         let h = std::thread::spawn(move || {
-            if let Ok((s, _)) = listener.accept() {
+            if let Some((s, _)) = accept_with_retry(|| listener.accept()) {
                 drop(s);
             }
         });
@@ -1873,7 +1874,7 @@ mod m3s3_wait_tests {
         let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
         let h = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            if let Ok((mut s, _)) = listener.accept() {
+            if let Some((mut s, _)) = accept_with_retry(|| listener.accept()) {
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
                 let mut dec = soxbot_protocol::frame::FrameDecoder::new();

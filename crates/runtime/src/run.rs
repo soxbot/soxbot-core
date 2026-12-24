@@ -16019,6 +16019,7 @@ data: [DONE]\n\n";
 #[cfg(test)]
 mod dream_tests {
     use super::*;
+    use crate::test_support::accept_with_retry;
     use soxbot_core::agent::learning_edge::{LearnedConstraint, TaskPattern};
     use soxbot_core::agent::memory_dream as md;
     use std::io::{Read as _, Write as _};
@@ -16132,7 +16133,7 @@ data: [DONE]\n\n",
             serde_json::to_string(response_json).expect("转义")
         );
         let handle = std::thread::spawn(move || {
-            if let Ok((mut sock, _)) = listener.accept() {
+            if let Some((mut sock, _)) = accept_with_retry(|| listener.accept()) {
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
                 let mut header_end = 0usize;

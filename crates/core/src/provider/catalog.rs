@@ -467,6 +467,7 @@ pub fn load_or_builtin() -> ProviderCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::accept_with_retry;
 
     #[test]
     fn builtin_parses_and_is_well_formed() {
@@ -792,7 +793,7 @@ mod tests {
             let seen = Arc::new(Mutex::new(String::new()));
             let seen2 = Arc::clone(&seen);
             let h = std::thread::spawn(move || {
-                if let Ok((mut stream, _)) = listener.accept() {
+                if let Some((mut stream, _)) = accept_with_retry(|| listener.accept()) {
                     let mut buf = [0u8; 2048];
                     let n = stream.read(&mut buf).unwrap_or(0);
                     *seen2.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();

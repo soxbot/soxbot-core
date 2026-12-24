@@ -236,6 +236,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::accept_with_retry;
 
     #[test]
     fn s5_sync_generates_deterministic_fragment() {
@@ -347,7 +348,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
             let addr = listener.local_addr().expect("addr");
             let h = std::thread::spawn(move || {
-                if let Ok((mut stream, _)) = listener.accept() {
+                if let Some((mut stream, _)) = accept_with_retry(|| listener.accept()) {
                     let mut buf = [0u8; 1024];
                     let _ = stream.read(&mut buf);
                     let resp = format!(
@@ -392,7 +393,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
             let addr = listener.local_addr().expect("addr");
             let h = std::thread::spawn(move || {
-                if let Ok((mut stream, _)) = listener.accept() {
+                if let Some((mut stream, _)) = accept_with_retry(|| listener.accept()) {
                     let mut buf = [0u8; 1024];
                     let _ = stream.read(&mut buf);
                     let mut resp = format!(
