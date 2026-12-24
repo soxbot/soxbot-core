@@ -5369,6 +5369,60 @@ fi
 rm -rf "$TSU"
 printf '用例：TC-SU-1（sync-standard.sh --allow-untracked-sources：默认仍 fail-closed；带旗标 rc=0 且 manifest 标 worktree/untracked_source_files 计数；旗标不打开符号链接防线；全在 HEAD 内时计数为 0）\n'
 
+# ════════════════ TC-FD-1：gate.sh fd 预算（ADR-080）══════════════════════════
+# ★本组**刻意放在开源守卫之外**：判据只依赖 `scripts/gate.sh` 里的 `ensure_fd_budget()`，
+#   不读任何内部流程文档 ⇒ 开源检出同样可跑、可复跑。
+# 被测行为（ADR-080）：并发 `cargo test --workspace` 峰值 fd 逼近 macOS 默认 soft 256 ⇒
+#   mock server `accept()` 报 EMFILE ⇒ 线程 `return` 丢掉 listener ⇒ 客户端重试得到
+#   ECONNREFUSED（症状像网络故障，实为 fd 耗尽）。修法是**环境预算**而非放宽判据。
+# 四条断言：① soft 不足时提升到 GATE_FD_MIN；② soft 已足时不动、不打印；
+#   ③ hard 不足时降到 hard 且只警告（不 fail-closed，因为「拿不到预算」不等于「测试该红」）；
+#   ④ 判据函数定义唯一（同 TC-G-5 的「构造点唯一」口径）。
+CASE="TC-FD-1（gate.sh fd 预算：不足则提升 / 已足不动 / hard 不足只警告 / 定义唯一）"
+printf '\n===== %s =====\n' "$CASE"
+FD_FN="${TMP_BASE}/fd-fn.sh"
+sed -n '/^GATE_FD_MIN=/,/^}$/p' "$ROOT_DIR/scripts/gate.sh" >"$FD_FN"
+assert_eq "1" "$(grep -c '^ensure_fd_budget() {' "$ROOT_DIR/scripts/gate.sh")" "TC-FD-1 判据函数定义唯一（恰 1 处）"
+if grep -q 'ensure_fd_budget$' "$ROOT_DIR/scripts/gate.sh" && [ "$(grep -c '^  ensure_fd_budget$' "$ROOT_DIR/scripts/gate.sh")" -ge 1 ]; then
+  ok "$CASE 启动路径确实调用 ensure_fd_budget（不是死函数）"
+else
+  ko "$CASE 定义存在但启动路径未调用（死函数 ⇒ 守卫形同虚设）"
+fi
+fd_run() { # $1=要设的 soft，$2=要设的 hard（空=不改）→ 打印 "S=<n> H=<n> OUT=<诊断>"
+  # ★不能把整段包进 $( ) 再读 ulimit：命令替换会开**子 shell**，`ulimit` 只作用于子
+  #   shell，观测到的永远是外层值（本组自测时踩过两次）。故：诊断重定向到临时文件，
+  #   `ulimit -Sn` 在**同一 shell** 内读取后一并写入。
+  local out_f rc
+  out_f="$(mktemp "${TMP_BASE}/fd.XXXXXX")"
+  if [ -n "$2" ]; then ulimit -Hn "$2" 2>/dev/null || true; fi
+  ulimit -Sn "$1" 2>/dev/null || true
+  # shellcheck disable=SC1090
+  . "$FD_FN"
+  ensure_fd_budget 2>"${out_f}.diag"
+  printf 'S=%s H=%s OUT=%s\n' "$(ulimit -Sn)" "$(ulimit -Hn)" "$(cat "${out_f}.diag" 2>/dev/null)"
+  rm -f "$out_f" "${out_f}.diag"
+  return 0
+}
+fd_soft() { printf '%s\n' "$1" | sed -n 's/^S=\([0-9]*\).*/\1/p'; }
+fd_diag() { printf '%s\n' "$1" | sed -n 's/^S=[0-9]* H=[^ ]* OUT=//p'; }
+# (i) soft 124 + hard unlimited ⇒ 提升到 4096（正是本次实测复现故障的形态）
+fd1="$(fd_run 124 '')"
+assert_eq "4096" "$(fd_soft "$fd1")" "TC-FD-1 (i) soft 124 ⇒ 提升到 4096"
+case "$fd1" in *'软上限'*'→'*) ok "$CASE (i) 提升时打印来源与目标（可诊断）" ;; *) ko "$CASE (i) 提升未打印诊断信息（${fd1}）" ;; esac
+# (ii) soft 已足（4096）⇒ 不动、不打印
+fd2="$(fd_run 4096 '')"
+assert_eq "4096" "$(fd_soft "$fd2")" "TC-FD-1 (ii) soft 已足 ⇒ 不改动"
+if [ -z "$(fd_diag "$fd2")" ]; then
+  ok "$CASE (ii) soft 已足 ⇒ 不打印（静默）"
+else
+  ko "$CASE (ii) soft 已足却打印了（${fd2}）"
+fi
+# (iii) hard 1024 < 目标 ⇒ 降到 hard 并只警告（rc 仍 0，不 fail-closed）
+fd3="$(fd_run 124 1024)"
+assert_eq "1024" "$(fd_soft "$fd3")" "TC-FD-1 (iii) hard 不足 ⇒ 降到硬上限 1024"
+case "$fd3" in *'警告'*) ok "$CASE (iii) hard 不足时打印警告（不 fail-closed）" ;; *) ko "$CASE (iii) hard 不足未警告（${fd3}）" ;; esac
+printf '用例：TC-FD-1（gate.sh fd 预算：soft 不足则提升到 GATE_FD_MIN / soft 已足不动不打印 / hard 不足降级并只警告 / 判据函数定义唯一且启动路径真调用）\n'
+
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi

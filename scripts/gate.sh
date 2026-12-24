@@ -98,6 +98,52 @@ gate_log_tail() {
 # 而是**永不无限挂起**（挂住了要能自己退出并留诊断，而不是让调用方干等）。
 GATE_CMD_TIMEOUT="${GATE_CMD_TIMEOUT:-1800}"
 
+# —— 文件描述符预算（ADR-080）——
+# 【为什么】`cargo test --workspace` 并发跑全 workspace 测试，大量用例各自
+#   `bind("127.0.0.1:0")` 起 mock HTTP server / 开 SQLite / 起子进程。macOS 默认
+#   **soft 上限仅 256**。并发峰值逼近上限时 `accept()` 报 EMFILE（os error 24）⇒
+#   mock server 线程 `return` 并把 listener 一起丢掉 ⇒ 客户端重试同一端口得到
+#   **ECONNREFUSED（os error 61）**——症状看着像「网络请求失败」，根因其实是 fd 耗尽。
+#   实测（2026-12-24）：`ulimit -n 124` 下 `soxbot-runtime --lib` 稳定复现该 panic
+#   （`delegate_resume_no_role_with_budget_guard` 等），而把 soft 提到 4096 后连跑
+#   3 次 493 passed / 0 failed。
+# 【这是环境预算，不是判据放宽】不跳测、不改断言、不动任何阈值；只是不让「环境不足」
+#   伪装成「测试失败」（否则门禁会偶发假红，且失败现场看起来像代码 bug）。
+# 【为什么不 fail-closed】某些环境硬上限本就低于目标值：降到硬上限并打印警告即可，
+#   不能因为拿不到 fd 预算就把所有门禁判红。
+# 【★必须在当前 shell 调用，不得放进 $( ) 】`ulimit` 只作用于**当前 shell**；一旦调用方
+#   写成 `x=$(ensure_fd_budget)`，函数体跑在命令替换开的**子 shell** 里，提升随子 shell
+#   退出而消失 ⇒ 守卫形同虚设且**无任何报错**。本函数因此**不产出 stdout 供捕获**：
+#   诊断信息走 stderr，成功与否只反映在**调用者的** `ulimit -Sn` 上。
+#   `negative-tests.sh` 的 TC-FD-1 用「在同一 shell 内调用后读 `ulimit -Sn`」来锁这条。
+GATE_FD_MIN="${GATE_FD_MIN:-4096}"
+
+ensure_fd_budget() {
+  local old cur hard want
+  old="$(ulimit -Sn 2>/dev/null || printf '0')"
+  if [ "${old}" -ge "${GATE_FD_MIN}" ]; then
+    return 0
+  fi
+  hard="$(ulimit -Hn 2>/dev/null || printf '0')"
+  want="${GATE_FD_MIN}"
+  case "${hard}" in
+  '' | *[!0-9]*) : ;;
+  *)
+    if [ "${hard}" -lt "${want}" ]; then
+      want="${hard}"
+    fi
+    ;;
+  esac
+  ulimit -n "${want}" 2>/dev/null || true
+  cur="$(ulimit -Sn 2>/dev/null || printf '0')"
+  if [ "${cur}" -ge "${GATE_FD_MIN}" ]; then
+    printf 'gate.sh: fd 软上限 %s → %s（并发测试需 >128；不足时 accept() 报 EMFILE ⇒ 客户端 ECONNREFUSED 假红）\n' "${old}" "${cur}" >&2
+  else
+    printf 'gate.sh: 警告 fd 软上限仅 %s（期望 ≥%s；硬上限 %s 不足）⇒ 并发测试可能因 EMFILE 假红\n' "${cur}" "${GATE_FD_MIN}" "${hard}" >&2
+  fi
+  return 0
+}
+
 gate_run() { # $1=日志文件，其余=命令
   local log="$1"
   shift
@@ -1089,10 +1135,12 @@ run_one() {
 
 case "${1:-}" in
 all)
+  ensure_fd_budget
   run_all
   exit $?
   ;;
 unit | coverage | conformance | smoke | perf | e2e | ci-check | standard | locale-robust | mapping | i18n)
+  ensure_fd_budget
   run_one "$1"
   exit $?
   ;;
