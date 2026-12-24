@@ -364,7 +364,11 @@ impl LoopbackServer {
                     // 非 GET / 无 query（如 favicon 请求）⇒ 继续等真正的回调。
                     continue;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                // ADR-086：瞬时 fd 耗尽（`EMFILE`/`ENFILE`）与 `WouldBlock` 同等对待。
+                // 授权等待期间一次 fd 峰值不得把整个 OAuth 流变成 `OAuthError::Bind`
+                // ——那是误导（端口早已绑好，此刻是在等浏览器回调），而且用户可能
+                // 正在浏览器里点授权。继续等到 `deadline`，拿到 fd 就照常收回调。
+                Err(ref e) if callback_wait_is_retryable(e) => {
                     if Instant::now() >= deadline {
                         return Err(OAuthError::CallbackTimeout(timeout.as_secs()));
                     }
@@ -374,6 +378,16 @@ impl LoopbackServer {
             }
         }
     }
+}
+
+/// 回调等待循环遇到该错误时是否应继续等（而不是上抛 `OAuthError::Bind`）。
+///
+/// 两类（ADR-086）：非阻塞轮询的 `WouldBlock`，以及**瞬时 fd 耗尽**（`EMFILE`/`ENFILE`）。
+/// 其它错误一律上抛——端口早已绑好，真错（如 listener 被关闭）不该被伪装成「继续等」。
+#[must_use]
+fn callback_wait_is_retryable(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::WouldBlock
+        || crate::io_transient::is_transient_fd_exhaustion(e)
 }
 
 /// 查 query 参数（同名取第一个）。
@@ -1656,6 +1670,32 @@ mod tests {
             .wait_for_callback(Duration::from_millis(120))
             .unwrap_err();
         assert!(matches!(e, OAuthError::CallbackTimeout(_)), "{e:?}");
+    }
+
+    /// ADR-086：回调等待把「瞬时 fd 耗尽」与 `WouldBlock` 同等对待 ⇒ 继续等。
+    ///
+    /// 非恒真：把 `is_transient_fd_exhaustion` 那半个条件去掉 ⇒ 本断言红
+    /// （而 `WouldBlock` 仍绿，所以它测的正是新增的那一半）。
+    #[test]
+    fn callback_wait_retries_on_transient_fd_exhaustion() {
+        assert!(callback_wait_is_retryable(&std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "would block"
+        )));
+        assert!(callback_wait_is_retryable(&std::io::Error::from_raw_os_error(24)));
+        assert!(callback_wait_is_retryable(&std::io::Error::from_raw_os_error(23)));
+    }
+
+    /// 真错不得被伪装成「继续等」：`EBADF`/`ECONNABORTED` 之类必须上抛 `Bind`。
+    #[test]
+    fn callback_wait_fails_fast_on_real_errors() {
+        for code in [9, 22, 61] {
+            assert!(
+                !callback_wait_is_retryable(&std::io::Error::from_raw_os_error(code)),
+                "errno {code} 不得被当作可继续等待"
+            );
+        }
+        assert!(!callback_wait_is_retryable(&std::io::Error::other("x")));
     }
 
     #[test]

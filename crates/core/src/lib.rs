@@ -16,6 +16,8 @@ pub mod eval;
 pub mod exposure;
 pub mod hooks;
 pub mod i18n;
+/// 瞬时资源错误判据（`accept()` 的 `EMFILE`/`ENFILE` —— 见模块文档与 ADR-086）。
+pub mod io_transient;
 pub mod mcp;
 pub mod mcp_config;
 /// #198 T3：价格源客户端（footer token 成本的数据层）。
@@ -53,8 +55,8 @@ pub const MODULES: [&str; 5] = [
 ];
 
 /// 骨架期之后追加的模块名（#173：`i18n` 语言判定与 prompt 语种指令；
-/// #198 T3：`price` 价格源客户端）。
-pub const EXTRA_MODULES: [&str; 2] = [i18n::NAME, price::NAME];
+/// #198 T3：`price` 价格源客户端；ADR-086：`io_transient` 瞬时 fd 耗尽判据）。
+pub const EXTRA_MODULES: [&str; 3] = [i18n::NAME, price::NAME, io_transient::NAME];
 
 #[cfg(test)]
 mod tests {

@@ -28,7 +28,7 @@ fn accept_with_retry<T>(mut accept: impl FnMut() -> std::io::Result<T>) -> Optio
         match accept() {
             Ok(v) => return Some(v),
             Err(e) => {
-                if !matches!(e.raw_os_error(), Some(24) | Some(23)) {
+                if !soxbot_core::io_transient::is_transient_fd_exhaustion(&e) {
                     return None;
                 }
                 if attempt + 1 < MAX_ATTEMPTS {

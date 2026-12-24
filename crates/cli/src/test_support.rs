@@ -22,10 +22,9 @@
 
 use std::io;
 
-/// `EMFILE` / `ENFILE` 的可重试判定（Linux 与 macOS 上这两个 errno 数值相同）。
-pub(crate) fn is_transient_fd_exhaustion(err: &io::Error) -> bool {
-    matches!(err.raw_os_error(), Some(24) | Some(23))
-}
+/// `EMFILE` / `ENFILE` 的可重试判定 —— **委托给生产代码的单一真源**
+/// （`crates/core/src/io_transient.rs`，ADR-086）。测试副本不再各自抄 errno 字面量。
+pub(crate) use soxbot_core::io_transient::is_transient_fd_exhaustion;
 
 /// 调用 `accept`（由调用方给出闭包）并在瞬时 fd 耗尽时做有上限重试。
 ///
@@ -117,45 +116,56 @@ mod tests {
 
     /// **同一事实多处计算 ⇒ 必须相等**（本仓纪律：`docs/agents/AGENTS.md` §7）。
     ///
-    /// `accept_with_retry` / `is_transient_fd_exhaustion` 在六处各有一份：
-    /// `#[cfg(test)]` 模块跨包不可见（core / runtime / cli 三个 crate 的
-    /// `test_support.rs`），集成测试更看不到库的 `cfg(test)` 模块
-    /// （`tests/rpc_mode_e2e.rs`、`tests/cli_entry.rs`），而 conformance 对端
-    /// `protocol/examples/loopback-server.rs` 只依赖 `soxbot-protocol` + `std`。
-    /// 每份自己的单测只能保证「本份内部自洽」——若某份把 errno 集合改歪，它自己的
-    /// 单测**照样全绿**（因为它测的就是它自己），接缝处才会互相抬杠。
-    /// 故此处直接把六份源码的判据字面量拉出来比。
+    /// **ADR-086 起**：`is_transient_fd_exhaustion` 的判据收归单一真源
+    /// （`crates/core/src/io_transient.rs`）；三个 crate 的 `test_support.rs` 与两份
+    /// 集成测试均改为 `use` 它，不再各自抄 errno 字面量。仅剩 protocol 的 conformance
+    /// 对端示例（`protocol/examples/loopback-server.rs`，叶节点 crate 只依赖
+    /// `soxbot-protocol` + `std`）**不得不**留一份内联副本。
     ///
-    /// 其中四份带 `accept_with_retry`（有重试上限）；另两份只用到判据函数本身。
+    /// 所以本断言钉三件事：
+    /// ① 生产真源仍是 EMFILE(24)/ENFILE(23) 判据；
+    /// ② 留副本的那一处与生产真源**逐字相同**；
+    /// ③ 其余五份**不得**再出现内联判据（防有人改回「各抄一份」）。
     ///
-    /// 非恒真：把任一份的 `Some(24) | Some(23)` 改成别的、或把某份的
-    /// `MAX_ATTEMPTS` 改成其它数字 ⇒ 本断言红（已实测）。
+    /// 判据形态取 `raw_os_error(), Some(24)`（实现语句）而非裸 `Some(24) | Some(23)`
+    /// ——后者会被本断言自身的注释命中（首版实测踩到）。
+    ///
+    /// 非恒真（已实测）：改 `io_transient.rs` 的 errno 集合、或改 `loopback-server.rs`
+    /// 的实现、或把任一份 `use` 改回内联 `matches!` ⇒ 本断言红。
     #[test]
-    fn all_copies_agree_on_errno_set_and_attempt_cap() {
-        let core = include_str!("../../core/src/test_support.rs");
-        let runtime = include_str!("../../runtime/src/test_support.rs");
-        let cli = include_str!("test_support.rs");
-        let e2e = include_str!("../tests/rpc_mode_e2e.rs");
-        let cli_entry = include_str!("../tests/cli_entry.rs");
+    fn single_source_errno_set_and_attempt_cap() {
+        // 判据字符串拼接构造，避免本断言自身的源码命中下方 `!src.contains(...)`
+        // （首版实测：`include_str!("test_support.rs")` 把本测试的判据字面量算进来）。
+        let criterion = concat!("raw_os_error(), ", "Some(24) | Some(23)");
+        let prod = include_str!("../../core/src/io_transient.rs");
+        assert!(
+            prod.contains(criterion),
+            "生产真源 crates/core/src/io_transient.rs 的 errno 集合必须仍是 EMFILE(24)/ENFILE(23)"
+        );
         let loopback = include_str!("../../protocol/examples/loopback-server.rs");
+        assert!(
+            loopback.contains(criterion),
+            "protocol 对端示例的内联副本必须与生产真源逐字相同"
+        );
         for (name, src) in [
-            ("core", core),
-            ("runtime", runtime),
-            ("cli", cli),
-            ("rpc_mode_e2e", e2e),
-            ("cli_entry", cli_entry),
-            ("loopback_server", loopback),
+            ("core", include_str!("../../core/src/test_support.rs")),
+            ("runtime", include_str!("../../runtime/src/test_support.rs")),
+            ("cli", include_str!("test_support.rs")),
+            ("rpc_mode_e2e", include_str!("../tests/rpc_mode_e2e.rs")),
+            ("cli_entry", include_str!("../tests/cli_entry.rs")),
         ] {
             assert!(
-                src.contains("Some(24) | Some(23)"),
-                "{name} 的 errno 集合必须仍是 EMFILE(24)/ENFILE(23)：{src:.200}"
+                src.contains("is_transient_fd_exhaustion") && !src.contains(criterion),
+                "{name} 必须 `use` 生产真源，不得再内联 errno 判据"
             );
         }
+        // 重试上限仍未合并成同一条路径（四份 `accept_with_retry` 各自实现，
+        // 由各自单测钉行为）⇒ 字面量必须仍一致。
         for (name, src) in [
-            ("core", core),
-            ("runtime", runtime),
-            ("cli", cli),
-            ("rpc_mode_e2e", e2e),
+            ("core", include_str!("../../core/src/test_support.rs")),
+            ("runtime", include_str!("../../runtime/src/test_support.rs")),
+            ("cli", include_str!("test_support.rs")),
+            ("rpc_mode_e2e", include_str!("../tests/rpc_mode_e2e.rs")),
         ] {
             assert!(
                 src.contains("const MAX_ATTEMPTS: u32 = 12;"),

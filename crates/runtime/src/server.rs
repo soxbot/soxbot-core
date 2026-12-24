@@ -1149,6 +1149,50 @@ impl Drop for SocketFileGuard {
     }
 }
 
+/// `accept()` 结果的三态分类（ADR-086）：**唯一判据点**。
+///
+/// 为什么抽出来：两处 accept 循环（`serve_with` / `serve_until_shared_at`）都要做同一
+/// 判断，而真实的 `EMFILE` 在单元测试里造不出来（要先把进程 fd 占满）。分类是纯函数
+/// ⇒ 可以用 `io::Error::from_raw_os_error(24)` 直接覆盖三条分支，循环侧只剩「照分类办事」。
+#[derive(Debug)]
+enum AcceptOutcome<T> {
+    /// 拿到连接。
+    Accepted(T),
+    /// 瞬时 fd 耗尽：退避后继续 accept，**不上抛**。
+    RetryTransient,
+    /// 真错：原样上抛（`IoOp::Accept`），由调用方决定重启策略。
+    Fatal(std::io::Error),
+}
+
+fn classify_accept<T>(res: std::io::Result<T>) -> AcceptOutcome<T> {
+    match res {
+        Ok(v) => AcceptOutcome::Accepted(v),
+        Err(e) if soxbot_core::io_transient::is_transient_fd_exhaustion(&e) => {
+            AcceptOutcome::RetryTransient
+        }
+        Err(e) => AcceptOutcome::Fatal(e),
+    }
+}
+
+/// 处置一次 `accept()` 结果（ADR-086）：两处 accept 循环的**唯一处置臂**。
+///
+/// - `Ok(Some(conn))` ⇒ 拿到连接；
+/// - `Ok(None)` ⇒ 瞬时 fd 耗尽，已退避 10ms，调用方 `continue`（**不上抛**）；
+/// - `Err(e)` ⇒ 真错，原样上抛 `IoOp::Accept`（daemon 该停）。
+///
+/// 抽成本函数是为了让它**可单测**：`from_raw_os_error(24)` 直接走 RetryTransient 臂，
+/// 不需要把进程 fd 真占满（那样会污染同进程其它测试）。
+async fn next_accept<T>(res: std::io::Result<T>) -> Result<Option<T>, RuntimeError> {
+    match classify_accept(res) {
+        AcceptOutcome::Accepted(v) => Ok(Some(v)),
+        AcceptOutcome::RetryTransient => {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            Ok(None)
+        }
+        AcceptOutcome::Fatal(e) => Err(RuntimeError::io_bare(IoOp::Accept, e)),
+    }
+}
+
 async fn serve_with(
     socket_path: impl Into<PathBuf>,
     identity: Arc<ServerIdentity>,
@@ -1181,7 +1225,12 @@ async fn serve_with(
                 return Ok(());
             }
             accepted = listener.accept() => {
-                let (stream, _addr) = accepted.map_err(|e| RuntimeError::io_bare(IoOp::Accept, e))?;
+                // ADR-086：瞬时 fd 耗尽（`EMFILE`/`ENFILE`）不得让 daemon 退出——
+                // 一次 fd 峰值若走上抛路径，整条 accept 循环终止、daemon 进程退出，
+                // 正在跑的 run 与所有已连客户端一起断。处置收归 `next_accept`（可单测）。
+                let Some((stream, _addr)) = next_accept(accepted).await? else {
+                    continue;
+                };
                 let identity = Arc::clone(&identity);
                 let gate = Arc::clone(&gate);
                 let cancel = Arc::clone(&cancel);
@@ -1279,7 +1328,10 @@ pub async fn serve_until_shared_at(
                 return Ok(());
             }
             accepted = listener.accept() => {
-                let (stream, _addr) = accepted.map_err(|e| RuntimeError::io_bare(IoOp::Accept, e))?;
+                // ADR-086：同 serve_with——瞬时 fd 耗尽退避重试，不上抛（daemon 生产路径）。
+                let Some((stream, _addr)) = next_accept(accepted).await? else {
+                    continue;
+                };
                 let identity = Arc::clone(&identity);
                 let gate = Arc::clone(&gate);
                 let cancel = Arc::clone(&cancel);
@@ -1326,6 +1378,67 @@ mod tests {
         // 双 Drop 幂等：文件已不存在 ⇒ unlink Err 被吞（best-effort，不 panic）。
         drop(SocketFileGuard(sock.clone()));
         assert!(!sock.exists());
+    }
+
+    /// ADR-086：`accept()` 结果三态分类——瞬时 fd 耗尽走 RetryTransient（不上抛）、
+    /// 真错走 Fatal（原样上抛）、成功走 Accepted。
+    ///
+    /// 真实 `EMFILE` 在单测里造不出来（要先把进程 fd 占满，且那样会污染同进程其它
+    /// 测试），所以判据抽成纯函数直接用 `from_raw_os_error` 覆盖三条臂。
+    ///
+    /// 非恒真：把 `is_transient_fd_exhaustion` 判据改成永远 `false` ⇒
+    /// `classify_accept` 对 EMFILE 给出 `Fatal`，本断言红。
+    #[test]
+    fn classify_accept_three_arms() {
+        // 成功。
+        match classify_accept::<u32>(Ok(42)) {
+            AcceptOutcome::Accepted(v) => assert_eq!(v, 42),
+            other => panic!("Ok 应走 Accepted，实得 {other:?}"),
+        }
+        // 瞬时 fd 耗尽（EMFILE 24 / ENFILE 23）⇒ RetryTransient，不得上抛。
+        for code in [24, 23] {
+            match classify_accept::<u32>(Err(std::io::Error::from_raw_os_error(code))) {
+                AcceptOutcome::RetryTransient => {}
+                other => panic!("errno {code} 应走 RetryTransient，实得 {other:?}"),
+            }
+        }
+        // 真错（EBADF 9 / EINVAL 22）⇒ Fatal，保留原 errno 供上抛。
+        for code in [9, 22] {
+            match classify_accept::<u32>(Err(std::io::Error::from_raw_os_error(code))) {
+                AcceptOutcome::Fatal(e) => assert_eq!(e.raw_os_error(), Some(code)),
+                other => panic!("errno {code} 应走 Fatal，实得 {other:?}"),
+            }
+        }
+    }
+
+    /// ADR-086：`next_accept` 三臂（Ok ⇒ Some；EMFILE/ENFILE ⇒ Ok(None) 且退避；
+    /// 真错 ⇒ Err(IoOp::Accept)）。
+    ///
+    /// 它才是两处 accept 循环真正调用的处置臂（`classify_accept` 是它的判据内核）。
+    /// 非恒真：把 `classify_accept` 的 RetryTransient 判据改成永不命中 ⇒
+    /// EMFILE 落到 Fatal，下面的 `Ok(None)` 断言红。
+    #[tokio::test]
+    async fn next_accept_three_arms() {
+        // 成功 ⇒ Some。
+        let got = next_accept::<u32>(Ok(7)).await.expect("Ok 不应为 Err");
+        assert_eq!(got, Some(7), "成功必须透传 Some");
+
+        // 瞬时 fd 耗尽 ⇒ Ok(None)（调用方 continue），不是 Err。
+        for code in [24, 23] {
+            let got = next_accept::<u32>(Err(std::io::Error::from_raw_os_error(code)))
+                .await
+                .unwrap_or_else(|e| panic!("errno {code} 不得上抛，实得 Err({e})"));
+            assert!(got.is_none(), "errno {code} 必须给出 Ok(None) 让循环 continue");
+        }
+
+        // 真错 ⇒ Err，且携带 IoOp::Accept。
+        let err = next_accept::<u32>(Err(std::io::Error::from_raw_os_error(9)))
+            .await
+            .expect_err("EBADF 必须上抛");
+        assert!(
+            matches!(err, RuntimeError::Io { op: IoOp::Accept, .. }),
+            "真错必须按 IoOp::Accept 上抛，实得 {err:?}"
+        );
     }
 
     /// panic unwind 臂：守卫在 unwind 中仍执行 Drop（方案 3 的 panic 兼底）。

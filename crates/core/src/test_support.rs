@@ -22,10 +22,9 @@
 
 use std::io;
 
-/// `EMFILE` / `ENFILE` 的可重试判定（Linux 与 macOS 上这两个 errno 数值相同）。
-pub(crate) fn is_transient_fd_exhaustion(err: &io::Error) -> bool {
-    matches!(err.raw_os_error(), Some(24) | Some(23))
-}
+/// `EMFILE` / `ENFILE` 的可重试判定 —— **委托给生产代码的单一真源**
+/// （`crates/core/src/io_transient.rs`，ADR-086）。测试副本不再各自抄 errno 字面量。
+pub(crate) use crate::io_transient::is_transient_fd_exhaustion;
 
 /// 调用 `accept`（由调用方给出闭包）并在瞬时 fd 耗尽时做有上限重试。
 ///
