@@ -6713,6 +6713,7 @@ fn run_graph_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::accept_with_retry;
     use soxbot_core::provider::client::ChatStream;
     use soxbot_core::provider::config::{Api, ModelDef};
     use std::sync::atomic::AtomicUsize;
@@ -10454,7 +10455,7 @@ data: [DONE]\n\n"
             // 只服务棒1（成功）；服务完即删 role 文件 ⇒ 棒2/棒3 resume 的 load_role
             // fail-closed Err（链 Err 臂真覆盖：观测面 Finished(ok=false) 走 resume-Err
             // 路径；两棒都 Err ⇒ 时序确定无竞态）。
-            let Ok((mut s, _)) = listener.accept() else {
+            let Some((mut s, _)) = accept_with_retry(|| listener.accept()) else {
                 return;
             };
             let mut buf = vec![0u8; 65536];
@@ -10749,7 +10750,7 @@ data: [DONE]\n\n"
         let port = listener.local_addr().expect("addr").port();
         // 延迟 2.5s 才应答 ⇒ 1s 墙钟必超限（子 Run 被取消，收不到应答也无妨）。
         let server = std::thread::spawn(move || {
-            let Ok((mut sock, _)) = listener.accept() else {
+            let Some((mut sock, _)) = accept_with_retry(|| listener.accept()) else {
                 return;
             };
             let mut buf = Vec::new();
@@ -10856,7 +10857,7 @@ data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n";
         let server = std::thread::spawn(move || {
             for sse in [first_sse, final_sse.to_string()] {
-                let Ok((mut sock, _)) = listener.accept() else {
+                let Some((mut sock, _)) = accept_with_retry(|| listener.accept()) else {
                     return;
                 };
                 let mut buf = Vec::new();
@@ -11081,7 +11082,7 @@ data: [DONE]\n\n";
         let captured: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
         let cap = std::sync::Arc::clone(&captured);
         let server = std::thread::spawn(move || {
-            let Ok((mut sock, _)) = listener.accept() else {
+            let Some((mut sock, _)) = accept_with_retry(|| listener.accept()) else {
                 return;
             };
             let mut buf = Vec::new();
@@ -11220,7 +11221,7 @@ data: [DONE]\n\n";
         let cap2 = std::sync::Arc::clone(&captured);
         let server = std::thread::spawn(move || {
             for sse in [final_sse.to_string(), resume_sse.to_string()] {
-                let Ok((mut sock, _)) = listener.accept() else {
+                let Some((mut sock, _)) = accept_with_retry(|| listener.accept()) else {
                     return;
                 };
                 let mut buf = Vec::new();
@@ -11412,7 +11413,7 @@ data: [DONE]\n\n";
                 sse_resume.to_string(),
                 sse_final.to_string(),
             ] {
-                let Ok((mut sock, _)) = listener.accept() else {
+                let Some((mut sock, _)) = accept_with_retry(|| listener.accept()) else {
                     return;
                 };
                 let mut buf = Vec::new();
@@ -11559,7 +11560,7 @@ data: [DONE]\n\n";
         // InvalidPayload 可重试（§6.5）：1 原始 + 3 重试 = 4 连接，每次都回 banner。
         let server = std::thread::spawn(move || {
             for _ in 0..4 {
-                let Ok((mut sock, _)) = listener.accept() else {
+                let Some((mut sock, _)) = accept_with_retry(|| listener.accept()) else {
                     break;
                 };
                 let mut buf = Vec::new();
@@ -14717,6 +14718,7 @@ mod t5e_attach_err_tests {
 #[cfg(test)]
 mod t197_intent_routing_tests {
     use super::*;
+    use crate::test_support::accept_with_retry;
     use std::io::Write as _;
 
     /// Jev System One 应答体（T5 裁定：两次独立请求——choice 一发 + 相关性
@@ -14811,7 +14813,7 @@ data: [DONE]\n\n";
                 // 两轮：tool_call 应答 → 文本收尾（#211 A3 需要工具轮后再回一轮；
                 // 单轮场景第二轮 accept 永不到来 ⇒ 线程随 run 结束自然消亡）。
                 for round in 0..2 {
-                    let Ok((mut sock, _)) = l.accept() else {
+                    let Some((mut sock, _)) = accept_with_retry(|| l.accept()) else {
                         return;
                     };
                     let req = read_full(&mut sock);

@@ -1407,6 +1407,33 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
+    /// 对 `accept()` 的瞬时 fd 耗尽（`EMFILE`/`ENFILE`）做有界退避重试。
+    ///
+    /// 并发跑全量测试时 fd 峰值会贴近进程软上限，此时 `accept()` 返回 EMFILE/ENFILE；
+    /// 若夹具写成「失败即退出线程」，listener 会随之被丢弃、端口关闭，客户端重试就拿到
+    /// `ECONNREFUSED`，把一次瞬时资源压力记成被测逻辑的网络错误（实测取证见 ADR-080/081）。
+    /// 其它错误一律立即放弃（不掩盖真实错误），重试用尽也放弃（与旧行为一致）。
+    fn accept_with_retry<T>(mut accept: impl FnMut() -> std::io::Result<T>) -> Option<T> {
+        const MAX_ATTEMPTS: u32 = 12;
+        let mut delay = std::time::Duration::from_millis(10);
+        for attempt in 0..MAX_ATTEMPTS {
+            match accept() {
+                Ok(v) => return Some(v),
+                Err(e) => {
+                    // EMFILE(24) / ENFILE(23)：Linux 与 macOS 数值相同。
+                    if !matches!(e.raw_os_error(), Some(24) | Some(23)) {
+                        return None;
+                    }
+                    if attempt + 1 < MAX_ATTEMPTS {
+                        std::thread::sleep(delay);
+                        delay = (delay * 2).min(std::time::Duration::from_millis(250));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// 脚本化 HTTP：按顺序吐预设响应，并记录请求（断言 URL/表单）。
     struct ScriptedHttp {
         posts: RefCell<Vec<(String, String)>>,
@@ -2072,7 +2099,7 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
             for (status, body) in replies {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some((mut stream, _)) = accept_with_retry(|| listener.accept()) else {
                     break;
                 };
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));

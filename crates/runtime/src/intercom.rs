@@ -1639,6 +1639,7 @@ mod m3s3_wait_tests {
     }
 
     use super::*;
+    use crate::test_support::accept_with_retry;
 
     /// **ADR-033 M3 slice 3**:`peer_run_phase` 终态判定钉板——空/进行中/终态三分。
     #[test]
@@ -1936,7 +1937,7 @@ mod m3s3_wait_tests {
             // 第一次连接:GetState ⇒ StateSnapshot{completed};第二次连接
             //(fetch_last_assistant)⇒ accept 后立即关 ⇒ 降级空摘要。
             for _round in 0..2 {
-                let Ok((mut s, _)) = listener.accept() else {
+                let Some((mut s, _)) = accept_with_retry(|| listener.accept()) else {
                     break;
                 };
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
@@ -2015,7 +2016,7 @@ mod m3s3_wait_tests {
             use std::io::{Read, Write};
             let mut seen_after = Vec::new();
             for round in 0..2u8 {
-                let Ok((mut s, _)) = listener.accept() else {
+                let Some((mut s, _)) = accept_with_retry(|| listener.accept()) else {
                     break;
                 };
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));

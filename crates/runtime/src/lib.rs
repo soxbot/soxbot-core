@@ -45,6 +45,11 @@ pub mod switch;
 /// 启动版本检查（`/releases/latest` 只读比对 —— 见模块文档）。
 pub mod version_check;
 
+/// 测试专用支撑（`accept()` 瞬时 fd 耗尽的有界重试 —— 见模块文档与 ADR-081）。
+/// 仅在 `cfg(test)` 下编译，不进入发布二进制、不构成公开 API。
+#[cfg(test)]
+mod test_support;
+
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
