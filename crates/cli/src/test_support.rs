@@ -23,7 +23,7 @@
 use std::io;
 
 /// `EMFILE` / `ENFILE` 的可重试判定（Linux 与 macOS 上这两个 errno 数值相同）。
-fn is_transient_fd_exhaustion(err: &io::Error) -> bool {
+pub(crate) fn is_transient_fd_exhaustion(err: &io::Error) -> bool {
     matches!(err.raw_os_error(), Some(24) | Some(23))
 }
 
@@ -115,33 +115,48 @@ mod tests {
     /// 与函数内 `MAX_ATTEMPTS` 同步的可见常量（避免测试断言与实现漂移）。
     const MAX_ATTEMPTS_CALLS: u32 = 12;
 
-    /// **同一事实四处计算 ⇒ 必须相等**（本仓纪律：`docs/agents/AGENTS.md` §7）。
+    /// **同一事实多处计算 ⇒ 必须相等**（本仓纪律：`docs/agents/AGENTS.md` §7）。
     ///
-    /// `accept_with_retry` 在四个地方各有一份（`#[cfg(test)]` 模块跨包不可见，集成
-    /// 测试更看不到库的 `cfg(test)` 模块）：core / runtime / cli 三个 crate 的
-    /// `test_support.rs`，加集成测试 `tests/rpc_mode_e2e.rs` 的内联副本。
-    /// 每份自己的单测只能保证「本份内部自洽」——若某份把 errno 集合或重试上限改歪，
-    /// 它自己的单测**照样全绿**（因为它测的就是它自己），接缝处才会互相抬杠。
-    /// 故此处直接把四份源码的判据字面量拉出来比。
+    /// `accept_with_retry` / `is_transient_fd_exhaustion` 在六处各有一份：
+    /// `#[cfg(test)]` 模块跨包不可见（core / runtime / cli 三个 crate 的
+    /// `test_support.rs`），集成测试更看不到库的 `cfg(test)` 模块
+    /// （`tests/rpc_mode_e2e.rs`、`tests/cli_entry.rs`），而 conformance 对端
+    /// `protocol/examples/loopback-server.rs` 只依赖 `soxbot-protocol` + `std`。
+    /// 每份自己的单测只能保证「本份内部自洽」——若某份把 errno 集合改歪，它自己的
+    /// 单测**照样全绿**（因为它测的就是它自己），接缝处才会互相抬杠。
+    /// 故此处直接把六份源码的判据字面量拉出来比。
     ///
-    /// 非恒真：把任一份的 `Some(24) | Some(23)` 改成别的、或 `MAX_ATTEMPTS` 改成
-    /// 其它数字 ⇒ 本断言红（已实测）。
+    /// 其中四份带 `accept_with_retry`（有重试上限）；另两份只用到判据函数本身。
+    ///
+    /// 非恒真：把任一份的 `Some(24) | Some(23)` 改成别的、或把某份的
+    /// `MAX_ATTEMPTS` 改成其它数字 ⇒ 本断言红（已实测）。
     #[test]
-    fn all_four_copies_agree_on_errno_set_and_attempt_cap() {
+    fn all_copies_agree_on_errno_set_and_attempt_cap() {
         let core = include_str!("../../core/src/test_support.rs");
         let runtime = include_str!("../../runtime/src/test_support.rs");
         let cli = include_str!("test_support.rs");
         let e2e = include_str!("../tests/rpc_mode_e2e.rs");
+        let cli_entry = include_str!("../tests/cli_entry.rs");
+        let loopback = include_str!("../../protocol/examples/loopback-server.rs");
+        for (name, src) in [
+            ("core", core),
+            ("runtime", runtime),
+            ("cli", cli),
+            ("rpc_mode_e2e", e2e),
+            ("cli_entry", cli_entry),
+            ("loopback_server", loopback),
+        ] {
+            assert!(
+                src.contains("Some(24) | Some(23)"),
+                "{name} 的 errno 集合必须仍是 EMFILE(24)/ENFILE(23)：{src:.200}"
+            );
+        }
         for (name, src) in [
             ("core", core),
             ("runtime", runtime),
             ("cli", cli),
             ("rpc_mode_e2e", e2e),
         ] {
-            assert!(
-                src.contains("Some(24) | Some(23)"),
-                "{name} 的 errno 集合必须仍是 EMFILE(24)/ENFILE(23)：{src:.200}"
-            );
             assert!(
                 src.contains("const MAX_ATTEMPTS: u32 = 12;"),
                 "{name} 的重试上限必须仍是 12（有界，约 1s）"

@@ -73,6 +73,12 @@ listener 照样被丢弃、端口照样关闭，客户端重试照样拿到 `ECO
      `crates/cli/tests/cli_entry.rs`、`crates/protocol/examples/loopback-server.rs`）。
    要动它们需要先区分「轮询循环型」与「一次型」两种语义（前者把 `EMFILE` 也纳入
    `continue` 才合理，后者才该换成重试），属独立判断，**不宜与本次机械替换混在一起**。
+
+   > **后续注记（ADR-084，2026-12-24）**：本条的分类**数字有误**——逐处重核后是
+   > **轮询型 12 处、一次型 8 处**：`crates/cli/tests/cli_entry.rs` 与
+   > `crates/protocol/examples/loopback-server.rs` 都带 `WouldBlock` 臂，属轮询型，
+   > 不该计入「显式放弃」。20 处已全部处置（轮询型把 `EMFILE`/`ENFILE` 纳入
+   > `continue`；一次型换 `accept_with_retry`），详见 ADR-084。原文保留以存当时判断。
 3. **`ulimit -Sn` 低于套件硬性需求（实测 124–140）时本 ADR 救不了**（ADR-081 §3 有对照数据）。
 4. **「静默」这一性质本身未被消除**：`if let Some(..)` 走 `None` 臂时仍不打印任何东西。
    本次只保证「瞬时压力不再导致它走 `None` 臂」；若重试用尽（真的耗尽），

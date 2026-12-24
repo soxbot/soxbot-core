@@ -506,9 +506,8 @@ mod tests2 {
             // handover = 对端开新 run 的 1 轮主模型调用（runtime 判例同形：单请求
             // 单响应后退出——多 accept 会挂在等下一个连接，t.join() 永久阻塞）。
             {
-                let (mut s, _) = match listener.accept() {
-                    Ok(x) => x,
-                    Err(_) => return,
+                let Some((mut s, _)) = accept_with_retry(|| listener.accept()) else {
+                    return;
                 };
                 let mut buf = [0u8; 8192];
                 let mut raw = Vec::new();

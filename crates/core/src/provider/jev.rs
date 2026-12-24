@@ -548,6 +548,7 @@ fn outcome_unavailable(error: &str) -> ClassifyOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::accept_with_retry;
     use std::io::Write as _;
     use std::net::TcpListener;
     use std::thread;
@@ -566,9 +567,8 @@ mod tests {
             let handle = thread::spawn(move || {
                 let mut captured = Vec::new();
                 for reply in replies {
-                    let (mut sock, _) = match listener.accept() {
-                        Ok(s) => s,
-                        Err(_) => return captured,
+                    let Some((mut sock, _)) = accept_with_retry(|| listener.accept()) else {
+                        return captured;
                     };
                     let mut buf: Vec<u8> = Vec::new();
                     let mut tmp = [0u8; 4096];

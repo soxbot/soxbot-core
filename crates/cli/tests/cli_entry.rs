@@ -1008,6 +1008,15 @@ fn attach_watch_e2e_streams_and_reports_eof() {
     drop(client);
 }
 
+/// `EMFILE` / `ENFILE` 的可重试判定（Linux 与 macOS 上这两个 errno 数值相同）。
+///
+/// 本文件是**集成测试**（链接已编译的库，看不到 `soxbot-cli` 的 `#[cfg(test)]`
+/// 模块）⇒ 判据在此留一份自足副本，语义与 `crates/cli/src/test_support.rs` 一致
+/// （ADR-081/084），并由那里的相等断言机械钉住。
+fn is_transient_fd_exhaustion(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(24) | Some(23))
+}
+
 /// SSE mock：单轮 tool_call（bash 越界写）→ 每连接回同 canned 流（重试面口径）。
 fn spawn_mock_provider() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("mock bind");
@@ -1054,6 +1063,12 @@ data: [DONE]\n\n";
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
+                }
+                // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得让 accept 线程退出——
+                // 否则监听端口关闭，后续轮次拿到 ECONNREFUSED（症状伪装成网络错）。
+                Err(ref e) if is_transient_fd_exhaustion(e) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                     continue;
                 }
                 Err(e) => {

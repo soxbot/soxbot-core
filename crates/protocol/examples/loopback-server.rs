@@ -233,6 +233,16 @@ impl Drop for LoopbackServer {
 ///
 /// "先绑定后起线程"是本结构的确定性来源：客户端 `connect` 时监听器**已在 listen**，
 /// 不存在"路径已存在但尚未 listen"的竞态窗口（连接不会被拒，也就无需以 `sleep` 兜底）。
+/// `EMFILE` / `ENFILE` 的可重试判定（Linux 与 macOS 上这两个 errno 数值相同）。
+///
+/// 本文件是 conformance 最小对端（只依赖 `soxbot-protocol` + `std`，依赖白名单见
+/// Issue #4 §4.2），看不到任何 crate 的 `#[cfg(test)]` 模块 ⇒ 判据在此留一份自足副本。
+/// 与 `crates/{core,runtime,cli}/src/test_support.rs` 的判据**必须相等**（由
+/// `crates/cli/src/test_support.rs` 的相等断言机械钉住）。
+fn is_transient_fd_exhaustion(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(24) | Some(23))
+}
+
 pub fn serve_on(listener: UnixListener, stop: &AtomicBool) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + SERVER_MAX_LIFETIME;
@@ -244,6 +254,8 @@ pub fn serve_on(listener: UnixListener, stop: &AtomicBool) -> io::Result<()> {
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => thread::sleep(POLL_INTERVAL),
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得终止监听循环。
+            Err(ref err) if is_transient_fd_exhaustion(err) => thread::sleep(POLL_INTERVAL),
             Err(err) => return Err(err),
         }
     }

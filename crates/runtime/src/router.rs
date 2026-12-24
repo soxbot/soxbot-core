@@ -296,6 +296,7 @@ pub enum RouteTarget<'a> {
 mod tests {
     use super::*;
     use crate::config::{DecisionConfig, JevConfig};
+    use crate::test_support::accept_with_retry;
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::thread;
@@ -361,9 +362,8 @@ mod tests {
             let handle = thread::spawn(move || {
                 let mut buf_all: Vec<u8> = Vec::new();
                 for reply in replies {
-                    let (mut sock, _) = match listener.accept() {
-                        Ok(s) => s,
-                        Err(_) => return buf_all,
+                    let Some((mut sock, _)) = accept_with_retry(|| listener.accept()) else {
+                        return buf_all;
                     };
                     // 完整读取请求（header + content-length 定长 body）再回复——只读到
                     // header 就回，会在 ureq 未发完 body 时关 socket，撞 broken pipe ⇒

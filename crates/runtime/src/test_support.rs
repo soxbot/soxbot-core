@@ -16,7 +16,7 @@
 use std::io;
 
 /// `EMFILE` / `ENFILE` 的可重试判定（Linux 与 macOS 上这两个 errno 数值相同）。
-fn is_transient_fd_exhaustion(err: &io::Error) -> bool {
+pub(crate) fn is_transient_fd_exhaustion(err: &io::Error) -> bool {
     matches!(err.raw_os_error(), Some(24) | Some(23))
 }
 

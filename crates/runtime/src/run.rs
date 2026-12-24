@@ -6713,7 +6713,7 @@ fn run_graph_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::accept_with_retry;
+    use crate::test_support::{accept_with_retry, is_transient_fd_exhaustion};
     use soxbot_core::provider::client::ChatStream;
     use soxbot_core::provider::config::{Api, ModelDef};
     use std::sync::atomic::AtomicUsize;
@@ -8123,6 +8123,10 @@ data: [DONE]\n\n";
                         std::thread::sleep(std::time::Duration::from_millis(50));
                         continue;
                     }
+                    Err(ref e) if is_transient_fd_exhaustion(e) => {
+                        // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得提前收线。
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
                     Err(_) => break,
                 }
             }
@@ -8241,6 +8245,10 @@ data: [DONE]\n\n";
                             break 'accept;
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(ref e) if is_transient_fd_exhaustion(e) => {
+                            // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得提前收线。
                             std::thread::sleep(std::time::Duration::from_millis(10));
                         }
                         Err(_) => break,
@@ -8532,6 +8540,10 @@ data: [DONE]\n\n"
                         }
                         std::thread::sleep(std::time::Duration::from_millis(20));
                     }
+                    Err(ref e) if is_transient_fd_exhaustion(e) => {
+                        // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得提前收线。
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
                     Err(_) => break,
                 }
             }
@@ -8727,6 +8739,10 @@ data: [DONE]\n\n"
                         }
                         std::thread::sleep(std::time::Duration::from_millis(20));
                     }
+                    Err(ref e) if is_transient_fd_exhaustion(e) => {
+                        // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得提前收线。
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
                     Err(_) => break,
                 }
             }
@@ -8916,6 +8932,10 @@ data: [DONE]\n\n"
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(ref e) if is_transient_fd_exhaustion(e) => {
+                        // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得提前收线。
+                        std::thread::sleep(std::time::Duration::from_millis(10));
                     }
                     Err(_) => break,
                 }
@@ -9122,6 +9142,10 @@ data: [DONE]\n\n"
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(ref e) if is_transient_fd_exhaustion(e) => {
+                        // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得提前收线。
+                        std::thread::sleep(std::time::Duration::from_millis(10));
                     }
                     Err(_) => break,
                 }
@@ -9345,6 +9369,10 @@ data: [DONE]\n\n"
                         }
                         std::thread::sleep(std::time::Duration::from_millis(20));
                     }
+                    Err(ref e) if is_transient_fd_exhaustion(e) => {
+                        // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得提前收线。
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
                     Err(_) => break,
                 }
             }
@@ -9539,6 +9567,10 @@ data: [DONE]\n\n"
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(ref e) if is_transient_fd_exhaustion(e) => {
+                        // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得提前收线。
+                        std::thread::sleep(std::time::Duration::from_millis(10));
                     }
                     Err(_) => break,
                 }
@@ -9744,6 +9776,10 @@ data: [DONE]\n\n"
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(ref e) if is_transient_fd_exhaustion(e) => {
+                        // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得提前收线。
+                        std::thread::sleep(std::time::Duration::from_millis(10));
                     }
                     Err(_) => break,
                 }
@@ -10205,9 +10241,8 @@ data: [DONE]\n\n"
         let server = std::thread::spawn(move || {
             let mut served = 0usize;
             for _ in 0..3 {
-                let (mut s, _) = match listener.accept() {
-                    Ok(x) => x,
-                    Err(_) => break,
+                let Some((mut s, _)) = accept_with_retry(|| listener.accept()) else {
+                    break;
                 };
                 let mut buf = vec![0u8; 65536];
                 let mut raw = Vec::new();
@@ -10302,9 +10337,8 @@ data: [DONE]\n\n"
         let server = std::thread::spawn(move || {
             let mut served = 0usize;
             for _ in 0..3 {
-                let (mut s, _) = match listener.accept() {
-                    Ok(x) => x,
-                    Err(_) => break,
+                let Some((mut s, _)) = accept_with_retry(|| listener.accept()) else {
+                    break;
                 };
                 let mut buf = vec![0u8; 65536];
                 let mut raw = Vec::new();
@@ -13911,9 +13945,8 @@ data: [DONE]\n\n";
         .expect("写 models.json");
         // mock：单请求单响应（ask = N=1 单轮；Content-Length 读全 body——粘包坑）。
         let server = std::thread::spawn(move || {
-            let (mut s, _) = match listener.accept() {
-                Ok(x) => x,
-                Err(_) => return,
+            let Some((mut s, _)) = accept_with_retry(|| listener.accept()) else {
+                return;
             };
             let mut buf = vec![0u8; 65536];
             let mut raw = Vec::new();
@@ -14018,9 +14051,8 @@ data: [DONE]\n\n";
         .expect("写 models.json");
         // mock：handover = 对端开新 run 的 1 轮主模型调用。
         let server = std::thread::spawn(move || {
-            let (mut s, _) = match listener.accept() {
-                Ok(x) => x,
-                Err(_) => return,
+            let Some((mut s, _)) = accept_with_retry(|| listener.accept()) else {
+                return;
             };
             let mut buf = vec![0u8; 65536];
             let mut raw = Vec::new();
@@ -14264,6 +14296,10 @@ data: [DONE]\n\n"
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(ref e) if is_transient_fd_exhaustion(e) => {
+                        // ADR-084：瞬时 fd 耗尽（EMFILE/ENFILE）不得提前收线。
+                        std::thread::sleep(std::time::Duration::from_millis(10));
                     }
                     Err(_) => break,
                 }

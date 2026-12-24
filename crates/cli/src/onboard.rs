@@ -861,6 +861,7 @@ pub fn run_onboard_with_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::accept_with_retry;
 
     /// 测试用 Google OAuth client（**与真实值无关**：仓库里不放任何 client 凭据）。
     fn test_google_client() -> soxbot_core::provider::oauth::GoogleClient {
@@ -1519,9 +1520,8 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
             for (status, body) in replies {
-                let (mut stream, _) = match listener.accept() {
-                    Ok(x) => x,
-                    Err(_) => break,
+                let Some((mut stream, _)) = accept_with_retry(|| listener.accept()) else {
+                    break;
                 };
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = Vec::new();
