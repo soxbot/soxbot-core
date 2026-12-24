@@ -5234,6 +5234,95 @@ reset_worktree
 assert_eq "0" "$(git -C "$ROOT_DIR" status --porcelain | wc -l | tr -d '[:space:]')" "TG-5 组结束后本仓工作区仍无改动"
 printf '用例：TC-G-5（Issue #69 TG-5 排除正则空分支守卫：构造点/调用点唯一 + 调用点 fail-closed + 真实清单与旧实现逐字一致 + 行首/行内尾部/末位空分支三类 fail-closed + 旧实现反向对照证明非恒真 + 空集边界保留）\n'
 
+# ════════════════ TC-SU-1：sync-standard.sh --allow-untracked-sources ══════════════
+# ★本组**刻意放在开源守卫之外**：判据不依赖 docs/agents/**（内部流程文档），而用
+#   「HEAD 已有目录 + 工作树里的未跟踪文件」构造 ⇒ 开源检出同样可跑、可复跑。
+#   被测行为（ADR-077）：默认仍 fail-closed；旗标显式豁免并在 manifest 标 `worktree`；
+#   旗标**不**打开符号链接那道防线；全在 HEAD 内时计数为 0（计数是派生的，不是写死的）。
+CASE="TC-SU-1（--allow-untracked-sources：默认仍拒 / 旗标放行且标 worktree / 符号链接仍拒 / 计数为 0）"
+printf '\n===== %s =====\n' "$CASE"
+TSU="$(mktemp -d "${TMPDIR:-/tmp}/soxbot-su.XXXXXX")" || {
+  printf 'ERROR: mktemp 失败\n' >&2
+  exit 2
+}
+SU_WT="${TSU}/wt"
+if git -C "$ROOT_DIR" worktree add --detach "$SU_WT" HEAD >/dev/null 2>&1; then
+  SU_SRC="docs/principles/.tmp-untracked-su.md"
+  printf 'untracked source for negative test\n' >"${SU_WT}/${SU_SRC}"
+  # 映射同时含「未跟踪真源」与「HEAD 内真源」：前者标 worktree、后者保持普通行，
+  # 才能验出「旗标不污染可溯源条目」（只有一条时后者断言恒假）。
+  printf '%s\t%s\n' "$SU_SRC" "$SU_SRC" >"${TSU}/map-untracked.txt"
+  printf 'docs/principles/red-lines.md\tdocs/principles/red-lines.md\n' >>"${TSU}/map-untracked.txt"
+  # 反向对照用映射：只含 HEAD 内真源（red-lines.md 在 HEAD）
+  printf 'docs/principles/red-lines.md\tdocs/principles/red-lines.md\n' >"${TSU}/map-head.txt"
+
+  # (i) 默认（不带旗标）⇒ 必须拒绝，且原因是「不在 HEAD」
+  SU_A1="${TSU}/agent-a1"
+  mkdir -p "$SU_A1"
+  su_rc1=0
+  STANDARD_MAP="${TSU}/map-untracked.txt" PI_AGENT_DIR="$SU_A1" \
+    "${SU_WT}/scripts/sync-standard.sh" >"${TSU}/a1.log" 2>&1 || su_rc1=$?
+  if [ "$su_rc1" -ne 0 ] && grep -q '不在 HEAD' "${TSU}/a1.log"; then
+    ok "$CASE (i) 默认不带旗标 → 仍 fail-closed（rc=${su_rc1}，原因含「不在 HEAD」）"
+  else
+    ko "$CASE (i) 默认未拒绝（rc=${su_rc1}）——旗标一旦成为默认即失防"
+  fi
+
+  # (ii) 带旗标 ⇒ rc=0；manifest 标 worktree 且 untracked_source_files=1
+  SU_A2="${TSU}/agent-a2"
+  mkdir -p "$SU_A2"
+  su_rc2=0
+  STANDARD_MAP="${TSU}/map-untracked.txt" PI_AGENT_DIR="$SU_A2" \
+    "${SU_WT}/scripts/sync-standard.sh" --allow-untracked-sources >"${TSU}/a2.log" 2>&1 || su_rc2=$?
+  su_manifest="${SU_A2}/.standard-version"
+  su_cnt="$(awk -F= '$1=="untracked_source_files"{print $2}' "$su_manifest" 2>/dev/null)"
+  su_wtlines="$(awk -F'\t' '$1=="file" && $4=="worktree"' "$su_manifest" 2>/dev/null | wc -l | tr -d ' ')"
+  su_plain="$(awk -F'\t' '$1=="file" && $4!="worktree" && $2=="docs/principles/red-lines.md"' "$su_manifest" 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "$su_rc2" -eq 0 ]; then
+    ok "$CASE (ii) 带 --allow-untracked-sources → rc=0（显式豁免生效）"
+  else
+    ko "$CASE (ii) 带旗标仍被拒（rc=${su_rc2}，见 ${TSU}/a2.log）"
+  fi
+  assert_eq "1" "$su_cnt" "(ii) manifest untracked_source_files"
+  assert_eq "1" "$su_wtlines" "(ii) manifest 中第 4 列 worktree 的行数（不可溯源条目显式可见）"
+  assert_eq "1" "$su_plain" "(ii) HEAD 内的真源仍标普通行（旗标不污染可溯源条目）"
+
+  # (iii) 带旗标 + 工作树真源为符号链接 ⇒ 仍拒绝（旗标不打开这道防线）
+  SU_A3="${TSU}/agent-a3"
+  mkdir -p "$SU_A3"
+  ln -sf /etc/hosts "${SU_WT}/docs/principles/.tmp-link-su.md" 2>/dev/null || true
+  printf 'docs/principles/.tmp-link-su.md\tdocs/principles/.tmp-link-su.md\n' >"${TSU}/map-link.txt"
+  su_rc3=0
+  STANDARD_MAP="${TSU}/map-link.txt" PI_AGENT_DIR="$SU_A3" \
+    "${SU_WT}/scripts/sync-standard.sh" --allow-untracked-sources >"${TSU}/a3.log" 2>&1 || su_rc3=$?
+  if [ "$su_rc3" -ne 0 ] && grep -q '符号链接' "${TSU}/a3.log"; then
+    ok "$CASE (iii) 带旗标 + 符号链接真源 → 仍拒绝（旗标不打开该防线）"
+  else
+    ko "$CASE (iii) 符号链接未被拒（rc=${su_rc3}）"
+  fi
+
+  # (iv) 反向对照：只有 HEAD 内真源（不带旗标）⇒ rc=0 且计数为 0
+  SU_A4="${TSU}/agent-a4"
+  mkdir -p "$SU_A4"
+  su_rc4=0
+  STANDARD_MAP="${TSU}/map-head.txt" PI_AGENT_DIR="$SU_A4" \
+    "${SU_WT}/scripts/sync-standard.sh" >"${TSU}/a4.log" 2>&1 || su_rc4=$?
+  su_cnt4="$(awk -F= '$1=="untracked_source_files"{print $2}' "${SU_A4}/.standard-version" 2>/dev/null)"
+  if [ "$su_rc4" -eq 0 ]; then
+    ok "$CASE (iv) 反向对照：只有 HEAD 内真源、不带旗标 → rc=0"
+  else
+    ko "$CASE (iv) 反向对照 rc=${su_rc4}（默认不该拦 HEAD 内真源）"
+  fi
+  assert_eq "0" "$su_cnt4" "(iv) 全在 HEAD 内 → untracked_source_files=0（计数派生，非写死）"
+
+  git -C "$ROOT_DIR" worktree remove --force "$SU_WT" >/dev/null 2>&1 || true
+  git -C "$ROOT_DIR" worktree prune >/dev/null 2>&1 || true
+else
+  ko "$CASE 无法建立临时 worktree"
+fi
+rm -rf "$TSU"
+printf '用例：TC-SU-1（sync-standard.sh --allow-untracked-sources：默认仍 fail-closed；带旗标 rc=0 且 manifest 标 worktree/untracked_source_files 计数；旗标不打开符号链接防线；全在 HEAD 内时计数为 0）\n'
+
 if [ "$FAIL" -ne 0 ]; then
   printf '失败用例：%s\n' "$FAILED_CASES"
 fi
