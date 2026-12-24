@@ -24,6 +24,9 @@
 //! **绝不出现 `/` 字面量**（AC-5 机械断言）。理由：暴露命令名会让模型学会「报菜名」，
 //! 而不是判断哪条路最优；且命令语法一旦进提示，改命令就会改模型行为。
 
+/// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
+pub const NAME: &str = "capabilities";
+
 /// 能力代价档（卡片可见；S 层「最优性」指标的判据来源）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CostTier {

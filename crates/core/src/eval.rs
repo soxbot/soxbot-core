@@ -15,6 +15,9 @@
 //! 3. 最优性：多能力等价时选中低爆炸半径路径的比例（防总走贵路）。
 //! 4. 零介入：全程 approval 提示数 == 0（**裁决性**——不达标整批 FAIL）。
 
+/// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
+pub const NAME: &str = "eval";
+
 use crate::session::model::EventRecord;
 use serde::{Deserialize, Serialize};
 

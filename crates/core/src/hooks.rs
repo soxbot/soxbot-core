@@ -11,6 +11,9 @@
 //!
 //! schema 文档：`docs/schema/config/hooks-json.md`。
 
+/// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
+pub const NAME: &str = "hooks";
+
 use serde_json::Value;
 
 use std::sync::Arc;

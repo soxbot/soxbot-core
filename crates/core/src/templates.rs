@@ -13,6 +13,9 @@
 //!
 //! 解析纯逻辑不读盘；`discover` 读盘但零解释执行（与 M2 同安全边界）。
 
+/// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
+pub const NAME: &str = "templates";
+
 use std::path::{Path, PathBuf};
 
 use crate::custom_commands::valid_command_name;

@@ -6,6 +6,9 @@
 //! `cmd.rs` (`/task` request parsing + orchestration, pure) and
 //! `handoff.rs` (S2 model-written handoff summary, pure + one transport call).
 
+/// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
+pub const NAME: &str = "tasks";
+
 pub mod cmd;
 pub mod handoff;
 pub mod model;

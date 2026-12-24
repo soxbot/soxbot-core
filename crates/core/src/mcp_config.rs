@@ -12,6 +12,9 @@
 //! 错误文案：三语走 [`crate::i18n`] 文案表（`MpkReason*` 族——Epic #169 判例：用户面
 //! 错误不得硬编码）。
 
+/// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
+pub const NAME: &str = "mcp_config";
+
 use serde_json::Value;
 
 use crate::i18n::{Key, Lang};

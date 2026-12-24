@@ -17,6 +17,9 @@
 //! 阈值守卫（AC-4）：`tools.promptCharsLimit`（缺省 0 = 不设限）；组装后工具段超限
 //! ⇒ fail-closed 报错（报实际值与阈值）。
 
+/// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
+pub const NAME: &str = "exposure";
+
 use std::collections::BTreeMap;
 
 /// 暴露档位。

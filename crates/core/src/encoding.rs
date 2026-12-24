@@ -7,6 +7,9 @@
 //! **边界（不得读作"已证明安全"）**：本实现面向**非对抗性**用途（编码往返 / 内容指纹），
 //! 未做常量时间优化（SHA-256 只用于完整性指纹，不处理机密材料）。
 
+/// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
+pub const NAME: &str = "encoding";
+
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// base64 编码（标准字母表 + `=` padding）。

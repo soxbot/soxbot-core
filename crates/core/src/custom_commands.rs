@@ -13,6 +13,9 @@
 //! 解析**纯逻辑不读盘**（`parse` 同款纪律）：`discover` 读盘但零解释执行——文件内容
 //! 只在调用时作为模板文本注入，不存在命令「执行任意代码」面（安全边界，与 hooks M3 分界）。
 
+/// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
+pub const NAME: &str = "custom_commands";
+
 use std::path::{Path, PathBuf};
 
 /// 单个自定义命令（发现产物）。

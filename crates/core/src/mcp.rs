@@ -6,6 +6,9 @@
 //! - **fail-closed**：spawn 失败/协议违规/对端 error/Io 断裂全部显式化（`McpError`），
 //!   上层据此「工具不注册+警告」，不静默半注册。
 
+/// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
+pub const NAME: &str = "mcp";
+
 use crate::i18n::{Key, Lang};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
