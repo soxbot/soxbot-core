@@ -358,11 +358,28 @@ def scan_file(path: str) -> dict[int, str]:
     return hits
 
 
+def is_under_target(root: str, dirpath: str) -> bool:
+    """`dirpath` 是否位于 **root 之下**的 `target/` 子树里。
+
+    ★ 必须按「相对 root 的路径分量」判，**不能**对绝对路径做子串查找：
+      本仓的负例缓存 worktree 就建在 `target/neg-cache/wt`（见
+      `scripts/negative-tests.sh` 的 `NEG_CACHE_DIR`），于是**任何**路径都含
+      `/target/` ⇒ 旧判据 `os.sep + "target" in dirpath` 把整棵受管面判成
+      `target` 子树并跳过，`managed_files()` 返回空 ⇒ 主流程 fail-closed 报
+      「扫不到任何受管文件」⇒ `gate.sh i18n` 在该 worktree 里必然失败
+      （0.12.2/0.12.3 批次 negative 的 `TC-AC3-2` 偶发红即此因，实测可稳定复现）。
+    """
+    rel = os.path.relpath(dirpath, root)
+    return "target" in rel.split(os.sep)
+
+
 def managed_files(root: str) -> list[str]:
     """受管扫描面：`crates/*/src/**/*.rs`（排除 `target/` 与文案表本体 `CATALOG_DIRS`）。
 
     ★ 文案表排除按**目录前缀**判定（`CATALOG_DIRS`），不做文件名/内容启发式：
       只排除译文表所在目录，消费者文件里的中文照常入面（R3 反假守卫，见 self-test ⑤）。
+    ★ `target/` 排除按「相对 root 的路径分量」判（见 `is_under_target`）：
+      对绝对路径做子串查找会在 `target/neg-cache/wt` 这类根路径下把全部受管文件误判掉。
     """
     found: list[str] = []
     crates = os.path.join(root, "crates")
@@ -373,7 +390,7 @@ def managed_files(root: str) -> list[str]:
         if not os.path.isdir(src):
             continue
         for dirpath, _dirnames, filenames in os.walk(src):
-            if os.sep + "target" in dirpath:
+            if is_under_target(root, dirpath):
                 continue
             for fn in sorted(filenames):
                 if not fn.endswith(".rs"):
@@ -409,7 +426,7 @@ def all_crate_rs(root: str) -> list[str]:
         if not os.path.isdir(src):
             continue
         for dirpath, _dirnames, filenames in os.walk(src):
-            if os.sep + "target" in dirpath:
+            if is_under_target(root, dirpath):
                 continue
             for fn in sorted(filenames):
                 if fn.endswith(".rs"):
@@ -577,6 +594,41 @@ def self_test() -> int:
                 f"文案表排除面守卫 (c) 失败：消费者中文应计 2 行，实测 {consumed} 行"
                 f"（总 {cat_total}）⇒ 排除面溢出到消费者文件"
             )
+
+    # ⑥ ★根路径含 `target` 的 `root` 必须照常扫到受管面（回归锚点）。
+    #    旧判据 `os.sep + "target" in dirpath` 对**绝对路径**做子串查找 ⇒ 只要
+    #    root 自身在某个 `target/` 子树下（本仓真实存在：负例缓存 worktree
+    #    `target/neg-cache/wt`），`managed_files()` 返回空、`gate.sh i18n` 必红。
+    #    双向断言：命中（受管文件仍在面内）+ 反向对照（`crates/x/src/target/`
+    #    这个**真的** target 子目录仍被排除）——只断言一侧都会给出假守卫。
+    with tempfile.TemporaryDirectory() as tmp:
+        deep_root = os.path.join(tmp, "target", "neg-cache", "wt")
+        rel_ok = os.path.join("crates", "core", "src", "lib.rs")
+        rel_target = os.path.join("crates", "core", "src", "target", "gen.rs")
+        for rel, body in (
+            (rel_ok, 'pub const X: &str = "x";\n'),
+            (rel_target, 'pub const Y: &str = "y";\n'),
+        ):
+            p = os.path.join(deep_root, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(body)
+
+        got = {
+            os.path.relpath(f, deep_root).replace(os.sep, "/")
+            for f in managed_files(deep_root)
+        }
+        if "crates/core/src/lib.rs" in got:
+            ok("根路径含 target 的 root：受管面照常扫到（旧判据在此返回空 ⇒ 必红）")
+        else:
+            bad(
+                "根路径含 target 的 root：受管面被整体判掉（实测 0 个文件）⇒ "
+                "此类检出下 i18n 门禁必然 fail-closed，非「没有硬编码」"
+            )
+        if "crates/core/src/target/gen.rs" in got:
+            bad("根路径含 target 的 root：真正的 crates/*/src/target/ 子目录未被排除（target 排除失效）")
+        else:
+            ok("根路径含 target 的 root：真正的 crates/*/src/target/ 子目录仍被排除（排除面未放宽）")
 
     if failures:
         print(f"\ni18n 硬编码扫描 self-test：{failures} 项失败")
