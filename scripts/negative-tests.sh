@@ -173,7 +173,36 @@ else
   mkdir -p "$NEG_CACHE_DIR" || exit 2
 fi
 
+# ---------------------------------------------------------------- 失败现场留痕
+# 【为什么】本脚本曾经「失败但无料可查」：`TC-AC3-2 M2 复用未生效` 那次 91/1（以及
+#   `unit` 偶发 FAIL）事后只剩一行用例名，没有任何日志。三处堵点：① `trap cleanup` 的
+#   `rm -rf "$TMP_BASE"` 把 tc-ac3-2-before/after.log 一起删掉；② `$WT/target/gate-logs/`
+#   会被下一轮门禁（AFTER 或下一次运行）覆盖 ⇒ BEFORE 那次的 coverage-run.log 到诊断
+#   时已不存在；③ FAILED_CASES 只有用例名，不含日志。
+# 【做法】失败（FAIL != 0）时把 TMP_BASE 整个拷到 target/neg-failures/<RUN_ID>/（在
+#   .gitignore 的 target/ 内，不污染工作区、不影响「工作区仍无改动」类断言）；成功照旧
+#   删光。另有用例内的 `snapshot_forensics` 在**日志还存在的那一刻**把 gate-logs 快照
+#   进 TMP_BASE/forensics/<tag>/，避免被 AFTER 覆盖。
+NEG_FAILURE_DIR="${ROOT_DIR}/target/neg-failures"
+RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"
+
 cleanup() {
+  if [ "${FAIL:-0}" -ne 0 ]; then
+    _fdst="${NEG_FAILURE_DIR}/${RUN_ID}"
+    mkdir -p "$_fdst" 2>/dev/null || true
+    cp -R "${TMP_BASE}/." "$_fdst/" 2>/dev/null || true
+    {
+      printf 'RUN_ID=%s\n' "$RUN_ID"
+      printf 'HEAD=%s\n' "$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null)"
+      printf 'NEG_CACHE_ACTIVE=%s\n' "${NEG_CACHE_ACTIVE:-0}"
+      printf 'WT=%s\n' "$WT"
+      printf 'NEG_TARGET=%s\n' "$NEG_TARGET"
+      printf 'FAILED_CASES=%s\n' "${FAILED_CASES}"
+    } >"$_fdst/forensics-summary.txt" 2>/dev/null || true
+    # ★必须走 stderr：SUMMARY 是最后一行 stdout（AC-17-3 的 tail -1 契约），cleanup 在
+    #   EXIT 时跑，往 stdout 写会破坏该契约。
+    printf 'negative-tests: 失败现场已保留（含 before/after 快照与 gate-logs）→ %s\n' "$_fdst" >&2
+  fi
   if [ "${NEG_CACHE_ACTIVE:-0}" = "1" ]; then
     # 缓存保留：只 unregister 失败残留不删目录（目录留着供下次增量）。
     :
@@ -244,6 +273,19 @@ done
 reset_worktree() {
   git -C "$WT" checkout -- . >/dev/null 2>&1 || true
   git -C "$WT" clean -fd >/dev/null 2>&1 || true
+}
+
+# ★失败现场快照：`$WT/target/gate-logs/` 会被**下一轮**门禁覆盖（TC-AC3-2 的 AFTER 会盖掉
+#   BEFORE 的 coverage-run.log），所以必须在「日志还在的那一刻」拷进 TMP_BASE/forensics/。
+#   失败时 cleanup 会把整个 TMP_BASE 拷到 target/neg-failures/<RUN_ID>/ 留档。
+snapshot_forensics() { # $1=tag（如 before / after）
+  local dst="${TMP_BASE}/forensics/$1"
+  mkdir -p "$dst" 2>/dev/null || true
+  [ -d "${WT}/target/gate-logs" ] && cp -R "${WT}/target/gate-logs/." "$dst/" 2>/dev/null
+  for f in coverage.src.sha coverage.json coverage-json.log; do
+    [ -s "${WT}/target/coverage/$f" ] && cp "${WT}/target/coverage/$f" "$dst/" 2>/dev/null
+  done
+  return 0
 }
 
 # ★缓存跨运行复用 ⇒ 上一次若在注入中途被中断，WT 里会留着补丁。开工先复位一次。
@@ -608,7 +650,9 @@ inject_synth_ni_gate "${WT}/scripts/gate.sh"
 BEFORE_ALL="$(cd "$WT" && CARGO_TARGET_DIR="$NEG_TARGET" ./scripts/gate.sh all 2>&1)"
 RC_BEFORE=$?
 printf '%s\n' "$BEFORE_ALL" > "${TMP_BASE}/tc-ac3-2-before.log"
+snapshot_forensics before
 printf '        · 诊断(BEFORE后)：sidecar存在=%s JSON存在=%s\\n' "$([ -s "${WT}/target/coverage/coverage.src.sha" ] && echo yes || echo no)" "$([ -s "${WT}/target/coverage/coverage.json" ] && echo yes || echo no)"
+printf '        · 诊断(BEFORE)：%s\\n' "$(printf '%s\n' "$BEFORE_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
 BEFORE_SUMMARY="$(printf '%s\n' "$BEFORE_ALL" | grep '^GATE SUMMARY' | tail -n 1)"
 BEFORE_NI="$(ni_set "$BEFORE_ALL")"
 BEFORE_PASSED="$(passed_set "$BEFORE_ALL")"
@@ -681,12 +725,14 @@ else
   #   的一次性矛盾（diag3：断言 grep 未命中、紧接着诊断 grep 命中同一变量）——落盘比对
   #   绕开管道/变量边缘行为，且留下物理证据（trap 清理前可查）。
   printf '%s\n' "$AFTER_ALL" > "${TMP_BASE}/tc-ac3-2-after.log"
+  snapshot_forensics after
   if LC_ALL=C grep -q 'M2 复用生效' "${TMP_BASE}/tc-ac3-2-after.log"; then
     ok "$CASE M2 复用生效（AFTER 复用 BEFORE 的 coverage JSON，未重跑插桩测试）"
   else
     ko "$CASE M2 复用未生效（AFTER 未复用 BEFORE 的 JSON；期望 marker 未出现）"
     printf '        · 诊断：sidecar=%s 存在=%s ｜ JSON=%s 存在=%s\\n' "${WT}/target/coverage/coverage.src.sha" "$([ -s "${WT}/target/coverage/coverage.src.sha" ] && echo yes || echo no)" "${WT}/target/coverage/coverage.json" "$([ -s "${WT}/target/coverage/coverage.json" ] && echo yes || echo no)"
     printf '        · 诊断：AFTER 落盘=%s/tc-ac3-2-after.log（trap 清理前可查）\\n' "${TMP_BASE}"
+    printf '        · 诊断：BEFORE gate 摘要=%s\\n' "${BEFORE_SUMMARY}"
   fi
 fi
 reset_worktree
