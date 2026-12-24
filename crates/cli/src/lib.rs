@@ -29,6 +29,11 @@ pub mod tui_theme;
 pub mod user_docs;
 pub mod verbose;
 
+/// 测试专用支撑（`accept()` 瞬时 fd 耗尽的有界重试 —— 见模块文档与 ADR-081）。
+/// 仅在 `cfg(test)` 下编译，不进入发布二进制、不构成公开 API。
+#[cfg(test)]
+mod test_support;
+
 pub use args::{
     ArgsError, AuthSub, Command, ConfigAction, McpFlags, ModelsSub, RunMode, RuntimeSub,
     SkillFlags, UpdateTarget, parse_args,

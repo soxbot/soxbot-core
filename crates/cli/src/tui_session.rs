@@ -13180,6 +13180,7 @@ pub fn run_tui(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::accept_with_retry;
     use soxbot_shell_tui::render;
 
     /// **统一任务巡检（业主 2026-11）**：`supervise_status_area` 的一拍——
@@ -25938,7 +25939,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().expect("accept");
+            let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 8192];
             let mut n = 1usize;
@@ -26180,7 +26181,7 @@ data: [DONE]\n\n";
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().expect("accept");
+            let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 8192];
             let mut n = 1usize;

@@ -92,6 +92,10 @@ pub(crate) fn accept_with_retry<T>(mut accept: impl FnMut() -> io::Result<T>) ->
    （这是有意的：门禁是唯一判定入口，环境改动不该藏进测试代码）。
 2. **`accept().expect("accept")` 形态（15 处）未改**：那种写法在 EMFILE 下会 panic 而不是
    静默丢 listener，症状更显眼、不会伪装成「网络错误」，因此不在本 ADR 的处置范围。
+   **（后续注记：已由 ADR-082 处置——上面的「症状更显眼」只对可见性成立，对结果不成立：
+   panic 同样让 mock 线程死掉、listener 被丢弃、端口关闭，客户端照样拿到 ECONNREFUSED。
+   该 15 处 + 1 处 `unwrap()` 已改为 `accept_with_retry(..).expect("accept")`，
+   保留 panic 语义只插入有限重试。）**
 3. **`if let Ok(..) = listener.accept()` 形态（14 处）未改**：同理，它们不吞错误进
    「看起来像网络故障」的路径。
 4. **不引入 `libc` 依赖**：重试判据用 `raw_os_error()` 比对 24/23 两个数值，避免为测试

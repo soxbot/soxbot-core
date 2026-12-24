@@ -16,13 +16,38 @@ use std::thread;
 use soxbot_protocol::frame::{FrameDecoder, FrameOutcome};
 use soxbot_protocol::v1::envelope::Body;
 
+/// 对 `accept()` 的瞬时 fd 耗尽（`EMFILE`/`ENFILE`）做有界退避重试。
+///
+/// 本文件是**集成测试**（链接已编译的库，看不到 `soxbot_cli` 的 `#[cfg(test)]`
+/// 模块），故在此留一份自足副本。语义与 `crates/cli/src/test_support.rs` 一致
+/// （见 ADR-081）：只对 EMFILE(24)/ENFILE(23) 重试，其它错误立即放弃，重试用尽放弃。
+fn accept_with_retry<T>(mut accept: impl FnMut() -> std::io::Result<T>) -> Option<T> {
+    const MAX_ATTEMPTS: u32 = 12;
+    let mut delay = std::time::Duration::from_millis(10);
+    for attempt in 0..MAX_ATTEMPTS {
+        match accept() {
+            Ok(v) => return Some(v),
+            Err(e) => {
+                if !matches!(e.raw_os_error(), Some(24) | Some(23)) {
+                    return None;
+                }
+                if attempt + 1 < MAX_ATTEMPTS {
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(std::time::Duration::from_millis(250));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// 迷你 SSE server：accept 一连、读满请求体、回 canned openai-completions 流。
 /// 与 provider/client.rs 的 Mock 同构（tests 内自足——Mock 属 core cfg(test) 不可跨包）。
 fn start_mock(response: &'static str) -> (u16, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let handle = thread::spawn(move || {
-        let (mut sock, _) = listener.accept().expect("accept");
+        let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         // 读到请求头结束。

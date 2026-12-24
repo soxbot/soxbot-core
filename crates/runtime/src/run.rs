@@ -8013,7 +8013,7 @@ mod tests {
         let pl = std::net::TcpListener::bind("127.0.0.1:0").expect("probe bind");
         let pport = pl.local_addr().unwrap().port();
         let ph = std::thread::spawn(move || {
-            let (mut s, _) = pl.accept().unwrap();
+            let (mut s, _) = accept_with_retry(|| pl.accept()).unwrap();
             let mut b = [0u8; 4096];
             let mut got = Vec::new();
             loop {
@@ -8348,7 +8348,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n";
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().expect("accept");
+            let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 4096];
             let mut header_end = 0usize;
@@ -11647,7 +11647,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n";
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().expect("accept");
+            let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 8192];
             // **#162 修复**：旧条件「>200 字节 + 见到 \r\n\r\n 即停」在内置技能
@@ -11761,7 +11761,7 @@ data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n";
         let server = std::thread::spawn(move || {
             for sse in [summary_sse, run_sse] {
-                let (mut sock, _) = listener.accept().expect("accept");
+                let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 8192];
                 let mut n = 1usize;
@@ -11888,7 +11888,7 @@ data: [DONE]\n\n";
         let bodies_clone = Arc::clone(&bodies);
         let server = std::thread::spawn(move || {
             for sse in [summary_sse, run_sse] {
-                let (mut sock, _) = listener.accept().expect("accept");
+                let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 8192];
                 // **#162 修复**：旧「>200 字节 + 见头终止即停」在内置技能大 prompt 下
@@ -12043,7 +12043,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"## 目标\\n手动压缩测试\"}}
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n";
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().expect("accept");
+            let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 8192];
             let mut n = 1usize;
@@ -12131,7 +12131,7 @@ data: [DONE]\n\n";
         let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let seen_t = std::sync::Arc::clone(&seen);
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().expect("accept");
+            let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 8192];
             let mut n = 1usize;
@@ -12347,7 +12347,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n";
         let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().expect("accept");
+            let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 8192];
             // #168：**按 Content-Length 读满请求体**。原口径「见到 `\r\n\r\n` 即停」让

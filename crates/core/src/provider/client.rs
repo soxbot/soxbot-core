@@ -3499,6 +3499,7 @@ data: [DONE]\n\n";
     }
 
     use super::*;
+    use crate::test_support::accept_with_retry;
     use std::io::Write;
     use std::net::TcpListener;
     use std::thread;
@@ -3516,7 +3517,7 @@ data: [DONE]\n\n";
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
             let port = listener.local_addr().expect("addr").port();
             let handle = thread::spawn(move || {
-                let (mut sock, _) = listener.accept().expect("accept");
+                let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
                 // 读到请求头结束（\r\n\r\n），再按 content-length 读满 body——wire 断言要看 body。
@@ -3565,7 +3566,7 @@ data: [DONE]\n\n";
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
             let port = listener.local_addr().expect("addr").port();
             let handle = thread::spawn(move || {
-                let (mut sock, _) = listener.accept().expect("accept");
+                let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
                 // 读满请求头（让客户端发送完成），然后**静默**：不写、不关。
                 // 循环容错同下（EINTR 等单次错误不提前退出）。
                 let mut buf = Vec::new();
@@ -3602,7 +3603,7 @@ data: [DONE]\n\n";
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
             let port = listener.local_addr().expect("addr").port();
             let handle = thread::spawn(move || {
-                let (mut sock, _) = listener.accept().expect("accept");
+                let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
                 loop {
@@ -4779,7 +4780,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"丙\"}}]}\n\n";
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let server = thread::spawn(move || {
-            let (mut sock, _) = listener.accept().expect("accept");
+            let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
             let mut buf = Vec::new();
             let mut tmp = [0u8; 4096];
             loop {

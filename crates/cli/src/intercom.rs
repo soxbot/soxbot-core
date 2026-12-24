@@ -340,6 +340,7 @@ mod tests {
 #[cfg(test)]
 mod tests2 {
     use super::*;
+    use crate::test_support::accept_with_retry;
 
     /// AC-M3-2d:注册目录不可写 ⇒ register_self 返回 false(fail-open,不炸 TUI)。
     #[cfg(unix)]
@@ -397,7 +398,7 @@ mod tests2 {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let t = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().expect("accept");
+            let (mut s, _) = accept_with_retry(|| listener.accept()).expect("accept");
             let mut buf = [0u8; 8192];
             let mut raw = Vec::new();
             let clen = loop {
