@@ -14820,9 +14820,8 @@ data: [DONE]\n\n";
         let replies: Vec<String> = jb.split('\n').map(str::to_string).collect();
         std::thread::spawn(move || {
             for reply in replies {
-                let (mut sock, _) = match jl.accept() {
-                    Ok(s) => s,
-                    Err(_) => return,
+                let Some((mut sock, _)) = accept_with_retry(|| jl.accept()) else {
+                    return;
                 };
                 let _ = read_full(&mut sock);
                 let resp = format!(

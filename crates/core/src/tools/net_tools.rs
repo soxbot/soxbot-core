@@ -612,6 +612,7 @@ fn pct_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::accept_with_retry;
     use crate::tools::approval::{AllowAllGate, PromptAnswer};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1001,8 +1002,9 @@ mod tests {
         let h2 = hits.clone();
         let bh = Arc::new(behavior);
         std::thread::spawn(move || {
-            for conn in listener.incoming() {
-                let Ok(mut st) = conn else { break };
+            // ADR-085：`incoming()` 在 EMFILE 时产出 Err ⇒ 旧写法 `else { break }`
+            // 会结束线程并丢弃 listener（客户端拿到 ECONNREFUSED）。改为有界重试。
+            while let Some((mut st, _)) = accept_with_retry(|| listener.accept()) {
                 let n = h2.fetch_add(1, AO::SeqCst);
                 let bh2 = bh.clone();
                 std::thread::spawn(move || bh2(n, &mut st));
