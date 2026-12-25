@@ -1,7 +1,7 @@
 //! 启动 banner：半块字符 logo + 版本 + 提示行（业主 2026-12 需求：fullscreen 整屏黑
 //! 会被当成程序报错）。
 //!
-//! **logo 的来源**：`tui_banner_art.rs` 的 22×22 像素区号网格，由
+//! **logo 的来源**：`tui_banner_art.inc` 的 22×22 像素区号网格，由
 //! `scripts/gen-brand-banner.mjs` 从 `docs/design/brand/logo-mark.svg` 的 φ 几何
 //! 超采样生成（**勿手改**）。本模块只做三件事：把相邻两行像素压成半块字符
 //! （`▀`/`▄`/`█`，一个字符格 = 2 个像素行）、按区号上色、在降级场景回落小号版。
@@ -296,7 +296,7 @@ mod tests {
         assert!(plain(20, false).contains('█'), "20 行应是大号版");
     }
 
-    /// 窄终端（`cols < 74`）也回落小号版：22 列 logo + 2 间隔 + 提示行会被折行挤乱。
+    /// 窄终端（`cols < MIN_COLS_FOR_BIG` = 80）也回落小号版：22 列 logo + 2 间隔 + 提示行会被折行挤乱。
     #[test]
     fn degrades_on_narrow_terminal() {
         let wide = render("v", Lang::En, 30, 80, false, Appearance::Dark, ColorMode::TrueColor, false);

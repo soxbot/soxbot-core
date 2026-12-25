@@ -40,12 +40,21 @@
    | `RunOverrides.lane_c_allowed` | `crates/runtime/src/run.rs` | `Option<Arc<Mutex<HashSet<String>>>>`，新字段（`Default` 为 `None`） |
    | `BlastRadiusGate::with_lane_c_allowed` | `crates/core/src/tools/approval.rs` | `#[must_use]` builder |
    | `ApprovalStack::new_with_lane_c_allowed` | 同上 | 与原 `new` 同构 + 注入共享集合 |
-   | `EXTRA_MODULES` 长度 3 → 13 | `crates/core/src/lib.rs` | `pub const` 签名变化（补登 10 个既有模块 + 新 `io_transient`） |
+   | `EXTRA_MODULES` 长度 **2 → 13** | `crates/core/src/lib.rs` | `pub const` 签名变化（补登 10 个既有模块 + 新 `io_transient`；评审 F1 改正：原写 3→13 有误） |
 
    `crates/cli/src/tui_banner.rs` 是**私有模块**（`tui_session.rs:29` 的 `mod tui_banner;`），
-   不构成公开面；`test_support` 三份均为 `#[cfg(test)]`，不进发布二进制。
+   不构成公开面；`test_support` 三份均为 `#[cfg(test)]`，不进发布二进制；
+   `ShutdownFlag::reset` 亦为 `#[cfg(test)]`（`tui_signal.rs:70`），不进发布二进制。
 
-3. **行为变化 4 处**（用户可见）：
+   **补充登记（评审 F2 补漏）**，以下三类公开面变化同样在本批发生：
+
+   | 项 | 位置 | 说明 |
+   | --- | --- | --- |
+   | `pub fn run_once_with_prompt` **参数追加** | `crates/runtime/src/run.rs:5869` | 顶层参数 30 → 31，新增 `lane_c_allowed: Option<&Arc<Mutex<HashSet<String>>>>` —— **这是既有公开函数的签名变化，不是「只增」**；本仓全部调用点同批改完（`crates/cli/src/main.rs`、`run_tui_round` 等），无外部调用方（crate 不对外发布） |
+   | 10 个 core 模块新增 `pub const NAME` | `capabilities.rs:28`、`custom_commands.rs:17`、`encoding.rs:11`、`eval.rs:19`、`exposure.rs:21`、`hooks.rs:15`、`mcp.rs:10`、`mcp_config.rs:16`、`tasks/mod.rs:10`、`templates.rs:17`（另新模块 `io_transient.rs:19`） | 纯新增常量，无签名变化 |
+   | `pub trait TermBackend` 新增 2 个方法 | `crates/cli/src/tui_session.rs:245`、`:253` | `shows_startup_banner` / `shutdown_requested`，**均有默认实现** ⇒ 加法兼容，既有实现无需改动 |
+
+3. **行为变化 6 处**（用户可见；评审 F3 改正：原写 4 处，漏了 banner 重做与退出清理）：
 
    - **`/model` 无活跃会话时自动建会话**：旧行为 fail-loud 拒绝（`model switch requires an active
      session`）；新行为先校验模型名（非法仍拒绝且不留空会话），再按 `/new` 同一路径建会话并写模型。
@@ -56,6 +65,14 @@
      新行为由调用方注入共享集合跨轮复用。粒度仍是**完整命令文本**（不变）。
    - **状态区进程树超出上限时保留最新**：旧行为保留最旧 N 条、`… 还有 N 项` 在末尾（最新被挤出）；
      新行为保留最后 N 条、标记在首行。行数上限（折叠 5 / 展开 15）不变。
+   - **启动 banner 重做**（业主 2026-12 需求）：纯 ASCII 5 行小版 → **22 列 × 11 行半块字符**（`▀▄█`）
+     + 三色（深/浅两档）+ 三条降级（`NO_COLOR` / Apple Terminal / 矮窄终端）。`--resume`、`-c`
+     预置会话时不打。**例外**：三色与品牌规范 §3.1「标记永远单色」的冲突已由业主明示并在
+     `docs/design/brand/brand-spec.md` §3.1 增「界面态例外」注记（ADR-088）。
+   - **退出时清理 peer socket**：SIGTERM / SIGHUP 现在走与 `/quit` 相同的正常收尾路径（删
+     `tui-<pid>.sock` + 注销 `sessions/active/*.json`）；TUI 启动时另清扫一次 stale socket
+     （`cleanup_stale_peer_sockets`）。旧行为下这些只能靠 Drop，被 kill 时不执行，实测一台机器
+     35 个 socket 里 23 个是孤儿（ADR-089）。
 
 4. **判据面（`scripts/**`，不进二进制）**：`gate.sh` 入口提升 fd 软上限（`GATE_FD_MIN=4096`）；
    `negative-tests.sh` 编译缓存跨运行复用 + 失败现场保留（`target/neg-failures/`）；

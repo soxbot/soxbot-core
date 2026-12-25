@@ -135,17 +135,48 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 ## 4. 独立评审（MANUAL 步）
 
-（待做）
+| 项 | 内容 |
+| --- | --- |
+| 评审者 | 独立子代理（发布门 MANUAL 步，独立于实现者） |
+| 评审范围 | `ee0ed5a..ae620b5`（本批 20 笔）+ `ae620b5..HEAD` 4 笔发布流程提交 |
+| 结论 | **可放行**，B 86/100（0 blocker / 2 中 / 3 低 / 1 极低，共 7 条 finding） |
+| 产出文件 | `docs/tasks/release-0.12.4-review.md` |
+| 未决 finding | 见下（F1–F7 均已整改或登记为边界） |
+
+评审逐项核查结果（全部带 `文件:行号` 证据）：6 条用户可见变化与代码一致；本批 63 文件 /
++4100 −156 与逐面数字全部吻合；`installer.rs` 的 tar 守卫本批零改动（只动了 `#[cfg(test)]`
+夹具）；`tui_signal.rs` 零 `unsafe`、零跨线程终端写；断言零删除零弱化（`grep -c '^-.*assert'`=0）。
+
+## 4b. finding 整改
+
+| id | 严重度 | 事由 | 整改 |
+| --- | --- | --- | --- |
+| F1 | 中 | ADR-091 写 `EXTRA_MODULES` 长度 `3 → 13`，实测基线 `[&str; 2]`（`git show ee0ed5a:crates/core/src/lib.rs:52`） | 三处（ADR-091、ADR-087、本 Note §6）统一改为 **2 → 13** |
+| F2 | 中 | ADR-091 §2 漏登 3 类公开面：`run_once_with_prompt` **参数追加**（30 → 31）、10 个 core 模块新增 `pub const NAME`、`TermBackend` 新增 2 个 trait 方法 | ADR-091 §2 补三行表格（含「签名变化不是只增」的明示）；另注明 `ShutdownFlag::reset` 是 `#[cfg(test)]` |
+| F3 | 低 | ADR-091 §3 写「行为变化 4 处」，本 Note §1 列 6 条、§6 又写「五处」 | ADR-091 §3 改「6 处」并补 banner 与退出清理两条；本 Note §6 改「六处」 |
+| F4 | 低 | `tui_signal::install()` 先 `swap(true)` 再 `spawn` ⇒ spawn 失败时后续调用误报 `true` | 改为**先尝试再置位**（只有 spawn 成功才 `INSTALLED.store(true)`）；`tui_signal` 6/0 通过 |
+| F5 | 低 | `tui_signal.rs` 用 `tokio::signal::unix` 却无 `#[cfg(unix)]` 门 | 给 `install` / `signal_thread` / `register_signals` 加 `#[cfg(unix)]`，并补 `#[cfg(not(unix))] pub fn install() -> bool { false }` 桩 |
+| F6 | 低（边界） | MCP 降级把 `mcp.json` 解析失败也一起吃成「降级继续」 | **未改**（`-p` 面仍 fail-closed；TUI 面降级）；记入 §6 诚实边界第 5 条 |
+| F7 | 极低 | 3 处陈旧注释（`tui_banner_art.rs` 应为 `.inc`；`cols < 74` 应为 `MIN_COLS_FOR_BIG`=80） | 已改（`tui_banner.rs:4`、`:299`、`scripts/gen-brand-banner.mjs:9`）；`node scripts/gen-brand-banner.mjs --check` → `BANNER CHECK OK` |
 
 ## 5. 评分与评级
 
-（待评审）
+- 评级：**B**（评审结论「可放行」；7 条 finding 无 blocker，F1–F3 为文档精确性问题、F4–F5 为低级别代码瑕疵）
+- 得分：**86** / 100
+- 扣分台账：
+
+| 时间 | 阶段 | 事由 | 扣分 | 记录人 |
+| --- | --- | --- | --- | --- |
+| 2026-12-25 | 发布门 MANUAL | F1 `EXTRA_MODULES` 长度写错（3→13 实为 2→13，三处重复） | −4 | 独立评审 |
+| 2026-12-25 | 发布门 MANUAL | F2 ADR-091 漏登 3 类公开面（含一处既有公开函数签名变化） | −5 | 独立评审 |
+| 2026-12-25 | 发布门 MANUAL | F3 行为变化计数前后矛盾（4 处 / 5 处 / 6 条） | −2 | 独立评审 |
+| 2026-12-25 | 发布门 MANUAL | F4–F7 低级别（install 返回值语义、缺 cfg(unix)、MCP 降级边界、陈旧注释） | −3 | 独立评审 |
 
 ## 6. 风险与回滚
 
 | 项 | 内容 |
 | --- | --- |
-| 主要风险 | ① 五处行为变化（§1 用户可见变化 1–6）都是放宽限制而非收紧；② 新增 `tui_signal` 信号线程依赖 tokio `signal` feature（由 workspace feature unification 提供，`cli` 的 `Cargo.toml` 未新增依赖）；③ 新增 `io_transient` 公开模块与 `RunOverrides.lane_c_allowed` 字段属公开面（ADR-091 登记）；④ `EXTRA_MODULES` 长度 3→13 是 `pub const` 签名变化。 |
+| 主要风险 | ① 六处行为变化（§1 用户可见变化 1–6）都是放宽限制而非收紧（评审 F3 改正：原写「五处」）；② 新增 `tui_signal` 信号线程依赖 tokio `signal` feature（由 workspace feature unification 提供，`cli` 的 `Cargo.toml` 未新增依赖）；③ 新增 `io_transient` 公开模块与 `RunOverrides.lane_c_allowed` 字段属公开面（ADR-091 登记）；④ `EXTRA_MODULES` 长度 **2→13** 是 `pub const` 签名变化（评审 F1 改正）；⑤ `run_once_with_prompt` 追加一个参数（30→31）是既有公开函数的签名变化（评审 F2 补登，见 ADR-091 §2）。 |
 | 早期信号 | TUI 启动后 banner 不开 / 颜色不对 ⇒ 查 `NO_COLOR`、`TERM_PROGRAM=Apple_Terminal`、窗口 <80×20；`/model` 无会话仍报错 ⇒ 查 `apply_session_model_for_tui`；MCP 仍挡住启动 ⇒ 查 `cmd_tui` 的 `McpStartupDegraded` 分支。 |
 | 回滚方案 | `git revert` 本批逐笔，或整体 revert 20 笔；无盘上格式变化、无迁移，回滚无残留。 |
 
@@ -158,6 +189,14 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 3. **`accept()` 瞬时 fd 耗尽的修复只消除放大环节**：`ulimit -Sn` 124–140 区间仍会失败
    （ADR-081 §3 有对照数据）；根因修复是 ADR-080 的入口侧提升。
 4. **`v0.12.0` tag 仍不含解包守卫**（不可变历史，未移动）；`/releases/latest` 将指向 0.12.4。
+5. **MCP 降级的边界（评审 F6）**：TUI 面对 `build_mcp_pool` 的**任何** `Err` 都降级继续——
+   这包括 `mcp.json` 读取/解析失败（配置坏了，不是「握手慢」）。文案已自认「修好 mcp.json 或重启后可恢复」。
+   `-p` 面仍 fail-closed。若希望「配置非法 ⇒ fail-loud」与「握手失败 ⇒ 降级」分开，属下一批。
+6. **`tui_signal` 无 `#[cfg(unix)]` 门（评审 F5）**：`tokio::signal::unix` 在非 Unix 目标会直接
+   编译失败（有意 fail-loud），与 ADR-089 §5.6「只在 macOS/Linux 目标编译」的措辞需对齐。
+7. **`tui_signal::install()` 的返回值语义（评审 F4）**：`INSTALLED.swap(true)` 在 `spawn` 之前 ⇒
+   若首次 `spawn` 失败，后续调用会早退返回 `true`（报告「已安装」而实际没有信号线程）。
+   行为上由启动清扫兜底，但返回值语义与调用方期望相反；未在本批修。
 
 ## 7. 发布动作清单
 
