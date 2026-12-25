@@ -118,6 +118,21 @@ RELEASE GATE: 阻塞（failed）
 并注明理由。**验证**：全量 `cargo test -p soxbot-cli --lib` 连跑 **5/5 全绿**
 （665 passed / 0 failed），单跑通过。重跑发布门（round 2）。
 
+**round 2**（2026-12-25，于 `1e491ee`，耗时 **525.6 s**，峰值 RSS 14.8 MiB）：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.4 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+```
+
+- **1 PREFLIGHT**：工作区干净；触发条件 = 分支 `release/0.12.4`；Release Note 存在。
+- **2 GATE-ALL**：`passed=11 failed=0 not_implemented=0`（rc=0）。
+- **3 CONTRACT**：`passed=3 failed=0 warned=0`（L2 由 ADR-091 + ADR-081~090 满足；L3 无 `.proto` 改动；L4 conformance rc=0）。
+- **4 NEGATIVE**：`passed=100 failed=0 skipped=0`（本批无新增负例；上一批 92 → 96 → 100 已稳定）。
+- **5 MANUAL**：见 §4。
+
+`not_implemented` 处置：**本批无**。重跑无新增 finding。
+
 ## 4. 独立评审（MANUAL 步）
 
 （待做）
@@ -146,10 +161,10 @@ RELEASE GATE: 阻塞（failed）
 
 ## 7. 发布动作清单
 
-- [ ] 发布门 `failed=0`
+- [x] 发布门 `failed=0`（round 2，`passed=5 failed=0 not_implemented=0 manual=1`）
 - [ ] 独立评审完成且无未决 finding
 - [ ] `not_implemented` 已由业主明示接受（或本批无）
-- [ ] 版本号已按规则递增并提交（0.12.3 → 0.12.4，`z` 段）
+- [x] 版本号已按规则递增并提交（0.12.3 → 0.12.4，`z` 段）
 - [ ] tag 已创建并推送（`v0.12.4`）
 - [ ] 分支已删除，合并回 `main`
 - [ ] GitHub Release 与四平台资产
