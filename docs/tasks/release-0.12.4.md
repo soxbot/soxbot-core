@@ -1,6 +1,6 @@
 # Release Note — 0.12.4（补丁版：四个用户报的 bug + 门禁/夹具加固 + 启动 banner 重做）
 
-> **状态：发布门 round 5 通过（`88a3823`）；第二轮 MANUAL 复评已出，其 finding 整改中** ——本文件为发布门（B 轨）唯一文档产出。
+> **状态：发布门 round 6 通过（`6a7caf8`）；两轮独立评审 finding 均已整改（待复评确认）** ——本文件为发布门（B 轨）唯一文档产出。
 > 独立评审（MANUAL 步）的结论**以 `docs/tasks/release-0.12.4-review.md`（round 1）与 `docs/tasks/release-0.12.4-review-round2.md`（round 2）为准**（由评审方产出，实现者不预填）。
 
 - 版本：`0.12.4`
@@ -203,6 +203,22 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 - **4 NEGATIVE**：`passed=100 failed=0 skipped=0`（rc=0）。
 - **5 MANUAL**：见 §4。
 
+`not_implemented` 处置：**本批无**。
+
+**round 6**（2026-12-25，于 `6a7caf8`，耗时 **455.8 s**，峰值 RSS 15.7 MiB）——**通过**：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.4 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+```
+
+- **1 PREFLIGHT**：工作区干净；触发条件 = 分支 `release/0.12.4`。
+- **2 GATE-ALL**：`passed=11 failed=0 not_implemented=0`（rc=0）。
+- **3 CONTRACT**：`passed=3 failed=0 warned=0`。
+- **4 NEGATIVE**：`passed=100 failed=0 skipped=0`（rc=0）。
+- **5 MANUAL**：见 §4 与 §4c。
+
+本轮为第二轮复评 finding 整改后的重跑（`6a7caf8`：R2-F1..R2-F7）。
 `not_implemented` 处置：**本批无**。
 
 ## 4. 独立评审（MANUAL 步）
