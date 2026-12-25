@@ -21,6 +21,12 @@ use soxbot_shell_tui::picker::{Item as PickItem, Outcome as PickOutcome, Picker}
 /// 不是 crate 公共 API。
 #[path = "tui_viewer.rs"]
 mod tui_viewer;
+
+/// 启动 banner（半块字符 logo + 版本 + 提示；见 `tui_banner.rs`）。
+///
+/// 同 `tui_viewer` 的做法：以 `#[path]` 子模块声明（**不**进 `lib.rs` 的 pub 面）。
+#[path = "tui_banner.rs"]
+mod tui_banner;
 use soxbot_shell_tui::render::StreamBuffer;
 use soxbot_shell_tui::state::StateMachine;
 
@@ -3258,48 +3264,6 @@ fn update_skills_reply(
 
 /// `/skills` 台账（#107-T5 S4）：discover 同源平铺——层×id×描述首行 + 计数；
 /// 错误清单 fail-loud 回显（不吞）。
-/// **启动 banner**（业主需求 2026-12）：进 TUI 时在最顶部给一块 ASCII logo + 版本行。
-///
-/// 为什么要有：fullscreen（备用屏）进去是**整屏黑** + 底部输入框，用户以为程序报错了。
-/// 一块 logo + `soxbot x.y.z-<hash>` + 一行提示，让「已就绪、可以打字」一眼可见。
-///
-/// 图形取自品牌标记的形态（`docs/design/brand/brand-spec.md`：前倾的 S + 右下方一点），
-/// 用**纯 ASCII** 画：`S` 用 5 行字符堆出，那个「点」就是右侧的 `.`。
-///
-/// ```text
-///   ____
-///  / ___|     sox.bot
-///  \___ \     soxbot 0.12.3-d49d1d6
-///   ___) |    /help for commands; Esc to quit
-///  |____/ .
-/// ```
-///
-/// **纯函数**（可单测、无 IO）：`version` 由调用方给（`crate::version_line()`），
-/// 提示行取自 i18n 键。**logo 行纯 ASCII**（业主明确要求 ascii 画 logo）；
-/// 提示行按生效语言渲染（zh 面含汉字属预期）。
-#[must_use]
-fn startup_banner(version: &str, lang: soxbot_core::i18n::Lang) -> String {
-    let hint = soxbot_core::i18n::Key::TuiBannerHint.get(lang);
-    let rows: [&str; 3] = ["sox.bot", version, hint];
-    let mut out = String::new();
-    out.push('\n');
-    // 左栏（logo）第 2..5 行与右栏 3 行并排；logo 首行与末行单独成行。
-    out.push_str("  ____\n");
-    for (i, row) in rows.iter().enumerate() {
-        let left = match i {
-            0 => " / ___|",
-            1 => " \\___ \\",
-            _ => "  ___) |",
-        };
-        out.push_str(left);
-        out.push_str("     ");
-        out.push_str(row);
-        out.push('\n');
-    }
-    out.push_str(" |____/ .\n");
-    out.push('\n');
-    out
-}
 
 fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
     let skills = lib.skills();
@@ -6607,7 +6571,13 @@ pub fn run_tui(
     if backend.shows_startup_banner()
         && session_cell.lock().ok().and_then(|g| g.clone()).is_none()
     {
-        let banner = startup_banner(&crate::version_line(), crate::tui_style::lang());
+        let (cols, rows) = backend.size();
+        let banner = tui_banner::startup_banner(
+            &crate::version_line(),
+            crate::tui_style::lang(),
+            rows,
+            cols,
+        );
         sb.push(&banner);
     }
     // #112-P6a 行水位：sb 中已确认完整的行数——这些行已 commit 进 scrollback，
@@ -18985,33 +18955,39 @@ mod tests {
         );
     }
 
-    /// **启动 banner**（业主需求 2026-12）：进 TUI 顶部给 ASCII logo + 版本行，
-    /// 否则 fullscreen（整屏黑 + 底部输入框）会被当成程序报错。
+    /// **启动 banner**（业主 2026-12 二次需求：加大、三色半块字符 logo，像 pi）。
     ///
-    /// 判据：① 含版本串（与 `version_line()` 同源——不另造版本号）；
-    /// ② **纯 ASCII**（不依赖宽字符对齐）；③ 含 logo 的「点」（`|____/ .` 那一行）。
+    /// 判据（都从生产入口 `tui_banner::startup_banner` 取，不绕开）：
+    /// ① 含版本串（与 `version_line()` 同源）；
+    /// ② 半块字符 logo（`▀`/`▄`/`█`）真的进了文档；③ 三色（SGR）在不降级时出现；
+    /// ④ 无色档零 ESC（`NO_COLOR` 零回退红线）；⑤ 三个语种都有版本行。
     #[test]
     fn startup_banner_has_logo_and_version() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(true);
         let v = crate::version_line();
-        let b = startup_banner(&v, soxbot_core::i18n::Lang::Zh);
+        let b = tui_banner::startup_banner(&v, soxbot_core::i18n::Lang::Zh, 30, 100);
         assert!(b.contains(&v), "banner 必须带版本行（与 --version 同源）：{b}");
         assert!(
-            b.contains("|____/ ."),
-            "banner 必须有 logo 的「点」那一行（品牌标记 = S + 点）：{b}"
+            b.contains('▀') || b.contains('▄') || b.contains('█'),
+            "banner 必须有半块字符 logo：{b:?}"
         );
-        assert!(b.starts_with('\n'), "banner 顶部留一行空白：{b}");
-        // logo 行必须纯 ASCII（业主明确要求「ascii 字符组成的 logo」）；
-        // 提示行是 i18n 文案（zh 面含汉字属预期，不在此断言）。
-        // logo 本身（每行左栏）必须纯 ASCII——取每行的前 10 列看。
-        for line in b.lines().filter(|l| l.contains("___") || l.contains("|____")) {
-            let left: String = line.chars().take(10).collect();
-            assert!(left.is_ascii(), "logo 左栏必须纯 ASCII：{left:?}");
-        }
+        assert!(b.starts_with('\n'), "banner 顶部留一行空白：{b:?}");
+        // 三色：至少三种不同的 SGR（`\x1b[...m`）出现的证据
+        assert!(b.matches("\u{1b}[").count() >= 8, "三色 logo 应含多个 SGR：{b:?}");
         for lang in soxbot_core::i18n::Lang::ALL {
-            let s = startup_banner(&v, lang);
+            let s = tui_banner::startup_banner(&v, lang, 30, 100);
             assert!(s.contains(&v), "{lang:?} 面缺版本行：{s}");
-            assert!(s.contains("|____/ ."), "{lang:?} 面缺 logo：{s}");
         }
+        // 无色档（NO_COLOR / 降级）：一个 ESC 都不许有，但 logo 与版本仍在
+        crate::tui_style::set_enabled(false);
+        let plain = tui_banner::startup_banner(&v, soxbot_core::i18n::Lang::Zh, 30, 100);
+        assert!(!plain.contains('\u{1b}'), "无色档不得含 ESC：{plain:?}");
+        assert!(plain.contains(&v), "无色档仍须有版本行");
+        assert!(
+            plain.contains('▀') || plain.contains('▄') || plain.contains('█'),
+            "无色档仍须有半块字符 logo"
+        );
     }
 
     /// **`model-switch-autocreate` 的其余分支**：已有会话不重建、`auto` 走全局臂、
@@ -19060,6 +19036,40 @@ mod tests {
         assert!(!MockBackend::new(Vec::new(), true).shows_startup_banner(), "Mock 不显示 banner");
     }
 
+    /// **banner 的三色 SGR 与半块字符必须活到文档快照**（走完整渲染管线）。
+    ///
+    /// 为什么要独立测：banner 是 `push_text_block` → `render_committed_block_colored`
+    /// 管的——那条管线会「剥行首 SGR 当角色色再套回」、还会对含 ESC 的行走
+    /// `wrap_if_overwide`。也就是说**颜色可能在途中被吃掉或整行被重排**，纯函数层看不出来。
+    #[test]
+    fn startup_banner_colors_survive_the_document_pipeline() {
+        let _g = crate::tui_style::test_lock_globals();
+        crate::tui_style::set_enabled(true);
+        let mut backend = MockBackend::new(
+            text_keys("x").into_iter().chain([Key::Enter, Key::CtrlC]).collect(),
+            true,
+        )
+        .fullscreen()
+        .with_banner();
+        let backend = doc_loop(backend, vec![RunEvent::TextDelta("行01\n".into())]);
+        let docs = backend.docs.lock().unwrap().clone();
+        let logo_lines: Vec<String> = docs
+            .iter()
+            .flatten()
+            .filter(|l| l.contains('█') || l.contains('▀') || l.contains('▄'))
+            .cloned()
+            .collect();
+        assert!(!logo_lines.is_empty(), "半块字符 logo 没进文档快照");
+        // 上色的证据：至少有一行里出现真彩/256 色 SGR（`38;` 前景），而不是被剥离
+        let colored = logo_lines.iter().any(|l| l.contains("38;"));
+        assert!(colored, "banner 的三色 SGR 在文档管线里被吃掉了：{logo_lines:?}");
+        // 行宽不许超过文档宽（80 - 2）——否则终端折行把 logo 挤乱
+        for l in &logo_lines {
+            let cols = soxbot_shell_tui::render::visible_cols(l);
+            assert!(cols <= 78, "banner 行宽 {cols} 超出文档宽：{l:?}");
+        }
+    }
+
     /// **启动 banner 真的进了文档**（`shows_startup_banner` 为 true 时）：Mock 打开
     /// 该开关跑一遍主循环，最终快照里必须出现 logo 与版本行——否则「banner 只在
     /// 函数里成立、没接上主循环」这种空洞（旧实现恒假）无人发现。
@@ -19076,10 +19086,11 @@ mod tests {
         .with_banner();
         let backend = doc_loop(backend, vec![RunEvent::TextDelta("行01\n".into())]);
         let docs = backend.docs.lock().unwrap().clone();
-        let seen = docs
-            .iter()
-            .any(|f| f.iter().any(|l| l.contains("|____/ .")));
-        assert!(seen, "启用 banner 时 logo 必须进文档快照");
+        let seen = docs.iter().any(|f| {
+            f.iter()
+                .any(|l| l.contains('▀') || l.contains('▄') || l.contains('█'))
+        });
+        assert!(seen, "启用 banner 时半块字符 logo 必须进文档快照");
         let ver = docs.iter().any(|f| {
             f.iter()
                 .any(|l| l.contains(&crate::PLACEHOLDER_VERSION))
