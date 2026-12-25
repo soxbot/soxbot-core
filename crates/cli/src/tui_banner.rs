@@ -21,7 +21,13 @@ use crate::okhsl::Srgb;
 use crate::tui_theme::{Appearance, ColorMode};
 use soxbot_core::i18n::Lang;
 
-include!("tui_banner_art.rs");
+// 像素网格（`scripts/gen-brand-banner.mjs` 生成；**勿手改**）。
+//
+// 用 `include!` 而不是独立 `.rs` 模块：它只有 `const`、没有可执行区域 ⇒ llvm-cov
+// 的 SF 集里不会出现它，而 `coverage-debt-report.py` 的 R3 要求 git 跟踪的
+// `crates/*/src/*.rs` 全部出现在 SF 集（负例 TC-M7 实测拦下）。include 片段
+// （`.inc`）不是 `.rs` ⇒ 不进那个期望面，语义上也更对：它是本模块的常量数据。
+include!("tui_banner_art.inc");
 
 /// 三色（深底档）：取自 pi 的 coral / blue / yellow。
 /// 对比度实测（on `#08080E`）：coral 7.81 · blue 5.57 · yellow 10.79（均 ≥ 4.5）。

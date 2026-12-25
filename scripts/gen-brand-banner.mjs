@@ -19,8 +19,7 @@ import { dirname, join } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
-const OUT = join(ROOT, "crates/cli/src/tui_banner_art.rs");
-const TXT = join(ROOT, "crates/cli/src/tui_banner_art.txt");
+const OUT = join(ROOT, "crates/cli/src/tui_banner_art.inc");
 
 // ── 几何：照 `logo-mark.svg` 的原始坐标（viewBox 0 0 585.4102 623.6068）──
 const R1 = 161.8034; // 上碗半径
@@ -107,7 +106,6 @@ ${rows}
 
 const grid = buildGrid();
 const want = emitRust(grid);
-const wantTxt = grid.map((r) => r.join("")).join("\n") + "\n";
 
 if (process.argv.includes("--check")) {
   let have;
@@ -132,7 +130,6 @@ if (process.argv.includes("--check")) {
   console.log("BANNER CHECK OK：像素网格与品牌几何一致");
 } else {
   writeFileSync(OUT, want);
-  writeFileSync(TXT, wantTxt);
   console.log("已生成：" + OUT);
   // 人眼复核（按区号画一份纯字符草图）
   for (let r = 0; r + 1 < ROWS; r += 2) {
