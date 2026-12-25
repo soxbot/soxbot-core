@@ -133,6 +133,78 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 `not_implemented` 处置：**本批无**。重跑无新增 finding。
 
+**round 3**（2026-12-25，于 `0ea3405`，耗时 **797.5 s**）——**阻塞**：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.4 passed=3 failed=2 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 阻塞（failed）
+```
+
+- `2 GATE-ALL passed=10 failed=1`：`coverage` 步挂了一条
+  `tui_session::tests::slash_new_clears_content_area`（`panicked at tui_session.rs:21123`：
+  `/new 必须触发 backend.on_resize 清除物理屏幕`）。
+- `4 NEGATIVE passed=99 failed=0 skipped=1`，**rc=2**：连带 —— `TC-M7 ④`（真 profdata 报告）
+  因没有 profdata 被判 skip，而 `skipped>0 ⇒ exit 2`。
+
+**根因（产品缺陷，不是测试问题）**：运行期斜杠分支（`if running.is_some()` 块）**没有
+`SA::New` 臂**，`/new` 落 `_ => handled = false` 被当作**对话文本入队** —— 用户敲的 `/new`
+变成一句发给模型的话、屏幕不清、会话不切。Mock 的 `poll_key` 在有可交付键时不 sleep，
+`/new` 有时落运行期分支（红）、有时落非运行期分支（绿），这就是那条既有 flake 的成因
+（fastlane 2026-12-14 已登记）。
+
+**整改**（`d91530b`，ADR-092）：抽出共用宏 `do_new_session!`（两个入口同一实现：立即
+`cancel_running` + 当场回 idle、丢弃 `run_queue` 并如实回显一行、清活块/瞬时行/工具态、
+清屏 + `on_resize`、建新会话）；新增会话代次守卫 `session_epoch`（4 处 run 线程 spawn 捕获
+代次，在 `on_event` 转发与模型/会话回写/契约投递前各查一次）⇒ 旧 run 的迟到输出作废且
+不会把旧会话 id 写回 `session_cell`。新增 2 条测试并**反向验证非恒真**。
+
+**round 4**（2026-12-25，于 `d91530b`，耗时 **630.8 s**）——**阻塞**：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.4 passed=4 failed=1 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 阻塞（failed）
+```
+
+- `2 GATE-ALL passed=10 failed=1`：`coverage` 步 `test result: FAILED. 666 passed; 1 failed`，
+  红的是 `tui_session::tests::tui5_outcome_notice_lines`
+  （`panicked at crates/cli/src/tui_session.rs:24179: 中止提示行`）。
+- `4 NEGATIVE passed=99 failed=1`：`TC-AC3-2 M2 复用未生效`（AFTER 未复用 BEFORE 的 JSON）。
+  连带链：`coverage` 失败 ⇒ 未产出 JSON ⇒ AFTER 无法复用 ⇒ M2 断言失败。
+
+**失败现场**（`target/neg-failures/20261225-171906-47691/`，ADR-079 留痕机制第二次实战）
+给出了 BEFORE 汇总 `passed=8 failed=1 not_implemented=3` 与 `coverage` 的完整日志。
+
+**根因（确定性复现）**：该测试断言 `i18n::Key::TuiAbortHint` 的中文文案
+（`crates/core/src/i18n/messages.rs:5956`，三语不同），却**没有持
+`tui_style::test_lock_globals()`**。并发时持锁测试会临时把全局语言切成 `Ja`/`En`
+（`tui_theme.rs::t_i18n_init_wires_lang_into_global_state` 等）⇒ 断言读到外语。
+**确定性验证**：在测试首行临时注入 `set_lang(Lang::En)`，单跑得到与现场**完全相同的 panic
+形态**（`panicked at ...: 中止提示行`，`0 passed; 1 failed`）；恢复后 5/5 通过。
+**既有性**：基线 `ee0ed5a` 的同一测试同样未持锁 ⇒ 既有缺陷，非本批引入。
+
+**整改**（`88a3823`，ADR-093）：该测试补锁，并**同批**按同类判据（断言「zh 与 ja 不同」的
+i18n 字面量且自身未持锁）补锁另外 10 条 —— `spawn_delegate_run_delivers_outcome_via_done_channel`、
+`unknown_slash_command_echoes_hint`、`theme_switch_view_reject_and_hot_install`、
+`model_switch_validates_against_models_json`、`t_d_resume_or_list`、
+`t_d_config_set_and_settings`、`tui4_ctrl_t_hides_live_thinking_block`、
+`p2_session_picker_items_scope_and_labels`、`p2_picker_flow_resume_and_model`、
+`p2_picker_works_in_fullscreen_too`。未改判据、未放宽断言、未动阈值。
+
+**round 5**（2026-12-25，于 `88a3823`，耗时 **420.8 s**，峰值 RSS 15.6 MiB）——**通过**：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.4 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+```
+
+- **1 PREFLIGHT**：工作区干净；触发条件 = 分支 `release/0.12.4`；Release Note 存在。
+- **2 GATE-ALL**：`passed=11 failed=0 not_implemented=0`（rc=0）。
+- **3 CONTRACT**：`passed=3 failed=0 warned=0`。
+- **4 NEGATIVE**：`passed=100 failed=0 skipped=0`（rc=0）。
+- **5 MANUAL**：见 §4。
+
+`not_implemented` 处置：**本批无**。
+
 ## 4. 独立评审（MANUAL 步）
 
 | 项 | 内容 |
