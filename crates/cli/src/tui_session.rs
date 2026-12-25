@@ -15685,6 +15685,8 @@ mod tests {
     /// 不存在模型 ⇒ select Config Err，毫秒级无网络）。
     #[test]
     fn spawn_delegate_run_delivers_outcome_via_done_channel() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, _info, _deps_tmp) = deps();
         std::fs::create_dir_all(paths.root().join("roles")).unwrap();
         std::fs::write(paths.root().join("roles").join("quick.md"), "快速角色").unwrap();
@@ -17818,6 +17820,8 @@ mod tests {
     /// #111-D1：/new 接线后真建会话（原 M1a fallback 臂随全接线退役）。
     #[test]
     fn unknown_slash_command_echoes_hint() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             [
                 Key::Char('/'),
@@ -18974,6 +18978,8 @@ mod tests {
     /// 热切换（✔ 主题已切换 + 持久化「已生效」）→ /settings 显示 theme 值。
     #[test]
     fn theme_switch_view_reject_and_hot_install() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("/theme")
                 .into_iter()
@@ -19577,6 +19583,8 @@ mod tests {
     /// 配置不动（热生效不发生）；合法模型照常「已生效」。
     #[test]
     fn model_switch_validates_against_models_json() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("/model nosuch")
                 .into_iter()
@@ -23280,6 +23288,8 @@ mod tests {
     /// #111-D1 / **#149 P1** resume_or_list：**工作区作用域** + 列表 + 唯一前缀切换 + 零匹配。
     #[test]
     fn t_d_resume_or_list() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         use soxbot_core::session::model::Role;
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
@@ -23701,6 +23711,8 @@ mod tests {
     /// #111-D1 config_set_key + settings_summary：真临时根（写配置→set→读回）。
     #[test]
     fn t_d_config_set_and_settings() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         use soxbot_runtime::config_ops;
         let d = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
@@ -24159,6 +24171,9 @@ mod tests {
     /// 截断（`length`）/ 错误 / 中止三态：消息流里出提示行；成功态**不出**提示行。
     #[test]
     fn tui5_outcome_notice_lines() {
+        // 断言中文文案（`TuiAbortHint` 等取自全局语言）⇒ 必须持语言/主题全局锁：
+        // 并发测试里持锁者会把语言临时切成 Ja/En，不持锁就会随机读到外语而假红。
+        let _g = crate::tui_style::test_lock_globals();
         use soxbot_core::agent::RunOutcome;
         let keys = || -> Vec<Key> { text_keys("目标").into_iter().chain([Key::Enter]).collect() };
         // 「截断」措辞与 pi `Response was truncated before completion.` 同义（本仓中文口径）。
@@ -24456,6 +24471,8 @@ mod tests {
     /// `ctrl+t`：活思考块可逆折叠（收起后帧里没有思考文本；再展开回来）。
     #[test]
     fn tui4_ctrl_t_hides_live_thinking_block() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![
             RunEvent::ReasoningDelta("内部推理内容甲".into()),
             RunEvent::TextDelta("答。".into()),
@@ -27652,6 +27669,8 @@ mod session_cli_tests {
     /// 助手层：会话候选**按作用域**取，标签如实（工作区末段 / **位置未知**）。
     #[test]
     fn p2_session_picker_items_scope_and_labels() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
         let a = st.create_session_in("甲", Some("/ws/a")).expect("甲");
@@ -29365,6 +29384,8 @@ mod session_cli_tests {
     /// `/resume`+`Tab` 切「全部工作区」（并标注归属未知）；`Esc` 取消；`/model` 列表切换（落盘可复核）。
     #[test]
     fn p2_picker_flow_resume_and_model() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let scope = soxbot_core::session::scope_key(&workspace);
         let sessions_dir = paths.root().join("sessions");
@@ -29552,6 +29573,8 @@ mod session_cli_tests {
     /// （帧行数变化 ⇒ 文档区自动让位；`Esc` 取消不误伤文档）。
     #[test]
     fn p2_picker_works_in_fullscreen_too() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let scope = soxbot_core::session::scope_key(&workspace);
         let sessions_dir = paths.root().join("sessions");
