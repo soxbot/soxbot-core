@@ -26690,6 +26690,10 @@ data: [DONE]\n\n";
     /// 「正在生成」提示出现且摘要落盘；无锚定的会话 `/quit` ⇒ 直接退出不拦截。
     #[test]
     fn s2_exit_gate_blocks_quit_until_handoff_written() {
+        // 文案断言（中文）⇒ 必须持语言/主题全局锁：并发测试里 `set_lang(Ja/En)` 会把
+        // 全局语种换掉，`frames_contain` 就找不到中文提示（2026-12-25 发布门复现：
+        // 3 次全量 cli lib 跑挂 1 次，置 En 后确定性复现）。
+        let _g = crate::tui_style::test_lock_globals();
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
