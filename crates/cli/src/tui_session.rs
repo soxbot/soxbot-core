@@ -245,6 +245,14 @@ pub trait TermBackend {
     fn shows_startup_banner(&self) -> bool {
         true
     }
+    /// **退出信号（ADR-089）**：是否已收到 SIGTERM / SIGHUP（主循环每帧顶部查询）。
+    ///
+    /// 缺省委托到全局旗标 [`crate::tui_signal::shutdown_requested`]（真实终端的行为）。
+    /// 做成 trait 方法是为了可测：真信号在单测里发不了，[`MockBackend`] 覆写它来
+    /// 驱动「收到信号 ⇒ 走正常收尾」那条分支（否则该 `break` 分支永远覆盖不到）。
+    fn shutdown_requested(&self) -> bool {
+        crate::tui_signal::shutdown_requested()
+    }
     /// **#142 DOC-1**：整屏自绘一帧（`lines` = 文档窗口行）。
     /// **#166-perf**：`frame` = 调用方已构好的活动区帧（避免本函数再构一次）。
     fn paint_document(
@@ -7197,6 +7205,13 @@ pub fn run_tui(
     };
 
     'outer: loop {
+        // 退出信号（SIGTERM / SIGHUP）：信号线程只置旗标（[`crate::tui_signal`]），
+        // 收尾交回主循环——与 `/quit` 走同一条路径（`leave` 退屏 + `intercom.stop()`
+        // 删 socket + 注销注册条目）。**不走 `exit_gate!`**：退出交接会再起线程干活，
+        // 与「信号要马上走」的语义相悖。旗标查询是原子读 ⇒ 每帧代价可忽略。
+        if backend.shutdown_requested() {
+            break 'outer;
+        }
         // S2 退出强制交接：常规退出入口（/quit、空行 Ctrl+C / Ctrl+D）统一经此门——
         // 决策由纯函数 `exit_decision` 给出，这里只做执行（起线程 / 提示 / 放行）。
         macro_rules! exit_gate {
@@ -14602,6 +14617,9 @@ mod tests {
         frame_rendered: std::sync::atomic::AtomicBool,
         /// 启动 banner 开关（见 [`TermBackend::shows_startup_banner`]）；缺省 false。
         banner_enabled: std::sync::atomic::AtomicBool,
+        /// 退出信号开关（见 [`TermBackend::shutdown_requested`]）；缺省 false。
+        /// 开着时主循环**每帧**都看到信号 ⇒ 第一次查到就退出（测试用它驱动收尾路径）。
+        shutdown_after_polls: std::sync::atomic::AtomicBool,
         /// **#168 F3**：后端创建时刻——`hard_limit` 兜底按**绝对**时长计，
         /// 不依赖「是否还在推进空闲 streak」（门永不开时 streak 不推进，靠它退出）。
         pub(super) created: std::time::Instant,
@@ -14718,7 +14736,15 @@ mod tests {
                 clipboard: std::sync::Mutex::new(Vec::new()),
                 dump: std::sync::Mutex::new(None),
                 banner_enabled: std::sync::atomic::AtomicBool::new(false),
+                shutdown_after_polls: std::sync::atomic::AtomicBool::new(false),
             }
+        }
+
+        /// 打开退出信号（模拟「收到 SIGTERM」）：主循环下一次查旗标即走正常收尾。
+        pub(super) fn with_shutdown_signal(mut self) -> Self {
+            self.shutdown_after_polls
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self
         }
 
         /// 打开 banner（Mock 缺省关：既有的选区/几何测试以「启动文档为空」为前提）。
@@ -14959,6 +14985,11 @@ mod tests {
         /// `doc4_*` 选区/几何测试以「启动时文档为空」为前提（硬编码屏幕坐标）。
         fn shows_startup_banner(&self) -> bool {
             self.banner_enabled.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        /// **退出信号**（ADR-089）：Mock 从自己的队列（`shutdown_after_polls`）判定，
+        /// 不读全局旗标——真信号发不了，且读全局会与并发测试互相污染。
+        fn shutdown_requested(&self) -> bool {
+            self.shutdown_after_polls.load(std::sync::atomic::Ordering::SeqCst)
         }
         fn on_resize(&mut self) -> std::io::Result<()> {
             // #149 渲染修复：记账（断言 resize 触发了差分基准失效）。Mock 无真屏可清。
@@ -19096,6 +19127,48 @@ mod tests {
                 .any(|l| l.contains(&crate::PLACEHOLDER_VERSION))
         });
         assert!(ver, "启用 banner 时版本行必须进文档快照");
+    }
+
+    /// **退出信号走正常收尾**（ADR-089）：`shutdown_requested()` 为真 ⇒ 主循环
+    /// `break 'outer` ⇒ 与 `/quit` 同一条路径（`leave` 被调用、返回 `TuiExit::Quit`），
+    /// 而不是提前 `return` 或卡住。
+    ///
+    /// 为什么要这条测试：`if backend.shutdown_requested() { break 'outer; }` 那个分支
+    /// 在单测里**没有真信号可发**（`kill -TERM` 会杀测试进程本身），若不注入就永远
+    /// 覆盖不到——覆盖率增量判据会变红，而更糟的是「分支写错了也没人知道」。
+    #[test]
+    fn shutdown_signal_breaks_the_loop_and_leaves_cleanly() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (config, paths, workspace, info, _tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // 不给任何按键：唯一能让循环退出的是退出信号旗标 ⇒ 走 `break 'outer` 那条臂。
+        let mut backend = MockBackend::new(Vec::new(), true)
+            .fullscreen()
+            .with_shutdown_signal();
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            workspace,
+            info,
+            std::sync::Arc::new(|_g, _a, _p, _c, _e, _ask| unreachable!("不应进入 runner")),
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit, "收到退出信号应走正常 Quit 路径");
     }
 
     /// `apply_session_model_for_tui` 的 `provider/model` 写法臂：与短名同效（只写
