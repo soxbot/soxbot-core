@@ -79,7 +79,44 @@ git log --oneline v0.12.3..HEAD
 
 ## 3. 发布门结果
 
-（待跑）
+```console
+bash scripts/release-gate.sh --version 0.12.4
+```
+
+**round 1**（2026-12-25，于 `901a2e9`，耗时 **725.0 s**，峰值 RSS 15.8 MiB）：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.4 passed=4 failed=1 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 阻塞（failed）
+```
+
+阻塞项 = `4 NEGATIVE`：`NEGATIVE TESTS SUMMARY  passed=99 failed=2 skipped=0`，
+失败用例 = `TC-AC3-2` 的 AFTER 汇总断言（`passed（+1）期望 [10] 实际 [9]` / `failed（不变）期望 [0] 实际 [1]`）。
+`GATE-ALL 11/0/0`、`CONTRACT 3/0/0` 全绿。
+
+**失败现场已保留**（`target/neg-failures/20261225-132937-20941/`，ADR-079 首次在发布门内实战）：
+
+- BEFORE：`GATE SUMMARY passed=9 failed=0 not_implemented=3`（符合 TC-AC3-2 注入合成 NI 门禁后的期望）
+- AFTER：`GATE SUMMARY passed=9 failed=1 not_implemented=2` ⇒ **AFTER 的 `unit` 挂了**
+- `tc-ac3-2-after.log` 指名：`tui_session::tests::s2_exit_gate_blocks_quit_until_handoff_written`
+  panicked at `crates/cli/src/tui_session.rs:26781`：`退出应被拦截并提示生成中；frames=7`
+  （`test result: FAILED. 664 passed; 1 failed`）
+
+**根因（确定性，非概率推断）**：该测试断言中文提示 `"正在为锚定的 task"`，却**没有持
+`crate::tui_style::test_lock_globals()`**（同文件里其它文案断言都持锁，如
+`tui_session.rs:19492` 等处注释「文案断言:防并发 set_lang flake」）。并发测试里
+`tui_document.rs` 等会 `set_lang(Ja)` / `set_lang(En)`，全局语种被换掉 ⇒ 该测试读到英文文案。
+**确定性验证**：在测试首行注入 `set_lang(Lang::En)` ⇒ 同一条断言、同一 panic 形态立刻变红
+（`frames=9`）；不注入时全量 cli lib 跑 3 次挂 1 次。
+
+**这是既有 flaky，不是本批引入**：`docs/tasks/fastlane.md` 2026-12-13 条目已把它与
+`tc_tsf_defect_1_answer_gate_rearms_every_approval_round` 一起登记为「根因②（cli 帧序时序竞态）未修」；
+2026-12-19 条目称已修（「断言中文提示却未持 `test_lock_globals()`」），**实际只修了别的测试**
+（`9fb8e8ad` 的 diff 里两处 `test_lock_globals()` 都不属于本测试）。
+
+**整改**（`583500a`）：在该测试首行加 `let _g = crate::tui_style::test_lock_globals();`，
+并注明理由。**验证**：全量 `cargo test -p soxbot-cli --lib` 连跑 **5/5 全绿**
+（665 passed / 0 failed），单跑通过。重跑发布门（round 2）。
 
 ## 4. 独立评审（MANUAL 步）
 
