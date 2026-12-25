@@ -397,11 +397,17 @@ impl StatusArea {
     /// （[`TaskKind::Background`] + [`TaskKind::Shell`]）。**空组不画**（1B 裁定）：
     /// 只有子代理时只出现会话表头，只有进程任务时只出现进程表头。
     ///
-    /// # 截断语义（单一预算，不静默）
+    /// # 截断语义（单一预算，不静默；**保留尾部即最新**）
     ///
-    /// 整棵树先**按前序展开成扁平行列表**（每个节点一行，记录其前缀信息），
-    /// 再取前 `budget - 1` 行（若有剩余则末行让给溢出标记）。这样截断只在一处发生，
-    /// 无论溢出落在第几层，计数都一致；溢出数 = 未画出的**节点**数（不是行数）。
+    /// 整棵树先**按前序展开成扁平行列表**（每个节点一行，记录其前缀信息）。
+    /// 业主口径：树从上到下是**旧→新**（节点按入树顺序排列）⇒ 超界时窗口取**尾部**，
+    /// 最新条目永远在自己的窗口里；被隐藏的必是最旧的那些，溢出标记置**顶**
+    /// （首行），N = 未画出的**节点**数（组表头不计）。
+    /// 这样截断只在一处发生，无论溢出落在第几层，计数都一致。
+    ///
+    /// 组表头与节点同处一个窗口：裁掉最旧行时其表头随之裁掉（表头不计入 N ⇒
+    /// 截尾后可见节点数比截头多 1）；**子代理序号按全树出现序**，不随窗口重排
+    /// （否则第 5 个子代理被截到窗口首行会显示成 `Subagent1`）。
     #[must_use]
     pub fn render(&self, width: usize, c: &StatusColors) -> Vec<String> {
         if self.is_empty() || width == 0 {
@@ -433,14 +439,91 @@ impl StatusArea {
             .filter(|f| matches!(f, Flat::Node { .. }))
             .count();
 
-        // 2) 单一预算：超界 ⇒ 留末行给溢出标记。
-        let budget = if flat.len() > cap { cap - 1 } else { cap };
-        let kept: Vec<&Flat> = flat.iter().take(budget).collect();
+        // 2) 单一预算：超界 ⇒ 首行让给溢出标记 + **尾部**（最新）窗口。
+        //
+        // 业主口径：树从上到下是旧→新（节点按入树顺序）。超界时窗口取**尾部** ⇒
+        // 最新条目永远可见，被隐藏的必是最旧的那些；溢出标记置**顶**（首行）。
+        // 尾窗口的起点可能落在某组中间 ⇒ 为该组补一行表头（让出一行节点换），
+        // 否则表头与内容不符（旧组子代理挂在进程组表头下）。
+        // 装得下 ⇒ 不截断、无标记（全量画）。
+        if flat.len() <= cap {
+            let mut out: Vec<String> = Vec::with_capacity(cap);
+            let mut sub_index = 0usize;
+            for f in &flat {
+                match f {
+                    Flat::Group(label) => {
+                        out.push(crate::render::truncate_cols(
+                            &c.paint(&c.label, label),
+                            width,
+                        ));
+                    }
+                    Flat::Node { node, lead } => {
+                        if node.kind == TaskKind::Subagent {
+                            sub_index += 1;
+                            out.push(render_subagent_line(
+                                node,
+                                lead,
+                                width,
+                                self.anim_tick,
+                                sub_index,
+                                c,
+                            ));
+                        } else {
+                            out.push(render_node_line(node, lead, width, self.anim_tick, c));
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+        let budget = cap - 1; // 首行留给溢出标记
+        let mut start = flat.len().saturating_sub(budget);
+        // 窗口首行若是节点 ⇒ 为它所属组补一行表头（让出一行节点换）：
+        // 否则旧组子代理会挂在别组表头下（表头与内容不符）。
+        let extra_header: Option<&Flat> = if start > 0 && !matches!(flat[start], Flat::Group(_)) {
+            let g = flat[..start]
+                .iter()
+                .rposition(|f| matches!(f, Flat::Group(_)));
+            // 只为「仍留有节点」的窗口补表头（补完不剩节点就不补，省回那行）。
+            match g {
+                Some(g) if start + 1 < flat.len() => {
+                    start += 1;
+                    Some(&flat[g])
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let kept: &[Flat] = &flat[start..];
+        let nodes_shown = kept
+            .iter()
+            .filter(|f| matches!(f, Flat::Node { .. }))
+            .count();
+        let hidden = node_total.saturating_sub(nodes_shown);
         let mut out: Vec<String> = Vec::with_capacity(cap);
-        let mut nodes_shown = 0usize;
-        // 子代理序号（按会话组内出现序：Subagent1/2/3…，与业主示例一致）。
-        let mut sub_index = 0usize;
-        for f in &kept {
+        // 3) 溢出标记置**顶**（首行）：未画出的**节点**数（组表头/标记不计）。
+        out.push(crate::render::truncate_cols(
+            &c.paint(
+                &c.dim,
+                &strs::STATUS_MORE
+                    .current()
+                    .replace("{n}", &hidden.to_string()),
+            ),
+            width,
+        ));
+        if let Some(Flat::Group(label)) = extra_header {
+            out.push(crate::render::truncate_cols(
+                &c.paint(&c.label, label),
+                width,
+            ));
+        }
+        // 子代理序号按**全树**出现序（窗口截尾后不得从 1 重排）。
+        let mut sub_index = flat[..start]
+            .iter()
+            .filter(|f| matches!(f, Flat::Node { node, .. } if node.kind == TaskKind::Subagent))
+            .count();
+        for f in kept {
             match f {
                 Flat::Group(label) => {
                     out.push(crate::render::truncate_cols(
@@ -449,7 +532,6 @@ impl StatusArea {
                     ));
                 }
                 Flat::Node { node, lead } => {
-                    nodes_shown += 1;
                     if node.kind == TaskKind::Subagent {
                         sub_index += 1;
                         out.push(render_subagent_line(
@@ -465,19 +547,6 @@ impl StatusArea {
                     }
                 }
             }
-        }
-        // 3) 溢出：未画出的**节点**数（组表头不计）。
-        let hidden = node_total.saturating_sub(nodes_shown);
-        if hidden > 0 {
-            out.push(crate::render::truncate_cols(
-                &c.paint(
-                    &c.dim,
-                    &strs::STATUS_MORE
-                        .current()
-                        .replace("{n}", &hidden.to_string()),
-                ),
-                width,
-            ));
         }
         out.truncate(cap);
         out
@@ -1090,15 +1159,24 @@ mod tests {
         };
         let lines = a.render(80, &colors());
         assert!(lines.len() <= MAX_LINES, "{lines:?}");
+        // **业主口径（保留尾部 + 标记置顶）**：溢出标记在**首行**，其后是组表头，
+        // 再往后必是**最新的**那几个子节点（child-9 一定在）。
+        assert!(lines[0].contains("… 还有"), "首行应为溢出标记: {lines:?}");
         assert!(
-            lines
-                .first()
-                .is_some_and(|l| l.contains(strs::STATUS_GROUP_SESSION.current())),
-            "首行应为会话组表头: {lines:?}"
+            lines[1].contains(strs::STATUS_GROUP_SESSION.current()),
+            "第二行应为会话组表头（窗口起点补表头，不与内容错位）: {lines:?}"
         );
+        let joined = lines.join("\n");
+        assert!(joined.contains("child-9"), "最新子节点必须可见: {lines:?}");
         assert!(
-            lines.iter().any(|l| l.contains("…")),
-            "子节点溢出应有标记: {lines:?}"
+            !joined.contains("child-0") && !joined.contains("child-3"),
+            "被隐藏的应是最旧的: {lines:?}"
+        );
+        // N 是**未画出的节点数**：父 + 10 个子 = 11 个节点，画了 3 个 ⇒ 还有 8 项
+        // （首行标记占 1、组表头占 1、剩 3 行给节点；表头与标记都不计入 N）。
+        assert!(
+            lines[0].contains("还有 8 项"),
+            "隐藏节点数应为 8（组表头与标记都不计入 N）: {lines:?}"
         );
         // 顺带：一个完整的一层任务（不截断）路径 = 组表头 + 1 节点行。
         a.nodes.clear();
@@ -1106,6 +1184,36 @@ mod tests {
             .push(TaskNode::new("q", TaskKind::Background, "only"));
         let short = a.render(80, &colors());
         assert_eq!(short.len(), 2, "组表头 + 单任务 ⇒ 2 行: {short:?}");
+    }
+
+    /// **业主口径**：超界时窗口取**尾部**（最新），溢出标记置**顶**。
+    #[test]
+    fn overflow_keeps_newest_and_puts_marker_on_top() {
+        let _lock = crate::strs::test_lock_lang();
+        let mut a = StatusArea::default();
+        for i in 0..20 {
+            a.nodes.push(TaskNode::new(
+                format!("bg-{i}"),
+                TaskKind::Background,
+                format!("cmd-{i}"),
+            ));
+        }
+        let lines = a.render(80, &colors());
+        assert_eq!(lines.len(), MAX_LINES, "到上界: {lines:?}");
+        assert!(
+            lines[0].contains("… 还有 17 项"),
+            "标记置顶且 N=未画出节点数: {lines:?}"
+        );
+        let joined = lines.join("\n");
+        assert!(joined.contains("cmd-19"), "最新项必须可见: {lines:?}");
+        assert!(joined.contains("cmd-17"), "尾部 3 项都应可见: {lines:?}");
+        assert!(!joined.contains("cmd-0"), "最旧的应被隐藏: {lines:?}");
+        // 展开态（15 行）同样保留尾部。
+        a.expanded = true;
+        let ex = a.render(80, &colors());
+        assert_eq!(ex.len(), MAX_LINES_EXPANDED, "{ex:?}");
+        assert!(ex[0].contains("… 还有 7 项"), "{ex:?}");
+        assert!(ex.join("\n").contains("cmd-19"), "{ex:?}");
     }
 
     /// render：带 detail 与各终态着色路径（err/ok/info/label）都能画出且含标签。
