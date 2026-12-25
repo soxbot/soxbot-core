@@ -58,6 +58,35 @@ panicked at crates/cli/src/tui_session.rs:24179:9: 中止提示行
    `p2_picker_works_in_fullscreen_too`。
 3. 未改判据、未放宽任何断言、未动门禁阈值。
 
+## 3b. 第二轮复评 R2-F2 的更正（2026-12-25）
+
+原 §3 写「同批把**另外 10 条**同类测试一并补锁（判据：测试体断言了「zh 与 ja 不同」的
+ i18n 文案字面量，且自身未持锁）」——**该判据并非全量**。第二轮独立评审按同一判据
+复算，指出仍有未持锁的同类测试（举出 17 条）；本轮自查（模板片段匹配 + 逐条看断言行）
+得到更宽的候选集，已**同批再补 34 条**锁（`let _g = crate::tui_style::test_lock_globals();`）。
+
+已补锁（本轮 34 条）：`chain_done_render_arms`、
+`s4_slash_cancel_subagent_routes_by_handle`、`s5_slash_bg_routes_and_reports_missing_file`、
+`slash_send_wait_subagents_deterministic_arms`、`slash_guard_arms_walkthrough`、
+`t8_slash_safe_arms_marathon`、`t8_store_armed_export_import_nodes`、
+`esc_in_approval_denies_and_cancels`、`queue_full_rejects_17th_input`、
+`role_slash_switch_and_fail_closed`、`p4c_unknown_slash_fails_loud_without_run`、
+`slash_arm_honest_branches`、`quit_during_run_exits_instead_of_queueing`、
+`reload_during_run_reloads_instead_of_queueing`、`runs_and_cancel_echo_state`、
+`d_reload_error_arm`、`d_store_unavailable_arms`、`d_copy_via_cmd_arms`、
+`t_d_logs_summary`、`tui4_ctrl_o_expands_live_tool_block`、
+`tui4_failed_tool_shows_error_text`、`ev_bg_task_failed_shows_red_event_line`、
+`ev_bg_task_ok_is_silent`、`ev_bg_task_orphaned_shows_red_event_line`、
+`ev_subagent_failed_shows_red_event_line`、`s2_task_handoff_end_to_end_writes_summary`、
+`resolve_session_target_branches`、`replay_to_stream_renders_history_into_stream`、
+`p4a_tui_submit_splits_at_path_into_attachments`、
+`p2_picker_model_typing_filters_and_switches`、
+`tc_obs_8_tool_running_hint_says_tool_not_connecting`、`t_p3_queue_preview_lines`、
+`p4c_skill_goal_is_one_user_message_in_order`、`p4c_skill_invocation_injects_goal_into_runner`。
+
+**措辞更正**：「11 条」是当时的**人工抽样**，不是判据的全量结果；本轮补后**仍不声称穷尽**
+（判据本身靠静态文本匹配，会漏会误；真正的闭合靠 §5 的机械守卫）。
+
 ## 4. 已核不属同类（不补锁）
 
 - `args.rs::t8_mcp_push_error_arms_matrix`：显式 `e.message(Lang::Zh)`，不经全局语言。
@@ -68,6 +97,7 @@ panicked at crates/cli/src/tui_session.rs:24179:9: 中止提示行
 ## 5. 边界（未闭合）
 
 - 现有守卫 `tui_style::lang_writers_hold_lock` 只检查**写** `set_lang` 的测试是否持锁；
-  它**不检查读**（断言 i18n 文案）的测试。本轮靠人工脚本筛出 11 条，**无机械守卫**。
-  要补需扩展该守卫到「断言 zh-only 字面量 ⇒ 必须持锁」，属独立改动。
+  它**不检查读**（断言 i18n 文案）的测试。本轮（§3b）已按静态判据再补 34 条锁，
+  但**仍无机械守卫** —— 新增测试若断言中文 i18n 文案而不持锁，门禁拦不住。
+  要闭合需扩展该守卫到「断言 zh-only 字面量 ⇒ 必须持锁」，属独立改动。
 - 测试名与行号在后续改动中会漂移；本文档记录的是本次实测值。

@@ -1,7 +1,7 @@
 # Release Note — 0.12.4（补丁版：四个用户报的 bug + 门禁/夹具加固 + 启动 banner 重做）
 
-> **状态：进行中（发布门待跑）** ——本文件为发布门（B 轨）唯一文档产出。
-> 独立评审（MANUAL 步）的结论**以 `docs/tasks/release-0.12.4-review.md` 为准**（由评审方产出，实现者不预填）。
+> **状态：发布门 round 5 通过（`88a3823`）；第二轮 MANUAL 复评已出，其 finding 整改中** ——本文件为发布门（B 轨）唯一文档产出。
+> 独立评审（MANUAL 步）的结论**以 `docs/tasks/release-0.12.4-review.md`（round 1）与 `docs/tasks/release-0.12.4-review-round2.md`（round 2）为准**（由评审方产出，实现者不预填）。
 
 - 版本：`0.12.4`
 - 用户友好版：`0-12-4`
@@ -211,7 +211,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | --- | --- |
 | 评审者 | 独立子代理（发布门 MANUAL 步，独立于实现者） |
 | 评审范围 | `ee0ed5a..ae620b5`（本批 20 笔）+ `ae620b5..HEAD` 4 笔发布流程提交 |
-| 结论 | **可放行**，B 86/100（0 blocker / 2 中 / 3 低 / 1 极低，共 7 条 finding） |
+| 结论 | **可放行**，B 86/100（0 blocker / 2 中 / 4 低 / 1 极低，共 7 条 finding） |
 | 产出文件 | `docs/tasks/release-0.12.4-review.md` |
 | 未决 finding | 见下（F1–F7 均已整改或登记为边界） |
 
@@ -223,13 +223,28 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 | id | 严重度 | 事由 | 整改 |
 | --- | --- | --- | --- |
-| F1 | 中 | ADR-091 写 `EXTRA_MODULES` 长度 `3 → 13`，实测基线 `[&str; 2]`（`git show ee0ed5a:crates/core/src/lib.rs:52`） | 三处（ADR-091、ADR-087、本 Note §6）统一改为 **2 → 13** |
+| F1 | 中 | ADR-091 写 `EXTRA_MODULES` 长度 `3 → 13`，实测基线 `[&str; 2]`（`git show ee0ed5a:crates/core/src/lib.rs:52`） | 三处（ADR-091、ADR-087、本 Note §6）统一改为 **2 → 13**。**注：ADR-087 当时漏改，已由第二轮复评 R2-F1 指出并补改（见 §4c）** |
 | F2 | 中 | ADR-091 §2 漏登 3 类公开面：`run_once_with_prompt` **参数追加**（30 → 31）、10 个 core 模块新增 `pub const NAME`、`TermBackend` 新增 2 个 trait 方法 | ADR-091 §2 补三行表格（含「签名变化不是只增」的明示）；另注明 `ShutdownFlag::reset` 是 `#[cfg(test)]` |
 | F3 | 低 | ADR-091 §3 写「行为变化 4 处」，本 Note §1 列 6 条、§6 又写「五处」 | ADR-091 §3 改「6 处」并补 banner 与退出清理两条；本 Note §6 改「六处」 |
 | F4 | 低 | `tui_signal::install()` 先 `swap(true)` 再 `spawn` ⇒ spawn 失败时后续调用误报 `true` | 改为**先尝试再置位**（只有 spawn 成功才 `INSTALLED.store(true)`）；`tui_signal` 6/0 通过 |
 | F5 | 低 | `tui_signal.rs` 用 `tokio::signal::unix` 却无 `#[cfg(unix)]` 门 | 给 `install` / `signal_thread` / `register_signals` 加 `#[cfg(unix)]`，并补 `#[cfg(not(unix))] pub fn install() -> bool { false }` 桩 |
 | F6 | 低（边界） | MCP 降级把 `mcp.json` 解析失败也一起吃成「降级继续」 | **未改**（`-p` 面仍 fail-closed；TUI 面降级）；记入 §6 诚实边界第 5 条 |
 | F7 | 极低 | 3 处陈旧注释（`tui_banner_art.rs` 应为 `.inc`；`cols < 74` 应为 `MIN_COLS_FOR_BIG`=80） | 已改（`tui_banner.rs:4`、`:299`、`scripts/gen-brand-banner.mjs:9`）；`node scripts/gen-brand-banner.mjs --check` → `BANNER CHECK OK` |
+
+## 4c. 第二轮复评（round 2）finding 与整改
+
+第二轮独立评审（`docs/tasks/release-0.12.4-review-round2.md`）：**需修改，B 84/100**，
+7 条 finding（R2-F1..R2-F7），无 blocker。逐条核实后均属实，均已整改：
+
+| id | 严重度 | 事由 | 整改 |
+| --- | --- | --- | --- |
+| R2-F1 | 中 | 上轮 F1 自称「三处统一改为 2→13」，实测 `adr-087:93` 仍写 `3→13`（`0ea3405` 只改了两处） | `adr-087:93` 改为 `2→13` 并加勘误注（指向 R2-F1） |
+| R2-F2 | 中 | ADR-093 自称的判据并非全量：仍有未持锁的同类测试（评审举 17 条） | 按判据**再补 34 条锁**（`tui_session.rs`），ADR-093 新增 §3b 列出清单并明写「11 条是抽样、不声称穷尽」 |
+| R2-F3 | 中 | ADR-092 称「旧 run 的一切迟到输出作废」过强：`do_new_session!` 不排空 `ev_rx`/`outcome_rx` | 宏里补两条排空（`while ev_rx.try_recv().is_ok() {}` / `outcome_rx`），ADR-092 补「仍未覆盖：并行后台态（compact/spawn/council/chain/ask）」 |
+| R2-F4 | 低 | ADR-092 三处数字不准（4 个调用点应为 5；「三处检查」只列 2 条；`666 passed` 应为 667） | 三处均改正（两处检查共 4 个效应 / 5 个调用点 2 生产+3 单测 / 667 passed） |
+| R2-F5 | 低 | Release Note 状态行与 §6 第 6、7 条、§7 首项仍描述整改前状态 | 状态行改「round 5 通过（`88a3823`）」；§6 第 6/7 条改为「已修」并指向 §4b F4/F5；§7 首项改引 round 5 |
+| R2-F6 | 低 | §4 finding 严重度汇总写「3 低」，实为 4 低 | 改为「2 中 / 4 低 / 1 极低」 |
+| R2-F7 | 极低 | `tui_signal.rs` 的 `mod tests` 未跟 `#[cfg(unix)]` 门：非 Unix 下 `install_is_idempotent` 必红 | 给该测试加 `#[cfg(unix)]` 并注理由 |
 
 ## 5. 评分与评级
 
@@ -264,15 +279,16 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 5. **MCP 降级的边界（评审 F6）**：TUI 面对 `build_mcp_pool` 的**任何** `Err` 都降级继续——
    这包括 `mcp.json` 读取/解析失败（配置坏了，不是「握手慢」）。文案已自认「修好 mcp.json 或重启后可恢复」。
    `-p` 面仍 fail-closed。若希望「配置非法 ⇒ fail-loud」与「握手失败 ⇒ 降级」分开，属下一批。
-6. **`tui_signal` 无 `#[cfg(unix)]` 门（评审 F5）**：`tokio::signal::unix` 在非 Unix 目标会直接
-   编译失败（有意 fail-loud），与 ADR-089 §5.6「只在 macOS/Linux 目标编译」的措辞需对齐。
-7. **`tui_signal::install()` 的返回值语义（评审 F4）**：`INSTALLED.swap(true)` 在 `spawn` 之前 ⇒
-   若首次 `spawn` 失败，后续调用会早退返回 `true`（报告「已安装」而实际没有信号线程）。
-   行为上由启动清扫兜底，但返回值语义与调用方期望相反；未在本批修。
+6. **`tui_signal` 的 `#[cfg(unix)]` 门（评审 F5，已修）**：`tokio::signal::unix` 只在该目标存在 ⇒
+   `install` / `signal_thread` / `register_signals` 已加 `#[cfg(unix)]`，并补
+   `#[cfg(not(unix))] pub fn install() -> bool { false }` 桩（行为与 ADR-089 §5.6 一致）。
+7. **`tui_signal::install()` 的返回值语义（评审 F4，已修）**：`INSTALLED.store(true)` 已挪到
+   `install_with` 之后——只有 spawn 成功才置位（原先 `swap(true)` 在前 ⇒ spawn 失败后
+   后续调用会误报「已安装」）。
 
 ## 7. 发布动作清单
 
-- [x] 发布门 `failed=0`（round 2，`passed=5 failed=0 not_implemented=0 manual=1`）
+- [x] 发布门 `failed=0`（**round 5**，`88a3823`，`passed=5 failed=0 not_implemented=0 manual=1`）
 - [ ] 独立评审完成且无未决 finding
 - [ ] `not_implemented` 已由业主明示接受（或本批无）
 - [x] 版本号已按规则递增并提交（0.12.3 → 0.12.4，`z` 段）

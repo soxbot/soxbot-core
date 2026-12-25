@@ -220,6 +220,10 @@ mod tests {
     }
 
     /// `install()` 幂等：两次都 true（第二次走早退，不重复起线程）。
+    ///
+    /// **R2-F7**：非 Unix 目标上 `install()` 是恒 `false` 的桩（见 `#[cfg(not(unix))]`），
+    /// 这条断言在那些目标会必红 ⇒ 加 `#[cfg(unix)]` 门。
+    #[cfg(unix)]
     #[test]
     fn install_is_idempotent() {
         assert!(install(), "首次 install 应成功");

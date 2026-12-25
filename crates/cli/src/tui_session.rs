@@ -5687,6 +5687,29 @@ pub fn cancel_running(
     had
 }
 
+/// `/new` 时排空旧 run 遗留在通道里的输出（**R2-F3**）。
+///
+/// 代次守卫只拦「代次自增**之后**」的 `send`；而帧内 `ev_rx` 排空发生在 `/new`
+/// 处理之前、`outcome_rx` 契约拉取发生在下一轮 —— 已在通道里排队的旧输出仍会
+/// 落进新会话文档。这里把两条通道排空（`try_recv` 到 `Err`）。
+///
+/// 抽成函数只为一件事：让「排空」这个动作可单测（原先两行内联在宏里，
+/// 宏体在 `run_tui` 内无法被单测直接调用）。
+pub fn drain_stale_run_channels<T, U>(
+    ev_rx: &std::sync::mpsc::Receiver<T>,
+    outcome_rx: &std::sync::mpsc::Receiver<U>,
+) -> (usize, usize) {
+    let mut evs = 0usize;
+    while ev_rx.try_recv().is_ok() {
+        evs += 1;
+    }
+    let mut outs = 0usize;
+    while outcome_rx.try_recv().is_ok() {
+        outs += 1;
+    }
+    (evs, outs)
+}
+
 /// #112-P4e：带兜底的单轮执行（纯逻辑包装，lib 可测）——包装 on_event 跟踪 Finished、
 /// 调 `round`、出口按 [`finished_backfill`] 补发终态帧。
 ///
@@ -9424,6 +9447,11 @@ pub fn run_tui(
                             run_queue.clear();
                         }
                         session_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        // **R2-F3**：代次守卫只拦「自增**之后**」的 send——已在通道里排队
+                        // 的旧 run 输出（帧内 ev 排空早于本宏、契约拉取在下一轮）仍会落进
+                        // 新会话文档。这里把它们排空：ev_rx 里是旧 run 的事件，outcome_rx
+                        // 里是旧 run 的契约，都属旧会话。
+                        let _ = drain_stale_run_channels(&ev_rx, &outcome_rx);
                         // 屏幕与内存缓冲一起清：切到空会话后不得残留旧会话的任何输出。
                         committed_lines = 0;
                         if fullscreen {
@@ -17008,6 +17036,7 @@ mod tests {
     /// 与 Err 臂（取消文案 / 原文回显 + Finished）全驱。
     #[test]
     fn chain_done_render_arms() {
+        let _g = crate::tui_style::test_lock_globals();
         let reg = Arc::new(soxbot_runtime::subagent::SubagentRegistry::new());
         let (h, _) = reg.register(None, "g".into());
         // ① Ok 全绿 ⇒ Idle。
@@ -17111,6 +17140,7 @@ mod tests {
     /// 有参则寻址到具体子代理，只置该子代理自己的 cancel 旗标。
     #[test]
     fn s4_slash_cancel_subagent_routes_by_handle() {
+        let _g = crate::tui_style::test_lock_globals();
         let reg = soxbot_runtime::subagent::SubagentRegistry::new();
         let (a, _) = reg.register(None, "a".into());
         let (b, _) = reg.register(None, "b".into());
@@ -17159,6 +17189,7 @@ mod tests {
     /// 找不到输出文件时如实报错（不静默）。
     #[test]
     fn s5_slash_bg_routes_and_reports_missing_file() {
+        let _g = crate::tui_style::test_lock_globals();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         std::fs::create_dir_all(root.join("bg-tasks")).unwrap();
@@ -17221,6 +17252,7 @@ mod tests {
     /// `delegate_resume_end_to_end_with_steer_drain` 证明）。
     #[test]
     fn slash_send_wait_subagents_deterministic_arms() {
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let ws = tempfile::tempdir().unwrap();
         let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(paths.root(), ws.path());
@@ -17604,6 +17636,7 @@ mod tests {
     /// #108-R6 补测：斜杠守卫臂一趟走查（fork/export 无会话·import 拒·logout 用法·cancel 无任务）。
     #[test]
     fn slash_guard_arms_walkthrough() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys: Vec<Key> = Vec::new();
         for cmd in [
             "/fork",
@@ -17669,6 +17702,7 @@ mod tests {
     /// #108-T8 波5：斜杠命令安全臂马拉松（store=None 语境——F4 预检臂不触真钥匙串）。
     #[test]
     fn t8_slash_safe_arms_marathon() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys: Vec<Key> = Vec::new();
         for cmd in [
             "/skills",
@@ -17752,6 +17786,7 @@ mod tests {
     /// #108-T8 波5：store 武装——export 拒/成双臂 + nodes 空态 + import Ok 切换臂。
     #[test]
     fn t8_store_armed_export_import_nodes() {
+        let _g = crate::tui_style::test_lock_globals();
         // #111-D5（F6 真清偿）：deps() tempdir 化后，同径开库 = deps 根/sessions——
         // 与 run_tui 内生库同径同 journal；并行互踩与陈影预清理一并退役。
         let (config, paths, workspace, info, deps_tmp) = deps();
@@ -18220,6 +18255,7 @@ mod tests {
     /// T3：审批态 Esc ⇒ 拒绝并级联取消；空闲 Esc ⇒ 清行（不误触）。
     #[test]
     fn esc_in_approval_denies_and_cancels() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::with_approval_gate(
             text_keys("任务")
                 .into_iter()
@@ -18541,6 +18577,7 @@ mod tests {
     ///（覆盖 #99 T5 队满臂；goals 实证第 17 条未入队）。
     #[test]
     fn queue_full_rejects_17th_input() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys = text_keys("你好");
         keys.push(Key::Enter);
         for n in 1..=17 {
@@ -18925,6 +18962,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **R2-F3**：`/new` 时排空旧 run 遗留在通道里的输出。
+    ///
+    /// 代次守卫只拦「自增之后」的 send；而帧内 `ev_rx` 排空发生在 `/new` 处理之前、
+    /// 契约拉取发生在下一轮 —— 已在通道里排队的旧输出仍会落进新会话文档。
+    #[test]
+    fn drain_stale_run_channels_empties_both_channels() {
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel::<RunEvent>();
+        let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
+        ev_tx
+            .send(RunEvent::TextDelta("旧会话的迟到输出".into()))
+            .expect("send ev");
+        ev_tx
+            .send(RunEvent::TextDelta("旧会话的第二条".into()))
+            .expect("send ev2");
+        outcome_tx.send(Some("旧契约".into())).expect("send out");
+        let (n_ev, n_out) = drain_stale_run_channels(&ev_rx, &outcome_rx);
+        assert_eq!(n_ev, 2, "两条旧事件必须被排空");
+        assert_eq!(n_out, 1, "一条旧契约必须被排空");
+        assert!(ev_rx.try_recv().is_err(), "排空后 ev_rx 必须为空");
+        assert!(outcome_rx.try_recv().is_err(), "排空后 outcome_rx 必须为空");
+        // 幂等：再排一次是 0/0，不 panic。
+        assert_eq!(drain_stale_run_channels(&ev_rx, &outcome_rx), (0, 0));
+    }
+
+    /// 补回 `#[test]`：这条测试在 #152 之后丢了属性（与 S2 验收测试同类的「属性被
+    /// 插入挤掉」缺陷），测试收集器一直没跑它（`--list` 里查不到该名）。
+    #[test]
     fn cancel_running_detaches_and_opens_contract_grace() {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let h = std::thread::spawn(|| {});
@@ -20580,6 +20644,7 @@ mod tests {
     /// #106-T6：/role——切换（下一轮生效）/off/未知 fail-closed 列清单。
     #[test]
     fn role_slash_switch_and_fail_closed() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("/role")
                 .into_iter()
@@ -21011,6 +21076,7 @@ mod tests {
     /// 已含技能正文 + 参数——即 journal 将落盘的用户消息原文（回放一致的根据）。
     #[test]
     fn p4c_skill_invocation_injects_goal_into_runner() {
+        let _g = crate::tui_style::test_lock_globals();
         // 模式同 `full_conversation_shows_stream_and_contract`：提交一轮后由 idle 帧收尾。
         let keys: Vec<Key> = text_keys("/demo 总结 report.md")
             .into_iter()
@@ -21094,6 +21160,7 @@ mod tests {
     /// 这直接防「打错内置命令（`/modle`）被带到技能目录里去」。
     #[test]
     fn p4c_unknown_slash_fails_loud_without_run() {
+        let _g = crate::tui_style::test_lock_globals();
         let keys: Vec<Key> = text_keys("/modle")
             .into_iter()
             .chain([Key::Enter])
@@ -21160,6 +21227,7 @@ mod tests {
     /// #106-T7 扫臂2：诚实支——空回车 / /fork 用法与消息不足 / /export 拒覆写 / /cancel 带参。
     #[test]
     fn slash_arm_honest_branches() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("")
                 .into_iter()
@@ -21415,6 +21483,7 @@ mod tests {
     /// 断言口径：(1) 退出码 = Quit；(2) `/quit` 字面不得以「已排队」回显出现在任何界面。
     #[test]
     fn quit_during_run_exits_instead_of_queueing() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("跑一轮")
                 .into_iter()
@@ -21495,6 +21564,7 @@ mod tests {
     /// 用坏技能根制造可识别的重载错误项，证明走的是重载逻辑而非排队分支。
     #[test]
     fn reload_during_run_reloads_instead_of_queueing() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("跑一轮")
                 .into_iter()
@@ -21662,6 +21732,7 @@ mod tests {
     /// #106-T5：/runs（队列可见性）+ /cancel 无运行诚实回显。
     #[test]
     fn runs_and_cancel_echo_state() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("/runs")
                 .into_iter()
@@ -23053,6 +23124,7 @@ mod tests {
     /// #111-D2（W2 补盖）：/reload 错误臂——extra 根指向文件 ⇒ discover 错误清单非空。
     #[test]
     fn d_reload_error_arm() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys: Vec<Key> = Vec::new();
         keys.extend(text_keys("/reload"));
         keys.push(Key::Enter);
@@ -23148,6 +23220,7 @@ mod tests {
     /// （root/sessions 造成文件 ⇒ run_tui 内生 open fail-closed ⇒ store=None）。
     #[test]
     fn d_store_unavailable_arms() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys: Vec<Key> = Vec::new();
         for cmd in ["/new", "/resume", "/status", "/compact", "/copy", "/quit"] {
             keys.extend(text_keys(cmd));
@@ -23201,6 +23274,7 @@ mod tests {
     /// #111-D2（W2 补盖）：copy_via_cmd 三臂——true(Ok)/false(非零 Err)/不存在(spawn Err)。
     #[test]
     fn d_copy_via_cmd_arms() {
+        let _g = crate::tui_style::test_lock_globals();
         // Ok 臂（true 吞 stdin 退 0）。
         let ok = copy_via_cmd("true", "hello");
         assert_eq!(ok, Ok(5), "{ok:?}");
@@ -23452,6 +23526,7 @@ mod tests {
     /// （journal 与屏幕一致 ⇒ 回放不出现「视图有、实发无」）。
     #[test]
     fn p4c_skill_goal_is_one_user_message_in_order() {
+        let _g = crate::tui_style::test_lock_globals();
         use soxbot_core::prompt::{Skill, SkillSource};
         let s = Skill::from_content(
             "demo",
@@ -23666,6 +23741,7 @@ mod tests {
     /// #112-P3（F3）：排队内容预览行——编号 + 24 字符截断（纯函数直测·零时序依赖）。
     #[test]
     fn t_p3_queue_preview_lines() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut q: std::collections::VecDeque<Pending> = std::collections::VecDeque::new();
         q.push_back(("第二".to_string(), Vec::new()));
         q.push_back((
@@ -24100,6 +24176,7 @@ mod tests {
     /// #111-D1 logs_summary：有文件（名+字节）/ 空目录 / 目录缺失 三态。
     #[test]
     fn t_d_logs_summary() {
+        let _g = crate::tui_style::test_lock_globals();
         let d = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
         // 目录缺失。
@@ -24369,6 +24446,7 @@ mod tests {
     /// 长结果折叠 ⇒ 溢出提示；`ctrl+o` 后同一活块变成全量（提示消失、末行出现）。
     #[test]
     fn tui4_ctrl_o_expands_live_tool_block() {
+        let _g = crate::tui_style::test_lock_globals();
         let body: String = (1..=30).map(|i| format!("行{i}\n")).collect();
         let events = vec![
             RunEvent::ToolStarted {
@@ -24414,6 +24492,7 @@ mod tests {
     /// 失败态：**错误正文必须可见**（不被折叠吞掉）——Issue 验收口径。
     #[test]
     fn tui4_failed_tool_shows_error_text() {
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![
             RunEvent::ToolStarted {
                 name: "fs_read".into(),
@@ -25359,6 +25438,7 @@ mod tests {
     /// A 类 #2：后台任务失败（exit ≠ 0）⇒ 红色事件行，含 task_id / exit / 摘要截断。
     #[test]
     fn ev_bg_task_failed_shows_red_event_line() {
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![
             RunEvent::BackgroundTaskStarted {
                 task_id: "bg-1".into(),
@@ -25400,6 +25480,7 @@ mod tests {
     /// A 类 #2 反例：exit == 0 ⇒ 无事件行（成功走任务树，不打扰）。
     #[test]
     fn ev_bg_task_ok_is_silent() {
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![
             RunEvent::BackgroundTaskStarted {
                 task_id: "bg-1".into(),
@@ -25428,6 +25509,7 @@ mod tests {
     /// A 类 #1：后台任务孤儿化（Run 结束被 kill）⇒ 红色事件行。
     #[test]
     fn ev_bg_task_orphaned_shows_red_event_line() {
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![RunEvent::BackgroundTaskOrphaned {
             task_id: "bg-7".into(),
             command: "sleep 60".into(),
@@ -25446,6 +25528,7 @@ mod tests {
     /// A 类 #3：子代理失败 ⇒ 红色事件行；成功 ⇒ 无。
     #[test]
     fn ev_subagent_failed_shows_red_event_line() {
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![
             RunEvent::SubagentStarted {
                 id: "sa-1".into(),
@@ -26719,6 +26802,7 @@ mod tests {
     /// 下的真实会话转写。
     #[test]
     fn s2_task_handoff_end_to_end_writes_summary() {
+        let _g = crate::tui_style::test_lock_globals();
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -27331,6 +27415,7 @@ mod session_cli_tests {
     /// `resolve_session_target` 全路径。
     #[test]
     fn resolve_session_target_branches() {
+        let _g = crate::tui_style::test_lock_globals();
         let dir = tmp_dir("resolve");
         for c in [
             SessionChoice::Auto,
@@ -27390,6 +27475,7 @@ mod session_cli_tests {
     /// scrollback（sb）——分隔线 + 消息正文 + 工具块 + 尾标；空/坏 journal 诚实告警。
     #[test]
     fn replay_to_stream_renders_history_into_stream() {
+        let _g = crate::tui_style::test_lock_globals();
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
         let m = st.create_session_in("多轮", Some("/ws")).expect("建会话");
@@ -28370,6 +28456,7 @@ mod session_cli_tests {
     /// **文本（已摘附件）+ 附件（已规范化路径）**；回显与附件提示都上屏。
     #[test]
     fn p4a_tui_submit_splits_at_path_into_attachments() {
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, _ws_default, info, _tmp) = deps();
         // 工作区落在**临时目录内**（不污染 `/tmp`；`deps()` 的缺省工作区是 `/tmp`）。
         let ws = paths.root().join("ws");
@@ -29483,6 +29570,7 @@ mod session_cli_tests {
     /// 过滤后 Enter ⇒ 切换落盘；Esc（查询非空）先清查询再取消。
     #[test]
     fn p2_picker_model_typing_filters_and_switches() {
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let mut keys: Vec<Key> = Vec::new();
         // ① /model ⇒ 选择器；打字 `4`（过滤出 glm-4.7）⇒ Enter ⇒ 切换落盘。
@@ -29851,6 +29939,7 @@ mod tc_obs_hint_tests {
     /// 零事件 ⇒ 该文案在 110s 里常驻，是**事实错误**（模型早已响应，正在跑的是工具）。
     #[test]
     fn tc_obs_8_tool_running_hint_says_tool_not_connecting() {
+        let _g = crate::tui_style::test_lock_globals();
         let tool = LiveTool {
             name: "bash".into(),
             args: serde_json::json!({"command": "cargo test"}),

@@ -44,7 +44,8 @@
    `retry_ev_count`、`intent_failed`、`first_event_at`）——同属旧会话的呈现面。
 3. **会话代次守卫**（`session_epoch: Arc<AtomicU64>`，`run_tui` 内定义，每次
    `/new` 自增）：4 处 run 线程 spawn（`spawn_user_message_run` + 3 处内联）都在
-   spawn 时捕获 `ep_at_spawn`，并在三处检查：
+   spawn 时捕获 `ep_at_spawn`，并在**两处**检查（共 4 个效应：事件转发 / 生效模型
+   回显 / 会话 id 回写 / 契约投递）：
    - `on_event` 转发前（代次变了 ⇒ 不送 `ev_tx`）；
    - `emit_effective_model` 之前（代次变了 ⇒ `return`，不回显生效模型、不写
      `session_cell`、不投递契约）。
@@ -52,10 +53,18 @@
    **为何不是只在回写处检查**：旧 run 的 `TextDelta` 若进了 `ev_rx`，主循环会把它
    当新会话的输出渲染进文档。转发处也必须拦。
 
+   **代次守卫覆盖不到「已在通道里」的输出**（R2-F3 指出，已补）：代次自增**之前**
+   已入队的 `ev_rx` 事件（帧内排空早于本宏）与 `outcome_rx` 契约仍会在下一帧/下一轮
+   被读到。宏里补了 `while ev_rx.try_recv().is_ok() {}` 与
+   `while outcome_rx.try_recv().is_ok() {}` 两条排空。
+   **仍未覆盖**：`compact_running` / `spawn_running` / `council_running` / `chain_running`
+   / `ask_running` 不随 `/new` 取消（它们不属「旧 run」，属并行的后台态）；
+   `/new` 之后它们的完成回显仍会出现在新会话里。
+
 ## 代价与边界
 
 - **`spawn_user_message_run` 签名 +1 参数**（`session_epoch`）——它是 `fn`（私有），
-  不是公开 API；4 个调用点（2 生产 + 2 单测）同批更新。`contract_check=0` 对这条
+  不是公开 API；5 个调用点（2 生产 + 3 单测）同批更新。`contract_check=0` 对这条
   改动（不在不可逆面清单），但本 ADR 仍登记，因为行为面变了。
 - **取消是协作式的**：`cancel_running` 只置旗标并 detach 线程，正在 provider 读上
   阻塞的 run 线程会在下一轮界才退出。它的迟到输出由代次守卫丢弃（这是代次存在
@@ -76,4 +85,4 @@
 - `queued_input_auto_dequeues_in_order` 的期望由
   `["你好","第二","/new","/nosuch"]` 改为 `["你好","第二","/nosuch"]`
   ——`/new` 已不属「回落排队」那一族（原断言正是旧缺陷的化石）。
-- `cargo test -p soxbot-cli --lib` → **666 passed / 0 failed / 1 ignored**。
+- `cargo test -p soxbot-cli --lib` → **667 passed / 0 failed / 1 ignored**。

@@ -90,5 +90,7 @@ pub const NAME: &str = "<模块名>";
 ## 代价
 
 `crates/core/src/lib.rs` +78 −3 行；10 个模块文件各 +3 行（共 +105 −3，11 个文件）。
-`EXTRA_MODULES` 的数组长度 3→13，是 `pub` 常量签名变化——按既有判例（ADR-071/072）
-走本 ADR 显式登记。
+`EXTRA_MODULES` 的数组长度 2→13，是 `pub` 常量签名变化——按既有判例（ADR-071/072）
+走本 ADR 显式登记。（**勘误**：原写 `3→13` 有误；基线 `ee0ed5a` 是 `[&str; 2]`，
+见 `git show ee0ed5a:crates/core/src/lib.rs` 第 52 行。同错在 ADR-091 与 Release Note 已改，
+本条由 0.12.4 第二轮评审 R2-F1 指出。）
