@@ -304,7 +304,7 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 ## 7. 发布动作清单
 
-- [x] 发布门 `failed=0`（**round 5**，`88a3823`，`passed=5 failed=0 not_implemented=0 manual=1`）
+- [x] 发布门 `failed=0`（**round 6**，`6a7caf8`，`passed=5 failed=0 not_implemented=0 manual=1`；round 5 为 `88a3823`）
 - [ ] 独立评审完成且无未决 finding
 - [ ] `not_implemented` 已由业主明示接受（或本批无）
 - [x] 版本号已按规则递增并提交（0.12.3 → 0.12.4，`z` 段）
