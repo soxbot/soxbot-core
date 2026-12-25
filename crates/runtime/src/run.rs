@@ -727,6 +727,15 @@ pub struct RunOverrides {
     ///
     /// 定位与 `steer_inbox` 同族：**调用方持有的共享队列**，本结构只持引用面。
     pub bg_kill: Option<std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>>,
+    /// **会话级 Lane C 记忆（`lane-c-session-memory`）**：业主按 `a`（本会话总是允许）
+    /// 记住的**难逆命令文本**集合，由调用方（TUI 会话）持有并**每轮传入同一个 `Arc`**。
+    ///
+    /// 旧实现把它建在 `ApprovalStack::new` 内（每轮一个新栈）⇒ `a` 的记忆只在一轮内有效，
+    /// 下一轮同一命令又被问（按钮自称"会话级"却不跨轮）。`None` = 未接线 ⇒ 每轮自建
+    /// 临时表（现状零变化：CLI `-p` 面 / 派生链 / 测试面）。
+    pub lane_c_allowed: Option<
+        std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    >,
 }
 
 /// 系统提示面 CLI 覆盖（#124 CLI-5；口径对齐 pi 的 `--system-prompt`/`--append-system-prompt`/`-nc`）。
@@ -3926,6 +3935,7 @@ pub fn run_once(
                 &cancel_shared,
                 overrides.bg_kill.as_ref(),
                 overrides.session_model.as_deref(),
+                overrides.lane_c_allowed.as_ref(),
             );
             return Ok((
                 RunOnceOutcome {
@@ -4062,6 +4072,7 @@ pub fn run_once(
             &cancel_shared,
             overrides.bg_kill.as_ref(),
             overrides.session_model.as_deref(),
+            overrides.lane_c_allowed.as_ref(),
         );
         {
             let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -4666,6 +4677,7 @@ pub fn run_once_in_session(
             &cancel_shared,
             overrides.bg_kill.as_ref(),
             overrides.session_model.as_deref(),
+            overrides.lane_c_allowed.as_ref(),
         );
         Ok(outcome)
     }); // scope 至此已 join 全部后台 worker（P1：scope 结束 = 强制 join，裁决 A）
@@ -5765,6 +5777,7 @@ pub fn run_once_with_selected(
         &std::sync::Arc::new(AtomicBool::new(false)),
         None, // 兼容入口无 kill 通道（现状零变化）
         None, // 兼容入口无会话语境 ⇒ 无 session_model（现状零变化）
+        None, // 兼容入口无会话 ⇒ 无 Lane C 会话记忆（现状零变化）
     )
 }
 
@@ -5851,6 +5864,9 @@ pub fn run_once_with_prompt(
     // 呈现层 `SubagentStarted.model` 与实际选模链同源——会话固定模型时子代理继承它，
     // 标签不得回落到 role preferred / config 默认（「选 A 显示 B」不诚实）。
     session_model: Option<&str>,
+    // **会话级 Lane C 记忆**：业主按 `a` 记住的难逆命令文本（会话持有、每轮同一 `Arc`）。
+    // `None` = 每轮自建临时表（旧行为，仅本域内有效）。
+    lane_c_allowed: Option<&std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>>,
 ) -> RunOnceOutcome {
     let sandbox = if dangerously_bypass {
         match PathSandbox::new_relaxed(workspace) {
@@ -5974,24 +5990,28 @@ pub fn run_once_with_prompt(
                     ans
                 });
             (
-                ApprovalStack::new(
+                ApprovalStack::new_with_lane_c_allowed(
                     soxbot_core::tools::approval::ApprovalMode::Interactive,
                     move |req: &soxbot_core::tools::approval::ApprovalRequest| wrapped(req),
+                    lane_c_allowed.cloned(),
                 ),
                 Some(queue),
             )
         }
         (Some(hook), None) => (
-            ApprovalStack::new(
+            ApprovalStack::new_with_lane_c_allowed(
                 soxbot_core::tools::approval::ApprovalMode::Interactive,
                 move |req: &soxbot_core::tools::approval::ApprovalRequest| hook(req),
+                lane_c_allowed.cloned(),
             ),
             None,
         ),
         (None, _) => (
-            ApprovalStack::new(policy.to_mode(), |_| {
-                soxbot_core::tools::approval::PromptAnswer::Deny
-            }),
+            ApprovalStack::new_with_lane_c_allowed(
+                policy.to_mode(),
+                |_| soxbot_core::tools::approval::PromptAnswer::Deny,
+                lane_c_allowed.cloned(),
+            ),
             None,
         ),
     };

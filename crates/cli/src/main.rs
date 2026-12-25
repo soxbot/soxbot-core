@@ -1092,6 +1092,8 @@ fn cmd_run_print(
         session_mode: soxbot_core::session::model::SessionMode::Normal,
         // #196 M3（Q3A）：`--dangerously-bypass` 沙盒放宽（仅显式旗标；缺省 false 零变化）。
         dangerously_bypass: ui.dangerously_bypass,
+        // `-p` 单轮面：无会话级 Lane C 记忆（每轮单次调用，无跨轮语义）。
+        lane_c_allowed: None,
     };
     // #107-T5：技能根构造受旗治理（--no-skills 全空；--skill 附加根）。
     let skill_roots = soxbot_cli::tui_session::build_skill_roots(&paths, &workspace, &skills);
@@ -1894,6 +1896,12 @@ fn run_tui_round(
     // **#esc-stop-all（2026-11）**：后台任务 kill 通道（cmd_tui 构造、TUI 主线程
     // 与 Run 线程共享同一 `Arc<BgTaskRegistry>`；每轮重放——与 steer 同款纪律）。
     bg_kill: Option<std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>>,
+    // **会话级 Lane C 记忆（`lane-c-session-memory`）**：业主按 `a` 记住的难逆命令文本，
+    // 由 TUI 会话持有、每轮传入同一 `Arc` ⇒ `a` 对 Lane C 也真的跨轮生效
+    //（旧实现这份表建在每轮新建的 `ApprovalStack` 里 ⇒ 只在本轮内有效）。
+    lane_c_allowed: &std::sync::Arc<
+        std::sync::Mutex<std::collections::HashSet<String>>,
+    >,
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
     use soxbot_core::prompt::load_role;
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
@@ -1968,6 +1976,8 @@ fn run_tui_round(
         // **#esc-stop-all（2026-11）**：后台任务 kill 通道（TUI 主线程跨线程共享；
         // 由 cmd_tui 构造经 run_tui_round 传入——None = 未接线）。
         bg_kill: bg_kill.clone(),
+        // **会话级 Lane C 记忆**：同一 `Arc` 每轮传下（会话存活期内不换）。
+        lane_c_allowed: Some(std::sync::Arc::clone(lane_c_allowed)),
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
@@ -2357,10 +2367,27 @@ fn cmd_tui(
     let mode_r = std::sync::Arc::clone(&mode_cell);
     let skill_roots_r = skill_roots.clone();
     // #108-T3：MCP 池（旗面构造一次；整个 TUI 会话存活——Drop reap）。
-    let mcp_pool = build_mcp_pool(&mcp, lang, paths.root()).unwrap_or_else(|e| {
-        eprintln!("soxbot: {e}");
-        std::process::exit(1);
-    });
+    //
+    // **TUI 面对 MCP 起不来改为降级**（业主实测回流 2026-12，`startup-mcp-degrade`）：
+    // 旧实现这里 `std::process::exit(1)` ⇒ 只要**任一** MCP server 握手失败
+    // （典型：`uvx mcp-for-blender` 首次要现拉包、10s 内没握完手）用户就**进不去 TUI**，
+    // 只看到一行 `soxbot: MCP 连接失败：…` 然后程序退出；第二次启动 uvx 有缓存就进了
+    // ——这正是「更新版本后第一次进不去、第二次可以」那个现象。
+    //
+    // 判据取「降级 + 诚实回显」：TUI 是交互入口，一个可选工具组起不来不该让人进不去；
+    // 但也不能静默——把原因打一行到 stderr（可见）并继续进 TUI（该组工具本次不可用）。
+    // **`-p` 面保持 fail-closed 不变**（那里没有界面，失败必须是明确退出码）。
+    let mcp_pool = match build_mcp_pool(&mcp, lang, paths.root()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!(
+                "{}",
+                soxbot_core::i18n::Key::McpStartupDegraded
+                    .render(lang, &[&e])
+            );
+            None
+        }
+    };
     let mcp_pool_r = mcp_pool.clone();
     // #124 CLI-3：模型面旗随 runner 闭包入（每轮重放）；#124 CLI-4：会话面同样。
     let models_r = models.clone();
@@ -2422,10 +2449,19 @@ fn cmd_tui(
                 config.bg_tasks.limits(),
             ),
         ));
+    // **会话级 Lane C 记忆（`lane-c-session-memory`）**：本 TUI 会话存活期内持有同一份
+    // 「业主按 `a` 记住的难逆命令文本」表；每轮 `run_tui_round` 把它传进 `RunOverrides`
+    // ⇒ core 的 `BlastRadiusGate` 命中同一命令时不再追问（跨轮生效）。
+    // 旧实现该表建在每轮新建的 `ApprovalStack` 内 ⇒ `a` 只在本轮内有效（按钮自称
+    // 「本会话总是允许」却不跨轮 = 缺陷）。
+    let lane_c_allowed = std::sync::Arc::new(std::sync::Mutex::new(
+        std::collections::HashSet::<String>::new(),
+    ));
     let runner: std::sync::Arc<soxbot_cli::tui_session::RunFn> = {
         let cell_r = std::sync::Arc::clone(&cell_r);
         let intercom_steer = intercom_steer_r.clone();
         let bg_kill = bg_kill_r.clone();
+        let lane_c_allowed = std::sync::Arc::clone(&lane_c_allowed);
         std::sync::Arc::new(
             move |goal,
                   attachments,
@@ -2464,6 +2500,7 @@ fn cmd_tui(
                             bypass_r,
                             steer.clone(),
                             bg_kill.clone(),
+                            &lane_c_allowed,
                         )
                     },
                     &mut guardian,

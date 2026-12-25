@@ -832,7 +832,12 @@ pub struct BlastRadiusGate {
     /// #221（11B）：业主选 `a` 后按**完整命令文本**记住的放行集合。
     ///
     /// 粒度是命令文本而非条目编号：放过删一个远端分支不等于放开删除所有分支。
-    lane_c_allowed: std::sync::Mutex<std::collections::HashSet<String>>,
+    ///
+    /// **会话级记忆（`lane-c-session-memory`）**：本集合由**调用方注入**（`Some(Arc)`），
+    /// 由会话持有并跨轮复用——旧实现把它建在 `ApprovalStack::new` 里（每轮一个新栈），
+    /// 于是 `a` 的记忆只在一轮内有效、下一轮同一命令又被问（`a` 按钮自称"会话级"却不跨轮
+    /// = 缺陷）。`None`（默认）= 裸用闸门/单轮栈 ⇒ 自建临时集合（既有行为不变）。
+    lane_c_allowed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// #221：放行留痕表（`ApprovalStack` 持同一 `Arc`；`None` = 裸用闸门，不留痕）。
     released: Option<std::sync::Arc<std::sync::Mutex<Vec<LaneCReleasedRecord>>>>,
 }
@@ -852,9 +857,24 @@ impl BlastRadiusGate {
             interactive: false,
             lane_c_bypass: false,
             prompt: None,
-            lane_c_allowed: std::sync::Mutex::new(std::collections::HashSet::new()),
+            lane_c_allowed: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashSet::new(),
+            )),
             released: None,
         }
+    }
+
+    /// **会话级 Lane C 记忆注入**：用调用方持有的共享集合替换自建集合。
+    ///
+    /// 调用方（TUI 会话）在进程存活期内持同一 `Arc`，每轮 `ApprovalStack` 构造时传入
+    /// ⇒ 业主按 `a` 记住的命令跨轮仍然记住。同一命令文本 = 同一记忆键（11B 粒度不变）。
+    #[must_use]
+    pub fn with_lane_c_allowed(
+        mut self,
+        allowed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    ) -> Self {
+        self.lane_c_allowed = allowed;
+        self
     }
 
     /// #221：挂上 Lane C 的档位行为（确认通道 / bypass 放行）。
@@ -1044,6 +1064,21 @@ impl ApprovalStack {
         mode: ApprovalMode,
         prompt: impl Fn(&ApprovalRequest) -> PromptAnswer + Send + Sync + 'static,
     ) -> Self {
+        Self::new_with_lane_c_allowed(mode, prompt, None)
+    }
+
+    /// **会话级 Lane C 记忆**：与 [`ApprovalStack::new`] 同构，但 `a` 记住的命令集合
+    /// 用调用方持有的共享表（`Some`）⇒ 跨轮仍然记住（会话级）。
+    ///
+    /// `None` = 自建临时表（与 `new` 逐字节等价）。调用方（运行时入口）每轮把同一个
+    /// `Arc` 传进来，即可让「本会话总是允许」对 Lane C 也真的跨轮生效。
+    pub fn new_with_lane_c_allowed(
+        mode: ApprovalMode,
+        prompt: impl Fn(&ApprovalRequest) -> PromptAnswer + Send + Sync + 'static,
+        lane_c_allowed: Option<
+            std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+        >,
+    ) -> Self {
         let prompt: PromptHook = std::sync::Arc::new(prompt);
         let inner: Box<dyn ApprovalGate> = match mode {
             ApprovalMode::Interactive => Box::new(InteractiveGate::new({
@@ -1070,8 +1105,12 @@ impl ApprovalStack {
         let interactive = Self::lane_c_confirms_in(mode);
         let lane_c_bypass = matches!(mode, ApprovalMode::AutoApprove);
         let released = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let allowed = lane_c_allowed.unwrap_or_else(|| {
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()))
+        });
         let blast = BlastRadiusGate::wrap(inner)
             .with_lane_c_policy(interactive, lane_c_bypass, prompt)
+            .with_lane_c_allowed(allowed)
             .with_release_ledger(std::sync::Arc::clone(&released));
         Self {
             mode,
@@ -2606,6 +2645,86 @@ mod tests {
         assert_eq!(
             same.is_lane_c(),
             crate::tools::blast_radius::is_lane_c("git push origin --delete feature-x")
+        );
+    }
+
+    /// **会话级 Lane C 记忆**：业主按 `a`（AlwaysAllow）记住的命令文本，必须**跨轮**生效。
+    ///
+    /// 旧实现的缺陷：`lane_c_allowed` 建在 `ApprovalStack::new` 内 ⇒ 每轮新建一个栈
+    /// 就丢了上一轮的 `a` 记忆 ⇒「本会话总是允许」只在同一轮内有效、下一轮同一命令
+    /// 又被问（按钮自称会话级却不跨轮）。
+    ///
+    /// 判据（两条必须同时成立）：
+    /// ① 两轮共用同一个 `Arc`（`new_with_lane_c_allowed(Some(arc))`）⇒ 第二轮**不再提问**
+    ///    且直接放行；
+    /// ② `new(...)`（不给共享表）⇒ 第二轮**仍然会问**（既有单轮语义不回归）。
+    #[test]
+    fn lane_c_session_memory_survives_turns() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cmd = "git push origin --delete feature-x";
+
+        // ① 共享集合：第 1 轮问、答 AlwaysAllow；第 2 轮不再问、直接放行。
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let asks = std::sync::Arc::new(AtomicUsize::new(0));
+        let asks_p = std::sync::Arc::clone(&asks);
+        let prompt = move |_req: &ApprovalRequest| {
+            asks_p.fetch_add(1, Ordering::SeqCst);
+            PromptAnswer::AlwaysAllow
+        };
+        let turn1 = ApprovalStack::new_with_lane_c_allowed(
+            ApprovalMode::Interactive,
+            prompt.clone(),
+            Some(std::sync::Arc::clone(&shared)),
+        );
+        assert!(
+            matches!(turn1.gate().approve_bash(cmd), Decision::Allow),
+            "第 1 轮：a 应放行本条"
+        );
+        assert_eq!(asks.load(Ordering::SeqCst), 1, "第 1 轮必须问过一次");
+        let turn2 = ApprovalStack::new_with_lane_c_allowed(
+            ApprovalMode::Interactive,
+            prompt.clone(),
+            Some(std::sync::Arc::clone(&shared)),
+        );
+        assert!(
+            matches!(turn2.gate().approve_bash(cmd), Decision::Allow),
+            "第 2 轮：同一命令应直接放行"
+        );
+        assert_eq!(
+            asks.load(Ordering::SeqCst),
+            1,
+            "第 2 轮不得再提问（a 的会话级记忆必须跨轮有效）"
+        );
+        // 粒度不变（11B）：**另一条** Lane C 命令仍要问。
+        let asked_before = asks.load(Ordering::SeqCst);
+        assert!(
+            matches!(
+                turn2.gate().approve_bash("rm -rf /tmp/other"),
+                Decision::Allow
+            ),
+            "别的命令答 a 后仍放行"
+        );
+        assert_eq!(
+            asks.load(Ordering::SeqCst),
+            asked_before + 1,
+            "不同命令文本必须再问一次（记忆粒度 = 完整命令文本）"
+        );
+
+        // ② 不共享（旧 `new`）：两轮各自新建集合 ⇒ 第 2 轮仍会问（不回归单轮语义）。
+        let asks2 = std::sync::Arc::new(AtomicUsize::new(0));
+        let asks2_p = std::sync::Arc::clone(&asks2);
+        let prompt2 = move |_req: &ApprovalRequest| {
+            asks2_p.fetch_add(1, Ordering::SeqCst);
+            PromptAnswer::AlwaysAllow
+        };
+        for _ in 0..2 {
+            let st = ApprovalStack::new(ApprovalMode::Interactive, prompt2.clone());
+            assert!(matches!(st.gate().approve_bash(cmd), Decision::Allow));
+        }
+        assert_eq!(
+            asks2.load(Ordering::SeqCst),
+            2,
+            "不共享集合时（new）每轮都问 —— 确认修复是通过注入共享表生效的"
         );
     }
 

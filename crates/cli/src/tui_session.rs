@@ -231,6 +231,14 @@ pub trait TermBackend {
     fn is_fullscreen(&self) -> bool {
         false
     }
+    /// **启动 banner**（业主需求 2026-12）：是否在进 TUI 时推一块 ASCII logo + 版本行。
+    ///
+    /// 缺省 `true`（真实终端要看：fullscreen 整屏黑 + 底部输入框会被当成程序报错）。
+    /// [`MockBackend`] 覆写为 `false`：那批 `doc4_*` 选区/几何测试以「启动时文档为空」
+    /// 为前提（硬编码屏幕坐标）——让它们继续测几何，不被 banner 行数挪位。
+    fn shows_startup_banner(&self) -> bool {
+        true
+    }
     /// **#142 DOC-1**：整屏自绘一帧（`lines` = 文档窗口行）。
     /// **#166-perf**：`frame` = 调用方已构好的活动区帧（避免本函数再构一次）。
     fn paint_document(
@@ -3250,6 +3258,49 @@ fn update_skills_reply(
 
 /// `/skills` 台账（#107-T5 S4）：discover 同源平铺——层×id×描述首行 + 计数；
 /// 错误清单 fail-loud 回显（不吞）。
+/// **启动 banner**（业主需求 2026-12）：进 TUI 时在最顶部给一块 ASCII logo + 版本行。
+///
+/// 为什么要有：fullscreen（备用屏）进去是**整屏黑** + 底部输入框，用户以为程序报错了。
+/// 一块 logo + `soxbot x.y.z-<hash>` + 一行提示，让「已就绪、可以打字」一眼可见。
+///
+/// 图形取自品牌标记的形态（`docs/design/brand/brand-spec.md`：前倾的 S + 右下方一点），
+/// 用**纯 ASCII** 画：`S` 用 5 行字符堆出，那个「点」就是右侧的 `.`。
+///
+/// ```text
+///   ____
+///  / ___|     sox.bot
+///  \___ \     soxbot 0.12.3-d49d1d6
+///   ___) |    /help for commands; Esc to quit
+///  |____/ .
+/// ```
+///
+/// **纯函数**（可单测、无 IO）：`version` 由调用方给（`crate::version_line()`），
+/// 提示行取自 i18n 键。**logo 行纯 ASCII**（业主明确要求 ascii 画 logo）；
+/// 提示行按生效语言渲染（zh 面含汉字属预期）。
+#[must_use]
+fn startup_banner(version: &str, lang: soxbot_core::i18n::Lang) -> String {
+    let hint = soxbot_core::i18n::Key::TuiBannerHint.get(lang);
+    let rows: [&str; 3] = ["sox.bot", version, hint];
+    let mut out = String::new();
+    out.push('\n');
+    // 左栏（logo）第 2..5 行与右栏 3 行并排；logo 首行与末行单独成行。
+    out.push_str("  ____\n");
+    for (i, row) in rows.iter().enumerate() {
+        let left = match i {
+            0 => " / ___|",
+            1 => " \\___ \\",
+            _ => "  ___) |",
+        };
+        out.push_str(left);
+        out.push_str("     ");
+        out.push_str(row);
+        out.push('\n');
+    }
+    out.push_str(" |____/ .\n");
+    out.push('\n');
+    out
+}
+
 fn skills_ledger(lib: &soxbot_core::prompt::SkillLibrary) -> String {
     let skills = lib.skills();
     let mut out = soxbot_core::i18n::Key::TuiSkillCount
@@ -6013,6 +6064,107 @@ fn apply_session_model(
     }
 }
 
+/// **无活跃会话时自动建会话**（`model-switch-autocreate`）：仅供 TUI 的 `/model` 族使用。
+///
+/// 为什么需要：TUI 会话是**懒创建**的（发第一条消息才建），而 ADR-063 把模型切换的
+/// 落点从全局 config 下移到了**会话 DB 行** ⇒ 两者撞在一起的结果是「刚启动、还没说话
+/// 就切不了模型」（`✘ 模型切换需要活跃会话（先发消息或 /resume 建会话…）`）。
+/// 那个限制没有任何道理：用户就是想在开聊之前先选模型。
+///
+/// 行为：先按 `/new` 的**同一路径**（`create_session_in(title, Some(scope))`，
+/// 标题用 `TuiTitleNewSess`、作用域键与 `/resume` 同源）建一个会话，回填 `session_cell`，
+/// 再走 [`apply_session_model`] 写会话行——**不碰全局 config**（隔离语义不变）。
+///
+/// 顺序：**先校验模型名再建会话**（模型名非法时不留下一个空会话）。
+/// 库不可用 / 建会话失败 ⇒ 诚实回显（fail-loud，不静默丢切换）。
+fn apply_session_model_for_tui(
+    paths: &RuntimePaths,
+    config: &mut Arc<Config>,
+    store: &Option<soxbot_core::session::SessionStore>,
+    session_cell: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    scope: &str,
+    full: &str,
+) -> String {
+    let lang = crate::tui_style::lang();
+    // `auto` 是全局路由开关（无会话也可切）⇒ 原样走既有臂。
+    if full.trim() == soxbot_runtime::config::AUTO_MODEL {
+        return apply_session_model(paths, config, store, None, full);
+    }
+    let existing = session_cell
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|s| !s.is_empty());
+    if let Some(sid) = existing {
+        return apply_session_model(paths, config, store, Some(&sid), full);
+    }
+    let Some(st) = store else {
+        return soxbot_core::i18n::Key::TuiModelSessionFail
+            .render(lang, &[soxbot_core::i18n::Key::TuiStoreDown.get(lang)]);
+    };
+    // 先校验模型名（失败不建空会话）。
+    let (prov, name) = match full.trim().split_once('/') {
+        Some((p, n)) => (p.trim().to_string(), n.trim().to_string()),
+        None => (config.default_provider.clone(), full.trim().to_string()),
+    };
+    if let Err(e) = validate_model_choice(paths, &name, &prov) {
+        return soxbot_core::i18n::Key::TuiSwitchReject.render(lang, &[&e]);
+    }
+    match st.create_session_in(
+        soxbot_core::i18n::Key::TuiTitleNewSess.get(soxbot_core::i18n::Lang::Zh),
+        Some(scope),
+    ) {
+        Ok(meta) => {
+            if let Ok(mut g) = session_cell.lock() {
+                *g = Some(meta.id.clone());
+            }
+            let short = &meta.id[..8.min(meta.id.len())];
+            format!(
+                "{}{}",
+                soxbot_core::i18n::Key::TuiNewSessOk.render(lang, &[short]),
+                apply_session_model(paths, config, store, Some(&meta.id), full)
+            )
+        }
+        Err(e) => soxbot_core::i18n::Key::TuiCreateFail.render(lang, &[&e.to_string()]),
+    }
+}
+
+/// **确保有活跃会话**（`model-switch-autocreate`）：`/model` 族共用的前置步骤。
+///
+/// 已有活跃会话 ⇒ `Ok(())`（不动）。无 ⇒ 按 `/new` 同一路径建一个并回填 `session_cell`。
+/// 库不可用 / 建会话失败 ⇒ `Err(回显文案)`（fail-loud，不静默丢动作）。
+fn ensure_session_for_model(
+    store: &Option<soxbot_core::session::SessionStore>,
+    session_cell: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    scope: &str,
+) -> Result<(), String> {
+    let lang = crate::tui_style::lang();
+    let existing = session_cell
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|s| !s.is_empty());
+    if existing.is_some() {
+        return Ok(());
+    }
+    let Some(st) = store else {
+        return Err(soxbot_core::i18n::Key::TuiModelSessionFail
+            .render(lang, &[soxbot_core::i18n::Key::TuiStoreDown.get(lang)]));
+    };
+    match st.create_session_in(
+        soxbot_core::i18n::Key::TuiTitleNewSess.get(soxbot_core::i18n::Lang::Zh),
+        Some(scope),
+    ) {
+        Ok(meta) => {
+            if let Ok(mut g) = session_cell.lock() {
+                *g = Some(meta.id);
+            }
+            Ok(())
+        }
+        Err(e) => Err(soxbot_core::i18n::Key::TuiCreateFail.render(lang, &[&e.to_string()])),
+    }
+}
+
 /// `/model` `/thinking` 设置侧：config_ops::set（schema+值域复验·原子写）→ **热生效**
 /// （#112-P1 业主裁决「所有切换立即生效」：盘上重读 → 内存 Arc 重绑——运行中 run 用
 /// 旧快照、下一轮新值；重读失败 fail-loud 降级明示，「下次启动生效」语义退役）。
@@ -6449,6 +6601,15 @@ pub fn run_tui(
 ) -> TuiExit {
     let mut m = StateMachine::new();
     let mut sb = StreamBuffer::new();
+    // **启动 banner**（业主需求 2026-12）：全新启动（没有 `--resume`/`-c` 预置会话）时
+    // 先进一块 ASCII logo + 版本行——fullscreen 是整屏黑，不给任何东西用户会以为程序
+    // 报错了。resume 时不打（那时顶部要留给回放的历史）。
+    if backend.shows_startup_banner()
+        && session_cell.lock().ok().and_then(|g| g.clone()).is_none()
+    {
+        let banner = startup_banner(&crate::version_line(), crate::tui_style::lang());
+        sb.push(&banner);
+    }
     // #112-P6a 行水位：sb 中已确认完整的行数——这些行已 commit 进 scrollback，
     // 不再进活动区（ctx.text 只含 pending 部分）。完整行 = 恰以 \n 收尾的行。
     let mut committed_lines: usize = 0;
@@ -8501,12 +8662,12 @@ pub fn run_tui(
                             (PickKind::Models, Some(full)) => {
                                 // **会话模型隔离**：选择器落点 = 当前会话 DB 行
                                 // （不再写全局 config——其他会话不受影响）。
-                                let sid = session_cell.lock().ok().and_then(|g| g.clone());
-                                sb.push(&apply_session_model(
+                                sb.push(&apply_session_model_for_tui(
                                     &paths,
                                     &mut config,
                                     &store,
-                                    sid.as_deref(),
+                                    &session_cell,
+                                    &scope,
                                     &full,
                                 ));
                             }
@@ -8749,26 +8910,39 @@ pub fn run_tui(
                 frame_dirty = true;
             }
             Key::CtrlP => {
-                // **会话模型隔离**：循环切换落当前会话（无活跃会话 ⇒ 诚实拒绝）。
-                let sid = session_cell.lock().ok().and_then(|g| g.clone());
-                sb.push(&model_cycle(
-                    &paths,
-                    &mut config,
-                    &store,
-                    sid.as_deref(),
-                    true,
-                ));
+                // **会话模型隔离**：循环切换落当前会话；无活跃会话时先自动建会话
+                // （`model-switch-autocreate`：与 `/model` 同口径，不再拒绝）。
+                if let Err(why) =
+                    ensure_session_for_model(&store, &session_cell, &scope)
+                {
+                    sb.push(&why);
+                } else {
+                    let sid = session_cell.lock().ok().and_then(|g| g.clone());
+                    sb.push(&model_cycle(
+                        &paths,
+                        &mut config,
+                        &store,
+                        sid.as_deref(),
+                        true,
+                    ));
+                }
                 frame_dirty = true;
             }
             Key::CtrlShiftP => {
-                let sid = session_cell.lock().ok().and_then(|g| g.clone());
-                sb.push(&model_cycle(
-                    &paths,
-                    &mut config,
-                    &store,
-                    sid.as_deref(),
-                    false,
-                ));
+                if let Err(why) =
+                    ensure_session_for_model(&store, &session_cell, &scope)
+                {
+                    sb.push(&why);
+                } else {
+                    let sid = session_cell.lock().ok().and_then(|g| g.clone());
+                    sb.push(&model_cycle(
+                        &paths,
+                        &mut config,
+                        &store,
+                        sid.as_deref(),
+                        false,
+                    ));
+                }
                 frame_dirty = true;
             }
             Key::ShiftTab => {
@@ -9312,12 +9486,12 @@ pub fn run_tui(
                                 } else {
                                     // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
                                     // **会话模型隔离**：写当前会话 DB 行（全局默认不动）。
-                                    let sid = session_cell.lock().ok().and_then(|g| g.clone());
-                                    sb.push(&apply_session_model(
+                                    sb.push(&apply_session_model_for_tui(
                                         &paths,
                                         &mut config,
                                         &store,
-                                        sid.as_deref(),
+                                        &session_cell,
+                                        &scope,
                                         &name,
                                     ));
                                 }
@@ -11201,12 +11375,12 @@ pub fn run_tui(
                                 } else {
                                     // #112-P4e：先校验 models.json 再落盘（当场拒绝）。
                                     // **会话模型隔离**：写当前会话 DB 行（全局默认不动）。
-                                    let sid = session_cell.lock().ok().and_then(|g| g.clone());
-                                    sb.push(&apply_session_model(
+                                    sb.push(&apply_session_model_for_tui(
                                         &paths,
                                         &mut config,
                                         &store,
-                                        sid.as_deref(),
+                                        &session_cell,
+                                        &scope,
                                         &name,
                                     ));
                                 }
@@ -14456,6 +14630,8 @@ mod tests {
         /// （`#161`）在真空闲时**不做渲染**，而任何活态（运行中 spinner / 事件 / 待收契约 /
         /// 待审批 / 选择器 / 活块）都会**禁止跳过**并渲染，故该标志即「上帧有无活」。
         frame_rendered: std::sync::atomic::AtomicBool,
+        /// 启动 banner 开关（见 [`TermBackend::shows_startup_banner`]）；缺省 false。
+        banner_enabled: std::sync::atomic::AtomicBool,
         /// **#168 F3**：后端创建时刻——`hard_limit` 兜底按**绝对**时长计，
         /// 不依赖「是否还在推进空闲 streak」（门永不开时 streak 不推进，靠它退出）。
         pub(super) created: std::time::Instant,
@@ -14571,7 +14747,15 @@ mod tests {
                 resize_q: std::sync::Mutex::new(std::collections::VecDeque::new()),
                 clipboard: std::sync::Mutex::new(Vec::new()),
                 dump: std::sync::Mutex::new(None),
+                banner_enabled: std::sync::atomic::AtomicBool::new(false),
             }
+        }
+
+        /// 打开 banner（Mock 缺省关：既有的选区/几何测试以「启动文档为空」为前提）。
+        pub(super) fn with_banner(mut self) -> Self {
+            self.banner_enabled
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self
         }
 
         /// **#168**：Esc（取消键）挂到「被取消那一轮已真的启动」之后交付
@@ -14589,6 +14773,7 @@ mod tests {
             self.fullscreen = true;
             self
         }
+
 
         /// **#168 F1**：记账「本帧主循环确实渲染过」（= 上一帧有活）。
         pub(super) fn mark_rendered(&self) {
@@ -14799,6 +14984,11 @@ mod tests {
         }
         fn is_fullscreen(&self) -> bool {
             self.fullscreen
+        }
+        /// 见 [`TermBackend::shows_startup_banner`]：Mock 不显示 banner——那批
+        /// `doc4_*` 选区/几何测试以「启动时文档为空」为前提（硬编码屏幕坐标）。
+        fn shows_startup_banner(&self) -> bool {
+            self.banner_enabled.load(std::sync::atomic::Ordering::SeqCst)
         }
         fn on_resize(&mut self) -> std::io::Result<()> {
             // #149 渲染修复：记账（断言 resize 触发了差分基准失效）。Mock 无真屏可清。
@@ -18693,6 +18883,245 @@ mod tests {
         );
         // 全局态还原（防污染并行测试）。
         crate::tui_theme::install(crate::tui_theme::built_in("dark"));
+    }
+
+    /// **`model-switch-autocreate`**：刚启动（还没发消息）时 `/model` 必须能用——
+    /// 旧实现因为「TUI 会话懒创建」×「模型切换只写会话行」撞在一起，报
+    /// `✘ 模型切换需要活跃会话（先发消息或 /resume 建会话…）`，这个限制没有道理。
+    ///
+    /// 判据（三条）：
+    /// ① 无会话 + 合法模型 ⇒ **自动建会话**（`session_cell` 被回填）+ 写会话行 + 全局不动；
+    /// ② 无会话 + **非法模型** ⇒ 拒绝且**不留下空会话**（先校验再建，不留脏状态）；
+    /// ③ 已有会话 ⇒ 不新建第二个（沿用原会话）。
+    #[test]
+    fn model_switch_autocreates_session_when_none_active() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (mut config, paths, _ws, _info, _tmp) = deps();
+        let sessions_dir = paths.root().join("sessions");
+        let scope = soxbot_core::session::scope_key(&paths.root());
+        let store = Some(
+            soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库"),
+        );
+        let cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+
+        // ② 先测「非法模型」：拒绝且不得留下空会话（先校验、后建会话）。
+        let echo = apply_session_model_for_tui(
+            &paths,
+            &mut config,
+            &store,
+            &cell,
+            &scope,
+            "nosuch",
+        );
+        assert!(
+            echo.contains("切换拒绝") || echo.contains("reject"),
+            "非法模型必须拒绝：{echo}"
+        );
+        assert!(
+            cell.lock().expect("锁").is_none(),
+            "非法模型不得留下空会话（先校验再建）：{echo}"
+        );
+        let n_after_bad = store
+            .as_ref()
+            .expect("store")
+            .list()
+            .map(|v| v.len())
+            .unwrap_or(0);
+        assert_eq!(n_after_bad, 0, "拒绝路径不得建出会话行");
+
+        // ① 无会话 + 合法模型 ⇒ 自动建会话 + 写会话行。
+        let echo = apply_session_model_for_tui(
+            &paths,
+            &mut config,
+            &store,
+            &cell,
+            &scope,
+            "glm-4.7",
+        );
+        assert!(
+            !echo.contains("需要活跃会话") && !echo.contains("requires an active session"),
+            "不得再报「需要活跃会话」：{echo}"
+        );
+        assert!(
+            echo.contains("已生效") || echo.contains("applied"),
+            "应回显已生效：{echo}"
+        );
+        let sid = cell
+            .lock()
+            .expect("锁")
+            .clone()
+            .expect("无会话时 /model 必须自动建出会话并回填 session_cell");
+        let st = store.as_ref().expect("store");
+        assert_eq!(
+            st.get(&sid).expect("读会话").meta.model_name.as_deref(),
+            Some("glm-4.7"),
+            "模型必须写进自动建出的那个会话"
+        );
+        // 隔离判据：全局默认不动。
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).unwrap();
+        assert!(
+            on_disk.contains("\"defaultModel\": \"glm-5.3\""),
+            "自动建会话 + 切模不得改全局默认：{on_disk}"
+        );
+
+        // ③ 已有会话 ⇒ 复用，不新建第二个。
+        let before = st.list().map(|v| v.len()).unwrap_or(0);
+        let echo = apply_session_model_for_tui(
+            &paths,
+            &mut config,
+            &store,
+            &cell,
+            &scope,
+            "glm-5.3",
+        );
+        assert!(echo.contains("已生效") || echo.contains("applied"), "{echo}");
+        let after = st.list().map(|v| v.len()).unwrap_or(0);
+        assert_eq!(before, after, "已有会话时不得再新建一个");
+        assert_eq!(
+            st.get(&sid).expect("读会话").meta.model_name.as_deref(),
+            Some("glm-5.3"),
+            "切换应落在原会话上"
+        );
+    }
+
+    /// **启动 banner**（业主需求 2026-12）：进 TUI 顶部给 ASCII logo + 版本行，
+    /// 否则 fullscreen（整屏黑 + 底部输入框）会被当成程序报错。
+    ///
+    /// 判据：① 含版本串（与 `version_line()` 同源——不另造版本号）；
+    /// ② **纯 ASCII**（不依赖宽字符对齐）；③ 含 logo 的「点」（`|____/ .` 那一行）。
+    #[test]
+    fn startup_banner_has_logo_and_version() {
+        let v = crate::version_line();
+        let b = startup_banner(&v, soxbot_core::i18n::Lang::Zh);
+        assert!(b.contains(&v), "banner 必须带版本行（与 --version 同源）：{b}");
+        assert!(
+            b.contains("|____/ ."),
+            "banner 必须有 logo 的「点」那一行（品牌标记 = S + 点）：{b}"
+        );
+        assert!(b.starts_with('\n'), "banner 顶部留一行空白：{b}");
+        // logo 行必须纯 ASCII（业主明确要求「ascii 字符组成的 logo」）；
+        // 提示行是 i18n 文案（zh 面含汉字属预期，不在此断言）。
+        // logo 本身（每行左栏）必须纯 ASCII——取每行的前 10 列看。
+        for line in b.lines().filter(|l| l.contains("___") || l.contains("|____")) {
+            let left: String = line.chars().take(10).collect();
+            assert!(left.is_ascii(), "logo 左栏必须纯 ASCII：{left:?}");
+        }
+        for lang in soxbot_core::i18n::Lang::ALL {
+            let s = startup_banner(&v, lang);
+            assert!(s.contains(&v), "{lang:?} 面缺版本行：{s}");
+            assert!(s.contains("|____/ ."), "{lang:?} 面缺 logo：{s}");
+        }
+    }
+
+    /// **`model-switch-autocreate` 的其余分支**：已有会话不重建、`auto` 走全局臂、
+    /// 库不可用 / 建会话失败 fail-loud（不静默丢动作）——这些是自动建会话新引入的分支，
+    /// 必须逐条测到（否则新增区域覆盖率掉到下限以下：实测曾 84.74% < 90%）。
+    #[test]
+    fn model_switch_helpers_cover_all_branches() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (mut config, paths, _ws, _info, _tmp) = deps();
+        let sessions_dir = paths.root().join("sessions");
+        let scope = soxbot_core::session::scope_key(&paths.root());
+        let store = Some(soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库"));
+        let cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+
+        // ① `auto` 臂：**走既有全局臂**（这里 decision 未配 ⇒ 原样透传它的拒绝文案，
+        //    证明没有落到自动建会话分支，也不建会话）。
+        let echo = apply_session_model_for_tui(&paths, &mut config, &store, &cell, &scope, "auto");
+        assert!(echo.contains("auto"), "auto 臂应交回 apply_auto_choice：{echo}");
+        assert!(cell.lock().expect("锁").is_none(), "auto 不得建会话");
+
+        // ② store 缺失 ⇒ fail-loud（不静默丢动作）。
+        let echo = apply_session_model_for_tui(&paths, &mut config, &None, &cell, &scope, "glm-4.7");
+        assert!(echo.contains("失败") || echo.contains("fail"), "库不可用须 fail-loud：{echo}");
+        assert!(cell.lock().expect("锁").is_none(), "库不可用不得留会话");
+
+        // ③ `ensure_session_for_model`：已有会话 ⇒ Ok 且不新建；无会话 ⇒ 建一个并回填。
+        let b = std::sync::Arc::new(std::sync::Mutex::new(Some("existing-id".to_string())));
+        assert!(ensure_session_for_model(&store, &b, &scope).is_ok());
+        assert_eq!(b.lock().expect("锁").as_deref(), Some("existing-id"), "已有会话不换");
+        let n_before = store.as_ref().expect("store").list().map(|v| v.len()).unwrap_or(0);
+        let fresh: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        assert!(ensure_session_for_model(&store, &fresh, &scope).is_ok());
+        assert!(fresh.lock().expect("锁").is_some(), "无会话 ⇒ 必须建出并回填");
+        let n_after = store.as_ref().expect("store").list().map(|v| v.len()).unwrap_or(0);
+        assert_eq!(n_after, n_before + 1, "只建一个会话");
+
+        // ④ 库缺失 + **无会话** ⇒ ensure 返回 Err（fail-loud；有会话时提前 Ok 是对的）。
+        let empty: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        assert!(ensure_session_for_model(&None, &empty, &scope).is_err(), "库缺失须 Err");
+        assert!(ensure_session_for_model(&None, &fresh, &scope).is_ok(), "有会话时库缺失也无需建");
+
+        // ⑤ 生产终端（MockBackend 覆盖为 false）⇒ 真实 Terminal 走 shows_startup_banner=true。
+        assert!(!MockBackend::new(Vec::new(), true).shows_startup_banner(), "Mock 不显示 banner");
+    }
+
+    /// **启动 banner 真的进了文档**（`shows_startup_banner` 为 true 时）：Mock 打开
+    /// 该开关跑一遍主循环，最终快照里必须出现 logo 与版本行——否则「banner 只在
+    /// 函数里成立、没接上主循环」这种空洞（旧实现恒假）无人发现。
+    #[test]
+    fn startup_banner_reaches_the_screen_when_enabled() {
+        let mut backend = MockBackend::new(
+            text_keys("目标")
+                .into_iter()
+                .chain([Key::Enter, Key::CtrlC])
+                .collect(),
+            true,
+        )
+        .fullscreen()
+        .with_banner();
+        let backend = doc_loop(backend, vec![RunEvent::TextDelta("行01\n".into())]);
+        let docs = backend.docs.lock().unwrap().clone();
+        let seen = docs
+            .iter()
+            .any(|f| f.iter().any(|l| l.contains("|____/ .")));
+        assert!(seen, "启用 banner 时 logo 必须进文档快照");
+        let ver = docs.iter().any(|f| {
+            f.iter()
+                .any(|l| l.contains(&crate::PLACEHOLDER_VERSION))
+        });
+        assert!(ver, "启用 banner 时版本行必须进文档快照");
+    }
+
+    /// `apply_session_model_for_tui` 的 `provider/model` 写法臂：与短名同效（只写
+    /// 会话行、不改全局），且无会话时同样自动建会话。
+    #[test]
+    fn model_switch_accepts_full_provider_slash_model() {
+        let _g = crate::tui_style::test_lock_globals();
+        let (mut config, paths, _ws, _info, _tmp) = deps();
+        let sessions_dir = paths.root().join("sessions");
+        let scope = soxbot_core::session::scope_key(&paths.root());
+        let store = Some(
+            soxbot_core::session::SessionStore::open(&sessions_dir, None).expect("开库"),
+        );
+        let cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let echo = apply_session_model_for_tui(
+            &paths,
+            &mut config,
+            &store,
+            &cell,
+            &scope,
+            "jingyuan/glm-4.7",
+        );
+        assert!(
+            !echo.contains("需要活跃会话") && !echo.contains("requires an active session"),
+            "全名写法也必须自动建会话：{echo}"
+        );
+        let sid = cell.lock().expect("锁").clone().expect("应建出会话");
+        let st = store.as_ref().expect("store");
+        let v = st.get(&sid).expect("读会话");
+        assert_eq!(v.meta.model_provider.as_deref(), Some("jingyuan"));
+        assert_eq!(v.meta.model_name.as_deref(), Some("glm-4.7"));
+        let on_disk = std::fs::read_to_string(paths.root().join("config.json")).unwrap();
+        assert!(
+            on_disk.contains("\"defaultModel\": \"glm-5.3\""),
+            "全名写法也不得改全局默认：{on_disk}"
+        );
     }
 
     /// #112-P4e：validate_model_choice——缺 models.json ⇒ 明确报加载失败（不静默放行）。

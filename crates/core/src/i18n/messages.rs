@@ -2504,6 +2504,15 @@ catalog! { Key:
         en: "[mcp] warning: {}",
         ja: "[mcp] 注意：{}"
     },
+    /// **TUI 启动时 MCP 组起不来 ⇒ 降级进 TUI**（业主实测回流 2026-12）：
+    /// 旧实现 `exit(1)` ⇒ 任一 MCP server 握手失败就进不去 TUI（典型：`uvx` 首次拉包
+    /// 超 10s 握手窗口）——「更新后第一次进不去、第二次可以」即是它。
+    /// 现在打一行警告并继续（该组 MCP 工具本次不可用，其余能力照常）。
+    McpStartupDegraded = {
+        zh: "⚠ MCP 未就绪（{}）——本次跳过该组工具，其余照常；修好 mcp.json 或重启后可恢复\n",
+        en: "⚠ MCP not ready ({} ) — its tools are skipped this run, everything else works; fix mcp.json or restart to recover\n",
+        ja: "⚠ MCP 未準備（{}）— 今回このグループのツールはスキップ、他は通常どおり；mcp.json を直すか再起動で復帰\n"
+    },
     /// MCP 注记行（`/view-prompt` 面）：`注记：MCP：{已渲染的警告体}\n`。
     McpNoteLine = {
         zh: "注记：MCP：{}\n",
@@ -6250,6 +6259,9 @@ catalog! { Key:
     TuiOuterGuard = { zh: "（/{} 应由外层处理——防御臂）\n", en: "(/{} should be handled by the outer layer — defensive arm)\n", ja: "（/{} は外層で処理 — 防御臂）\n" },
     /// TuiTitleNewSess（恒 zh（expect 载荷/持久化 title 判例））。
     TuiTitleNewSess = { zh: "新会话", en: "New session", ja: "新セッション" },
+    /// **启动 banner 的提示行**（业主需求 2026-12）：进 TUI 时随 logo/版本一起显示。
+    /// 纯 ASCII（避免依赖终端宽字符对齐）；不带换行（banner 自己拼行）。
+    TuiBannerHint = { zh: "/help 看命令 · Esc 随时退出 · 直接打字开始", en: "/help for commands, Esc to quit, just type to start", ja: "/help でコマンド一覧 · Esc で終了 · そのまま入力で開始" },
     /// TuiNewSessOk。
     TuiNewSessOk = { zh: "新会话 {}（后续对话在此续）\n", en: "New session {} (continue here)\n", ja: "新セッション {}（この後の対話はここに続く）\n" },
     /// TuiCreateFail。
