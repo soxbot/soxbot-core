@@ -1,7 +1,7 @@
 # Release Note — 0.12.4（补丁版：四个用户报的 bug + 门禁/夹具加固 + 启动 banner 重做）
 
-> **状态：发布门 round 6 通过（`6a7caf8`）；两轮独立评审 finding 均已整改（待复评确认）** ——本文件为发布门（B 轨）唯一文档产出。
-> 独立评审（MANUAL 步）的结论**以 `docs/tasks/release-0.12.4-review.md`（round 1）与 `docs/tasks/release-0.12.4-review-round2.md`（round 2）为准**（由评审方产出，实现者不预填）。
+> **状态：发布门 round 8 通过（`d0f9aba`）；三轮独立评审 finding 均已整改，第三轮复评为「可放行」** ——本文件为发布门（B 轨）唯一文档产出。
+> 独立评审（MANUAL 步）的结论**以 `docs/tasks/release-0.12.4-review.md`（round 1）、`docs/tasks/release-0.12.4-review-round2.md`（round 2）、`docs/tasks/release-0.12.4-review-round3.md`（round 3，最终评级）为准**（均由评审方产出，实现者不预填）。
 
 - 版本：`0.12.4`
 - 用户友好版：`0-12-4`
@@ -221,14 +221,58 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 本轮为第二轮复评 finding 整改后的重跑（`6a7caf8`：R2-F1..R2-F7）。
 `not_implemented` 处置：**本批无**。
 
+**round 7**（2026-12-26，于 `d0f9aba`，**未通过**，耗时约 10 分钟）——**阻塞**：
+
+```text
+GATE SUMMARY  passed=11 failed=0 not_implemented=0
+CONTRACT COMPAT SUMMARY  passed=3 failed=0 warned=0
+NEGATIVE TESTS SUMMARY  passed=99 failed=2 skipped=0
+RELEASE GATE SUMMARY  version=0.12.4 passed=4 failed=1 not_implemented=0 manual=1 skipped=0
+```
+
+- **1 PREFLIGHT**：通过。
+- **2 GATE-ALL**：`passed=11 failed=0 not_implemented=0`（rc=0）。
+- **3 CONTRACT**：`passed=3 failed=0 warned=0`。
+- **4 NEGATIVE**：`passed=99 failed=2`（rc=1）。
+- **5 MANUAL**：未执行（前序阻塞）。
+
+失败项（唯一根因）：`TC-AC3-2` 的 **BEFORE 快照**里 `unit` 门禁偶发红了一次
+（`passed=8 failed=1 not_implemented=3`），使 BEFORE 的 `failed` 从期望的 0 变成 1，
+于是 `TC-AC3-2` 的「`failed`（不变）期望 [0] 实际 [1]」两条断言同时失败。
+
+- BEFORE 的红项记在即场留痕里：`m3s3_wait_peer_no_run_returns_immediately`
+  报 `resume 成功：网络请求失败 … io: Connection refused (os error 61)`。
+- **不是代码回归**：同一提交（`d0f9aba`）上主仓 `gate.sh all` = 11/0/0；
+  单独跑该用例 **10/10 通过**；连续 6 轮重跑 `soxbot-cli` 的 `intercom` 相关面全绿。
+  即期窗口内 11 轮里只中 1 轮（≈9%），属已登记的既存 socket 竞态族
+  （`docs/tasks/fastlane.md` 曾在 `5893eac` 等批次把 `m3s3_wait_peer_*` 记为既有 flake）。
+- **未做任何判据放宽**：既没跳过、也没弱化 `TC-AC3-2`，也没有调低 NEGATIVE 的断言口径；
+  处置方式是**重跑**（round 8）。
+
+**round 8**（2026-12-26，于 `d0f9aba`，耗时 **440.4 s**，峰值 RSS 15.7 MiB）——**通过**：
+
+```text
+RELEASE GATE SUMMARY  version=0.12.4 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+```
+
+- **1 PREFLIGHT**：工作区干净；触发条件 = 分支 `release/0.12.4`。
+- **2 GATE-ALL**：`passed=11 failed=0 not_implemented=0`（rc=0）。
+- **3 CONTRACT**：`passed=3 failed=0 warned=0`。
+- **4 NEGATIVE**：`passed=100 failed=0 skipped=0`（rc=0）。
+- **5 MANUAL**：见 §4 与 §4d。
+
+round 7 → round 8 之间**零代码改动**（仅重跑）；`d0f9aba` 与 round 8 的受门禁树逐字节相同。
+`not_implemented` 处置：**本批无**。
+
 ## 4. 独立评审（MANUAL 步）
 
 | 项 | 内容 |
 | --- | --- |
 | 评审者 | 独立子代理（发布门 MANUAL 步，独立于实现者） |
 | 评审范围 | `ee0ed5a..ae620b5`（本批 20 笔）+ `ae620b5..HEAD` 4 笔发布流程提交 |
-| 结论 | **可放行**，B 86/100（0 blocker / 2 中 / 4 低 / 1 极低，共 7 条 finding） |
-| 产出文件 | `docs/tasks/release-0.12.4-review.md` |
+| 结论 | **可放行**，B 86/100（0 blocker / 2 中 / 4 低 / 1 极低，共 7 条 finding）；round 2 复评 **需修改** B 84/100；round 3 复评 **可放行**（7/7 闭合 + N1–N3 不阻塞） |
+| 产出文件 | `docs/tasks/release-0.12.4-review.md`（round 1）、`…-review-round2.md`、`…-review-round3.md` |
 | 未决 finding | 见下（F1–F7 均已整改或登记为边界） |
 
 评审逐项核查结果（全部带 `文件:行号` 证据）：6 条用户可见变化与代码一致；本批 63 文件 /
@@ -261,6 +305,20 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 | R2-F5 | 低 | Release Note 状态行与 §6 第 6、7 条、§7 首项仍描述整改前状态 | 状态行改「round 5 通过（`88a3823`）」；§6 第 6/7 条改为「已修」并指向 §4b F4/F5；§7 首项改引 round 5。（**随后由 `47f1599` / `5a569f9` 推进到 round 6** —— 见状态行与 §7 现文） |
 | R2-F6 | 低 | §4 finding 严重度汇总写「3 低」，实为 4 低 | 改为「2 中 / 4 低 / 1 极低」 |
 | R2-F7 | 极低 | `tui_signal.rs` 的 `mod tests` 未跟 `#[cfg(unix)]` 门：非 Unix 下 `install_is_idempotent` 必红 | 给该测试加 `#[cfg(unix)]` 并注理由 |
+
+## 4d. 第三轮复评（round 3）
+
+第三轮独立评审（`docs/tasks/release-0.12.4-review-round3.md`，子代理产出）：**可放行**，
+7/7 前轮整改项闭合，另提 3 条**不阻塞**新发现：
+
+| id | 严重度 | 事由 | 处置 |
+| --- | --- | --- | --- |
+| N1 | 中（不阻塞） | `d_wired_arms_dispatch_sweep` 断言的是 zh-only i18n 文案（`无助手回复可复制`、`正在压缩上下文`、`── 状态 ──`、`消息：1 条`），却未持 `test_lock_globals()`；且它不在 ADR-093 §3b 的 34 条清单里 | **已修**（`d0f9aba`）：给该测试补全局锁；ADR-093 §3b 补记它并明写「§3b 是**按判据扫出的清单**，不是穷尽声明；`读`类测试的漏锁在机械上拦不住（见 §5 边界）」 |
+| N2 | 低 | §4c 的 R2-F5 行仍写「§7 首项改引 round 5」，与当时状态行（round 6）不一致 | 该行补「随后由 `47f1599` / `5a569f9` 推进到 round 6」，保留当时事实；现文状态行/§7 已再推进到 **round 8**（见 §3） |
+| N3 | 低 | §5 原只记 round 1 的评级，而 §4c 写「需修改，B 84/100」，同文件两处口径并存 | §5 改为**三轮评级表**（round 1 B 86 / round 2 B 84 / round 3 可放行）并明写「最终评级：可放行（round 3）」 |
+
+N1 的补锁已实测：669 passed / 0 failed（`cargo test -p soxbot-cli --lib`），
+且新增锁不改变断言文本（只加 `let _g = test_lock_globals();`）。
 
 ## 5. 评分与评级
 
@@ -320,7 +378,7 @@ round 3 复算 7/7 通过；本节按时间顺序保留历次得分作为扣分�
 
 ## 7. 发布动作清单
 
-- [x] 发布门 `failed=0`（**round 6**，`6a7caf8`，`passed=5 failed=0 not_implemented=0 manual=1`；round 5 为 `88a3823`）
+- [x] 发布门 `failed=0`（**round 8**，`d0f9aba`，`passed=5 failed=0 not_implemented=0 manual=1`；round 7 于同提交因既有 socket flake 阻塞，零代码改动重跑通过 —— 见 §3）
 - [ ] 独立评审完成且无未决 finding
 - [ ] `not_implemented` 已由业主明示接受（或本批无）
 - [x] 版本号已按规则递增并提交（0.12.3 → 0.12.4，`z` 段）
