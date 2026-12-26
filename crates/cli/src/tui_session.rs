@@ -356,6 +356,7 @@ fn spawn_user_message_run(
     session_cell: &std::sync::Arc<std::sync::Mutex<Option<String>>>,
     ev_tx: &std::sync::mpsc::Sender<RunEvent>,
     outcome_tx: &std::sync::mpsc::Sender<Option<String>>,
+    session_epoch: &std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> (
     std::sync::Arc<std::sync::atomic::AtomicBool>,
     std::thread::JoinHandle<()>,
@@ -367,9 +368,16 @@ fn spawn_user_message_run(
     let outcome_t = outcome_tx.clone();
     let runner = Arc::clone(runner);
     let cell_t = Arc::clone(session_cell);
+    // **会话代次（ADR-092）**：spawn 时记下当时代次；事件转发 / 生效模型回显 /
+    // 会话 id 回写 / 契约投递都只在代次未变时生效（`/new` 之后旧 run 的一切迟到
+    // 输出都被丢弃，不得落进新会话，更不得把旧会话 id 写回 `session_cell`）。
+    let ep = Arc::clone(session_epoch);
+    let ep_at_spawn = ep.load(std::sync::atomic::Ordering::SeqCst);
     let handle = std::thread::spawn(move || {
         let mut on_event = |ev: &RunEvent| {
-            let _ = tx.send(ev.clone());
+            if ep.load(std::sync::atomic::Ordering::SeqCst) == ep_at_spawn {
+                let _ = tx.send(ev.clone());
+            }
         };
         let r = runner(
             &goal,
@@ -379,6 +387,9 @@ fn spawn_user_message_run(
             &mut on_event,
             on_ask,
         );
+        if ep.load(std::sync::atomic::Ordering::SeqCst) != ep_at_spawn {
+            return; // 会话已切换（/new）⇒ 旧 run 的输出与回写一律作废
+        }
         // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
         emit_effective_model(&tx, &r);
         let _ = outcome_t.send(match r {
@@ -5676,6 +5687,29 @@ pub fn cancel_running(
     had
 }
 
+/// `/new` 时排空旧 run 遗留在通道里的输出（**R2-F3**）。
+///
+/// 代次守卫只拦「代次自增**之后**」的 `send`；而帧内 `ev_rx` 排空发生在 `/new`
+/// 处理之前、`outcome_rx` 契约拉取发生在下一轮 —— 已在通道里排队的旧输出仍会
+/// 落进新会话文档。这里把两条通道排空（`try_recv` 到 `Err`）。
+///
+/// 抽成函数只为一件事：让「排空」这个动作可单测（原先两行内联在宏里，
+/// 宏体在 `run_tui` 内无法被单测直接调用）。
+pub fn drain_stale_run_channels<T, U>(
+    ev_rx: &std::sync::mpsc::Receiver<T>,
+    outcome_rx: &std::sync::mpsc::Receiver<U>,
+) -> (usize, usize) {
+    let mut evs = 0usize;
+    while ev_rx.try_recv().is_ok() {
+        evs += 1;
+    }
+    let mut outs = 0usize;
+    while outcome_rx.try_recv().is_ok() {
+        outs += 1;
+    }
+    (evs, outs)
+}
+
 /// #112-P4e：带兜底的单轮执行（纯逻辑包装，lib 可测）——包装 on_event 跟踪 Finished、
 /// 调 `round`、出口按 [`finished_backfill`] 补发终态帧。
 ///
@@ -6982,6 +7016,11 @@ pub fn run_tui(
 
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<RunEvent>();
     let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
+    // **会话代次（ADR-092）**：每次切会话（`/new`）自增。run 线程在 spawn 时捕获当时
+    // 的代次，其事件转发 / 会话 id 回写 / 契约投递只在代次未变时生效 —— 否则一次
+    // 运行中 `/new` 之后，旧 run 的迟到事件会落进新会话的文档里，更糟的是它结束时
+    // 把**旧会话 id** 写回 `session_cell`，把刚切过去的新会话覆盖掉。
+    let session_epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
     // 异步压缩通道（#166-async-compact）：/compact 不再同步阻塞主循环——
     // compact_now 在后台线程跑，结果经此通道回传，主循环非阻塞轮询。
     // 根因：旧实现同步调用 compact_now（含 LLM 请求）锁住 poll_key ⇒ 输入卡死。
@@ -9377,6 +9416,106 @@ pub fn run_tui(
                         }
                     }};
                 }
+                // **ADR-092**：`/new` 的**唯一**实现——运行中与非运行中共用（此前运行中
+                // 分支没有 `SA::New` 臂，落 `_ => handled = false` 被当作对话文本排队：
+                // 用户敲 `/new` 却看到它变成一句发给模型的话，屏幕也不清）。
+                //
+                // 三条语义（都在这里收口，两个入口不会各自漂移）：
+                // ① **运行中立即生效**：先取消在途 run 并当场脱离运行态（同 Esc 口径），
+                //    再回 idle——不排 ack 展示窗口（用户已明确换会话）。
+                // ② **旧 run 的一切迟到输出作废**：`session_epoch` 自增；旧线程的
+                //    on_event / 生效模型回显 / 会话 id 回写 / 契约投递都带代次守卫
+                //    （否则旧 run 结束时会把**旧会话 id** 写回 `session_cell`，把刚切
+                //    过去的新会话覆盖掉）。
+                // ③ **队列里的输入属于旧会话**：一并丢弃并如实回显（不静默——那些
+                //    提示词本是发给旧会话的，静默漂到新会话执行等于换了上下文）。
+                macro_rules! do_new_session {
+                    () => {{
+                        let mut dropped = 0usize;
+                        if running.is_some() {
+                            let _ = cancel_running(&mut running, &mut contract_grace);
+                            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
+                            // 立刻回 idle（Failed → Idle 是 §4.7 的合法边）。
+                            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
+                            pending_ack = None;
+                            dropped += 1;
+                        }
+                        awaiting_contract = false;
+                        contract_grace = None;
+                        if !run_queue.is_empty() {
+                            dropped += run_queue.len();
+                            run_queue.clear();
+                        }
+                        session_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        // **R2-F3**：代次守卫只拦「自增**之后**」的 send——已在通道里排队
+                        // 的旧 run 输出（帧内 ev 排空早于本宏、契约拉取在下一轮）仍会落进
+                        // 新会话文档。这里把它们排空：ev_rx 里是旧 run 的事件，outcome_rx
+                        // 里是旧 run 的契约，都属旧会话。
+                        let _ = drain_stale_run_channels(&ev_rx, &outcome_rx);
+                        // 屏幕与内存缓冲一起清：切到空会话后不得残留旧会话的任何输出。
+                        committed_lines = 0;
+                        if fullscreen {
+                            doc = crate::tui_document::TuiDocument::new();
+                            viewport = soxbot_shell_tui::viewport::Viewport::new();
+                        }
+                        sb = StreamBuffer::new();
+                        // 活块/瞬时行/工具态同属旧会话的呈现面，一并归零。
+                        live_thinking.clear();
+                        live_tool = None;
+                        thinking_open = false;
+                        producing_open = false;
+                        thinking_started_at = None;
+                        current_tool = None;
+                        events.clear();
+                        retry_ev_count = 0;
+                        intent_failed = false;
+                        first_event_at = None;
+                        if dropped > 0 {
+                            sb.push(&format!(
+                                "{}\n",
+                                crate::tui_style::paint(
+                                    crate::tui_style::Role::ToolErr,
+                                    soxbot_core::i18n::Key::TuiAbortHint
+                                        .get(crate::tui_style::lang())
+                                )
+                            ));
+                        }
+                        match &store {
+                            Some(st) => match st.create_session_in(
+                                soxbot_core::i18n::Key::TuiTitleNewSess
+                                    .get(soxbot_core::i18n::Lang::Zh),
+                                Some(&scope),
+                            ) {
+                                Ok(meta) => {
+                                    *session_cell.lock().unwrap_or_else(|_| {
+                                        panic!(
+                                            "{}",
+                                            soxbot_core::i18n::Key::TuiLockSessCell
+                                                .get(crate::tui_style::lang())
+                                        )
+                                    }) = Some(meta.id.clone());
+                                    // 清物理屏幕：sb 重置只清内存缓冲，终端 scrollback 里
+                                    // 已 commit 的旧文字仍在屏幕上——必须 on_resize() 清
+                                    // 可视区 + content_row 归零（与 Key::Resize 同源）。
+                                    let _ = backend.on_resize();
+                                    sb.push(&soxbot_core::i18n::Key::TuiNewSessOk.render(
+                                        crate::tui_style::lang(),
+                                        &[&meta.id[..8.min(meta.id.len())]],
+                                    ));
+                                    frame_dirty = true;
+                                }
+                                Err(e) => sb.push(
+                                    &soxbot_core::i18n::Key::TuiCreateFail
+                                        .render(crate::tui_style::lang(), &[&(e).to_string()]),
+                                ),
+                            },
+                            None => sb.push(
+                                soxbot_core::i18n::Key::TuiStoreDown
+                                    .get(crate::tui_style::lang()),
+                            ),
+                        }
+                    }};
+                }
                 if approval_wait.is_some() {
                     continue; // 审批态：仅 y/a/n 作答
                 }
@@ -9430,6 +9569,12 @@ pub fn run_tui(
                                 exit_gate!()
                             }
                             SA::Reload => do_reload!(),
+                            // **ADR-092**：`/new` 与「是否在运行」无关——与 `/quit`、`/reload`
+                            // 同款即时消费。此前缺臂 ⇒ 落 `_ => handled = false` 被当作对话
+                            // 文本排队（用户敲 `/new` 却把它当一句话发给模型，屏幕也不清）。
+                            // 实现与非运行态**同一宏**：取消在途 run + 丢弃旧 run 的迟到输出
+                            // （代次守卫）+ 清屏 + 建新会话。
+                            SA::New => do_new_session!(),
                             SA::Runs => {
                                 // 排队态拦截块内 running 必 Some——运行数写死 1。
                                 sb.push(&soxbot_core::i18n::Key::TuiRunsLine.render(
@@ -11181,53 +11326,10 @@ pub fn run_tui(
                                         .render(crate::tui_style::lang(), &[&format!("{other:?}")]),
                                 );
                             }
-                            SA::New => match &store {
-                                Some(st) => match st.create_session_in(
-                                    soxbot_core::i18n::Key::TuiTitleNewSess
-                                        .get(soxbot_core::i18n::Lang::Zh),
-                                    Some(&scope),
-                                ) {
-                                    Ok(meta) => {
-                                        *session_cell.lock().unwrap_or_else(|_| {
-                                            panic!(
-                                                "{}",
-                                                soxbot_core::i18n::Key::TuiLockSessCell
-                                                    .get(crate::tui_style::lang())
-                                            )
-                                        }) = Some(meta.id.clone());
-                                        // 清屏：切到空新会话后，内容区不得残留旧会话输出。
-                                        // 全屏 = 重置文档 + 视口；regular = 清空 scrollback。
-                                        // 与 `resume_into` 全屏分支同口径（重建 StreamBuffer）。
-                                        // #161：行水位必须同步归零——否则 `pending_tail_fast`
-                                        // 仍按旧水位切片，新回显既不进 scrollback 也不进活动区。
-                                        committed_lines = 0;
-                                        if fullscreen {
-                                            doc = crate::tui_document::TuiDocument::new();
-                                            viewport = soxbot_shell_tui::viewport::Viewport::new();
-                                        }
-                                        sb = StreamBuffer::new();
-                                        // 清物理屏幕：sb 重置只清内存缓冲，
-                                        // 终端 scrollback 里已 commit 的旧文字
-                                        // 仍在屏幕上——必须 on_resize() 清可视区
-                                        // + content_row 归零，否则旧内容残留。
-                                        // （与 Key::Resize 同源：清屏 + 失效差分基准。）
-                                        let _ = backend.on_resize();
-                                        sb.push(&soxbot_core::i18n::Key::TuiNewSessOk.render(
-                                            crate::tui_style::lang(),
-                                            &[&meta.id[..8.min(meta.id.len())]],
-                                        ));
-                                        frame_dirty = true;
-                                    }
-                                    Err(e) => sb.push(
-                                        &soxbot_core::i18n::Key::TuiCreateFail
-                                            .render(crate::tui_style::lang(), &[&(e).to_string()]),
-                                    ),
-                                },
-                                None => sb.push(
-                                    soxbot_core::i18n::Key::TuiStoreDown
-                                        .get(crate::tui_style::lang()),
-                                ),
-                            },
+                            // **ADR-092**：与非运行态**同一实现**（`do_new_session!`）——
+                            // 旧实现无此臂，`/new` 落 `_ => handled = false` 被当作对话
+                            // 文本排队（用户敲 /new 却发出去一句话）。
+                            SA::New => do_new_session!(),
                             SA::Resume => match &store {
                                 Some(st) => {
                                     let raw = args.trim();
@@ -11774,6 +11876,7 @@ pub fn run_tui(
                                             &session_cell,
                                             &ev_tx,
                                             &outcome_tx,
+                                            &session_epoch,
                                         );
                                         begin_run(
                                             &mut running,
@@ -11819,6 +11922,7 @@ pub fn run_tui(
                                                     &session_cell,
                                                     &ev_tx,
                                                     &outcome_tx,
+                                                    &session_epoch,
                                                 );
                                                 begin_run(
                                                     &mut running,
@@ -12375,9 +12479,14 @@ pub fn run_tui(
                         // `approval.mode`）；缺省 `auto` ⇒ 不再逐条问。
                         let approval_policy = info.approval_policy;
                         let cell_t = Arc::clone(&session_cell);
+                        // **会话代次（ADR-092）**：见 `spawn_user_message_run` 同名说明。
+                        let ep = Arc::clone(&session_epoch);
+                        let ep_at_spawn = ep.load(std::sync::atomic::Ordering::SeqCst);
                         let handle = std::thread::spawn(move || {
                             let mut on_event = |ev: &RunEvent| {
-                                let _ = tx.send(ev.clone());
+                                if ep.load(std::sync::atomic::Ordering::SeqCst) == ep_at_spawn {
+                                    let _ = tx.send(ev.clone());
+                                }
                             };
                             let r = runner(
                                 &goal,
@@ -12387,6 +12496,9 @@ pub fn run_tui(
                                 &mut on_event,
                                 on_ask,
                             );
+                            if ep.load(std::sync::atomic::Ordering::SeqCst) != ep_at_spawn {
+                                return; // 会话已切换（/new）⇒ 旧 run 的输出与回写一律作废
+                            }
                             // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
                             emit_effective_model(&tx, &r);
                             // 交付契约走专用 outcome 通道（#94：与 RunEvent 队列解耦）。
@@ -12703,10 +12815,15 @@ pub fn run_tui(
                 let on_ask = on_ask.clone();
                 let approval_policy = info.approval_policy;
                 let cell_t = Arc::clone(&session_cell);
+                // **会话代次（ADR-092）**：见 `spawn_user_message_run` 同名说明。
+                let ep = Arc::clone(&session_epoch);
+                let ep_at_spawn = ep.load(std::sync::atomic::Ordering::SeqCst);
                 let run_req = text.clone();
                 let handle = std::thread::spawn(move || {
                     let mut on_event = |ev: &RunEvent| {
-                        let _ = tx.send(ev.clone());
+                        if ep.load(std::sync::atomic::Ordering::SeqCst) == ep_at_spawn {
+                            let _ = tx.send(ev.clone());
+                        }
                     };
                     let r = runner(
                         &run_req,
@@ -12716,6 +12833,9 @@ pub fn run_tui(
                         &mut on_event,
                         on_ask,
                     );
+                    if ep.load(std::sync::atomic::Ordering::SeqCst) != ep_at_spawn {
+                        return; // 会话已切换（/new）⇒ 旧 run 的输出与回写一律作废
+                    }
                     // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
                     emit_effective_model(&tx, &r);
                     let _ = outcome_t.send(match r {
@@ -12770,9 +12890,14 @@ pub fn run_tui(
                 let on_ask = on_ask.clone();
                 let approval_policy = info.approval_policy; // ADR-027（同上）
                 let cell_t = Arc::clone(&session_cell);
+                // **会话代次（ADR-092）**：见 `spawn_user_message_run` 同名说明。
+                let ep = Arc::clone(&session_epoch);
+                let ep_at_spawn = ep.load(std::sync::atomic::Ordering::SeqCst);
                 let handle = std::thread::spawn(move || {
                     let mut on_event = |ev: &RunEvent| {
-                        let _ = tx.send(ev.clone());
+                        if ep.load(std::sync::atomic::Ordering::SeqCst) == ep_at_spawn {
+                            let _ = tx.send(ev.clone());
+                        }
                     };
                     let r = runner(
                         &next,
@@ -12782,6 +12907,9 @@ pub fn run_tui(
                         &mut on_event,
                         on_ask,
                     );
+                    if ep.load(std::sync::atomic::Ordering::SeqCst) != ep_at_spawn {
+                        return; // 会话已切换（/new）⇒ 旧 run 的输出与回写一律作废
+                    }
                     // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
                     emit_effective_model(&tx, &r);
                     let _ = outcome_t.send(match r {
@@ -14061,6 +14189,7 @@ mod tests {
         let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
         let cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
             std::sync::Arc::new(std::sync::Mutex::new(None));
+        let epoch = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let (cancel, handle) = spawn_user_message_run(
             "评审目标".to_string(),
             &runner,
@@ -14069,6 +14198,7 @@ mod tests {
             &cell,
             &ev_tx,
             &outcome_tx,
+            &epoch,
         );
         handle.join().expect("线程不 panic");
         let got = outcome_rx.recv().expect("outcome 必达");
@@ -14095,6 +14225,7 @@ mod tests {
         let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
         let cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
             std::sync::Arc::new(std::sync::Mutex::new(None));
+        let epoch = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let (_cancel, handle) = spawn_user_message_run(
             "x".to_string(),
             &runner,
@@ -14103,6 +14234,7 @@ mod tests {
             &cell,
             &ev_tx,
             &outcome_tx,
+            &epoch,
         );
         handle.join().expect("线程不 panic");
         assert_eq!(
@@ -14110,6 +14242,71 @@ mod tests {
             Some("契约行")
         );
         assert_eq!(cell.lock().unwrap().as_deref(), Some("sess-1"));
+    }
+
+    /// **ADR-092**：会话代次守卫——`/new` 之后旧 run 的迟到输出必须作废。
+    ///
+    /// 缺陷形态：`session_cell` 无代次，run 线程结束时无条件写回 `o.session_id`。
+    /// 运行中 `/new` 切到新会话后，旧 run 结束会把**旧会话 id** 写回 cell，把刚切
+    /// 过去的新会话覆盖掉；旧 run 的 `TextDelta` 还会落进新会话的文档。
+    ///
+    /// 断言（三个守卫各一条）：
+    /// ① 代次已变 ⇒ `on_event` 不转发（`ev_rx` 收不到旧 run 的 delta）；
+    /// ② 代次已变 ⇒ 不写 `session_cell`（保持 `/new` 写入的新 id）；
+    /// ③ 代次已变 ⇒ 不投递契约（`outcome_rx` 无消息，主循环不会把旧契约入流）。
+    #[test]
+    fn session_epoch_guard_discards_stale_run_output() {
+        let runner: std::sync::Arc<RunFn> = std::sync::Arc::new(|_g, _at, _p, _c, on_event, _ask| {
+            // 模拟「跑到一半被 /new 打断」：先发一个 delta（此时代次可能已变），
+            // 再返回一个带 session_id 的成功结果。
+            on_event(&RunEvent::TextDelta("旧会话的迟到输出".into()));
+            Ok(RunOnceOutcome {
+                contract: "旧契约".to_string(),
+                session_id: "old-sess".to_string(),
+                model_text: String::new(),
+                ok: true,
+                compact_cost_tokens: 0,
+                effective_model: "old/model".to_string(),
+            })
+        });
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel::<RunEvent>();
+        let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
+        let cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Some("new-sess".to_string())));
+        let epoch = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+        // 代次在 spawn 之后、run 结束之前被 /new 自增 ⇒ 用 0 起、在 runner 里自增。
+        epoch.store(0, std::sync::atomic::Ordering::SeqCst);
+        let ep_for_runner = Arc::clone(&epoch);
+        let runner_inner = Arc::clone(&runner);
+        let runner: std::sync::Arc<RunFn> = Arc::new(move |g, at, p, c, oe, ask| {
+            // /new 发生：代次自增（模拟用户中途敲 /new）
+            ep_for_runner.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            runner_inner(g, at, p, c, oe, ask)
+        });
+        let (_cancel, handle) = spawn_user_message_run(
+            "x".to_string(),
+            &runner,
+            None,
+            soxbot_runtime::ApprovalPolicy::Ask,
+            &cell,
+            &ev_tx,
+            &outcome_tx,
+            &epoch,
+        );
+        handle.join().expect("线程不 panic");
+        assert!(
+            ev_rx.try_recv().is_err(),
+            "代次已变 ⇒ 旧 run 的 on_event 不得转发（否则落进新会话文档）"
+        );
+        assert_eq!(
+            cell.lock().unwrap().as_deref(),
+            Some("new-sess"),
+            "代次已变 ⇒ 旧 run 不得把旧会话 id 写回 session_cell"
+        );
+        assert!(
+            outcome_rx.try_recv().is_err(),
+            "代次已变 ⇒ 旧契约不得投递（否则主循环把旧契约入流）"
+        );
     }
 
     /// #173 M2：自定义命令模板 `$ARGS` 展开（三态：占位替换/空参原样/无占位追加）。
@@ -15516,6 +15713,8 @@ mod tests {
     /// 不存在模型 ⇒ select Config Err，毫秒级无网络）。
     #[test]
     fn spawn_delegate_run_delivers_outcome_via_done_channel() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, _info, _deps_tmp) = deps();
         std::fs::create_dir_all(paths.root().join("roles")).unwrap();
         std::fs::write(paths.root().join("roles").join("quick.md"), "快速角色").unwrap();
@@ -16837,6 +17036,7 @@ mod tests {
     /// 与 Err 臂（取消文案 / 原文回显 + Finished）全驱。
     #[test]
     fn chain_done_render_arms() {
+        let _g = crate::tui_style::test_lock_globals();
         let reg = Arc::new(soxbot_runtime::subagent::SubagentRegistry::new());
         let (h, _) = reg.register(None, "g".into());
         // ① Ok 全绿 ⇒ Idle。
@@ -16940,6 +17140,7 @@ mod tests {
     /// 有参则寻址到具体子代理，只置该子代理自己的 cancel 旗标。
     #[test]
     fn s4_slash_cancel_subagent_routes_by_handle() {
+        let _g = crate::tui_style::test_lock_globals();
         let reg = soxbot_runtime::subagent::SubagentRegistry::new();
         let (a, _) = reg.register(None, "a".into());
         let (b, _) = reg.register(None, "b".into());
@@ -16988,6 +17189,7 @@ mod tests {
     /// 找不到输出文件时如实报错（不静默）。
     #[test]
     fn s5_slash_bg_routes_and_reports_missing_file() {
+        let _g = crate::tui_style::test_lock_globals();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         std::fs::create_dir_all(root.join("bg-tasks")).unwrap();
@@ -17050,6 +17252,7 @@ mod tests {
     /// `delegate_resume_end_to_end_with_steer_drain` 证明）。
     #[test]
     fn slash_send_wait_subagents_deterministic_arms() {
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let ws = tempfile::tempdir().unwrap();
         let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(paths.root(), ws.path());
@@ -17433,6 +17636,7 @@ mod tests {
     /// #108-R6 补测：斜杠守卫臂一趟走查（fork/export 无会话·import 拒·logout 用法·cancel 无任务）。
     #[test]
     fn slash_guard_arms_walkthrough() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys: Vec<Key> = Vec::new();
         for cmd in [
             "/fork",
@@ -17498,6 +17702,7 @@ mod tests {
     /// #108-T8 波5：斜杠命令安全臂马拉松（store=None 语境——F4 预检臂不触真钥匙串）。
     #[test]
     fn t8_slash_safe_arms_marathon() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys: Vec<Key> = Vec::new();
         for cmd in [
             "/skills",
@@ -17581,6 +17786,7 @@ mod tests {
     /// #108-T8 波5：store 武装——export 拒/成双臂 + nodes 空态 + import Ok 切换臂。
     #[test]
     fn t8_store_armed_export_import_nodes() {
+        let _g = crate::tui_style::test_lock_globals();
         // #111-D5（F6 真清偿）：deps() tempdir 化后，同径开库 = deps 根/sessions——
         // 与 run_tui 内生库同径同 journal；并行互踩与陈影预清理一并退役。
         let (config, paths, workspace, info, deps_tmp) = deps();
@@ -17649,6 +17855,8 @@ mod tests {
     /// #111-D1：/new 接线后真建会话（原 M1a fallback 臂随全接线退役）。
     #[test]
     fn unknown_slash_command_echoes_hint() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             [
                 Key::Char('/'),
@@ -18047,6 +18255,7 @@ mod tests {
     /// T3：审批态 Esc ⇒ 拒绝并级联取消；空闲 Esc ⇒ 清行（不误触）。
     #[test]
     fn esc_in_approval_denies_and_cancels() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::with_approval_gate(
             text_keys("任务")
                 .into_iter()
@@ -18256,9 +18465,9 @@ mod tests {
                 .chain([Key::Enter, Key::Esc, Key::Esc])
                 .chain(text_keys("/thinking"))
                 .chain([Key::Enter])
-                // 会话类（handled=false）与未知命令（parse Err）——回落排队，出队执行。
-                .chain(text_keys("/new"))
-                .chain([Key::Enter])
+                // 未知命令（parse Err）——回落排队，出队执行。
+                // **ADR-092**：`/new` 已不再是这一族（运行中即时消费 + 走共用宏），
+                // 它自己的行为由 `slash_new_during_run_takes_effect_immediately` 验。
                 .chain(text_keys("/nosuch"))
                 .chain([Key::Enter])
                 .chain(text_keys("/cancel"))
@@ -18322,8 +18531,8 @@ mod tests {
         assert_eq!(exit, TuiExit::Quit);
         assert_eq!(
             goals.lock().unwrap().as_slice(),
-            ["你好", "第二", "/new", "/nosuch"],
-            "出队保持原顺序；会话类/未知命令回落排队（goal 保留原输入）"
+            ["你好", "第二", "/nosuch"],
+            "出队保持原顺序；未知命令回落排队（goal 保留原输入）；/new 不在此列（ADR-092）"
         );
         // 排队提示在第一轮运行期间入帧（第二轮输入先于其结束到达）。
         assert!(
@@ -18368,6 +18577,7 @@ mod tests {
     ///（覆盖 #99 T5 队满臂；goals 实证第 17 条未入队）。
     #[test]
     fn queue_full_rejects_17th_input() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys = text_keys("你好");
         keys.push(Key::Enter);
         for n in 1..=17 {
@@ -18752,6 +18962,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **R2-F3**：`/new` 时排空旧 run 遗留在通道里的输出。
+    ///
+    /// 代次守卫只拦「自增之后」的 send；而帧内 `ev_rx` 排空发生在 `/new` 处理之前、
+    /// 契约拉取发生在下一轮 —— 已在通道里排队的旧输出仍会落进新会话文档。
+    #[test]
+    fn drain_stale_run_channels_empties_both_channels() {
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel::<RunEvent>();
+        let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
+        ev_tx
+            .send(RunEvent::TextDelta("旧会话的迟到输出".into()))
+            .expect("send ev");
+        ev_tx
+            .send(RunEvent::TextDelta("旧会话的第二条".into()))
+            .expect("send ev2");
+        outcome_tx.send(Some("旧契约".into())).expect("send out");
+        let (n_ev, n_out) = drain_stale_run_channels(&ev_rx, &outcome_rx);
+        assert_eq!(n_ev, 2, "两条旧事件必须被排空");
+        assert_eq!(n_out, 1, "一条旧契约必须被排空");
+        assert!(ev_rx.try_recv().is_err(), "排空后 ev_rx 必须为空");
+        assert!(outcome_rx.try_recv().is_err(), "排空后 outcome_rx 必须为空");
+        // 幂等：再排一次是 0/0，不 panic。
+        assert_eq!(drain_stale_run_channels(&ev_rx, &outcome_rx), (0, 0));
+    }
+
+    /// 补回 `#[test]`：这条测试在 #152 之后丢了属性（与 S2 验收测试同类的「属性被
+    /// 插入挤掉」缺陷），测试收集器一直没跑它（`--list` 里查不到该名）。
+    #[test]
     fn cancel_running_detaches_and_opens_contract_grace() {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let h = std::thread::spawn(|| {});
@@ -18805,6 +19042,8 @@ mod tests {
     /// 热切换（✔ 主题已切换 + 持久化「已生效」）→ /settings 显示 theme 值。
     #[test]
     fn theme_switch_view_reject_and_hot_install() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("/theme")
                 .into_iter()
@@ -19408,6 +19647,8 @@ mod tests {
     /// 配置不动（热生效不发生）；合法模型照常「已生效」。
     #[test]
     fn model_switch_validates_against_models_json() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("/model nosuch")
                 .into_iter()
@@ -20403,6 +20644,7 @@ mod tests {
     /// #106-T6：/role——切换（下一轮生效）/off/未知 fail-closed 列清单。
     #[test]
     fn role_slash_switch_and_fail_closed() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("/role")
                 .into_iter()
@@ -20725,6 +20967,11 @@ mod tests {
 
     #[test]
     fn d_wired_arms_dispatch_sweep() {
+        // 本测的探针里含 zh-only i18n 字面量（`-- 状态 --` / `消息：1 条` /
+        // `正在压缩上下文` / `无助手回复可复制` / `会话（本工作区）` 等），它们都由
+        // `lang()` 渲染 ⇒ 必须持锁，否则并发时读到别的测试留下的 En/Ja 会随机红。
+        // （round 3 评审 N1：R2-F2 整改漏项——该名出现在 round 2 点名列里却未补锁。）
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys: Vec<Key> = Vec::new();
         for cmd in [
             "/status",
@@ -20834,6 +21081,7 @@ mod tests {
     /// 已含技能正文 + 参数——即 journal 将落盘的用户消息原文（回放一致的根据）。
     #[test]
     fn p4c_skill_invocation_injects_goal_into_runner() {
+        let _g = crate::tui_style::test_lock_globals();
         // 模式同 `full_conversation_shows_stream_and_contract`：提交一轮后由 idle 帧收尾。
         let keys: Vec<Key> = text_keys("/demo 总结 report.md")
             .into_iter()
@@ -20917,6 +21165,7 @@ mod tests {
     /// 这直接防「打错内置命令（`/modle`）被带到技能目录里去」。
     #[test]
     fn p4c_unknown_slash_fails_loud_without_run() {
+        let _g = crate::tui_style::test_lock_globals();
         let keys: Vec<Key> = text_keys("/modle")
             .into_iter()
             .chain([Key::Enter])
@@ -20983,6 +21232,7 @@ mod tests {
     /// #106-T7 扫臂2：诚实支——空回车 / /fork 用法与消息不足 / /export 拒覆写 / /cancel 带参。
     #[test]
     fn slash_arm_honest_branches() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("")
                 .into_iter()
@@ -21145,6 +21395,91 @@ mod tests {
         );
     }
 
+    /// **ADR-092**：运行中 `/new` 必须**立即生效**，不得被当作对话文本排队。
+    ///
+    /// 缺陷形态（业主实测）：启动/`/new` 后选模型报「需要活跃会话」；另一面是
+    /// 运行中敲 `/new` 没有 `SA::New` 臂 ⇒ 落 `_ => handled = false` 被当作
+    /// **对话文本入队**，出队后作为新一轮 goal 发给模型——用户敲的命令变成了
+    /// 一句话，屏幕也不清。此测以「runner 慢 300ms」保证 `/new` 送达时 running
+    /// 仍为 Some（复现缺陷的必要条件），断言三件事：
+    /// ① 退出码 Quit（没有卡死）；
+    /// ② `/new` **从未**作为 goal 进入 runner（旧行为会进）；
+    /// ③ 新会话已建（`新会话` 回显上屏）且屏幕被清（`on_resize` 被调用）。
+    #[test]
+    fn slash_new_during_run_takes_effect_immediately() {
+        let _g = crate::tui_style::test_lock_globals();
+        let mut backend = MockBackend::new(
+            text_keys("跑一轮")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/new"))
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, _cancel, on_event, _ask| {
+            goals2.lock().unwrap().push(goal.to_string());
+            // runner 慢 300ms ⇒ 保证 `/new` 提交时 running 仍为 Some。
+            std::thread::sleep(Duration::from_millis(300));
+            on_event(&RunEvent::Finished(
+                soxbot_core::agent::RunOutcome::Succeeded,
+            ));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            Arc::new(std::sync::Mutex::new(None::<String>)),
+            Arc::new(std::sync::Mutex::new(None::<String>)),
+            Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+            None,
+        );
+
+        assert_eq!(exit, TuiExit::Quit, "运行中 /new 后仍应能正常退出");
+        let g = goals.lock().unwrap();
+        assert_eq!(
+            g.as_slice(),
+            ["跑一轮"],
+            "运行中 /new 不得作为 goal 入队发给模型（旧缺陷：落 handled=false 被排队）"
+        );
+        assert!(
+            backend.frames_contain("新会话"),
+            "/new 立即生效：新会话回显必须上屏"
+        );
+        assert!(
+            backend.on_resize_called(),
+            "/new 立即生效：必须清物理屏幕（on_resize）"
+        );
+    }
+
     /// **#215 回归（根因② 余项）**：runner 未结束时提交 `/quit` 必须退出，不得排队。
     ///
     /// 缺陷形态：运行中斜杠分支此前没有 `SA::Quit` 臂，`/quit` 落 `_ => handled = false`
@@ -21153,6 +21488,7 @@ mod tests {
     /// 断言口径：(1) 退出码 = Quit；(2) `/quit` 字面不得以「已排队」回显出现在任何界面。
     #[test]
     fn quit_during_run_exits_instead_of_queueing() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("跑一轮")
                 .into_iter()
@@ -21233,6 +21569,7 @@ mod tests {
     /// 用坏技能根制造可识别的重载错误项，证明走的是重载逻辑而非排队分支。
     #[test]
     fn reload_during_run_reloads_instead_of_queueing() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("跑一轮")
                 .into_iter()
@@ -21400,6 +21737,7 @@ mod tests {
     /// #106-T5：/runs（队列可见性）+ /cancel 无运行诚实回显。
     #[test]
     fn runs_and_cancel_echo_state() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut backend = MockBackend::new(
             text_keys("/runs")
                 .into_iter()
@@ -22791,6 +23129,7 @@ mod tests {
     /// #111-D2（W2 补盖）：/reload 错误臂——extra 根指向文件 ⇒ discover 错误清单非空。
     #[test]
     fn d_reload_error_arm() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys: Vec<Key> = Vec::new();
         keys.extend(text_keys("/reload"));
         keys.push(Key::Enter);
@@ -22886,6 +23225,7 @@ mod tests {
     /// （root/sessions 造成文件 ⇒ run_tui 内生 open fail-closed ⇒ store=None）。
     #[test]
     fn d_store_unavailable_arms() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys: Vec<Key> = Vec::new();
         for cmd in ["/new", "/resume", "/status", "/compact", "/copy", "/quit"] {
             keys.extend(text_keys(cmd));
@@ -22939,6 +23279,7 @@ mod tests {
     /// #111-D2（W2 补盖）：copy_via_cmd 三臂——true(Ok)/false(非零 Err)/不存在(spawn Err)。
     #[test]
     fn d_copy_via_cmd_arms() {
+        let _g = crate::tui_style::test_lock_globals();
         // Ok 臂（true 吞 stdin 退 0）。
         let ok = copy_via_cmd("true", "hello");
         assert_eq!(ok, Ok(5), "{ok:?}");
@@ -23026,6 +23367,8 @@ mod tests {
     /// #111-D1 / **#149 P1** resume_or_list：**工作区作用域** + 列表 + 唯一前缀切换 + 零匹配。
     #[test]
     fn t_d_resume_or_list() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         use soxbot_core::session::model::Role;
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
@@ -23188,6 +23531,7 @@ mod tests {
     /// （journal 与屏幕一致 ⇒ 回放不出现「视图有、实发无」）。
     #[test]
     fn p4c_skill_goal_is_one_user_message_in_order() {
+        let _g = crate::tui_style::test_lock_globals();
         use soxbot_core::prompt::{Skill, SkillSource};
         let s = Skill::from_content(
             "demo",
@@ -23402,6 +23746,7 @@ mod tests {
     /// #112-P3（F3）：排队内容预览行——编号 + 24 字符截断（纯函数直测·零时序依赖）。
     #[test]
     fn t_p3_queue_preview_lines() {
+        let _g = crate::tui_style::test_lock_globals();
         let mut q: std::collections::VecDeque<Pending> = std::collections::VecDeque::new();
         q.push_back(("第二".to_string(), Vec::new()));
         q.push_back((
@@ -23447,6 +23792,8 @@ mod tests {
     /// #111-D1 config_set_key + settings_summary：真临时根（写配置→set→读回）。
     #[test]
     fn t_d_config_set_and_settings() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         use soxbot_runtime::config_ops;
         let d = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
@@ -23834,6 +24181,7 @@ mod tests {
     /// #111-D1 logs_summary：有文件（名+字节）/ 空目录 / 目录缺失 三态。
     #[test]
     fn t_d_logs_summary() {
+        let _g = crate::tui_style::test_lock_globals();
         let d = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
         // 目录缺失。
@@ -23905,6 +24253,9 @@ mod tests {
     /// 截断（`length`）/ 错误 / 中止三态：消息流里出提示行；成功态**不出**提示行。
     #[test]
     fn tui5_outcome_notice_lines() {
+        // 断言中文文案（`TuiAbortHint` 等取自全局语言）⇒ 必须持语言/主题全局锁：
+        // 并发测试里持锁者会把语言临时切成 Ja/En，不持锁就会随机读到外语而假红。
+        let _g = crate::tui_style::test_lock_globals();
         use soxbot_core::agent::RunOutcome;
         let keys = || -> Vec<Key> { text_keys("目标").into_iter().chain([Key::Enter]).collect() };
         // 「截断」措辞与 pi `Response was truncated before completion.` 同义（本仓中文口径）。
@@ -24100,6 +24451,7 @@ mod tests {
     /// 长结果折叠 ⇒ 溢出提示；`ctrl+o` 后同一活块变成全量（提示消失、末行出现）。
     #[test]
     fn tui4_ctrl_o_expands_live_tool_block() {
+        let _g = crate::tui_style::test_lock_globals();
         let body: String = (1..=30).map(|i| format!("行{i}\n")).collect();
         let events = vec![
             RunEvent::ToolStarted {
@@ -24145,6 +24497,7 @@ mod tests {
     /// 失败态：**错误正文必须可见**（不被折叠吞掉）——Issue 验收口径。
     #[test]
     fn tui4_failed_tool_shows_error_text() {
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![
             RunEvent::ToolStarted {
                 name: "fs_read".into(),
@@ -24202,6 +24555,8 @@ mod tests {
     /// `ctrl+t`：活思考块可逆折叠（收起后帧里没有思考文本；再展开回来）。
     #[test]
     fn tui4_ctrl_t_hides_live_thinking_block() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![
             RunEvent::ReasoningDelta("内部推理内容甲".into()),
             RunEvent::TextDelta("答。".into()),
@@ -25088,6 +25443,7 @@ mod tests {
     /// A 类 #2：后台任务失败（exit ≠ 0）⇒ 红色事件行，含 task_id / exit / 摘要截断。
     #[test]
     fn ev_bg_task_failed_shows_red_event_line() {
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![
             RunEvent::BackgroundTaskStarted {
                 task_id: "bg-1".into(),
@@ -25129,6 +25485,7 @@ mod tests {
     /// A 类 #2 反例：exit == 0 ⇒ 无事件行（成功走任务树，不打扰）。
     #[test]
     fn ev_bg_task_ok_is_silent() {
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![
             RunEvent::BackgroundTaskStarted {
                 task_id: "bg-1".into(),
@@ -25157,6 +25514,7 @@ mod tests {
     /// A 类 #1：后台任务孤儿化（Run 结束被 kill）⇒ 红色事件行。
     #[test]
     fn ev_bg_task_orphaned_shows_red_event_line() {
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![RunEvent::BackgroundTaskOrphaned {
             task_id: "bg-7".into(),
             command: "sleep 60".into(),
@@ -25175,6 +25533,7 @@ mod tests {
     /// A 类 #3：子代理失败 ⇒ 红色事件行；成功 ⇒ 无。
     #[test]
     fn ev_subagent_failed_shows_red_event_line() {
+        let _g = crate::tui_style::test_lock_globals();
         let events = vec![
             RunEvent::SubagentStarted {
                 id: "sa-1".into(),
@@ -26448,6 +26807,7 @@ mod tests {
     /// 下的真实会话转写。
     #[test]
     fn s2_task_handoff_end_to_end_writes_summary() {
+        let _g = crate::tui_style::test_lock_globals();
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -26690,6 +27050,10 @@ data: [DONE]\n\n";
     /// 「正在生成」提示出现且摘要落盘；无锚定的会话 `/quit` ⇒ 直接退出不拦截。
     #[test]
     fn s2_exit_gate_blocks_quit_until_handoff_written() {
+        // 文案断言（中文）⇒ 必须持语言/主题全局锁：并发测试里 `set_lang(Ja/En)` 会把
+        // 全局语种换掉，`frames_contain` 就找不到中文提示（2026-12-25 发布门复现：
+        // 3 次全量 cli lib 跑挂 1 次，置 En 后确定性复现）。
+        let _g = crate::tui_style::test_lock_globals();
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -27056,6 +27420,7 @@ mod session_cli_tests {
     /// `resolve_session_target` 全路径。
     #[test]
     fn resolve_session_target_branches() {
+        let _g = crate::tui_style::test_lock_globals();
         let dir = tmp_dir("resolve");
         for c in [
             SessionChoice::Auto,
@@ -27115,6 +27480,7 @@ mod session_cli_tests {
     /// scrollback（sb）——分隔线 + 消息正文 + 工具块 + 尾标；空/坏 journal 诚实告警。
     #[test]
     fn replay_to_stream_renders_history_into_stream() {
+        let _g = crate::tui_style::test_lock_globals();
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
         let m = st.create_session_in("多轮", Some("/ws")).expect("建会话");
@@ -27394,6 +27760,8 @@ mod session_cli_tests {
     /// 助手层：会话候选**按作用域**取，标签如实（工作区末段 / **位置未知**）。
     #[test]
     fn p2_session_picker_items_scope_and_labels() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let d = tempfile::tempdir().expect("tmp");
         let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
         let a = st.create_session_in("甲", Some("/ws/a")).expect("甲");
@@ -28093,6 +28461,7 @@ mod session_cli_tests {
     /// **文本（已摘附件）+ 附件（已规范化路径）**；回显与附件提示都上屏。
     #[test]
     fn p4a_tui_submit_splits_at_path_into_attachments() {
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, _ws_default, info, _tmp) = deps();
         // 工作区落在**临时目录内**（不污染 `/tmp`；`deps()` 的缺省工作区是 `/tmp`）。
         let ws = paths.root().join("ws");
@@ -29107,6 +29476,8 @@ mod session_cli_tests {
     /// `/resume`+`Tab` 切「全部工作区」（并标注归属未知）；`Esc` 取消；`/model` 列表切换（落盘可复核）。
     #[test]
     fn p2_picker_flow_resume_and_model() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let scope = soxbot_core::session::scope_key(&workspace);
         let sessions_dir = paths.root().join("sessions");
@@ -29204,6 +29575,7 @@ mod session_cli_tests {
     /// 过滤后 Enter ⇒ 切换落盘；Esc（查询非空）先清查询再取消。
     #[test]
     fn p2_picker_model_typing_filters_and_switches() {
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let mut keys: Vec<Key> = Vec::new();
         // ① /model ⇒ 选择器；打字 `4`（过滤出 glm-4.7）⇒ Enter ⇒ 切换落盘。
@@ -29294,6 +29666,8 @@ mod session_cli_tests {
     /// （帧行数变化 ⇒ 文档区自动让位；`Esc` 取消不误伤文档）。
     #[test]
     fn p2_picker_works_in_fullscreen_too() {
+        // 断言中文 i18n 文案（取自全局语言）⇒ 必须持全局锁：并发下持锁者把语言临时切成 Ja/En 会假红。
+        let _g = crate::tui_style::test_lock_globals();
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let scope = soxbot_core::session::scope_key(&workspace);
         let sessions_dir = paths.root().join("sessions");
@@ -29570,6 +29944,7 @@ mod tc_obs_hint_tests {
     /// 零事件 ⇒ 该文案在 110s 里常驻，是**事实错误**（模型早已响应，正在跑的是工具）。
     #[test]
     fn tc_obs_8_tool_running_hint_says_tool_not_connecting() {
+        let _g = crate::tui_style::test_lock_globals();
         let tool = LiveTool {
             name: "bash".into(),
             args: serde_json::json!({"command": "cargo test"}),

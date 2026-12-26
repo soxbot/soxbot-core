@@ -6,7 +6,7 @@
 // 这件事（品牌规范 §2.3 的教训：比例全绿 ≠ 看得见）。
 //
 // 用法：
-//   node scripts/gen-brand-banner.mjs            # 写 crates/cli/src/tui_banner_art.rs
+//   node scripts/gen-brand-banner.mjs            # 写 crates/cli/src/tui_banner_art.inc
 //   node scripts/gen-brand-banner.mjs --check    # 校验现有文件与几何一致（不改文件）
 //
 // 产物：22 行 × 22 列像素区号网格（每个数字 = 该像素属于哪一笔）：

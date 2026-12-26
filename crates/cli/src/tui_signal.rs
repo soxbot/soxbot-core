@@ -89,16 +89,32 @@ pub fn shutdown_requested() -> bool {
 ///
 /// 返回是否安装成功；失败（线程起不来）**不阻塞 TUI**——退化为「进程被杀时 socket
 /// 仍残留」，由下次启动清扫兜底。
+#[cfg(unix)]
 pub fn install() -> bool {
-    if INSTALLED.swap(true, Ordering::SeqCst) {
+    // 已安装 ⇒ 幂等返回 true（不再起第二个线程）。
+    if INSTALLED.load(Ordering::SeqCst) {
         return true;
     }
-    install_with(|| {
+    // **先尝试、再置位**（评审 F4）：旧实现先 `swap(true)` 再 `spawn`，若首次 `spawn`
+    // 失败，后续调用都会早退返回 `true` —— 报告「已安装」而实际没有信号线程。
+    // 现在只有 spawn 成功才置位：失败时下次仍会重试，返回值也与事实一致。
+    let ok = install_with(|| {
         std::thread::Builder::new()
             .name("tui-signal".into())
             .spawn(signal_thread)
             .map(|_| ())
-    })
+    });
+    if ok {
+        INSTALLED.store(true, Ordering::SeqCst);
+    }
+    ok
+}
+
+/// 非 Unix 目标的桩（评审 F5）：本模块只处理 UNIX 信号，非 Unix 不装信号线程
+/// ⇒ 返回 `false`（调用方不阻塞 TUI；socket 由下次启动清扫兜底）。
+#[cfg(not(unix))]
+pub fn install() -> bool {
+    false
 }
 
 /// [`install`] 的可注入内核（线程创建成功与否由 `spawn` 决定——单测可注入失败）。
@@ -112,6 +128,10 @@ fn install_with(spawn: impl FnOnce() -> std::io::Result<()>) -> bool {
 /// 信号线程体：建一个 current-thread runtime，等三个信号中的任意一个。
 ///
 /// 任一环节失败都静默返回（不 panic、不阻塞 TUI）——退化由启动清扫兜底。
+///
+/// 仅 Unix：`tokio::signal::unix` 只在 Unix 可用（评审 F5）。非 Unix 目标上
+/// [`install`] 走下方 `#[cfg(not(unix))]` 的桩（返回 false，不阻塞 TUI）。
+#[cfg(unix)]
 fn signal_thread() {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -132,6 +152,7 @@ fn signal_thread() {
 }
 
 /// 注册 SIGTERM / SIGHUP 两个信号流（任一失败 ⇒ `None`：调用方静默返回）。
+#[cfg(unix)]
 fn register_signals() -> Option<(
     tokio::signal::unix::Signal,
     tokio::signal::unix::Signal,
@@ -199,6 +220,10 @@ mod tests {
     }
 
     /// `install()` 幂等：两次都 true（第二次走早退，不重复起线程）。
+    ///
+    /// **R2-F7**：非 Unix 目标上 `install()` 是恒 `false` 的桩（见 `#[cfg(not(unix))]`），
+    /// 这条断言在那些目标会必红 ⇒ 加 `#[cfg(unix)]` 门。
+    #[cfg(unix)]
     #[test]
     fn install_is_idempotent() {
         assert!(install(), "首次 install 应成功");
