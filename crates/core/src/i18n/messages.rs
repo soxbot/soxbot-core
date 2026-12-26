@@ -3193,6 +3193,14 @@ catalog! { Key:
         en: "running git failed ({}): {}",
         ja: "git の実行に失敗（{}）：{}"
     },
+    /// **S5**：`git` 子命令超时（整组已回收）。`{}` = 子命令，`{}` = 秒数。
+    ///
+    /// 文案必须说清「已终止」——这是真的终止了进程组（不是「正在等」）。
+    TeMsgGitTimeout = {
+        zh: "git `{}` 超过 {}s 未返回，已终止整个进程组（超时不是失败原因不明的等待：仓库可能被锁或有交互钩子）",
+        en: "git `{}` did not return within {}s; the whole process group was terminated (this is a real termination, not an indefinite wait: the repo may be locked or have an interactive hook)",
+        ja: "git `{}` が {} 秒以内に戻らなかったため、プロセスグループ全体を終了しました（無期限の待機ではなく実際の終了です：リポジトリがロックされているか対話フックがある可能性があります）"
+    },
     /// `ToolError` 消息（`TeMsg50`）。
     TeMsg50 = {
         zh: "缺少参数 id（要读取的技能 id，见系统提示 <available_skills> 的 location）",
@@ -3454,6 +3462,42 @@ catalog! { Key:
         zh: "用户在审批提示中拒绝了该文件写入（换方案或明确上报）",
         en: "the user denied this file write at the approval prompt (change approach or report explicitly)",
         ja: "ユーザーが承認プロンプトでこのファイル書き込みを拒否しました（方法を変えるか明示的に報告してください）"
+    },
+    /// **S5**：活动区的「等待业主确认」阶段提示（`{}` = 已等秒数）。
+    ///
+    /// 与 `TuiToolSubmitted`（「等待模型响应」）**刻意不同**：两者在旧实现里共用同一个
+    /// 转轮，业主分不清「模型在跑」与「在等我按键」。等待态必须说清**在等谁**。
+    TuiApprovalWaiting = {
+        zh: "⏸ 等待确认（已等 {}s）——按 y 允许 / a 本会话允许 / n 拒绝",
+        en: "⏸ awaiting your confirmation ({}s so far) — press y to allow / a to allow for this session / n to deny",
+        ja: "⏸ 確認待ち（{} 秒経過）——y で許可 / a で本セッション許可 / n で拒否"
+    },
+    /// **S5**：审批等待超时——bash（fail-closed）。
+    ///
+    /// 与 `ApprUserDeniedBash` **刻意分开**：超时的含义是「没人回答」，不是「人不同意」。
+    /// 旧实现两者共用一个 `Deny` ⇒ daemon 面超时被渲染成「用户拒绝了」（说谎）。
+    ApprApprovalTimeoutBash = {
+        zh: "审批等待超时（无人应答，fail-closed）：该命令未执行。请提高 approval.answerTimeoutMs 或重新发起",
+        en: "approval wait timed out (no answer, fail-closed): the command was not executed. raise approval.answerTimeoutMs or re-run",
+        ja: "承認待ちがタイムアウト（応答なし、fail-closed）：このコマンドは実行されていません。approval.answerTimeoutMs を上げるか再実行してください"
+    },
+    /// **S5**：审批等待超时——网络外发（fail-closed）。
+    ApprApprovalTimeoutNet = {
+        zh: "审批等待超时（无人应答，fail-closed）：该网络外发未执行。请提高 approval.answerTimeoutMs 或重新发起",
+        en: "approval wait timed out (no answer, fail-closed): this network egress was not performed. raise approval.answerTimeoutMs or re-run",
+        ja: "承認待ちがタイムアウト（応答なし、fail-closed）：このネットワーク外部送信は実行されていません。approval.answerTimeoutMs を上げるか再実行してください"
+    },
+    /// **S5**：审批等待超时——文件读（fail-closed）。
+    ApprApprovalTimeoutFsRead = {
+        zh: "审批等待超时（无人应答，fail-closed）：该文件读取未执行。请提高 approval.answerTimeoutMs 或重新发起",
+        en: "approval wait timed out (no answer, fail-closed): this file read was not performed. raise approval.answerTimeoutMs or re-run",
+        ja: "承認待ちがタイムアウト（応答なし、fail-closed）：このファイル読み取りは実行されていません。approval.answerTimeoutMs を上げるか再実行してください"
+    },
+    /// **S5**：审批等待超时——文件写（fail-closed）。
+    ApprApprovalTimeoutFsWrite = {
+        zh: "审批等待超时（无人应答，fail-closed）：该文件写入未执行。请提高 approval.answerTimeoutMs 或重新发起",
+        en: "approval wait timed out (no answer, fail-closed): this file write was not performed. raise approval.answerTimeoutMs or re-run",
+        ja: "承認待ちがタイムアウト（応答なし、fail-closed）：このファイル書き込みは実行されていません。approval.answerTimeoutMs を上げるか再実行してください"
     },
     /// 越界写在提示前加标注（`{}` = 原命令）。
     ApprOutOfScopeAnnotated = { zh: "[越界写] {}", en: "[out-of-scope write] {}", ja: "[スコープ外の書き込み] {}" },
@@ -4394,6 +4438,12 @@ catalog! { Key:
         zh: "审批模式（ADR-027：auto=不逐条审批（缺省，对齐 pi）；ask=交互逐条确认；deny-bash=一律拒绝）",
         en: "approval mode (ADR-027: auto = no per-item approval (default, aligned with pi); ask = interactive per-item confirmation; deny-bash = always reject)",
         ja: "承認モード（ADR-027：auto = 個別承認なし（既定、pi に準拠）；ask = 対話で個別確認；deny-bash = 常に拒否）"
+    },
+    /// **S5**：审批应答超时（单一键，TUI 与 daemon 同源）。
+    SchemaDocApprovalAnswerTimeoutMs = {
+        zh: "审批应答超时毫秒。缺省不超时（等业主作答）；显式配置后到点即 fail-closed 拒绝，且原因与「业主拒绝」区分。注意：等审批期间不计入 run.idleTimeoutSecs（等人不是卡住），但计入 run.maxWallSecs（总预算）",
+        en: "approval answer timeout in milliseconds. when omitted there is no timeout (waits for the owner); when set, the request is denied fail-closed at the deadline with a reason distinct from an owner denial. note: waiting for approval does not count toward run.idleTimeoutSecs (waiting for a human is not a stall) but does count toward run.maxWallSecs (total budget)",
+        ja: "承認応答のタイムアウト（ミリ秒）。省略時はタイムアウトなし（オーナーの回答を待つ）。設定時は期限で fail-closed 拒否し、理由は「オーナーの拒否」と区別される。注意：承認待ちは run.idleTimeoutSecs には算入されない（人間待ちは詰まりではない）が、run.maxWallSecs（総予算）には算入される"
     },
     SchemaDocMaxConcurrent = {
         zh: "全局同时 Run 数上限",

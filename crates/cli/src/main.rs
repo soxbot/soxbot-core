@@ -2519,7 +2519,21 @@ fn cmd_tui(
                 //      （业主 Esc 仍是 `Aborted` ⇒ 不续跑，不变式保留）。
                 // `idle` / `wall` 每轮从配置读（热生效：TUI 每轮重读 config.json）。
                 let mut guardian = soxbot_core::agent::GuardianLedger::new(Vec::new());
-                soxbot_runtime::guardian_run::run_with_guardian(
+                // **S5（longrun-stability）**：等审批不算「无进展」。
+                //
+                // 落法：hook 在发问前后登记同一个 `AwaitWindow`（`wrap_hook_awaits`），
+                // 看门狗读它。**两者必须是同一个 `Arc`**，否则修复不生效——这是本批唯一
+                // 容易接错的缝（`s5_await_window_is_shared_with_hook` 钉死这一点）。
+                //
+                // 为何必须显式：审批阻塞在 `registry.execute` 内部，期间执行核不发任何
+                // `RunEvent` ⇒ S4 的看门狗会把「业主在思考」判成「卡住」，然后取消、
+                // 续跑、再问同一个问题（三轮后「如实暂停」）——错误方向不诚实。
+                let await_window = std::sync::Arc::new(soxbot_runtime::guardian_run::AwaitWindow::new());
+                let on_ask = on_ask
+                    .clone()
+                    .map(|h| soxbot_runtime::guardian_run::wrap_hook_awaits(h, &await_window));
+                let aw = std::sync::Arc::clone(&await_window);
+                soxbot_runtime::guardian_run::run_with_guardian_awaiting(
                     config_r.run.resolved_idle_timeout_secs(),
                     config_r.run.resolved_max_wall_secs(),
                     cancel,
@@ -2551,6 +2565,7 @@ fn cmd_tui(
                         )
                     },
                     on_event_raw,
+                    &aw,
                 )
             },
         )

@@ -1589,7 +1589,7 @@ mod tests {
                 workspace: std::sync::Arc::new(std::path::PathBuf::from("/tmp")),
                 skills: std::sync::Arc::new(soxbot_core::prompt::SkillRoots::default()),
                 policy: crate::ApprovalPolicy::Ask,
-                approval_timeout_ms: 5_000,
+                approval_timeout_ms: Some(5_000),
                 steer_inbox: None,
             },
             std::sync::Arc::new(RunGate::new(&ConcurrencyConfig {
@@ -1669,12 +1669,24 @@ mod tests {
     fn run_driver_config_defaults() {
         let cfg = test_config_for_driver();
         let d = crate::run_driver::RunDriver::from_config(
-            std::sync::Arc::new(cfg),
+            std::sync::Arc::new(cfg.clone()),
             std::sync::Arc::new(test_paths()),
             std::sync::Arc::new(std::path::PathBuf::from("/tmp")),
             std::sync::Arc::new(soxbot_core::prompt::SkillRoots::default()),
         );
-        assert_eq!(d.approval_timeout_ms, 120_000, "缺省 120s");
+        // **S5（业主 E3=A）**：缺省 = **不超时**（与 TUI 同源）。旧断言锁的是
+        // daemon 私设的 120s 缺省——那正是「同一个键两种含义」的形态。
+        assert_eq!(d.approval_timeout_ms, None, "缺省不超时（单一键同源）");
+        // 显式配置才生效（唯一键 `approval.answerTimeoutMs`）。
+        let mut cfg2 = cfg.clone();
+        cfg2.approval.answer_timeout_ms = Some(7_000);
+        let d2 = crate::run_driver::RunDriver::from_config(
+            std::sync::Arc::new(cfg2),
+            std::sync::Arc::new(test_paths()),
+            std::sync::Arc::new(std::path::PathBuf::from("/tmp")),
+            std::sync::Arc::new(soxbot_core::prompt::SkillRoots::default()),
+        );
+        assert_eq!(d2.approval_timeout_ms, Some(7_000), "显式配置才超时");
         assert!(d.steer_inbox.is_none());
     }
 

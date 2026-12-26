@@ -33,7 +33,7 @@
 //! 认领 ⇒ 多续跑一次」。方向是安全的一侧（多跑一次，而不是该停不停），且窗口是
 //! 一次 `load` 与一次 `store` 之间的纳秒级；不为此引入锁。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -59,14 +59,103 @@ pub enum StallDecision {
     Wall { secs: u64 },
 }
 
+/// **「正在等业主审批」的共享窗（S5）**。
+///
+/// # 为什么必须是显式事实，而不能靠猜
+///
+/// 审批闸门（`ApprovalGate::approve_bash*`）在 `registry.execute` 内部**阻塞**，
+/// 阻塞期间执行核**不发任何 `RunEvent`**——于是 S4 的看门狗看到的是
+/// 「`ToolStarted` 已发、`ToolFinished` 未发、宽限窗为 None」＝ 300s ⇒ `Idle` ⇒
+/// 认领判死 ⇒ 取消 ⇒ 映射成 `Error` ⇒ **续跑** ⇒ 新一轮再问同一个问题 ⇒ 再判死。
+/// 也就是说：**业主去开个会，回来发现 agent 已重试三次并「如实暂停」**。
+/// 这类错误方向不诚实（把「等人」说成「卡住」），且 S4 之前不存在。
+///
+/// 落法：把「此刻在等审批」变成**结构性的可判读事实**（而不是去猜某个工具是否
+/// 交互式）——hook 在发问前置位、拿到应答后清位；看门狗读它。
+///
+/// # 为什么用计数而不是布尔
+///
+/// 嵌套审批（codemode 脚本内的嵌套调用）可能有多层同时在等；布尔会被内层的
+/// `end()` 提前清掉。计数按「最后一个离场者关灯」语义工作。
+///
+/// # 墙钟轴不受它影响
+///
+/// `run.maxWallSecs` 到点仍停：那是**总预算**，等人也要花业主的钱和时间——
+/// 「等待不是卡死」说的是**无进展判据**，不是「可以无限等」。这是 E2=A 的口径。
+#[derive(Debug, Default)]
+pub struct AwaitWindow {
+    depth: AtomicU32,
+    /// 第一个等待者进场时刻（`depth` 0→1 时置位；归零时清空）。
+    since: Mutex<Option<Instant>>,
+}
+
+impl AwaitWindow {
+    /// 新建（无人等待）。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 进场：登记一个等待者。返回的守卫在 drop 时自动离场（**panic 也离场**——
+    /// 否则一次 panic 会把窗永久打开，看门狗从此再不判死，那是更坏的失败方向）。
+    pub fn enter(self: &Arc<Self>) -> AwaitGuard {
+        let prev = self.depth.fetch_add(1, Ordering::SeqCst);
+        if prev == 0
+            && let Ok(mut g) = self.since.lock()
+        {
+            *g = Some(Instant::now());
+        }
+        AwaitGuard {
+            win: Arc::clone(self),
+        }
+    }
+
+    /// 此刻是否有人在等（看门狗的输入之一）。
+    #[must_use]
+    pub fn is_waiting(&self) -> bool {
+        self.depth.load(Ordering::SeqCst) > 0
+    }
+
+    /// 已等多久（无人等 ⇒ `None`）。UI 的「等待确认（已等 Xs）」与看门狗共用这一个事实。
+    #[must_use]
+    pub fn waited(&self) -> Option<Duration> {
+        self.since.lock().ok().and_then(|g| *g).map(|t| t.elapsed())
+    }
+
+    fn leave(&self) {
+        if self.depth.fetch_sub(1, Ordering::SeqCst) == 1
+            && let Ok(mut g) = self.since.lock()
+        {
+            *g = None;
+        }
+    }
+}
+
+/// [`AwaitWindow::enter`] 的守卫（RAII：drop 即离场）。
+#[derive(Debug)]
+pub struct AwaitGuard {
+    win: Arc<AwaitWindow>,
+}
+
+impl Drop for AwaitGuard {
+    fn drop(&mut self) {
+        self.win.leave();
+    }
+}
+
 /// **看门狗的判据（纯函数、单一真源）**。
 ///
 /// * `idle` = 无进展阈值（`Duration::ZERO` = 关闭）；
 /// * `wall` = 墙钟总预算（`Duration::ZERO` = 关闭）；
-/// * `in_tool_grace` = 工具宽限窗内（长工具在跑 ⇒ 等它是正常现象，不判无进展）。
+/// * `in_tool_grace` = 工具宽限窗内（长工具在跑 ⇒ 等它是正常现象，不判无进展）；
+/// * `awaiting_approval` = **正在等业主审批**（S5）⇒ 不判无进展。
 ///
 /// 顺序：**墙钟优先**（更硬的原因先讲——预算耗尽不可恢复，无进展可以再来一次）。
-/// 无进展判据复用 [`crate::run::idle_predicate`]（与子代理看门狗、TUI 巡检同一份文本）。
+/// 但「等审批」**不影响墙钟**：等人也要花预算，`maxWallSecs` 是总预算而非活性判据。
+///
+/// 无进展判据复用 [`crate::run::idle_predicate`]（与子代理看门狗、TUI 巡检同一份文本），
+/// 并把 `awaiting_approval` 折进它的 `in_tool_grace` 入参——**不另写一份判据**：
+/// 「等一个人」与「等一个长工具」在语义上是同一类（有外部因素在推进，只是慢）。
 #[must_use]
 pub fn watchdog_decision(
     now: Instant,
@@ -75,6 +164,7 @@ pub fn watchdog_decision(
     idle: Duration,
     wall: Duration,
     in_tool_grace: bool,
+    awaiting_approval: bool,
 ) -> StallDecision {
     if !wall.is_zero() {
         let elapsed = now.saturating_duration_since(run_start);
@@ -85,7 +175,14 @@ pub fn watchdog_decision(
         }
     }
     let idle_secs = idle.as_secs();
-    if !idle.is_zero() && crate::run::idle_predicate(now, last_activity, idle_secs, in_tool_grace) {
+    if !idle.is_zero()
+        && crate::run::idle_predicate(
+            now,
+            last_activity,
+            idle_secs,
+            in_tool_grace || awaiting_approval,
+        )
+    {
         return StallDecision::Idle {
             secs: now.saturating_duration_since(last_activity).as_secs(),
         };
@@ -179,6 +276,9 @@ pub fn finished_backfill(
 /// `user_cancel` 是调用方持有的业主取消位（Esc / `/cancel` / RPC cancel）。
 ///
 /// 返回最后一次尝试的结果（成功即成功；耗尽 ⇒ 诚实失败/取消的原始结果）。
+///
+/// **不带等待窗**（S4 语义）：等审批期间照旧按无进展判 ⇒ 会误判。
+/// 需要正确行为（等审批不算卡住）的调用方用 [`run_with_guardian_awaiting`]。
 pub fn run_with_guardian<F>(
     idle_timeout_secs: u64,
     max_wall_secs: u64,
@@ -198,10 +298,58 @@ where
         round,
         on_event,
         &|secs| std::thread::sleep(Duration::from_secs(secs)),
+        None,
     )
 }
 
+/// **带「等审批」等待窗的入口（S5）**——三个运行面都应该用这一个。
+///
+/// `await_window` 必须与 hook 包装器（[`wrap_hook_awaits`]）是**同一个** `Arc`：
+/// 否则看门狗读不到「此刻有人在等」，S5 的修复就不生效（这是本批唯一容易接错的缝）。
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_guardian_awaiting<F>(
+    idle_timeout_secs: u64,
+    max_wall_secs: u64,
+    user_cancel: &AtomicBool,
+    ledger: &mut soxbot_core::agent::GuardianLedger,
+    round: F,
+    on_event: &mut dyn FnMut(&RunEvent),
+    await_window: &Arc<AwaitWindow>,
+) -> Result<RunOnceOutcome, String>
+where
+    F: FnMut(&mut dyn FnMut(&RunEvent), &AtomicBool) -> Result<RunOnceOutcome, String>,
+{
+    run_with_guardian_sleep(
+        idle_timeout_secs,
+        max_wall_secs,
+        user_cancel,
+        ledger,
+        round,
+        on_event,
+        &|secs| std::thread::sleep(Duration::from_secs(secs)),
+        Some(await_window),
+    )
+}
+
+/// 把审批 hook 包成「发问前后登记等待窗」的版本（S5）。
+///
+/// 只在**真正要问业主**时才进场（会话级短路在 hook 外层，不经此路径），
+/// 且用 RAII 守卫离场——**hook panic 也会离场**，否则窗会永久打开、
+/// 看门狗从此再不判死（比误判更坏的失败方向）。
+#[must_use]
+pub fn wrap_hook_awaits(
+    hook: soxbot_core::tools::approval::PromptHook,
+    window: &Arc<AwaitWindow>,
+) -> soxbot_core::tools::approval::PromptHook {
+    let window = Arc::clone(window);
+    std::sync::Arc::new(move |req: &soxbot_core::tools::approval::ApprovalRequest| {
+        let _guard = window.enter();
+        hook(req)
+    })
+}
+
 /// [`run_with_guardian`] 的退避休眠注入版（可测性：单测传 no-op 避免真睡 2/4/8s）。
+#[allow(clippy::too_many_arguments)]
 pub fn run_with_guardian_sleep<F>(
     idle_timeout_secs: u64,
     max_wall_secs: u64,
@@ -210,6 +358,7 @@ pub fn run_with_guardian_sleep<F>(
     mut round: F,
     on_event: &mut dyn FnMut(&RunEvent),
     sleep: &dyn Fn(u64),
+    await_window: Option<&Arc<AwaitWindow>>,
 ) -> Result<RunOnceOutcome, String>
 where
     F: FnMut(&mut dyn FnMut(&RunEvent), &AtomicBool) -> Result<RunOnceOutcome, String>,
@@ -234,6 +383,8 @@ where
             let wd_activity = Arc::clone(&activity);
             let wd_grace = Arc::clone(&grace);
             let wd_done = Arc::clone(&done);
+            // **S5**：等待窗是 `Option<&Arc<..>>` —— 克隆成 owned 才能进 'scope 线程。
+            let wd_await = await_window.map(Arc::clone);
             std::thread::scope(|s| {
                 s.spawn(move || {
                     while !wd_done.load(Ordering::Relaxed) {
@@ -251,7 +402,12 @@ where
                             .lock()
                             .map(|t| *t)
                             .unwrap_or_else(|_| Instant::now());
-                        match watchdog_decision(now, run_start, last, idle, wall, in_grace) {
+                        // **S5**：此刻是不是在等业主审批——等人不算「无进展」。
+                        // 读的是与 hook 同一个 `AwaitWindow`（结构性事实，不靠猜工具类型）。
+                        let awaiting = wd_await.as_ref().is_some_and(|w| w.is_waiting());
+                        match watchdog_decision(
+                            now, run_start, last, idle, wall, in_grace, awaiting,
+                        ) {
                             StallDecision::None => {}
                             StallDecision::Idle { .. } => {
                                 // **认领条件**：取消位此刻还没被置起（业主先按 Esc ⇒
@@ -390,22 +546,22 @@ mod tests {
 
         // 未到阈值 ⇒ None
         assert_eq!(
-            watchdog_decision(at(299), base, base, idle, wall, false),
+            watchdog_decision(at(299), base, base, idle, wall, false, false),
             StallDecision::None
         );
         // 到无进展阈值 ⇒ Idle
         assert_eq!(
-            watchdog_decision(at(300), base, base, idle, wall, false),
+            watchdog_decision(at(300), base, base, idle, wall, false, false),
             StallDecision::Idle { secs: 300 }
         );
         // 宽限窗内（长工具在跑）⇒ 不判无进展
         assert_eq!(
-            watchdog_decision(at(300), base, base, idle, wall, true),
+            watchdog_decision(at(300), base, base, idle, wall, true, false),
             StallDecision::None
         );
         // 墙钟到点 ⇒ Wall（且优先于 idle：更硬的原因先讲）
         assert_eq!(
-            watchdog_decision(at(3600), base, base, idle, wall, false),
+            watchdog_decision(at(3600), base, base, idle, wall, false, false),
             StallDecision::Wall { secs: 3600 }
         );
         // 两轴都关（0）⇒ 永不判死
@@ -416,6 +572,7 @@ mod tests {
                 base,
                 Duration::ZERO,
                 Duration::ZERO,
+                false,
                 false
             ),
             StallDecision::None
@@ -483,6 +640,7 @@ mod tests {
             &mut round,
             &mut |ev| seen.borrow_mut().push(format!("{ev:?}")),
             &|_| {},
+            None,
         );
         assert!(r.is_ok(), "第二轮成功 ⇒ 结果 ok");
         assert_eq!(calls.get(), 2, "判死 ⇒ 取消 ⇒ 续跑一次");
@@ -515,6 +673,7 @@ mod tests {
             &mut round,
             &mut |ev| seen.borrow_mut().push(format!("{ev:?}")),
             &|_| {},
+            None,
         );
         assert_eq!(calls.get(), 1, "墙钟到点不得续跑");
         assert_eq!(ledger.used_restarts, 0, "账本未记续跑");
@@ -546,6 +705,7 @@ mod tests {
             &mut round,
             &mut |ev| seen.borrow_mut().push(format!("{ev:?}")),
             &|_| {},
+            None,
         );
         assert_eq!(
             calls.get(),
@@ -587,8 +747,233 @@ mod tests {
             &mut round,
             &mut |ev| seen.borrow_mut().push(format!("{ev:?}")),
             &|_| {},
+            None,
         );
         assert_eq!(calls.get(), 1, "业主取消不得续跑");
         assert_eq!(ledger.used_restarts, 0);
+    }
+
+    /// **S5 验收①**：等审批期间**不判死**——即使无进展远超 `idle` 阈值。
+    ///
+    /// 这是 S4 引入的回归的回归测试：审批阻塞在 `registry.execute` 内部、期间不发
+    /// 任何 `RunEvent` ⇒ 旧看门狗会把「业主在思考」判成「卡住」，然后取消、续跑、
+    /// 再问同一个问题（三轮后「如实暂停」）。判据修好后同一条时间线必须**只剩一次**。
+    #[test]
+    fn s5_awaiting_approval_is_not_a_stall() {
+        let base = Instant::now();
+        let idle = Duration::from_secs(300);
+        let wall = Duration::ZERO;
+        // 400s 无进展 —— 远超 idle 阈值，但此刻在等业主审批。
+        assert_eq!(
+            watchdog_decision(
+                base + Duration::from_secs(400),
+                base,
+                base,
+                idle,
+                wall,
+                false,
+                true // awaiting_approval
+            ),
+            StallDecision::None,
+            "等审批不得判无进展（等人不是卡住）"
+        );
+        // 对照：同样的时间线，若**没有**人在等 ⇒ 必须判死（证明上一条不是因为阈值失效）。
+        assert_eq!(
+            watchdog_decision(
+                base + Duration::from_secs(400),
+                base,
+                base,
+                idle,
+                wall,
+                false,
+                false
+            ),
+            StallDecision::Idle { secs: 400 },
+            "无人等且无进展 ⇒ 仍须判死（对照臂）"
+        );
+    }
+
+    /// **S5 验收①-b（关键）**：等审批**不豁免墙钟总预算**。
+    ///
+    /// 口径：`maxWallSecs` 是**总预算**（等人也要花业主的钱/时间），
+    /// 「等审批不是卡住」说的是**无进展判据**，不是「可以无限等」（E2=A）。
+    /// 若这一条被写成「等审批连墙钟都不算」，长跑就变成无界——那是本批明确排除的。
+    #[test]
+    fn s5_awaiting_approval_does_not_exempt_wall_budget() {
+        let base = Instant::now();
+        let idle = Duration::from_secs(300);
+        let wall = Duration::from_secs(600);
+        assert_eq!(
+            watchdog_decision(
+                base + Duration::from_secs(600),
+                base,
+                base,
+                idle,
+                wall,
+                false,
+                true // 在等
+            ),
+            StallDecision::Wall { secs: 600 },
+            "墙钟到点仍须判墙钟（等审批不豁免总预算）"
+        );
+    }
+
+    /// **S5 验收②**：等待窗（`AwaitWindow`）的 RAII 语义——进场/离场/计数/耗时。
+    #[test]
+    fn s5_await_window_enter_leave_and_depth() {
+        let w = Arc::new(AwaitWindow::new());
+        assert!(!w.is_waiting(), "初态无人等");
+        assert!(w.waited().is_none(), "初态无已等时长");
+
+        let g1 = w.enter();
+        assert!(w.is_waiting(), "进场后 is_waiting");
+        assert!(w.waited().is_some(), "进场后有已等时长");
+
+        // 嵌套（codemode 脚本内多层审批）：计数语义——内层离场不得提前关灯。
+        let g2 = w.enter();
+        drop(g2);
+        assert!(w.is_waiting(), "内层离场后仍有外层在等");
+
+        drop(g1);
+        assert!(!w.is_waiting(), "最后一个离场者关灯");
+        assert!(w.waited().is_none(), "关灯后已等时长清空");
+    }
+
+    /// **S5 验收②-b**：hook panic 也必须离场（否则窗永久打开 ⇒ 看门狗从此不判死）。
+    ///
+    /// 失败方向对比：误判（把人当卡住）是「多跑一次」；窗永久打开是「永远不判死」。
+    /// 后者更坏 ⇒ 必须用 RAII 而不是手工 `end()`。
+    #[test]
+    fn s5_await_window_closes_even_if_hook_panics() {
+        let w = Arc::new(AwaitWindow::new());
+        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(|_| panic!("hook 炸了"));
+        let wrapped = wrap_hook_awaits(hook, &w);
+        let req = soxbot_core::tools::approval::ApprovalRequest::bash("echo hi", None);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wrapped(&req)));
+        assert!(r.is_err(), "hook 确实 panic");
+        assert!(
+            !w.is_waiting(),
+            "panic 之后窗必须已关（否则看门狗永不判死）"
+        );
+    }
+
+    /// **S5 验收②-c（接缝）**：`wrap_hook_awaits` 必须真的在「发问期间」置位窗。
+    ///
+    /// 断言形态 = 在 hook 内部读 `is_waiting()`：如果包装器忘了进场，这里会是 false
+    /// （这条测试就是为了抓那个忘记的接缝）。
+    #[test]
+    fn s5_wrap_hook_marks_window_during_question() {
+        let w = Arc::new(AwaitWindow::new());
+        let inner_w = Arc::clone(&w);
+        let seen_inside = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen_clone = Arc::clone(&seen_inside);
+        let hook: soxbot_core::tools::approval::PromptHook = Arc::new(move |_| {
+            seen_clone.store(inner_w.is_waiting(), Ordering::SeqCst);
+            soxbot_core::tools::approval::PromptAnswer::Deny
+        });
+        let wrapped = wrap_hook_awaits(hook, &w);
+        let req = soxbot_core::tools::approval::ApprovalRequest::bash("echo hi", None);
+        assert_eq!(
+            wrapped(&req),
+            soxbot_core::tools::approval::PromptAnswer::Deny
+        );
+        assert!(seen_inside.load(Ordering::SeqCst), "发问期间窗必须已置位");
+        assert!(!w.is_waiting(), "应答后窗必须已关");
+    }
+
+    /// **S5 验收①-c（端到端）**：带着等待窗跑一个「一直卡着」的轮次，
+    /// 但轮次把窗打开（模拟 hook 阻塞）⇒ **不判死、不续跑**。
+    ///
+    /// 与验收①的差别：那条测纯判据，这条测**看门狗循环真的读了窗**
+    /// （接线错（传 None / 传了另一个 Arc）时只有这条会红）。
+    #[test]
+    fn s5_end_to_end_waiting_round_is_not_killed() {
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let user_cancel = AtomicBool::new(false);
+        let mut ledger = GuardianLedger::new(Vec::new());
+        let seen = std::cell::RefCell::new(Vec::<String>::new());
+        let w = Arc::new(AwaitWindow::new());
+        let round_w = Arc::clone(&w);
+        // 1s idle 阈值；轮次持窗 1.5s（远超阈值，但「有人在等」）⇒ 不得判死。
+        let round_calls = &calls;
+        let mut round = move |on_event: &mut dyn FnMut(&RunEvent),
+                              cancel: &AtomicBool|
+              -> Result<RunOnceOutcome, String> {
+            round_calls.fetch_add(1, Ordering::SeqCst);
+            let _guard = round_w.enter();
+            let t0 = Instant::now();
+            while !cancel.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_millis(1500) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            on_event(&RunEvent::StopReason {
+                reason: StopReason::Completed,
+            });
+            on_event(&RunEvent::Finished(RunOutcome::Succeeded));
+            Ok(outcome(true))
+        };
+        let r = run_with_guardian_sleep(
+            1, // idle 1s
+            0, // 墙钟关
+            &user_cancel,
+            &mut ledger,
+            &mut round,
+            &mut |ev| seen.borrow_mut().push(format!("{ev:?}")),
+            &|_| {},
+            Some(&w),
+        );
+        assert!(r.is_ok());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "等审批期间不得判死 ⇒ 不得多跑一轮"
+        );
+        assert_eq!(ledger.used_restarts, 0, "不得续跑");
+        let evs = seen.borrow();
+        assert!(
+            !evs.iter().any(|s| s.contains("RunStallDetected")),
+            "等审批不得报判死：{evs:?}"
+        );
+    }
+
+    /// **S5 对照臂**：同一个「一直卡着」的轮次，但**不持窗** ⇒ 必须判死并续跑。
+    ///
+    /// 这条的作用是证明上一条**不是因为判据整个失效**而绿（反向鉴别力）。
+    #[test]
+    fn s5_stalling_round_without_window_is_still_killed() {
+        let calls = std::cell::Cell::new(0u32);
+        let user_cancel = AtomicBool::new(false);
+        let mut ledger = GuardianLedger::new(Vec::new());
+        let mut round = |on_event: &mut dyn FnMut(&RunEvent),
+                         cancel: &AtomicBool|
+         -> Result<RunOnceOutcome, String> {
+            calls.set(calls.get() + 1);
+            let t0 = Instant::now();
+            while !cancel.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            on_event(&RunEvent::StopReason {
+                reason: StopReason::Aborted,
+            });
+            on_event(&RunEvent::Finished(RunOutcome::Cancelled));
+            Ok(outcome(false))
+        };
+        let _ = run_with_guardian_sleep(
+            1,
+            0,
+            &user_cancel,
+            &mut ledger,
+            &mut round,
+            &mut |_| {},
+            &|_| {},
+            None, // 不持窗
+        );
+        // 对照臂：轮次**永远不成功** ⇒ 判死 ⇒ 首轮 + 3 次续跑 = 4 次，然后诚实暂停。
+        // 这条与上一条的差别（1 次 vs 4 次）就是「接线有没有生效」的分辨率。
+        assert_eq!(
+            calls.get() as u32 as usize,
+            1 + MAX_RESTARTS as usize,
+            "无窗且无进展 ⇒ 判死 ⇒ 每次判死都续跑（耗满 {MAX_RESTARTS} 次后诚实暂停）"
+        );
+        assert_eq!(ledger.used_restarts, MAX_RESTARTS);
     }
 }

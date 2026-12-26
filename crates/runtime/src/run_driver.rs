@@ -44,8 +44,16 @@ pub struct RunDriver {
     pub skills: Arc<soxbot_core::prompt::SkillRoots>,
     /// 审批策略（daemon 侧从 config `approval.mode` 来——与 CLI runner 同源）。
     pub policy: ApprovalPolicy,
-    /// 审批应答超时（毫秒；AC-4 fail-closed——默认 120s，超时 ⇒ Deny，distinct reason）。
-    pub approval_timeout_ms: u64,
+    /// 审批应答超时（毫秒）。`None` = **不超时**（缺省；与 TUI 同语义）。
+    ///
+    /// **S5 行为变化（业主 E3=A 裁决）**：旧实现恒取 120s 缺省 ⇒ daemon 与 TUI 对同一个
+    /// 键有两种含义（同一个事实两处各自算）。现在两处同源：缺省不超时，显式配置才超时
+    /// ——`approval.answerTimeoutMs` 是**唯一**那个键。
+    ///
+    /// ★ 如实登记风险：daemon 无人值守 + 业主从不配置该键 ⇒ 审批会**永久等待**
+    ///（`ApprovalPending` 表随之持有该 run）。这正是「不超时」的含义；要防它，
+    /// 就必须显式配置该键（或让 RPC 客户端超时后上行 `Deny`）。
+    pub approval_timeout_ms: Option<u64>,
     /// steer 排水口（daemon 级两臂队列——#171 T1 面经此进入 run 侧每轮排水）。
     pub steer_inbox: Option<std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
 }
@@ -61,7 +69,8 @@ impl RunDriver {
         skills: Arc<soxbot_core::prompt::SkillRoots>,
     ) -> Self {
         let policy = config.approval.mode.to_policy();
-        let approval_timeout_ms = u64::from(config.approval.answer_timeout_ms.unwrap_or(120_000));
+        // 单一键直透（`None` = 不超时）——不再在 daemon 侧另设 120s 缺省。
+        let approval_timeout_ms = config.approval.answer_timeout_ms.map(u64::from);
         Self {
             config,
             paths,
@@ -179,7 +188,7 @@ fn rpc_approval_hook(
     run_id: Arc<String>,
     bus: Arc<EventBus>,
     pending: Arc<ApprovalPending>,
-    timeout: std::time::Duration,
+    timeout: Option<std::time::Duration>,
 ) -> soxbot_core::tools::approval::PromptHook {
     Arc::new(move |req: &soxbot_core::tools::approval::ApprovalRequest| {
         let approval_id = format!("appr-{}", uuid::Uuid::new_v4());
@@ -191,12 +200,14 @@ fn rpc_approval_hook(
             tool: String::new(),
             summary: req.text.clone(),
         }));
-        // 阻塞等应答（recv_timeout——超时 fail-closed）。
-        match rx.recv_timeout(timeout) {
-            Ok(ans) => ans,
-            // 超时/发送端已删（断线清扫）⇒ fail-closed Deny。
-            Err(_) => soxbot_core::tools::approval::PromptAnswer::Deny,
-        }
+        // 等应答：`Some(t)` ⇒ 到点 fail-closed；`None` ⇒ 不超时（与 TUI 同源）。
+        let ans = match timeout {
+            Some(t) => rx.recv_timeout(t).ok(),
+            None => rx.recv().ok(),
+        };
+        // **S5**：超时（或发送端已删 = 断线清扫）⇒ `Timeout` 而**不是** `Deny`
+        // ——闸门据此给出 distinct reason，不冒充「业主拒绝」。
+        ans.unwrap_or(soxbot_core::tools::approval::PromptAnswer::Timeout)
     })
 }
 
@@ -328,13 +339,31 @@ pub fn start_run_task(
         cancel_reg_done.complete(&run_id_done);
     });
 
+    // **S5（longrun-stability）**：等审批不算「无进展」——等待窗与 hook 是同一个 `Arc`。
+    let await_window = Arc::new(crate::guardian_run::AwaitWindow::new());
+
     // 审批桥（ask 档才有——与 CLI runner 同口径）。
+    //
+    // **S5 两处修正**：
+    // ① `answerTimeoutMs` 现在是**真正生效**的那个键：缺省（`None`）⇒ **不超时**
+    //    （与 TUI 同语义），只有显式配置才走 `recv_timeout`。旧实现 daemon 恒取
+    //    120s 缺省 ⇒ 同一个键在不同运行面上是两个含义（业主改 TUI 侧「不超时」时，
+    //    daemon 侧仍 120s 就断），这正是 E3「单一键同源」要收的东西。
+    // ② 超时不再冒充「业主拒绝」：hook 返回 `PromptAnswer::Timeout`，
+    //    闸门按操作类型给出 **distinct reason**（`ApprApprovalTimeout*`）。
+    //    旧实现返回 `Deny` ⇒ `APPROVAL_TIMEOUT_REASON` 常量零消费者，
+    //    业主看到的是「用户拒绝了该命令」——那是谎报。
     let hook = if driver.policy == ApprovalPolicy::Ask {
-        Some(rpc_approval_hook(
-            Arc::new(run_id.clone()),
-            bus.clone(),
-            pending.clone(),
-            std::time::Duration::from_millis(driver.approval_timeout_ms),
+        Some(crate::guardian_run::wrap_hook_awaits(
+            rpc_approval_hook(
+                Arc::new(run_id.clone()),
+                bus.clone(),
+                pending.clone(),
+                driver
+                    .approval_timeout_ms
+                    .map(std::time::Duration::from_millis),
+            ),
+            &await_window,
         ))
     } else {
         None
@@ -364,7 +393,7 @@ pub fn start_run_task(
         // ——所以判死取消**不会**污染 `cancel`，下面的 `RunStatus::Cancelled`
         // 判定仍只认业主取消（判死 ⇒ `Failed`，诚实）。
         let mut guardian = soxbot_core::agent::GuardianLedger::new(Vec::new());
-        let outcome = crate::guardian_run::run_with_guardian(
+        let outcome = crate::guardian_run::run_with_guardian_awaiting(
             driver.config.run.resolved_idle_timeout_secs(),
             driver.config.run.resolved_max_wall_secs(),
             cancel.as_ref(),
@@ -397,6 +426,7 @@ pub fn start_run_task(
                 )
             },
             &mut on_event,
+            &await_window,
         );
         // 终态回流（AC-2/AC-3）：成功 / 失败 / **取消**（RunStatus::Cancelled——
         // 不冒充 Failed）。
@@ -514,13 +544,18 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// T4 钉板①：审批超时 ⇒ fail-closed Deny，且**不悬挂**（recv_timeout 到点返回）。
+    /// T4 钉板①：审批超时 ⇒ fail-closed 拒绝，且**不悬挂**（recv_timeout 到点返回）。
+    ///
+    /// **S5 语义升级**：返回 `Timeout` 而不再是 `Deny`。理由：两者对业主的含义不同
+    /// （`Deny` = 人看过了不同意；`Timeout` = 没人回答）。旧断言锁的正是被修掉的行为
+    /// ——超时被渲染成「用户拒绝了该命令」。闸门侧按 kind 给 distinct reason
+    /// （`ApprApprovalTimeout*`），见 `s5_timeout_has_distinct_reason`。
     #[test]
     fn approval_hook_times_out_fail_closed() {
         let bus = Arc::new(EventBus::default());
         let pending = Arc::new(ApprovalPending::default());
         let run_id = Arc::new(new_run_id());
-        let hook = rpc_approval_hook(run_id, bus, pending, Duration::from_millis(50));
+        let hook = rpc_approval_hook(run_id, bus, pending, Some(Duration::from_millis(50)));
         let t0 = std::time::Instant::now();
         let ans = hook(&soxbot_core::tools::approval::ApprovalRequest::bash(
             "cargo test --locked",
@@ -530,7 +565,7 @@ mod tests {
             t0.elapsed() < Duration::from_secs(2),
             "hook 应在超时窗内返回，不应悬挂"
         );
-        assert_eq!(ans, soxbot_core::tools::approval::PromptAnswer::Deny);
+        assert_eq!(ans, soxbot_core::tools::approval::PromptAnswer::Timeout);
     }
 
     /// T4 钉板②：deny_all 断线清扫 ⇒ 全部 pending 解除阻塞并落 Deny（fail-closed）。
@@ -583,13 +618,13 @@ mod tests {
             run_id.clone(),
             bus.clone(),
             pending,
-            Duration::from_millis(50),
+            Some(Duration::from_millis(50)),
         );
         let _ = hook(&soxbot_core::tools::approval::ApprovalRequest::bash(
             "cargo test --locked",
             None,
         ));
-        // 短超时（50ms）必然到点 ⇒ Deny；期间 ApprovalRequested 已入 bus 历史。
+        // 短超时（50ms）必然到点 ⇒ Timeout（S5）；期间 ApprovalRequested 已入 bus 历史。
         let hist = bus.replay_since(0).expect("首条存在 ⇒ Some");
         assert_eq!(hist.len(), 1, "恰好一条 ApprovalRequested 下行帧");
         let env = &hist[0];
@@ -614,8 +649,11 @@ mod s4_tests {
             None => full,
         };
         let flat: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+        // **S5**：daemon 面已改用**带等待窗**的变体（等审批不算卡住）——
+        // 断言必须认这一形态，否则「更正确的那条路」反而被判违规。
         assert!(
-            flat.contains("guardian_run::run_with_guardian("),
+            flat.contains("guardian_run::run_with_guardian_awaiting(")
+                || flat.contains("guardian_run::run_with_guardian("),
             "daemon 必须走三面共用的守护入口"
         );
         assert!(

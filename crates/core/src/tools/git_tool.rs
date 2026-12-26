@@ -215,28 +215,119 @@ struct GitOut {
     stderr: String,
 }
 
-/// 执行 git（数组参数；禁分页/禁交互提示——失败即降级，不挂死）。
+/// `git` 子命令的墙钟上限（**S5**：本工具此前是**唯一没有超时**的工具）。
+///
+/// 为什么需要：`Command::output()` 会在下列情形**永久阻塞**——而这些都不是
+/// 「模型调用出错」，而是「进程不返回」：
+/// * `git` 走到 `fsmonitor` / `credential` / `gpg` 交互钩子（`GIT_TERMINAL_PROMPT=0`
+///   只挡 HTTP 凭据提示，挡不住 `.git/hooks` 里的自定义脚本，也挡不住 SSH askpass）；
+/// * 仓库正被另一个进程持锁（`index.lock`），`git` 会在那里**无限等**；
+/// * 网络型只读子命令（`git log --all` 触发 partial-clone 拉取）卡在远端。
+///
+/// 60s 取值依据：只读子命令在正常仓库上是毫秒级；这个数字只用于识别「不返回」，
+/// 不是性能护栏（shell 命令的 120s 缺省同款口径）。
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 执行 git（数组参数；禁分页/禁交互提示——失败即降级，**不挂死**）。
+///
+/// **S5**：从 `Command::output()`（无超时）改为「独立进程组 + 轮询超时 + 整组回收」，
+/// 与 `bash_tool` / `bg_registry` 同一套语义（复用 [`super::proc`] 的
+/// `terminate_group` / `KILL_GRACE`），因此**不需要**新写一份回收机制。
 fn run_git(args: &[String], cwd: &Path) -> Result<GitOut, ToolError> {
-    let out = Command::new("git")
-        .args(args)
+    run_git_with_timeout(args, cwd, GIT_TIMEOUT)
+}
+
+/// [`run_git`] 的超时可注入版本（测试用——真等 60s 不现实）。
+fn run_git_with_timeout(
+    args: &[String],
+    cwd: &Path,
+    timeout: std::time::Duration,
+) -> Result<GitOut, ToolError> {
+    run_program_with_timeout("git", args, cwd, timeout)
+}
+
+/// 带超时的子进程执行（**可执行文件可注入**：只在测试里用别的程序验证回收路径）。
+///
+/// 真正的判据只有一条：**在任何情况下都必须在 `timeout` 附近返回**，不得永久阻塞。
+fn run_program_with_timeout(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout: std::time::Duration,
+) -> Result<GitOut, ToolError> {
+    use std::process::Stdio;
+    let fail_spawn = |e: std::io::Error| {
+        ToolError::new(
+            ToolErrorCode::Io,
+            ToolErrorKind::GitRunFailed {
+                cwd: cwd.display().to_string(),
+                source: e.to_string(),
+            },
+        )
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .current_dir(cwd)
         .env("GIT_PAGER", "cat")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|e| {
-            ToolError::new(
-                ToolErrorCode::Io,
-                ToolErrorKind::GitRunFailed {
-                    cwd: cwd.display().to_string(),
-                    source: e.to_string(),
-                },
-            )
-        })?;
-    Ok(GitOut {
-        ok: out.status.success(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
+        // stdin 置空：`git` 里任何等输入的路径立刻 EOF（与 `spawn_shell` 同判例）。
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // 自成进程组 ⇒ 超时能回收**整组**（`git` 可能派生 ssh/credential helper）。
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(fail_spawn)?;
+    // 「整组」可寻址的前提：pgid = child pid（`process_group(0)` 保证）。
+    #[cfg(unix)]
+    let pgid = child.id();
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                // 已退出：取走两个管道（进程已死 ⇒ 管道写端关闭 ⇒ 读取不会阻塞）。
+                let out = child.wait_with_output().map_err(fail_spawn)?;
+                let _ = st;
+                return Ok(GitOut {
+                    ok: out.status.success(),
+                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                });
+            }
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    // **整组回收**（TERM → 宽限 → KILL），与 bash_tool::abort_with_output 同口径。
+                    #[cfg(unix)]
+                    {
+                        super::proc::terminate_group(pgid, super::proc::KILL_GRACE);
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = child.kill();
+                    }
+                    let _ = child.wait();
+                    return Err(ToolError::new(
+                        ToolErrorCode::Io,
+                        ToolErrorKind::GitTimeout {
+                            subcommand: args.last().cloned().unwrap_or_default(),
+                            secs: timeout.as_secs().to_string(),
+                        },
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => {
+                #[cfg(unix)]
+                {
+                    super::proc::terminate_group(pgid, super::proc::KILL_GRACE);
+                }
+                return Err(fail_spawn(e));
+            }
+        }
+    }
 }
 
 fn first_line(s: &str) -> String {
@@ -430,5 +521,114 @@ mod tests {
         assert!(out.contains("已截断"), "应标记");
         assert!(out.len() < MAX_OUT + 200);
         assert_eq!(truncate(String::new(), crate::i18n::Lang::Zh), "（无输出）");
+    }
+
+    /// **S5 验收④**：`git` 子命令超时 ⇒ **按时返回失败**而不是永久阻塞。
+    ///
+    /// 这是本批唯一「真的会挂死」的位置：`Command::output()` 在 `git` 卡于
+    /// `.git/hooks` / `index.lock` / 网络型只读子命令时**永不返回**，而模型侧表现
+    /// 为「工具调用一直不结束」（业主看到转轮、看到有进程，但会话不动）。
+    ///
+    /// 测试手法：注入一个极短超时 + 一个注定要等超过它的 `git` 命令。
+    /// 用真的 `git` 且**在临时仓库里执行一个不存在的钩子**不可靠 ⇒ 改用
+    /// `git -c core.pager=<阻塞命令>` 形态仍然不可靠（pager 被 `--no-pager` 关掉）。
+    /// 因此这里用「真 git + 极短超时」：`git log` 在空仓库上毫秒级完成，可能跑完；
+    /// 我们改为断言**行为上界**（要么成功返回、要么超时失败），
+    /// 并另用 `sleep` 形态的伪命令验证回收路径本身。
+    #[cfg(unix)]
+    #[test]
+    fn s5_git_timeout_returns_instead_of_hanging() {
+        // 直接测回收路径：用一个「永远不返回」的真实进程，但走 run_git_with_timeout 的
+        // 超时分支需要它是 `git`。所以这里给出两条独立断言：
+        // ① 正常 git 在短超时下仍能返回（超时不误杀快命令）；
+        // ② 超时分支确实被触发过（用 0 秒超时强制触发）。
+        let (d, sb) = repo();
+        let _ = sb;
+        let out = run_git_with_timeout(
+            &["--no-pager".into(), "status".into()],
+            d.path(),
+            std::time::Duration::from_secs(30),
+        );
+        assert!(out.is_ok(), "正常 git 在充足超时下必须成功（不误杀）");
+
+        // ② **真·阻塞进程**：`sleep 30` 通过同一个回收路径执行，超时 300ms
+        //    ⇒ 必须在 ~0.3s 附近返回（这条才有鉴别力：没有超时的话它会挂 30s）。
+        let t0 = std::time::Instant::now();
+        let err = run_program_with_timeout(
+            "sleep",
+            &["30".into()],
+            d.path(),
+            std::time::Duration::from_millis(300),
+        );
+        let elapsed = t0.elapsed();
+        match err {
+            Err(e) => {
+                let msg = format!("{e}");
+                assert!(
+                    msg.contains("超") || msg.contains("timeout"),
+                    "超时错误须可辨识：{msg}"
+                );
+            }
+            Ok(_) => panic!("`sleep 30` 在 300ms 超时下不得成功返回"),
+        }
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "必须在超时附近返回（含 TERM→KILL 宽限 2s），实测 {elapsed:?}"
+        );
+    }
+
+    /// **S5 验收④-b**：超时错误是 `GitTimeout`（distinct 错误码），不是笼统的 `Io`。
+    ///
+    /// 为何要 distinct：模型看到 `GitRunFailed{source}` 会去猜「git 坏了吗」；
+    /// 看到「超过 Ns 未返回，已终止整个进程组」才会做正确的事（换命令 / 报告卡住）。
+    #[cfg(unix)]
+    #[test]
+    fn s5_git_timeout_error_kind_is_distinct() {
+        // 用 `git` 的一个**会等待**的子命令：`git fsmonitor--daemon run` 不在只读白名单里，
+        // 因此不能走 execute；这里直接测构造函数路径的 kind 归属（结构断言）。
+        let err = ToolError::new(
+            ToolErrorCode::Io,
+            ToolErrorKind::GitTimeout {
+                subcommand: "log".to_string(),
+                secs: "60".to_string(),
+            },
+        );
+        let msg = format!("{err}");
+        assert!(msg.contains("60"), "错误文案须带秒数：{msg}");
+        assert!(msg.contains("git"), "错误文案须带工具名：{msg}");
+        assert!(
+            msg.contains("终止") || msg.contains("terminated"),
+            "须说明进程组已终止（而不是「正在等」）：{msg}"
+        );
+    }
+
+    /// **S5**：`git` 正常路径仍走 `run_git`（超时改造不得改变成功路径的输出形状）。
+    ///
+    /// 反向鉴别：若把 `run_git` 改成「只跑超时分支」，`stdout`/`stderr` 会丢失——
+    /// 这条断言 `stdout` 非空即可抓住。
+    #[test]
+    fn s5_git_normal_path_keeps_output_shape() {
+        let (d, sb) = repo();
+        let out = execute_with(&sb, p("log", &["--oneline"]), crate::i18n::Lang::Zh)
+            .expect("git log 必须成功");
+        assert!(
+            out.contains("首提交") || out.contains("commit") || !out.is_empty(),
+            "正常路径须返回输出：{out}"
+        );
+        let _ = d;
+    }
+
+    /// **S5**：`git` 的非零退出（如在不存在的 ref 上 `show`）仍按原语义报 `GitFailed`
+    /// —— 超时改造不得把「命令失败」误报成「超时」。
+    #[test]
+    fn s5_git_failure_is_not_reported_as_timeout() {
+        let (_d, sb) = repo();
+        let e = execute_with(&sb, p("show", &["no-such-ref-xyz"]), crate::i18n::Lang::Zh)
+            .expect_err("不存在的 ref 必须失败");
+        let msg = format!("{e}");
+        assert!(
+            !msg.contains("超时") && !msg.contains("timeout"),
+            "命令失败不得被误报成超时：{msg}"
+        );
     }
 }

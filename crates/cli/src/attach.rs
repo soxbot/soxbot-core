@@ -202,17 +202,7 @@ impl AttachClient {
                         Body::ToolCallFinished(_) => {}
                         Body::ApprovalRequested(a) => {
                             let answer = prompt_approval(&a.tool, &a.summary);
-                            let decision = match answer {
-                                soxbot_core::tools::approval::PromptAnswer::AllowOnce => {
-                                    ApprovalDecision::Allow
-                                }
-                                soxbot_core::tools::approval::PromptAnswer::AlwaysAllow => {
-                                    ApprovalDecision::AllowSession
-                                }
-                                soxbot_core::tools::approval::PromptAnswer::Deny => {
-                                    ApprovalDecision::Deny
-                                }
-                            };
+                            let decision = wire_decision(answer);
                             self.out_seq += 1;
                             let ans = v1::Envelope {
                                 seq: self.out_seq,
@@ -286,6 +276,24 @@ fn session_id_of(env: &v1::Envelope) -> Option<String> {
     match env.body.as_ref() {
         Some(Body::SessionMetaInfo(m)) => Some(m.session_id.clone()),
         _ => None,
+    }
+}
+
+/// `PromptAnswer` → wire `ApprovalDecision`（**纯映射，单一真源**）。
+///
+/// 抽成纯函数的理由：`Timeout` 臂在 attach 面**不可达**（本地 `prompt_approval` 是
+/// stdin 阻塞读，没有超时概念），若留在内联 match 里就永远不被覆盖、也无法断言
+/// 它的语义是**刻意的**（而不是忘了处理）。
+///
+/// **S5 诚实边界**：wire 的 `ApprovalDecision` 只有三值，所以 `Timeout` 只能落到
+/// `Deny`（fail-closed 方向正确）。要让它「distinct」必须在协议侧新增枚举值
+/// ——那属发布门范围（改 wire 契约），本批不做；这里如实注明，不假装已区分。
+fn wire_decision(answer: soxbot_core::tools::approval::PromptAnswer) -> ApprovalDecision {
+    use soxbot_core::tools::approval::PromptAnswer as A;
+    match answer {
+        A::AllowOnce => ApprovalDecision::Allow,
+        A::AlwaysAllow => ApprovalDecision::AllowSession,
+        A::Deny | A::Timeout => ApprovalDecision::Deny,
     }
 }
 
@@ -605,5 +613,23 @@ mod tests {
             decide(false, RuntimeAttachMode::Auto, None),
             AttachDecision::Local
         ));
+    }
+
+    /// **S5**：`PromptAnswer` → wire 的三值映射（四臂全测，含不可达臂的**刻意**语义）。
+    ///
+    /// 为何要测不可达臂：`Timeout` 在 attach 面不可达，但映射函数是**类型级**的——
+    /// 将来若 attach 也加了超时，这里的语义必须已经是深思熟虑的（fail-closed），
+    /// 而不是「碰巧落到某个臂」。本条钉死「它刻意落到 Deny」。
+    #[test]
+    fn s5_prompt_answer_to_wire_decision_matrix() {
+        use soxbot_core::tools::approval::PromptAnswer as A;
+        assert_eq!(wire_decision(A::AllowOnce), ApprovalDecision::Allow);
+        assert_eq!(wire_decision(A::AlwaysAllow), ApprovalDecision::AllowSession);
+        assert_eq!(wire_decision(A::Deny), ApprovalDecision::Deny);
+        assert_eq!(
+            wire_decision(A::Timeout),
+            ApprovalDecision::Deny,
+            "wire 无 Timeout 值 ⇒ 必须 fail-closed 落 Deny（不是 Allow）"
+        );
     }
 }

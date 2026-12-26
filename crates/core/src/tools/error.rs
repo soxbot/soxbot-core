@@ -204,6 +204,8 @@ pub enum ToolErrorKind {
     GitStartNotDir { cwd: String },
     /// `执行 git 失败（{}）：{}`
     GitRunFailed { cwd: String, source: String },
+    /// **S5**：`git` 子命令超时（整组已回收）：`{}` = 子命令，`{}` = 秒数。
+    GitTimeout { subcommand: String, secs: String },
     /// `缺少参数 id（要读取的技能 id，见系统提示 <available_skills> 的 location）`
     SkillIdMissing,
     /// `技能库未接线到执行层（skill 工具不可用）——请据系统提示的清单判断，不要声称已按技能执行`
@@ -379,6 +381,7 @@ impl ToolErrorKind {
             Self::GitFailed { .. } => Key::TeMsg47,
             Self::GitStartNotDir { .. } => Key::TeMsg48,
             Self::GitRunFailed { .. } => Key::TeMsg49,
+            Self::GitTimeout { .. } => Key::TeMsgGitTimeout,
             Self::SkillIdMissing => Key::TeMsg50,
             Self::SkillNotWired => Key::TeMsg51,
             Self::SkillNotFound { .. } => Key::TeMsg52,
@@ -506,6 +509,7 @@ impl ToolErrorKind {
             Self::GitFailed { subcommand, detail } => vec![subcommand.as_str(), detail.as_str()],
             Self::GitStartNotDir { cwd } => vec![cwd.as_str()],
             Self::GitRunFailed { cwd, source } => vec![cwd.as_str(), source.as_str()],
+            Self::GitTimeout { subcommand, secs } => vec![subcommand.as_str(), secs.as_str()],
             Self::SkillIdMissing => Vec::new(),
             Self::SkillNotWired => Vec::new(),
             Self::SkillNotFound { id, available } => vec![id.as_str(), available.as_str()],

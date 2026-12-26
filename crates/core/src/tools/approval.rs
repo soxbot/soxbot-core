@@ -146,7 +146,13 @@ impl ApprovalGate for DenyBashGate {
     }
 }
 
-/// 交互提示的三选一应答（§4.12 裁定 #1；M1a 不含 `e` 编辑 → M1b）。
+/// 交互提示的应答（§4.12 裁定 #1；M1a 不含 `e` 编辑 → M1b）。
+///
+/// **S5（longrun-stability）新增 `Timeout`**：配置了 `approval.answerTimeoutMs` 且到点
+/// 无应答时用它，而不是冒充 `Deny`。理由：两者对业主的含义完全不同——`Deny` 是
+/// 「人看过了、不同意」，`Timeout` 是「没人看/人不在」。把它们混成一个值会让台账、
+/// 交付契约第 3 项和错误文案三处都说错话（旧实现 daemon 侧正是这种形态：
+/// `APPROVAL_TIMEOUT_REASON` 常量零消费者，超时最终渲染成「用户拒绝了该命令」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptAnswer {
     /// `y`：允许一次。
@@ -155,6 +161,8 @@ pub enum PromptAnswer {
     AlwaysAllow,
     /// `n`：拒绝本条。
     Deny,
+    /// **审批等待超时**（无人应答；fail-closed 拒绝，但原因 distinct——不冒充业主拒绝）。
+    Timeout,
 }
 
 /// 审批提问钩子（#94：TUI 桥接）——返回 None 的调用方保持 DenyBash 语义。
@@ -292,6 +300,10 @@ where
             PromptAnswer::Deny => Decision::Deny {
                 reason: zh(Key::ApprUserDeniedBash),
             },
+            // **S5**：超时 ≠ 业主拒绝——reason 必须 distinct（不冒充业主拒绝）。
+            PromptAnswer::Timeout => Decision::Deny {
+                reason: zh(Key::ApprApprovalTimeoutBash),
+            },
         }
     }
 
@@ -309,6 +321,10 @@ where
             }
             PromptAnswer::Deny => Decision::Deny {
                 reason: zh(Key::ApprUserDeniedNet),
+            },
+            // **S5**：超时 ≠ 业主拒绝——reason 必须 distinct（不冒充业主拒绝）。
+            PromptAnswer::Timeout => Decision::Deny {
+                reason: zh(Key::ApprApprovalTimeoutNet),
             },
         }
     }
@@ -386,6 +402,10 @@ where
             PromptAnswer::Deny => Decision::Deny {
                 reason: zh(Key::ApprUserDeniedFsWrite),
             },
+            // **S5**：超时 ≠ 业主拒绝——reason 必须 distinct（不冒充业主拒绝）。
+            PromptAnswer::Timeout => Decision::Deny {
+                reason: zh(Key::ApprApprovalTimeoutFsWrite),
+            },
         }
     }
 }
@@ -431,6 +451,10 @@ where
             PromptAnswer::Deny => Decision::Deny {
                 reason: zh(Key::ApprUserDeniedBash),
             },
+            // **S5**：超时 ≠ 业主拒绝——reason 必须 distinct（不冒充业主拒绝）。
+            PromptAnswer::Timeout => Decision::Deny {
+                reason: zh(Key::ApprApprovalTimeoutBash),
+            },
         }
     }
 
@@ -447,6 +471,10 @@ where
             }
             PromptAnswer::Deny => Decision::Deny {
                 reason: zh(Key::ApprUserDeniedNet),
+            },
+            // **S5**：超时 ≠ 业主拒绝——reason 必须 distinct（不冒充业主拒绝）。
+            PromptAnswer::Timeout => Decision::Deny {
+                reason: zh(Key::ApprApprovalTimeoutNet),
             },
         }
     }
@@ -467,6 +495,10 @@ where
             }
             PromptAnswer::Deny => Decision::Deny {
                 reason: zh(Key::ApprUserDeniedFsRead),
+            },
+            // **S5**：超时 ≠ 业主拒绝——reason 必须 distinct（不冒充业主拒绝）。
+            PromptAnswer::Timeout => Decision::Deny {
+                reason: zh(Key::ApprApprovalTimeoutFsRead),
             },
         }
     }
@@ -977,6 +1009,12 @@ impl BlastRadiusGate {
                     PromptAnswer::Deny => {
                         return Some(Decision::Deny {
                             reason: Key::ApprLaneCConfirmUserDenied.render(Lang::Zh, &[&why]),
+                        });
+                    }
+                    // **S5**：超时 ≠ 业主拒绝——同上，reason 必须 distinct。
+                    PromptAnswer::Timeout => {
+                        return Some(Decision::Deny {
+                            reason: Key::ApprApprovalTimeoutBash.render(Lang::Zh, &[]),
                         });
                     }
                 }
@@ -2829,5 +2867,103 @@ mod tests {
             }
         }
         None
+    }
+
+    /// **S5 验收③**：超时 ⇒ **distinct reason**（不冒充「业主拒绝」）。
+    ///
+    /// 这是「有 usage 有 done 但实际没干活」在审批面上的同构形态：旧实现把
+    /// `Timeout` 与 `Deny` 归成同一个 `Deny{reason: 用户在审批提示中拒绝了…}}`
+    /// ⇒ 台账、交付契约第 3 项、模型看到的错误文本**三处都说错话**。
+    #[test]
+    fn s5_timeout_has_distinct_reason() {
+        use super::{ApprovalGate as _, InteractiveGate, PromptAnswer};
+        // 四种操作类型各一条：断言「超时的 reason」≠「业主拒绝的 reason」，
+        // 且两条都非空（不是空串冒充 distinct）。
+        let gate = InteractiveGate::new(|_req: &super::ApprovalRequest| PromptAnswer::Timeout);
+        let denied = InteractiveGate::new(|_req: &super::ApprovalRequest| PromptAnswer::Deny);
+        let strict_timeout =
+            super::StrictGate::new(|_req: &super::ApprovalRequest| PromptAnswer::Timeout);
+        let strict_denied =
+            super::StrictGate::new(|_req: &super::ApprovalRequest| PromptAnswer::Deny);
+        // `auto-mode` 档的 fs 写也要问（`AutoFsGate`）——同一份 distinct 判据要覆盖它，
+        // 否则「超时 ≠ 业主拒绝」只在前两档成立（分档不一致 = 同一个事实两处各自算）。
+        let autofs_timeout =
+            super::AutoFsGate::new(|_req: &super::ApprovalRequest| PromptAnswer::Timeout);
+        let autofs_denied =
+            super::AutoFsGate::new(|_req: &super::ApprovalRequest| PromptAnswer::Deny);
+
+        let pairs: Vec<(&str, super::Decision, super::Decision)> = vec![
+            (
+                "bash",
+                gate.approve_bash("rm -rf /"),
+                denied.approve_bash("rm -rf /"),
+            ),
+            (
+                "net",
+                gate.approve_net("example.com", "https://example.com"),
+                denied.approve_net("example.com", "https://example.com"),
+            ),
+            // fs 读写：`InteractiveGate` 对它们默认放行（只有 bash/net 是它的面），
+            // 所以 fs 两条必须用 `StrictGate`（那才是「fs 也要问」的档）。
+            (
+                "fs_read",
+                strict_timeout.approve_fs_read(std::path::Path::new("a.txt")),
+                strict_denied.approve_fs_read(std::path::Path::new("a.txt")),
+            ),
+            (
+                "fs_write",
+                strict_timeout.approve_fs_write(std::path::Path::new("a.txt")),
+                strict_denied.approve_fs_write(std::path::Path::new("a.txt")),
+            ),
+            (
+                "fs_write(auto-mode)",
+                autofs_timeout.approve_fs_write(std::path::Path::new("a.txt")),
+                autofs_denied.approve_fs_write(std::path::Path::new("a.txt")),
+            ),
+        ];
+        for (kind, timeout, deny) in pairs {
+            let super::Decision::Deny { reason: t } = timeout else {
+                panic!("{kind}: 超时必须 fail-closed 拒绝");
+            };
+            let super::Decision::Deny { reason: d } = deny else {
+                panic!("{kind}: 业主拒绝必须是 Deny");
+            };
+            assert!(!t.is_empty(), "{kind}: 超时 reason 不得为空");
+            assert!(!d.is_empty(), "{kind}: 拒绝 reason 不得为空");
+            assert_ne!(
+                t, d,
+                "{kind}: 超时 reason 必须与业主拒绝 distinct（旧实现两者共用一句）"
+            );
+            // 语义方向断言：超时文案必须说「超时」二字——业主据此判断该调大超时
+            // 还是该改方案（两者对应的动作完全不同）。
+            assert!(t.contains("超时"), "{kind}: 超时文案须含「超时」：{t}");
+        }
+    }
+
+    /// **S5**：Lane C（难逆操作）确认**超时**也必须是 distinct reason。
+    ///
+    /// Lane C 是「删除远端分支 / `rm -rf`」这一类——超时在这条路径上比普通 bash
+    /// 更要紧：业主不在时**绝不能**被当成「他拒绝了」（那会让他回来时以为自己拒过），
+    /// 也不能被当成「他同意了」。distinct reason 让台账与交付契约第 3 项都能说真话。
+    #[test]
+    fn s5_lane_c_timeout_reason_is_distinct() {
+        let stack_t = ApprovalStack::new(ApprovalMode::Interactive, |_| PromptAnswer::Timeout);
+        let stack_d = ApprovalStack::new(ApprovalMode::Interactive, |_| PromptAnswer::Deny);
+        let cmd = "git push origin --delete feature-x";
+        let Decision::Deny { reason: t } = stack_t.gate().approve_bash(cmd) else {
+            panic!("Lane C 超时必须 fail-closed 拒绝");
+        };
+        let Decision::Deny { reason: d } = stack_d.gate().approve_bash(cmd) else {
+            panic!("Lane C 业主拒绝必须是 Deny");
+        };
+        assert_ne!(
+            t, d,
+            "Lane C 的超时 reason 必须与业主拒绝 distinct（否则回来的人以为自己拒过）"
+        );
+        assert!(t.contains("超时"), "超时文案须含「超时」：{t}");
+        assert!(
+            !t.contains("业主在人工确认中选择了拒绝"),
+            "不得冒充业主拒绝：{t}"
+        );
     }
 }

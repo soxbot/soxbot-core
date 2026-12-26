@@ -1173,6 +1173,17 @@ impl Config {
                     domain: ">= 0 (0 disables the wall-clock budget)".to_string(),
                 }));
             }
+            // **S5**：`approval.answerTimeoutMs` 值域 fail-closed。
+            //
+            // `u32` 已经排除负值，这里补「0」：0ms 超时等于「问了立刻拒」——
+            // 那不是「等待」而是「秒拒」，语义上应该用缺省（`None` = 不超时）。
+            if self.approval.answer_timeout_ms == Some(0) {
+                return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                    field: "approval.answerTimeoutMs".to_string(),
+                    got: "0".to_string(),
+                    domain: ">= 1 (omit the key for no timeout)".to_string(),
+                }));
+            }
         }
         // #173：lang 值域 fail-closed（写配置即拒；不静默存脏值）。
         if let Some(raw) = &self.lang
@@ -1304,7 +1315,7 @@ impl Config {
             "timeoutTotalSecs": {"type":"integer"},
             "timeoutFirstByteSecs": {"type":"integer"},
             "retryMaxAttempts": {"type":"integer"},
-            "approval": {"type":"object","properties": props(&[("mode","enum")])},
+            "approval": {"type":"object","properties": props(&[("mode","enum"),("answerTimeoutMs","integer")])},
             "concurrency": {"type":"object","properties": props(&[("max_concurrent_runs","integer"),("per_session_max","integer"),("queue_policy","enum")])},
             "logging": {"type":"object","properties": props(&[("level","enum"),("dir","string")])},
             "net": {"type":"object","properties": props(&[("enabled","boolean"),("requireApproval","boolean"),("denyDomains","array"),("timeoutSecs","integer"),("maxBodyBytes","integer"),("maxRetries","integer"),("search","object")])},
@@ -1415,7 +1426,12 @@ impl Config {
                         "enabled": {"type": "boolean", "default": false, "description": sdoc(Key::SchemaDocDecisionApprovalAssistEnabled)},
                         "threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7, "description": sdoc(Key::SchemaDocDecisionApprovalAssistThreshold)},
                         "timeoutMs": {"type": "integer", "minimum": 1, "default": 800}}}}},
-                "approval": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["auto", "ask", "deny-bash", "auto-mode", "strict"], "description": sdoc(Key::SchemaDocApprovalMode)}}},
+                "approval": {"type": "object", "required": ["mode"], "properties": {
+                    "mode": {"enum": ["auto", "ask", "deny-bash", "auto-mode", "strict"], "description": sdoc(Key::SchemaDocApprovalMode)},
+                    // **S5**：`answerTimeoutMs` 此前**字段存在、schema/known_keys 未登记**
+                    // ⇒ 业主配置它会收到「未知键」告警（而它其实是有效键）。补登记，
+                    // 并把语义写清：缺省 = 不超时（单一键同源，TUI/daemon 一致）。
+                    "answerTimeoutMs": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocApprovalAnswerTimeoutMs)}}},
                 "concurrency": {"type": "object", "required": ["max_concurrent_runs", "per_session_max", "queue_policy"], "properties": {
                     "max_concurrent_runs": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocMaxConcurrent)},
                     "per_session_max": {"type": "integer", "minimum": 1, "description": sdoc(Key::SchemaDocPerSession)},
@@ -2863,6 +2879,83 @@ mod tests {
                 "未定位字段：{e}"
             );
         }
+    }
+
+    // ══ S5（longrun-stability）：`approval.answerTimeoutMs`（单一键同源）══
+
+    /// **S5 验收③-a**：`answerTimeoutMs` **在 `known_keys` 与 `json_schema` 里都登记了**。
+    ///
+    /// ★ **事实纠正（S5 施工中自查改口）**：我在 S5 方案里说过「未登记 ⇒ 业主配了会收到
+    /// 「未知键」告警」，**这句对嵌套键不成立**。实际行为（已读码 + 既有测试钉死）：
+    /// * `ConfigUnknownKey` 只遍历**顶层**键（`from_json_with_warnings`）⇒
+    ///   嵌套未登记的键**静默容忍**、**不告警**；
+    /// * 有测试钉死这一前向兼容口径：`unknown_keys_are_tolerated`
+    ///   （`"approval": {"mode":"auto","futureKey":1}` 必须正常加载）。
+    ///
+    /// 那 `known_keys` 的嵌套部分到底服务于谁？——它是**三处消费面**的真源：
+    /// ① `config_ops::set/get/list` 的点路径顶层校验（`known_keys().contains_key(head)`）；
+    /// ② `tui_session::t178_settings_table_matches_schema` 的防漂移断言（设置面板的键
+    ///    必须都能在 schema 里查到）；
+    /// ③ `--print-config-schema` 的人读面（业主据此知道该键**合法存在**）。
+    ///
+    /// 因此本测试的**真实理由**是「让这个键在机器可读的合法键清单里可见」，
+    /// 不是「防告警」——后者是我说错的那半句。
+    #[test]
+    fn s5_approval_answer_timeout_is_registered() {
+        assert!(
+            Config::known_keys()
+                .get("approval")
+                .and_then(|v| v.get("properties"))
+                .and_then(|v| v.as_object())
+                .is_some_and(|o| o.contains_key("answerTimeoutMs")),
+            "approval.answerTimeoutMs 必须在 known_keys.properties（config ops / 设置面板 / schema 的真源）"
+        );
+        let schema = Config::json_schema();
+        assert_eq!(
+            schema["properties"]["approval"]["properties"]["answerTimeoutMs"]["type"], "integer",
+            "schema 须登记 approval.answerTimeoutMs"
+        );
+        assert_eq!(
+            schema["properties"]["approval"]["properties"]["answerTimeoutMs"]["minimum"], 1,
+            "0 毫秒超时 = 秒拒（语义上应用缺省不超时）——schema 下限必须为 1"
+        );
+    }
+
+    /// **S5 验收③-b**：缺省 = **不超时**（基线）；显式配置才生效。
+    #[test]
+    fn s5_approval_answer_timeout_default_is_no_timeout() {
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        assert_eq!(
+            c.approval.answer_timeout_ms, None,
+            "缺省必须是 None（不超时）——这是 TUI 与 daemon 的共同基线"
+        );
+        // 显式值原样生效。
+        let json = GOLDEN.replace(
+            "\"approval\": { \"mode\": \"auto\" }",
+            "\"approval\": { \"mode\": \"auto\", \"answerTimeoutMs\": 30000 }",
+        );
+        let c2 = Config::from_json_validated(&json).expect("显式超时合法");
+        assert_eq!(c2.approval.answer_timeout_ms, Some(30_000));
+    }
+
+    /// **S5 验收③-c**：`answerTimeoutMs: 0` fail-closed，错误定位到字段。
+    ///
+    /// 0ms 不是「等 0 毫秒」，而是「问了立刻拒」——那不是等待而是秒拒，
+    /// 语义上应省略该键（= 不超时）。故拒绝并给出改法。
+    #[test]
+    fn s5_approval_answer_timeout_zero_fails_closed() {
+        let json = GOLDEN.replace(
+            "\"approval\": { \"mode\": \"auto\" }",
+            "\"approval\": { \"mode\": \"auto\", \"answerTimeoutMs\": 0 }",
+        );
+        let e = Config::from_json(&json)
+            .expect("解析应成功（校验在 validate）")
+            .validate()
+            .expect_err("0 必须拒");
+        assert!(
+            e.to_string().contains("approval.answerTimeoutMs"),
+            "未定位字段：{e}"
+        );
     }
 
     // ══ S4（longrun-stability）：`run.maxWallSecs`（墙钟总预算）══

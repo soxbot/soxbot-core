@@ -2623,9 +2623,21 @@ fn activity_hint_text(
     live_tool: Option<&LiveTool>,
     current_tool: Option<&str>,
     since_first_event: Option<std::time::Duration>,
+    awaiting_approval: Option<std::time::Duration>,
 ) -> Option<String> {
     if !running {
         return None;
+    }
+    // **S5 阶段 ⓪**：正在等业主审批 ⇒ 明示「在等谁 + 已等多久」。
+    //
+    // 为什么排在最前：审批阻塞期间**没有任何事件**（`ToolStarted` 已发、`ToolFinished`
+    // 未发），旧实现于是落到阶段③「等待模型响应」——**说错了在等谁**
+    // （业主以为模型慢，实际是等自己按键）。两态必须可区分。
+    if let Some(waited) = awaiting_approval {
+        return Some(
+            soxbot_core::i18n::Key::TuiApprovalWaiting
+                .render(crate::tui_style::lang(), &[&waited.as_secs().to_string()]),
+        );
     }
     // 阶段 ①：有工具在跑 ⇒ 工具执行语义（含已运行时长，取自活块开始时刻）。
     if let Some(t) = live_tool {
@@ -7071,6 +7083,8 @@ pub fn run_tui(
         Option<String>,
         soxbot_core::tools::approval::ApprovalKind,
     )> = None;
+    /// **S5**：审批提问出现的时刻（`None` = 没在等）。活动区据此显示「已等 Xs」。
+    let mut approval_panel_since: Option<std::time::Instant> = None;
     let mut pending_ack: Option<std::time::Instant> = None;
     let mut awaiting_contract = false;
     // #152 T4-A3：取消后为在途契约开的宽限起点（见 [`cancel_running`]）。
@@ -7836,6 +7850,8 @@ pub fn run_tui(
             live_tool.as_ref(),
             current_tool.as_deref(),
             first_event_at.map(|t| t.elapsed()),
+            // **S5**：审批等待态（「在等业主」与「在等模型」必须可区分）。
+            approval_panel_since.map(|t| t.elapsed()),
         );
         let _perf_ev1 = if perf_probe {
             Some(std::time::Instant::now())
@@ -8136,6 +8152,7 @@ pub fn run_tui(
             // **业主需求（2026-12）**：同时置活动区面板（钉在输入框上方、横排三按钮）。
             // transcript 那一行保留（是历史记录），面板才是「当前必须作答」的醒目标识。
             approval_panel_text = Some((q.text.clone(), q.note.clone(), q.kind));
+            approval_panel_since = Some(std::time::Instant::now());
             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalRequired);
             approval_wait = Some(ans_tx.clone());
             // **#215**：提问入流即通知后端——Mock 据此把答案门的武装线推进到
@@ -9241,6 +9258,7 @@ pub fn run_tui(
                     let _ = ans_tx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
                     let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
                     approval_panel_text = None;
+                    approval_panel_since = None;
                     frame_dirty = true;
                 } else if compact_running.is_some() {
                     // #166-async-compact：取消后台压缩——置旗标 + detach 线程（与
@@ -12482,6 +12500,7 @@ pub fn run_tui(
                             let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::AllowOnce);
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
                             approval_panel_text = None;
+                            approval_panel_since = None;
                             frame_dirty = true;
                         }
                         'a' | 'A' => {
@@ -12489,6 +12508,7 @@ pub fn run_tui(
                                 atx.send(soxbot_core::tools::approval::PromptAnswer::AlwaysAllow);
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalAllowed);
                             approval_panel_text = None;
+                            approval_panel_since = None;
                             frame_dirty = true;
                             // 业主实测回流：按 `a` 后必须**说清后果**，否则用户仍以为「每条都要审」。
                             // 置位在 `ApprovalBridge`（进程级）⇒ 本会话后续 bash / net 不再提问。
@@ -12507,6 +12527,7 @@ pub fn run_tui(
                             let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalDenied);
                             approval_panel_text = None;
+                            approval_panel_since = None;
                             frame_dirty = true;
                         }
                         _ => approval_wait = Some(atx), // 非 y/a/n 不消费
@@ -18908,6 +18929,7 @@ mod tests {
                 seen.borrow_mut().push(format!("{ev:?}"));
             },
             &|_| {},
+            None,
         );
         assert!(r.is_ok());
         assert_eq!(calls.get(), 2, "Error 后必须续跑一次（成功即停）");
@@ -18953,6 +18975,7 @@ mod tests {
                 &mut round,
                 &mut |_| {},
                 &|_| {},
+                None,
             );
             assert_eq!(calls.get(), 1, "{stop:?} 不得续跑");
             assert_eq!(ledger.used_restarts, 0);
@@ -21852,6 +21875,9 @@ mod tests {
                 PromptAnswer::AllowOnce => "答：AllowOnce",
                 PromptAnswer::AlwaysAllow => "答：AlwaysAllow",
                 PromptAnswer::Deny => "答：Deny",
+                // **S5**：测试面上的 hook 从不产出 `Timeout`（它直答，不等）；
+                // 保留臂只为穷举，不改变本用例语义。
+                PromptAnswer::Timeout => "答：Timeout",
             };
             Ok(RunOnceOutcome {
                 session_id: String::new(),
@@ -30107,7 +30133,7 @@ mod tc_obs_hint_tests {
             out: None,
             started_at: std::time::Instant::now(),
         };
-        let hint = activity_hint_text(true, Some(&tool), None, Some(Duration::from_secs(30)))
+        let hint = activity_hint_text(true, Some(&tool), None, Some(Duration::from_secs(30)), None)
             .expect("工具执行中必须有提示");
         assert!(hint.contains("工具执行中"), "应表明在跑工具：{hint:?}");
         assert!(hint.contains("bash"), "应点出工具名：{hint:?}");
@@ -30117,7 +30143,8 @@ mod tc_obs_hint_tests {
             "工具执行期不得说「正在连接模型」（S2 事实错误）：{hint:?}"
         );
         // 派发窗口（有 current_tool 但活块未建）同样不得说「连接模型」。
-        let h2 = activity_hint_text(true, None, Some("bash"), None).expect("派发窗口也应有提示");
+        let h2 =
+            activity_hint_text(true, None, Some("bash"), None, None).expect("派发窗口也应有提示");
         assert!(!h2.contains("正在连接模型"), "{h2:?}");
         assert!(h2.contains("工具执行中"), "{h2:?}");
     }
@@ -30126,15 +30153,68 @@ mod tc_obs_hint_tests {
     #[test]
     fn tc_obs_8_silence_hint_only_after_2s() {
         assert!(
-            activity_hint_text(true, None, None, Some(Duration::from_millis(500))).is_none(),
+            activity_hint_text(true, None, None, Some(Duration::from_millis(500)), None).is_none(),
             "不足 2s 不提示（避免闪烁）"
         );
-        let h = activity_hint_text(true, None, None, Some(Duration::from_secs(2)))
+        let h = activity_hint_text(true, None, None, Some(Duration::from_secs(2)), None)
             .expect("2s 静默应提示");
         assert!(h.contains("等待模型响应"), "{h:?}");
         assert!(!h.contains("正在连接模型"), "旧文案已废弃：{h:?}");
         // 非运行态一律无提示。
-        assert!(activity_hint_text(false, None, None, Some(Duration::from_secs(9))).is_none());
+        assert!(
+            activity_hint_text(false, None, None, Some(Duration::from_secs(9)), None).is_none()
+        );
+    }
+
+    /// **S5 验收②**：UI 两态可区分——「等待确认（已等 Xs）」vs「运行中」。
+    ///
+    /// 为什么这条重要：审批阻塞期间**没有任何事件**（`ToolStarted` 已发、`ToolFinished`
+    /// 未发），旧实现落到阶段③「等待模型响应」——**说错了在等谁**：业主以为模型慢，
+    /// 实际是等自己按键。两个字符串必须不同，且等待串必须含**已等秒数**（否则
+    /// 「等了一分钟」和「等了一小时」在屏上长得一样，业主无法判断是否该介入）。
+    #[test]
+    fn s5_approval_waiting_hint_is_distinct_from_running() {
+        let _g = crate::tui_style::test_lock_globals();
+        let waiting = activity_hint_text(
+            true,
+            None,
+            None,
+            Some(Duration::from_secs(30)),
+            Some(Duration::from_secs(45)),
+        )
+        .expect("等审批必须有提示");
+        assert!(waiting.contains("等待确认"), "须点明在等确认：{waiting:?}");
+        assert!(waiting.contains("45"), "须含已等秒数：{waiting:?}");
+        assert!(
+            !waiting.contains("等待模型响应"),
+            "等业主时不得说在等模型（说错在等谁）：{waiting:?}"
+        );
+
+        // 对照：同一时刻若**没在等审批** ⇒ 是「运行中」态（两个串必须不同）。
+        let running = activity_hint_text(true, None, None, Some(Duration::from_secs(30)), None)
+            .expect("运行中应有提示");
+        assert_ne!(waiting, running, "两态文案必须可区分");
+        assert!(running.contains("等待模型响应"), "{running:?}");
+
+        // 优先级：审批等待**盖过**工具执行中（工具还没真跑——它在等闸门放行）。
+        let tool = LiveTool {
+            name: "bash".into(),
+            args: serde_json::json!({"command": "rm -rf /tmp/x"}),
+            out: None,
+            started_at: std::time::Instant::now(),
+        };
+        let both = activity_hint_text(
+            true,
+            Some(&tool),
+            None,
+            Some(Duration::from_secs(30)),
+            Some(Duration::from_secs(3)),
+        )
+        .expect("有提示");
+        assert!(
+            both.contains("等待确认"),
+            "等审批时不得说「工具执行中」（工具还没被放行）：{both:?}"
+        );
     }
 
     /// TC-OBS-9：提示**只渲活动区**——`sb`（会话流）里不得出现该文案。
