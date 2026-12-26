@@ -164,12 +164,50 @@ pub struct Config {
     /// 不注入、journal 无 `intent-route` 行 ⇒ 主环行为逐字节一致。
     #[serde(default)]
     pub decision: Option<DecisionConfig>,
-    /// **S3（#bg-governance）**：后台任务资源守卫（`bgTasks.*`）。
+    /// **S3（longrun-stability）**：后台任务资源守卫（`bgTasks.*`）。
     ///
     /// 缺省 = 两个上限都不设 ⇒ **行为与 S3 之前逐字节一致**（AC：零配置零变化）。
     /// 超限 ⇒ 整组 SIGKILL 收口，死因记 [`soxbot_core::agent::bg_registry::DeathCause::ResourceLimit`]。
     #[serde(default)]
     pub bg_tasks: BgTasksConfig,
+    /// **S3（longrun-stability）**：父 Run 活性护栏（`run.*`）。
+    ///
+    /// 父 Run 的「无进展判死」阈值入口（`run.idleTimeoutSecs`，缺省 300）。
+    /// **孩子面同源**：`delegate.idleTimeoutSecs` 缺省仍取同一常量
+    /// [`soxbot_core::agent::IDLE_FAIL_SECS`]（两处数值本就同源，见 plan「事实修订」）；
+    /// 本段是**父 Run 的配置入口**，不是第二份阈值实现。
+    #[serde(default)]
+    pub run: RunSupervisionConfig,
+}
+
+/// **S3（longrun-stability）**：父 Run 活性护栏配置段（`run.*`，camelCase）。
+///
+/// 现在只有一键：`idleTimeoutSecs`。段本身预留是为了后续 `maxWallSecs`（S4）落同一段。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSupervisionConfig {
+    /// 父 Run **无进展判死阈值**（秒）。`None`（缺省）= 300
+    /// （[`soxbot_core::agent::IDLE_FAIL_SECS`]）；`Some(0)` = **关闭** idle 判据；
+    /// `Some(n>0)` = `n` 秒。负值 ⇒ `validate` fail-closed 并定位到字段。
+    ///
+    /// 用 `Option<i64>` 而不是 `u64`：serde 对负输入只给行列号不定位字段，负值由
+    /// [`Config::validate`] fail-closed 并定位到字段（同 `bgTasks.*` 判例）。
+    #[serde(default)]
+    pub idle_timeout_secs: Option<i64>,
+}
+
+impl RunSupervisionConfig {
+    /// 生效的 idle 判死阈值（秒；`0` = 关闭）。
+    ///
+    /// **唯一折算点**：配置 → 判定阈值只在这里发生（`Config::validate` 已保证非负），
+    /// 调用方（runtime 看护 / TUI 巡检）拿到的都是秒数，不各自再判一遍。
+    #[must_use]
+    pub fn resolved_idle_timeout_secs(&self) -> u64 {
+        match self.idle_timeout_secs {
+            None => soxbot_core::agent::IDLE_FAIL_SECS,
+            Some(v) => u64::try_from(v).unwrap_or(0),
+        }
+    }
 }
 
 /// **decision-model D2**：决策面配置段（`decision.*`，camelCase）。
@@ -1093,6 +1131,18 @@ impl Config {
             };
             check_positive("bgTasks.maxRssMb", self.bg_tasks.max_rss_mb)?;
             check_positive("bgTasks.maxCpuSeconds", self.bg_tasks.max_cpu_seconds)?;
+            // **S3（longrun-stability）**：`run.idleTimeoutSecs` 值域 fail-closed ——
+            // 负值无意义（同 compact 判例）；**`0` 合法**（= 关闭 idle 判据，与
+            // `timeoutTotalSecs=0` / `retryMaxAttempts=0` 同款 escape hatch 语义）。
+            if let Some(v) = self.run.idle_timeout_secs
+                && v < 0
+            {
+                return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                    field: "run.idleTimeoutSecs".to_string(),
+                    got: v.to_string(),
+                    domain: ">= 0 (0 disables the idle judgement)".to_string(),
+                }));
+            }
         }
         // #173：lang 值域 fail-closed（写配置即拒；不静默存脏值）。
         if let Some(raw) = &self.lang
@@ -1234,7 +1284,8 @@ impl Config {
             "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])},
             "jev": {"type":"object","properties": props(&[("provider","string"),("apiKeyRef","string"),("baseUrl","string"),("intentRouting","object")])},
             "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("midThreshold","number"),("timeoutMs","integer"),("showInTui","boolean")])},
-            "bgTasks": {"type":"object","properties": props(&[("maxRssMb","integer"),("maxCpuSeconds","integer")])}
+            "bgTasks": {"type":"object","properties": props(&[("maxRssMb","integer"),("maxCpuSeconds","integer")])},
+            "run": {"type":"object","properties": props(&[("idleTimeoutSecs","integer")])}
         })
         .as_object()
         .cloned()
@@ -1353,7 +1404,9 @@ impl Config {
                         "provider": {"enum": ["ddg", "searxng"], "default": "ddg", "description": sdoc(Key::SchemaDocSearchSource)},
                         "baseUrl": {"type": "string", "description": sdoc(Key::SchemaDocSearchBaseUrl)},
                         "apiKeyRef": {"type": "string", "description": sdoc(Key::SchemaDocApiKeyRef)},
-                        "topN": {"type": "integer", "default": 5, "description": sdoc(Key::SchemaDocTopN)}}}}}
+                        "topN": {"type": "integer", "default": 5, "description": sdoc(Key::SchemaDocTopN)}}}}},
+                "run": {"type": "object", "properties": {
+                    "idleTimeoutSecs": {"type": "integer", "minimum": 0, "default": 300, "description": sdoc(Key::SchemaDocRunIdleTimeoutSecs)}}}
             }
         })
     }
@@ -2716,6 +2769,68 @@ mod tests {
                 .validate()
                 .expect_err("非法值必须拒");
             assert!(e.to_string().contains(field), "{field} 未定位：{e}");
+        }
+    }
+
+    // ══ S3（longrun-stability）：`run` 段（父 Run 活性护栏）══
+
+    /// S3 验收①-a：缺省 `run` 段 ⇒ `idleTimeoutSecs` 折算回 300（core 常量单源）。
+    #[test]
+    fn s3_run_idle_timeout_defaults_to_core_const() {
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        assert_eq!(c.run.idle_timeout_secs, None, "缺省不写键");
+        assert_eq!(
+            c.run.resolved_idle_timeout_secs(),
+            soxbot_core::agent::IDLE_FAIL_SECS,
+            "缺省必须等于 core 常量（数值单一真源）"
+        );
+        assert_eq!(c.run.resolved_idle_timeout_secs(), 300);
+        // known_keys 与 schema 双登记（config set / 未知键告警的对照面）。
+        assert!(
+            Config::known_keys().contains_key("run"),
+            "run 必须在 known_keys"
+        );
+        let schema = Config::json_schema();
+        assert_eq!(
+            schema["properties"]["run"]["properties"]["idleTimeoutSecs"]["type"], "integer",
+            "schema 须登记 run.idleTimeoutSecs"
+        );
+    }
+
+    /// S3 验收①-b：显式 `0` = 关闭 idle 判据（**合法**，不是非法值）。
+    #[test]
+    fn s3_run_idle_timeout_zero_disables() {
+        for body in ["{\"idleTimeoutSecs\": 0}"] {
+            let json = GOLDEN.replace("\"logging\":", &format!("\"run\": {body}, \"logging\":"));
+            let c = Config::from_json_validated(&json).expect("0 必须合法（关闭语义）");
+            assert_eq!(c.run.idle_timeout_secs, Some(0));
+            assert_eq!(c.run.resolved_idle_timeout_secs(), 0, "0 = 关闭");
+        }
+        // 显式正值原样生效。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"run\": {\"idleTimeoutSecs\": 600}, \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("正值合法");
+        assert_eq!(c.run.resolved_idle_timeout_secs(), 600);
+    }
+
+    /// S3 验收①-c：负值 fail-closed，错误文案定位到字段路径。
+    #[test]
+    fn s3_run_idle_timeout_negative_fails_closed() {
+        for bad in ["-1", "-300"] {
+            let json = GOLDEN.replace(
+                "\"logging\":",
+                &format!("\"run\": {{\"idleTimeoutSecs\": {bad}}}, \"logging\":"),
+            );
+            let e = Config::from_json(&json)
+                .expect("解析应成功（校验在 validate）")
+                .validate()
+                .expect_err("负值必须拒");
+            assert!(
+                e.to_string().contains("run.idleTimeoutSecs"),
+                "未定位字段：{e}"
+            );
         }
     }
 }

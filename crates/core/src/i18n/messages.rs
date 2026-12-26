@@ -2763,6 +2763,14 @@ catalog! { Key:
         en: "⚠ subagent {} has no execution context (thread ended without reporting) — marked terminated",
         ja: "⚠ サブエージェント {} の実行コンテキストがありません（スレッド終了、結果未報告）— 終了として収束"
     },
+    /// **S3（longrun-stability）**：主 Run 被判无进展（`TrackedKind::Model` 的
+    /// `IdleFail` / `TimedOut`）。S3 的动作面只有「如实告知」——自动取消 + 续跑
+    /// 属 S4（`run_with_guardian`）。文案**不得**声称「已终止」（那会是谎报）。
+    TuiMainRunJudgedStuck = {
+        zh: "✗ 主 Run 被判卡住（无进展）——本轮不会自动续跑，请 Esc 取消后决定是否重发",
+        en: "✗ main Run judged stuck (no progress) — this run will not auto-restart; press Esc to cancel and decide whether to resend",
+        ja: "✗ メイン Run が詰まりと判定されました（進展なし）— この実行は自動再開しません。Esc でキャンセルし、再送するか判断してください"
+    },
     /// Run 失败摘要告警（RunOutcome::Failed；红）。
     TuiEvRunFailed = {
         zh: "✗ 本轮失败：{}",
@@ -4294,6 +4302,11 @@ catalog! { Key:
         zh: "#101-T3：keychain 凭据回退（解析顺序固定 ENV > keychain；缺省 false = M1a 行为）",
         en: "#101-T3: keychain credential fallback (resolution order is fixed ENV > keychain; default false = M1a behavior)",
         ja: "#101-T3：keychain 認証情報フォールバック（解決順は固定で ENV > keychain；既定 false = M1a の挙動）"
+    },
+    SchemaDocRunIdleTimeoutSecs = {
+        zh: "父 Run 无进展判死阈值（秒）；缺省 300，0 = 关闭 idle 判据",
+        en: "parent Run no-progress threshold (seconds); default 300, 0 = disable the idle judgement",
+        ja: "親 Run の無進展判定しきい値（秒）；既定 300、0 = idle 判定を無効化"
     },
     SchemaDocTheme = {
         zh: "#112-P5b：TUI 主题名（dark/light/system/自定义 themes/<name>.json；缺省=TUI 探测）",

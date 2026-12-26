@@ -181,16 +181,58 @@ enum WarnMark {
 /// **统一任务巡检器**：注册 → 喂进展 → 按节拍轮询。
 ///
 /// 纯逻辑：调用方每拍喂 `now_secs`，返回「需要处理」的结论列表（Healthy 不入列）。
-#[derive(Debug, Default)]
+///
+/// **阈值可配（S3 `run.idleTimeoutSecs`）**：`idle_fail_secs` 缺省 = [`IDLE_FAIL_SECS`]，
+/// 值 `0` = **关闭 idle 判据**（只留硬超时）。抽成字段而不是常量直读的理由：
+/// 该阈值是业主可配的事实（`config.run.idleTimeoutSecs`），而「同一事实只有一处算」
+/// ——阈值只在 [`Self::poll`] 里被读，消费方（TUI / 接缝测试）不自己比大小。
+#[derive(Debug)]
 pub struct TaskSupervisor {
     tasks: Vec<TrackedTask>,
+    /// 无进展判失败阈值（秒）。`0` = 关闭 idle 判据（见 [`Self::set_idle_fail_secs`]）。
+    idle_fail_secs: u64,
+}
+
+impl Default for TaskSupervisor {
+    fn default() -> Self {
+        Self {
+            tasks: Vec::new(),
+            idle_fail_secs: IDLE_FAIL_SECS,
+        }
+    }
 }
 
 impl TaskSupervisor {
-    /// 新建空巡检器。
+    /// 新建空巡检器（idle 阈值取缺省 [`IDLE_FAIL_SECS`]）。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 新建空巡检器并指定 idle 阈值（`0` = 关闭 idle 判据）。
+    ///
+    /// 与 [`Self::new`] 分开是为了让既有调用面（缺省阈值）零改动。
+    #[must_use]
+    pub fn with_idle_fail_secs(idle_fail_secs: u64) -> Self {
+        Self {
+            tasks: Vec::new(),
+            idle_fail_secs,
+        }
+    }
+
+    /// 当前 idle 判失败阈值（秒；`0` = 关闭）。文案层用它渲染「{}s 后将判失败」，
+    /// 不再直读常量——否则配了 600 时文案仍说 300（说谎）。
+    #[must_use]
+    pub fn idle_fail_secs(&self) -> u64 {
+        self.idle_fail_secs
+    }
+
+    /// 改 idle 判失败阈值（秒；`0` = 关闭）。热重载配置后调用即生效。
+    ///
+    /// **不重置任何计时**：改阈值不该被当成「有进展」（否则配一次配置就把
+    /// 所有正在卡的计时清零，等于给卡住的任务续命）。
+    pub fn set_idle_fail_secs(&mut self, idle_fail_secs: u64) {
+        self.idle_fail_secs = idle_fail_secs;
     }
 
     /// 纳管一个任务（重复 id 覆盖——幂等）。
@@ -334,11 +376,15 @@ impl TaskSupervisor {
             if !t.kind.has_idle_judgement() {
                 continue;
             }
+            // 阈值 `0` = 关闭 idle 判据（配置 `run.idleTimeoutSecs: 0`）⇒ 不判也不告警。
+            if self.idle_fail_secs == 0 {
+                continue;
+            }
             // **工具宽限窗**（业主 2026-12）：窗内不判无进展（与 runtime 看护线程同口径）。
             if t.grace_until.is_some_and(|u| now_secs < u) {
                 continue;
             }
-            if idle >= IDLE_FAIL_SECS {
+            if idle >= self.idle_fail_secs {
                 // 失败结论同样只报一次：重复每拍报会抬高事件行数 ⇒ 页面跳动。
                 if t.warned != Some(WarnMark::IdleFail) {
                     t.warned = Some(WarnMark::IdleFail);
@@ -350,7 +396,7 @@ impl TaskSupervisor {
                 }
                 continue;
             }
-            if idle >= IDLE_WARN_SECS {
+            if idle >= idle_warn_secs(self.idle_fail_secs) {
                 if t.warned != Some(WarnMark::Idle) {
                     t.warned = Some(WarnMark::Idle);
                     out.push(SupervisorVerdict::IdleWarn {
@@ -364,6 +410,16 @@ impl TaskSupervisor {
         }
         out
     }
+}
+
+/// 告警档阈值：**由失败阈值按同一比例推出**（缺省 300 → 180，比例 3/5）。
+///
+/// 为什么derive 而不是并列一个常量：阈值是业主可配的（`run.idleTimeoutSecs`），
+/// 若告警档写死 180 而失败档配成 120 ⇒ 告警永远不会先于判死出现（顺序颠倒）。
+/// derive 后「告警必在判死之前」是结构性保证；`0` 无告警档（调用方已短路）。
+#[must_use]
+fn idle_warn_secs(idle_fail_secs: u64) -> u64 {
+    idle_fail_secs.saturating_mul(3) / 5
 }
 
 #[cfg(test)]
@@ -507,6 +563,58 @@ mod tests {
         s.track("a", TrackedKind::Shell, 5, Some(100));
         assert_eq!(s.len(), 1, "重复 id 覆盖不新增");
         assert!(s.poll(50).is_empty(), "重置到新起点");
+    }
+
+    /// **S3（longrun-stability）**：idle 阈值可配（`run.idleTimeoutSecs`）。
+    /// - `with_idle_fail_secs` / `set_idle_fail_secs` / `idle_fail_secs` 三者一致；
+    /// - `0` = 关闭 idle 判据（不判、不告警）；
+    /// - 告警档由失败档按同一比例推出（「告警必在判死之前」是结构性保证）。
+    #[test]
+    fn s3_idle_threshold_is_configurable() {
+        // 缺省 300（`new()` 与 `with_idle_fail_secs(IDLE_FAIL_SECS)` 等价）。
+        let d = TaskSupervisor::new();
+        assert_eq!(d.idle_fail_secs(), IDLE_FAIL_SECS);
+
+        // 配 600 ⇒ 360 告警、600 判死（不是写死的 180/300）。
+        let mut s = TaskSupervisor::with_idle_fail_secs(600);
+        assert_eq!(s.idle_fail_secs(), 600);
+        s.track("m-1", TrackedKind::Model, 0, None);
+        assert!(s.poll(359).is_empty());
+        let v = s.poll(360);
+        assert!(
+            matches!(v.as_slice(), [SupervisorVerdict::IdleWarn { .. }]),
+            "600 的告警档应为 360：{v:?}"
+        );
+        let v = s.poll(600);
+        assert!(
+            matches!(v.as_slice(), [SupervisorVerdict::IdleFail { .. }]),
+            "600 判死：{v:?}"
+        );
+
+        // 改阈值不重置计时（配置热生效不得给卡住的任务续命）。
+        let mut s2 = TaskSupervisor::new();
+        s2.track("m-2", TrackedKind::Model, 0, None);
+        let _ = s2.poll(IDLE_WARN_SECS); // 已进告警档
+        s2.set_idle_fail_secs(600);
+        assert_eq!(s2.idle_fail_secs(), 600);
+        // 起点仍是 0 ⇒ 299s 时 idle=299 < 360（新告警档）⇒ 无新结论。
+        assert!(
+            s2.poll(IDLE_FAIL_SECS - 1).is_empty(),
+            "改阈值不得重置计时起点"
+        );
+
+        // 0 = 关闭：不判、也不告警。
+        let mut off = TaskSupervisor::with_idle_fail_secs(0);
+        assert_eq!(off.idle_fail_secs(), 0);
+        off.track("m-3", TrackedKind::Model, 0, None);
+        assert!(off.poll(999_999).is_empty(), "0 = 关闭 idle 判据");
+        // 关闭 idle 不妨碍硬超时判据（两轴独立）。
+        let mut off2 = TaskSupervisor::with_idle_fail_secs(0);
+        off2.track("bg-1", TrackedKind::Background, 0, Some(10));
+        assert!(
+            off2.poll(10).iter().any(|v| v.is_failure()),
+            "idle 关闭时硬超时仍应判"
+        );
     }
 
     #[test]

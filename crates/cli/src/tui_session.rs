@@ -5858,6 +5858,129 @@ where
     }
 }
 
+/// **主 Run 的巡检 id（S3）**：父 Run 的模型轮次以 `TrackedKind::Model` 入巡检。
+///
+/// id 不是状态区节点 id（主 Run 不在状态区树里——树是 subagent / 后台任务 /
+/// 前台 shell 的可视化面）。用固定串，让它与节点 id 空间不相交。
+pub(crate) const MAIN_RUN_TRACK_ID: &str = "main-run";
+
+/// 把一条巡检结论渲染成告警行 `(SGR, 文本)`（`None` = 无行可出）。
+///
+/// **两处共用**（状态区节点 / 主 Run）——抽取的理由是文案只有一处：
+/// 旧实现里 `AgTaskIdleWarn` 的第 4 个实参直读 `IDLE_FAIL_SECS` 常量，
+/// 配了 `run.idleTimeoutSecs` 后文案就会说错阈值；改用巡检器**当前生效**的阈值。
+pub(crate) fn verdict_line(
+    v: &soxbot_core::agent::SupervisorVerdict,
+    warn_after_secs: u64,
+) -> Option<(String, String)> {
+    use soxbot_core::agent::SupervisorVerdict as V;
+    let lang = crate::tui_style::lang();
+    match v {
+        V::IdleWarn {
+            id,
+            kind,
+            idle_secs,
+        } => Some((
+            EV_WARN.to_string(),
+            soxbot_core::i18n::Key::AgTaskIdleWarn.render(
+                lang,
+                &[
+                    id.as_str(),
+                    kind.as_str(),
+                    &idle_secs.to_string(),
+                    // 到下一档（判失败）还剩的秒数——不是写死的常量。
+                    &warn_after_secs.saturating_sub(*idle_secs).to_string(),
+                ],
+            ),
+        )),
+        V::IdleFail {
+            id,
+            kind,
+            idle_secs,
+        } => Some((
+            EV_ERR.to_string(),
+            soxbot_core::i18n::Key::AgTaskIdleFail
+                .render(lang, &[id.as_str(), kind.as_str(), &idle_secs.to_string()]),
+        )),
+        V::TimedOut {
+            id,
+            kind,
+            elapsed_secs,
+            budget_secs,
+        } => Some((
+            EV_ERR.to_string(),
+            soxbot_core::i18n::Key::AgTaskTimedOut.render(
+                lang,
+                &[
+                    id.as_str(),
+                    kind.as_str(),
+                    &budget_secs.to_string(),
+                    &elapsed_secs.to_string(),
+                ],
+            ),
+        )),
+        V::NearTimeout { .. } | V::Healthy => None,
+    }
+}
+
+/// **主 Run 纳管（S3）**：`running` 为真 ⇒ 以 [`TrackedKind::Model`] 纳管主 Run；
+/// 为假 ⇒ 摘除（`running` 为假 ⇒ 无在途 Run，不该再判它卡住）。
+///
+/// 返回**只属于主 Run** 的结论 —— 别的任务（子代理/后台）的结论由
+/// [`supervise_status_area`] 出（同一次 `poll`，靠 `warned` 去重不重复报）。
+///
+/// 判据本身不在这里（单一真源在 `TaskSupervisor::poll`）——这里只做
+/// 「主 Run 该不该在巡检名单里」这一件事。
+pub(crate) fn supervise_main_run(
+    supervisor: &mut soxbot_core::agent::TaskSupervisor,
+    running: bool,
+    now_secs: u64,
+) -> Vec<soxbot_core::agent::SupervisorVerdict> {
+    use soxbot_core::agent::TrackedKind;
+    if !running {
+        supervisor.untrack(MAIN_RUN_TRACK_ID);
+        return Vec::new();
+    }
+    if !supervisor.is_tracked(MAIN_RUN_TRACK_ID) {
+        // 硬超时预算 = None：主 Run 的墙钟预算由 run.maxWallSecs（S4）负责。
+        supervisor.track(MAIN_RUN_TRACK_ID, TrackedKind::Model, now_secs, None);
+    }
+    supervisor
+        .poll(now_secs)
+        .into_iter()
+        .filter(|v| v.task_id() == Some(MAIN_RUN_TRACK_ID))
+        .collect()
+}
+
+/// **主 Run 巡检的一个完整拍（S3）**：纳管/摘除 → 取本拍结论 → 渲染成告警行。
+///
+/// 抽成纯函数的理由：① 主循环只做 `push_event_line`（可测的判定逻辑留在外面）；
+/// ② **`is_failure()` 的消费点就在这一个函数里**——判死 ⇒ 除了那张结论行之外，
+/// 再补一条「本轮不会自动续跑，等你决定」（S3 的动作面只有告知；取消 + 续跑属
+/// S4 的 `run_with_guardian`）。**不得**声称「已终止」——那是谎报。
+pub(crate) fn main_run_verdict_lines(
+    supervisor: &mut soxbot_core::agent::TaskSupervisor,
+    running: bool,
+    now_secs: u64,
+) -> Vec<(String, String)> {
+    let verdicts = supervise_main_run(supervisor, running, now_secs);
+    let warn_after = supervisor.idle_fail_secs();
+    let lang = crate::tui_style::lang();
+    let mut out = Vec::new();
+    for v in &verdicts {
+        if let Some(line) = verdict_line(v, warn_after) {
+            out.push(line);
+        }
+        if v.is_failure() {
+            out.push((
+                EV_ERR.to_string(),
+                soxbot_core::i18n::Key::TuiMainRunJudgedStuck.render(lang, &[]),
+            ));
+        }
+    }
+    out
+}
+
 /// **统一任务巡检（业主 2026-11）**的一拍：把状态区树里的节点同步进
 /// [`soxbot_core::agent::TaskSupervisor`]（新节点纳管、终态摘除），然后 `poll` 一次
 /// 并返回要呈现的告警行 `(SGR, 文本)`。
@@ -5872,7 +5995,7 @@ pub(crate) fn supervise_status_area(
     area: &soxbot_shell_tui::status_area::StatusArea,
     now_secs: u64,
 ) -> Vec<(String, String)> {
-    use soxbot_core::agent::{SupervisorVerdict as V, TrackedKind};
+    use soxbot_core::agent::TrackedKind;
     use soxbot_shell_tui::status_area::TaskKind;
     for n in &area.nodes {
         if n.state.is_terminal() {
@@ -5889,55 +6012,11 @@ pub(crate) fn supervise_status_area(
             supervisor.track(&n.id, kind, now_secs, n.budget_secs);
         }
     }
-    let lang = crate::tui_style::lang();
+    let warn_after_secs = supervisor.idle_fail_secs();
     supervisor
         .poll(now_secs)
-        .into_iter()
-        .filter_map(|v| match v {
-            V::IdleWarn {
-                id,
-                kind,
-                idle_secs,
-            } => Some((
-                EV_WARN.to_string(),
-                soxbot_core::i18n::Key::AgTaskIdleWarn.render(
-                    lang,
-                    &[
-                        id.as_str(),
-                        kind.as_str(),
-                        &idle_secs.to_string(),
-                        &soxbot_core::agent::IDLE_FAIL_SECS.to_string(),
-                    ],
-                ),
-            )),
-            V::IdleFail {
-                id,
-                kind,
-                idle_secs,
-            } => Some((
-                EV_ERR.to_string(),
-                soxbot_core::i18n::Key::AgTaskIdleFail
-                    .render(lang, &[id.as_str(), kind.as_str(), &idle_secs.to_string()]),
-            )),
-            V::TimedOut {
-                id,
-                kind,
-                elapsed_secs,
-                budget_secs,
-            } => Some((
-                EV_ERR.to_string(),
-                soxbot_core::i18n::Key::AgTaskTimedOut.render(
-                    lang,
-                    &[
-                        id.as_str(),
-                        kind.as_str(),
-                        &budget_secs.to_string(),
-                        &elapsed_secs.to_string(),
-                    ],
-                ),
-            )),
-            V::NearTimeout { .. } | V::Healthy => None,
-        })
+        .iter()
+        .filter_map(|v| verdict_line(v, warn_after_secs))
         .collect()
 }
 
@@ -6645,7 +6724,11 @@ pub fn run_tui(
     // **统一任务巡检**（业主 2026-11，5C）：纳管状态区树里的每个运行中节点，按拍轮询
     // 无进展（idle 300s）/硬超时（budget）⇒ 告警或判失败。这是「卡住及时发现」的
     // **唯一判定点**（不靠猜）。
-    let mut task_supervisor = soxbot_core::agent::TaskSupervisor::new();
+    // **S3（longrun-stability）**：idle 判死阈值取自配置 `run.idleTimeoutSecs`
+    // （缺省 300，`0` = 关闭）——这是父 Run 与子代理共用的**同一个**阈值来源。
+    let mut task_supervisor = soxbot_core::agent::TaskSupervisor::with_idle_fail_secs(
+        config.run.resolved_idle_timeout_secs(),
+    );
     let mut supervisor_last = std::time::Instant::now();
     // 巡检时的单调时钟起点（秒）。用 `Instant` 而非墙钟——壁钟跳变不得影响判定。
     let supervisor_epoch = std::time::Instant::now();
@@ -7394,9 +7477,26 @@ pub fn run_tui(
         if supervisor_last.elapsed() >= std::time::Duration::from_secs(1) {
             supervisor_last = std::time::Instant::now();
             let now_secs = supervisor_epoch.elapsed().as_secs();
+            // **S3**：阈值随配置热生效（`/settings set run.idleTimeoutSecs`
+            // 或手改 config.json 后 `reload_config` 换 `Arc`）——每拍同步一次，
+            // 不重置任何计时（`set_idle_fail_secs` 只改阈值）。
+            task_supervisor.set_idle_fail_secs(config.run.resolved_idle_timeout_secs());
             let msgs = supervise_status_area(&mut task_supervisor, &status_area, now_secs);
             for (sgr, msg) in &msgs {
                 push_event_line(&mut events, sgr, msg.clone());
+                frame_dirty = true;
+            }
+            // **S3（longrun-stability）：主 Run 也进巡检**（`TrackedKind::Model`）。
+            // 此前主 Run 不在状态区树里 ⇒ 纳管口径（树里有节点）天然把它排除 ⇒
+            // `running` 为真但事件流静默（模型调用卡住 / 流不结束）时没有任何判据
+            // 会看它（F2/F3）。现在：`running` 为真 ⇒ 纳管；为假 ⇒ 摘除。
+            //
+            // 判死结论必须被消费（F1：`is_failure()` 此前零生产消费者）——
+            // 消费细节收在 [`main_run_verdict_lines`]（纯函数，可单测）。
+            for (sgr, msg) in
+                main_run_verdict_lines(&mut task_supervisor, running.is_some(), now_secs)
+            {
+                push_event_line(&mut events, &sgr, msg);
                 frame_dirty = true;
             }
             // **业主 2026-12：孤儿子代理收口**——当前没有任何能养子代理的执行上下文
@@ -7501,6 +7601,10 @@ pub fn run_tui(
             ev_count += 1;
             got_event = true;
             frame_dirty = true; // #161：有运行事件 ⇒ 帧内容变化
+            // **S3（longrun-stability）**：主 Run 的任意事件都是「有进展」——
+            // 与子 Run 侧同口径（runtime 看护线程把任意事件算进展）。主 Run 的
+            // 模型轮次以此进巡检（`TrackedKind::Model` 的**生产者**在这里）。
+            task_supervisor.note_progress(MAIN_RUN_TRACK_ID, supervisor_epoch.elapsed().as_secs());
             // #136 TUI-4：换块前先把活动区活块落盘——否则新块会插到旧块前面
             //（`sb` 是追加式，顺序即上屏顺序）。正文/思考流到来前必须落盘；
             // 思考 delta 仅在「工具块还挂着」时落盘（同块连续 delta 不落盘）。
@@ -13558,6 +13662,197 @@ mod tests {
         // 直接锚定枚举存在性（防止下层名字漂移时本测试静默失效）：
         let _ = SupervisorVerdict::Healthy;
         let _ = TrackedKind::Model;
+    }
+
+    /// **S3（longrun-stability）验收②**：主 Run 真的被纳管——`TrackedKind::Model`
+    /// 有生产者（`running` 为真 ⇒ 巡检里有它；为假 ⇒ 摘除），且无进展判死
+    /// 并给出**可区分**的结论。
+    #[test]
+    fn s3_supervise_main_run_tracks_model_and_judges_stuck() {
+        use soxbot_core::agent::{SupervisorVerdict, TaskSupervisor, TrackedKind};
+        let mut sup = TaskSupervisor::new();
+        // 主 Run 不在跑 ⇒ 不纳管（也不判死）。
+        assert!(supervise_main_run(&mut sup, false, 0).is_empty());
+        assert!(!sup.is_tracked(MAIN_RUN_TRACK_ID), "未运行不得纳管");
+        // 主 Run 在跑 ⇒ 纳管（`TrackedKind::Model` 的生产者就在这一处）。
+        assert!(
+            supervise_main_run(&mut sup, true, 0).is_empty(),
+            "刚纳管健康"
+        );
+        assert!(sup.is_tracked(MAIN_RUN_TRACK_ID), "在跑的主 Run 必须被纳管");
+        // 180s ⇒ 告警档（先给业主一次提前量），不是判死。
+        let warn = supervise_main_run(&mut sup, true, 180);
+        assert!(
+            matches!(warn.as_slice(), [SupervisorVerdict::IdleWarn { kind, .. }] if *kind == TrackedKind::Model),
+            "{warn:?}"
+        );
+        // 300s ⇒ IdleFail：`is_failure()` 为真（S3 的消费点据此出红行）。
+        let fail = supervise_main_run(&mut sup, true, 300);
+        assert!(
+            matches!(fail.as_slice(), [SupervisorVerdict::IdleFail { kind, .. }] if *kind == TrackedKind::Model),
+            "{fail:?}"
+        );
+        assert!(fail[0].is_failure());
+        // 有进展 ⇒ 重新计时（不得因旧计时继续报）。
+        assert!(sup.note_progress(MAIN_RUN_TRACK_ID, 300));
+        assert!(supervise_main_run(&mut sup, true, 300 + 179).is_empty());
+        // 主 Run 结束 ⇒ 摘除（此后不再判它）。
+        assert!(supervise_main_run(&mut sup, false, 9999).is_empty());
+        assert!(!sup.is_tracked(MAIN_RUN_TRACK_ID));
+    }
+
+    /// **S3 验收②-b**：阈值来自配置（`run.idleTimeoutSecs`）——配 600 就 600 判死，
+    /// 配 0 就**不判**（只留告警关闭⇒连告警也无）。
+    #[test]
+    fn s3_main_run_idle_threshold_follows_config() {
+        use soxbot_core::agent::{TaskSupervisor, TrackedKind};
+        // 配 600：299/300 不判（旧常量会误判）。
+        let mut sup600 = TaskSupervisor::with_idle_fail_secs(600);
+        assert!(supervise_main_run(&mut sup600, true, 0).is_empty());
+        let v = supervise_main_run(&mut sup600, true, 300);
+        assert!(
+            v.iter().all(|x| !x.is_failure()),
+            "阈值 600 时 300s 不得判死：{v:?}"
+        );
+        let v = supervise_main_run(&mut sup600, true, 600);
+        assert!(
+            v.iter().any(|x| x.is_failure()),
+            "阈值 600 时 600s 判死：{v:?}"
+        );
+        // 配 0 = 关闭：几何时长都不判、也不告警。
+        let mut sup0 = TaskSupervisor::with_idle_fail_secs(0);
+        assert!(supervise_main_run(&mut sup0, true, 0).is_empty());
+        assert!(
+            supervise_main_run(&mut sup0, true, 999_999).is_empty(),
+            "阈值 0 = 关闭 idle 判据"
+        );
+        assert!(
+            TrackedKind::Model.has_idle_judgement(),
+            "但 Model 仍属 idle 类"
+        );
+    }
+
+    /// **S3 验收②-c**：主 Run 判死 ⇒ 行集合里既有结论行（含 `main-run`/`model`）
+    /// 又有那条「等业主决定」的明确告知（`is_failure()` 的消费点在这里）。
+    #[test]
+    fn s3_main_run_verdict_lines_notify_and_say_waiting_for_owner() {
+        use soxbot_core::agent::TaskSupervisor;
+        let mut sup = TaskSupervisor::new();
+        // 健康/告警档：只有结论行，没有「等你决定」那句。
+        assert!(main_run_verdict_lines(&mut sup, true, 0).is_empty());
+        let warn = main_run_verdict_lines(&mut sup, true, 180);
+        assert_eq!(warn.len(), 1, "告警档一行：{warn:?}");
+        assert_eq!(warn[0].0, EV_WARN);
+        // 判死档：结论行 + 告知行（两条都在）。
+        let fail = main_run_verdict_lines(&mut sup, true, 300);
+        assert_eq!(fail.len(), 2, "判死须两行（结论 + 告知）：{fail:?}");
+        assert!(
+            fail.iter().all(|(sgr, _)| sgr == EV_ERR),
+            "两行都红：{fail:?}"
+        );
+        assert!(
+            fail[0].1.contains(MAIN_RUN_TRACK_ID),
+            "结论行须含 main-run：{}",
+            fail[0].1
+        );
+        assert!(
+            fail[1].1
+                == soxbot_core::i18n::Key::TuiMainRunJudgedStuck.get(crate::tui_style::lang()),
+            "告知行须是 TuiMainRunJudgedStuck：{}",
+            fail[1].1
+        );
+        // 主 Run 不在跑 ⇒ 一行都不出（摘除后不再判它）。
+        assert!(main_run_verdict_lines(&mut sup, false, 9999).is_empty());
+    }
+
+    /// **S3 验收③ 前半**：`is_failure()` 有**生产**消费点（旧况：零调用者，
+    /// 判出 IdleFail 只推一行红字就没人管）。
+    ///
+    /// 断言方式同 S2 的 `is_met`（ADR-087 双向守卫形态）：`include_str!` 取本文件
+    /// 源码，截掉 `#[cfg(test)]` 之后，断言存在 `is_failure()` 的调用。
+    #[test]
+    fn s3_is_failure_has_a_production_call_site() {
+        let full = include_str!("tui_session.rs");
+        // 生产段 = 最后一个 `#[cfg(test)]` 之前（本文件测试模块都在尾部）。
+        let prod = match full.rfind("\n#[cfg(test)]") {
+            Some(i) => &full[..i],
+            None => full,
+        };
+        let flat: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+        // 拆开写，避免本断言自身的字面量被算成命中。
+        let needle = concat!("v", ".", "is_failure()");
+        assert!(
+            flat.contains(needle),
+            "`is_failure()` 必须在生产代码中被消费（S3：判死结论要有动作面）"
+        );
+        // 而且消费点必须在主 Run 巡检那一拍里（不是随便哪儿调一次就算）。
+        assert!(
+            flat.contains("supervise_main_run("),
+            "supervise_main_run 必须在生产路径上被调用"
+        );
+        assert!(
+            flat.contains(concat!("TrackedKind::", "Model")),
+            "TrackedKind::Model 必须有真实生产者"
+        );
+    }
+
+    /// **S3 验收③ 后半**：阈值文案不得写死常量 —— `verdict_line` 用的是巡检器
+    /// **当前**阈值（配 600 时文案不能说「300s 后将判失败」）。
+    #[test]
+    fn s3_verdict_line_uses_configured_threshold_not_const() {
+        use soxbot_core::agent::{SupervisorVerdict, TrackedKind};
+        // 阈值 600 ⇒ 告警档 360（600 的 3/5）；在 360s 出 IdleWarn。
+        let v = SupervisorVerdict::IdleWarn {
+            id: "sub-1".into(),
+            kind: TrackedKind::Subagent,
+            idle_secs: 360,
+        };
+        let (_, msg) = verdict_line(&v, 360).expect("告警档必须出行");
+        // 文案含「已等/已无进展」与剩余时间 240（600-360），不得是常量 300。
+        assert!(msg.contains("360"), "{msg}");
+        assert!(
+            !msg.contains("300s 后将判失败"),
+            "文案不得直读旧常量：{msg}"
+        );
+        // IdleFail 档也照样出行；Healthy 不出行。
+        assert!(
+            verdict_line(
+                &SupervisorVerdict::IdleFail {
+                    id: "sub-1".into(),
+                    kind: TrackedKind::Subagent,
+                    idle_secs: 600,
+                },
+                600,
+            )
+            .is_some()
+        );
+        assert!(verdict_line(&SupervisorVerdict::Healthy, 300).is_none());
+        // TimedOut 档（硬预算）也必须出行——它是失败类，不能静默。
+        let timed_out = verdict_line(
+            &SupervisorVerdict::TimedOut {
+                id: "bg-1".into(),
+                kind: TrackedKind::Background,
+                elapsed_secs: 61,
+                budget_secs: 60,
+            },
+            300,
+        )
+        .expect("TimedOut 必须出行");
+        assert_eq!(timed_out.0, EV_ERR, "超时是红行");
+        assert!(timed_out.1.contains("bg-1"), "{}", timed_out.1);
+        // NearTimeout 只是提前量（黄）⇒ 不出行（与既有 `NearTimeout | Healthy => None` 一致）。
+        assert!(
+            verdict_line(
+                &SupervisorVerdict::NearTimeout {
+                    id: "bg-1".into(),
+                    kind: TrackedKind::Background,
+                    elapsed_secs: 80,
+                    budget_secs: 100,
+                },
+                300,
+            )
+            .is_none()
+        );
     }
 
     /// **统一任务巡检**：IdleWarn 档（180s）先告警、不判死（业主 5C）。

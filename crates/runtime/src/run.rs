@@ -16631,38 +16631,46 @@ mod seam_tests {
     ///
     /// 两者此前各自实现一份：看护线程认任意 `RunEvent`、TUI 只认 `Progress`
     /// ⇒ 子代理纯思考时 TUI 报「判定卡住」而 runtime 认为它健康。
-    /// 断言方式：把同一组输入（经过时间 × 宽限窗）同时喂给
+    /// 断言方式：把同一组输入（经过时间 × 宽限窗 × **kind**）同时喂给
     /// `idle_predicate`（runtime 真源）与 `TaskSupervisor`（TUI），比较是否判失败。
+    ///
+    /// **S3 扩轴（longrun-stability）**：kind 维度加入 `Model`——父 Run 的模型轮次
+    /// 现在也被纳管（`supervise_main_run`），若两个 kind 的判据不同源（例如 Model
+    /// 忽略宽限窗或阈值不同），两侧会给出相反结论。
     #[test]
     fn idle_predicate_shared_with_tui_supervisor() {
         use soxbot_core::agent::{IDLE_FAIL_SECS, TaskSupervisor, TrackedKind};
         use std::time::{Duration, Instant};
 
         let base = Instant::now();
-        // 经过 0s / 299s / 300s / 301s × 是否在宽限窗内。
+        // 经过 0s / 299s / 300s / 301s × 是否在宽限窗内 × kind（Subagent / Model）。
         for elapsed in [0u64, IDLE_FAIL_SECS - 1, IDLE_FAIL_SECS, IDLE_FAIL_SECS + 1] {
             for in_grace in [false, true] {
-                let last_activity = base;
-                let now = base + Duration::from_secs(elapsed);
-                let rt_verdict = idle_predicate(now, last_activity, IDLE_FAIL_SECS, in_grace);
+                for kind in [TrackedKind::Subagent, TrackedKind::Model] {
+                    let last_activity = base;
+                    let now = base + Duration::from_secs(elapsed);
+                    let rt_verdict = idle_predicate(now, last_activity, IDLE_FAIL_SECS, in_grace);
 
-                // TUI 侧：同一组输入。track 起点 = 0，进展也在 0（等价 last_activity=0）。
-                let mut sup = TaskSupervisor::new();
-                sup.track("sub-1", TrackedKind::Subagent, 0, None);
-                if in_grace {
-                    // 宽限窗终点放在 now 之后（窗内）。
-                    sup.note_tool_grace("sub-1", elapsed + 1);
+                    // TUI 侧：同一组输入。track 起点 = 0，进展也在 0（等价 last_activity=0）。
+                    let mut sup = TaskSupervisor::new();
+                    sup.track("task-1", kind, 0, None);
+                    if in_grace {
+                        // 宽限窗终点放在 now 之后（窗内）。
+                        sup.note_tool_grace("task-1", elapsed + 1);
+                    }
+                    let tui_fail = sup.poll(elapsed).iter().any(|v| {
+                        matches!(v, soxbot_core::agent::SupervisorVerdict::IdleFail { .. })
+                            && v.task_id() == Some("task-1")
+                    });
+
+                    assert_eq!(
+                        rt_verdict,
+                        tui_fail,
+                        "接缝分裂：runtime idle_predicate={rt_verdict}，TUI TaskSupervisor={tui_fail}\
+                         （elapsed={elapsed}s，宽限窗={in_grace}，kind={}）",
+                        kind.as_str()
+                    );
                 }
-                let tui_fail = sup
-                    .poll(elapsed)
-                    .iter()
-                    .any(|v| matches!(v, soxbot_core::agent::SupervisorVerdict::IdleFail { .. }));
-
-                assert_eq!(
-                    rt_verdict, tui_fail,
-                    "接缝分裂：runtime idle_predicate={rt_verdict}，TUI TaskSupervisor={tui_fail}\
-                     （elapsed={elapsed}s，宽限窗={in_grace}）"
-                );
             }
         }
     }
