@@ -1,6 +1,6 @@
 # Release Note — 0.12.4（补丁版：四个用户报的 bug + 门禁/夹具加固 + 启动 banner 重做）
 
-> **状态：发布门 round 8 通过（`d0f9aba`）；四轮独立评审均无未决 blocker，round 3/round 4 均为「可放行」** ——本文件为发布门（B 轨）唯一文档产出。
+> **状态：已发布（2026-12-26）；tag `v0.12.4` → `8d9633e`，`--no-ff` 合并 = `9662fab`。发布门 round 8 通过（`d0f9aba`，该提交与本 tag 在代码面上零差异）；四轮独立评审均无未决 blocker** ——本文件为发布门（B 轨）唯一文档产出。
 > 独立评审（MANUAL 步）的结论**以 `docs/tasks/release-0.12.4-review.md`（round 1）、`…-review-round2.md`、`…-review-round3.md`（7/7 闭合）、`…-review-round4.md`（闭合确认）为准**（均由评审方产出，实现者不预填）。
 
 - 版本：`0.12.4`
@@ -405,6 +405,6 @@ N1 的补锁已实测：669 passed / 0 failed（`cargo test -p soxbot-cli --lib`
 - [x] 独立评审完成且无未决 finding（四轮：round 1 可放行 / round 2 需修改 / round 3 可放行 / round 4 可放行但有 3 条不阻塞项；N1–N3 闭合 3/3，R4-1..R4-3 均已修正或登记 —— 见 §4/§4d/§4e）
 - [x] `not_implemented` 已由业主明示接受（或本批无）—— **本批无**（round 8 为 `not_implemented=0`）
 - [x] 版本号已按规则递增并提交（0.12.3 → 0.12.4，`z` 段）
-- [ ] tag 已创建并推送（`v0.12.4`）
-- [ ] 分支已删除，合并回 `main`
-- [ ] GitHub Release 与四平台资产
+- [x] tag 已创建并推送（`v0.12.4`，annotated，指向 `8d9633e`，远端对象 `de911b7b…`）
+- [x] 分支已删除，合并回 `main`（`--no-ff` 合并 = `9662fab`，合并树与 tag 树逐字节一致）
+- [ ] GitHub Release 与四平台资产（尚未创建）
