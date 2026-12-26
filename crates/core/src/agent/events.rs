@@ -25,6 +25,32 @@ pub enum RunOutcome {
     Cancelled,
 }
 
+/// **S4（longrun-stability）**：看门狗判「本轮卡住」的判据轴。
+///
+/// 两轴语义不同（**不能混为一谈**）：
+/// * [`StallAxis::Idle`] = 无进展（距上次进展 ≥ `run.idleTimeoutSecs`）—— 判死 ⇒ 取消
+///   ⇒ **交守护账本续跑**（卡住的轮次换个机会再跑）；
+/// * [`StallAxis::Wall`] = 墙钟总预算（`run.maxWallSecs` 到点）—— 判死 ⇒ 取消 ⇒
+///   **不续跑**（预算已耗尽，再跑必然立刻再超），诚实失败并说明预算耗尽。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StallAxis {
+    /// 无进展（idle）判据。
+    Idle,
+    /// 墙钟总预算（wall）判据。
+    Wall,
+}
+
+impl StallAxis {
+    /// wire / journal 用的稳定短名（**不随语言变**）。
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Wall => "wall",
+        }
+    }
+}
+
 /// Run 事件（循环过程与终态的统一流）。
 // `IntentRouted.confidence` 是 f64 ⇒ 枚举只能 derive `PartialEq`（`Eq` 需全字段
 // 总序；`AssertParamIsEq` 判例）。既有消费面全部按臂匹配，无 `Eq` 依赖。
@@ -289,6 +315,21 @@ pub enum RunEvent {
         attempt: u32,
         backoff_secs: u64,
     },
+    /// **S4（longrun-stability）**：看门狗判「本轮卡住」并已取消它。
+    ///
+    /// 与 [`RunEvent::GuardianRestart`] 配对出现：先告知判死（哪个轴、超了多少秒），
+    /// 再由守护账本决定续跑还是暂停——**不静默**（ADR-018）。
+    ///
+    /// * `axis`：判据轴（[`StallAxis::Idle`] 无进展 / [`StallAxis::Wall`] 墙钟预算）；
+    /// * `secs`：该轴上的实际耗时（秒）。
+    RunStallDetected { axis: StallAxis, secs: u64 },
+    /// **S4（longrun-stability）**：守护账本用尽续跑预算 ⇒ **诚实暂停**等业主。
+    ///
+    /// 此前 `GuardianDecision::Pause` 分支只是 `return`（事件流里什么都没有）——
+    /// 业主看到的是「跑着跑着停了」，不知道是暂停还是挂死。现在如实告知。
+    ///
+    /// * `attempts`：本轮已用掉的续跑次数（[`crate::agent::MAX_RESTARTS`]）。
+    GuardianPaused { attempts: u32 },
     /// **超时预算升级**（业主 2026-12）：同一单元超时后，执行核把下一次的超时预算
     /// 按指数放大（基础 ×2、×4），并把这件事如实告知（禁止静默，ADR-018）。
     ///

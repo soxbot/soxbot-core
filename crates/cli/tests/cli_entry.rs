@@ -1473,3 +1473,31 @@ fn first_run_noninteractive_stays_fail_loud_and_writes_nothing() {
         "非交互环境不得出现询问提示：{stderr}"
     );
 }
+
+/// **S4 验收①（`-p` 面）**：`-p` 必须走 runtime 的**三面共用**守护入口
+/// （`soxbot_runtime::guardian_run::run_with_guardian`），不得直调 `run_once*`。
+///
+/// 此前 `-p` 直调 `run_once`：没有看门狗（卡住不判死）、没有账本续跑。
+/// 断言形态 = 源码结构断言（同 S2/S3 的 ADR-087 双向守卫）——`include_str!` 取
+/// 生产源码，截掉测试段后断言。
+#[test]
+fn s4_print_face_uses_the_shared_guardian_entry() {
+    let full = include_str!("../src/main.rs");
+    let prod = match full.rfind("\n#[cfg(test)]") {
+        Some(i) => &full[..i],
+        None => full,
+    };
+    let flat: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        flat.contains("guardian_run::run_with_guardian("),
+        "`-p` 必须走三面共用的守护入口（否则卡住不判死、Error 不续跑）"
+    );
+    assert!(
+        flat.contains("resolved_idle_timeout_secs()"),
+        "看门狗阈值必须从配置折算（单一真源 run.idleTimeoutSecs）"
+    );
+    assert!(
+        flat.contains("resolved_max_wall_secs()"),
+        "墙钟预算必须从配置折算（run.maxWallSecs）"
+    );
+}

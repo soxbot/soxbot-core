@@ -356,30 +356,47 @@ pub fn start_run_task(
                 let _ = bus_ev.publish(env);
             }
         };
-        let outcome = crate::run::run_once_in_session(
-            &driver.config,
-            &driver.paths,
-            &driver.workspace,
-            &goal,
-            driver.policy,
-            &cancel,
-            &session_ev,
-            &mut on_event,
-            hook,
-            None, // 角色提示（daemon 首版无 role 面——诚实降级，role RPC 属后续）
-            None, // 角色策略
-            &driver.skills,
-            None, // MCP 池（daemon 首版不挂——诚实降级，#108 面后续）
-            &crate::run::RunOverrides {
-                // steer 排水口：daemon 级两臂队列（#171 T1）——run 侧每轮开始排水。
-                steer_inbox: driver.steer_inbox.clone(),
-                // **会话模型隔离**：daemon 的 model.switch 落会话 DB 行 ⇒ 每 Run
-                // 从这里读回自选（`run_once_in_session` 的兜底自读同库同值；
-                // 此处显式注入 = 选模链单一入口可观测）。
-                session_model: session_model_for(&driver, &session_ev),
-                ..crate::run::RunOverrides::default()
+        // **S4（longrun-stability）**：daemon 面也走三面共用入口（此前直调
+        // `run_once_in_session`：没有看门狗、没有账本续跑——与 TUI 不同源）。
+        //
+        // 取消位的分界要看清：`cancel`（外层）是**业主/RPC 取消**（daemon 的
+        // `CancelRegistry` 桥驱动）；看门狗用的是每次尝试自己的 `attempt_cancel`
+        // ——所以判死取消**不会**污染 `cancel`，下面的 `RunStatus::Cancelled`
+        // 判定仍只认业主取消（判死 ⇒ `Failed`，诚实）。
+        let mut guardian = soxbot_core::agent::GuardianLedger::new(Vec::new());
+        let outcome = crate::guardian_run::run_with_guardian(
+            driver.config.run.resolved_idle_timeout_secs(),
+            driver.config.run.resolved_max_wall_secs(),
+            cancel.as_ref(),
+            &mut guardian,
+            |on_event, attempt_cancel| {
+                crate::run::run_once_in_session(
+                    &driver.config,
+                    &driver.paths,
+                    &driver.workspace,
+                    &goal,
+                    driver.policy,
+                    attempt_cancel,
+                    &session_ev,
+                    on_event,
+                    hook.clone(),
+                    None, // 角色提示（daemon 首版无 role 面——诚实降级，role RPC 属后续）
+                    None, // 角色策略
+                    &driver.skills,
+                    None, // MCP 池（daemon 首版不挂——诚实降级，#108 面后续）
+                    &crate::run::RunOverrides {
+                        // steer 排水口：daemon 级两臂队列（#171 T1）——run 侧每轮开始排水。
+                        steer_inbox: driver.steer_inbox.clone(),
+                        // **会话模型隔离**：daemon 的 model.switch 落会话 DB 行 ⇒ 每 Run
+                        // 从这里读回自选（`run_once_in_session` 的兜底自读同库同值；
+                        // 此处显式注入 = 选模链单一入口可观测）。
+                        session_model: session_model_for(&driver, &session_ev),
+                        ..crate::run::RunOverrides::default()
+                    },
+                    None, // role_name：daemon 首版无 role 面（同 role_prompt 诚实降级）
+                )
             },
-            None, // role_name：daemon 首版无 role 面（同 role_prompt 诚实降级）
+            &mut on_event,
         );
         // 终态回流（AC-2/AC-3）：成功 / 失败 / **取消**（RunStatus::Cancelled——
         // 不冒充 Failed）。
@@ -580,5 +597,30 @@ mod tests {
             &env.body,
             Some(Body::ApprovalRequested(m)) if m.run_id == *run_id
         ));
+    }
+}
+
+#[cfg(test)]
+mod s4_tests {
+    /// **S4 验收①（daemon 面）**：daemon 必须走三面共用的守护入口。
+    ///
+    /// 断言形态 = 源码结构断言（同 S2/S3 判例）：`include_str!` 取生产段，
+    /// 截掉 `#[cfg(test)]` 之后断言。
+    #[test]
+    fn s4_daemon_uses_the_shared_guardian_entry() {
+        let full = include_str!("run_driver.rs");
+        let prod = match full.find("\n#[cfg(test)]") {
+            Some(i) => &full[..i],
+            None => full,
+        };
+        let flat: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            flat.contains("guardian_run::run_with_guardian("),
+            "daemon 必须走三面共用的守护入口"
+        );
+        assert!(
+            flat.contains("resolved_idle_timeout_secs()"),
+            "看门狗阈值必须从配置折算（单一真源）"
+        );
     }
 }

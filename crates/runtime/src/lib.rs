@@ -17,6 +17,8 @@ pub mod dispatch;
 pub mod doctor;
 pub mod error;
 pub mod graph;
+/// **S4（longrun-stability）**：运行级守护薄入口（看门狗 + 账本续跑，三面共用）。
+pub mod guardian_run;
 pub mod installer;
 pub mod intercom;
 pub mod lifecycle;

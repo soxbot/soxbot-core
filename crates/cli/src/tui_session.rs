@@ -5486,28 +5486,10 @@ fn copy_via_cmd(bin: &str, text: &str) -> Result<usize, String> {
     }
 }
 
-/// #112-P4e（业主实测回流·纯逻辑可测）：Finished 兜底——返回应补发的终态帧
-/// （None = 已有 Finished 不补）。规则：Ok(ok)=不补（正常链已发 Succeeded）；
-/// Ok(!ok)=补 Failed；Err=补 Failed(reason)。
-pub fn finished_backfill(
-    got_finished: bool,
-    r: &Result<RunOnceOutcome, String>,
-) -> Option<soxbot_core::agent::RunEvent> {
-    use soxbot_core::agent::RunOutcome;
-    if got_finished {
-        return None;
-    }
-    let outcome = match r {
-        Ok(o) if o.ok => RunOutcome::Succeeded,
-        Ok(_) => RunOutcome::Failed(
-            soxbot_core::i18n::Key::TuiPreFail
-                .get(soxbot_core::i18n::Lang::Zh)
-                .into(),
-        ),
-        Err(e) => RunOutcome::Failed(e.clone()),
-    };
-    Some(soxbot_core::agent::RunEvent::Finished(outcome))
-}
+/// **S4（longrun-stability）**：`Finished` 兜底 / panic 兜底 / 单轮执行包装
+/// **下沉到 runtime**（`soxbot_runtime::guardian_run`）——三面（TUI / `-p` / daemon）
+/// 现在共用同一个入口，这里只保留同名 re-export，既有调用点与测试不破。
+pub use soxbot_runtime::guardian_run::{finished_backfill, run_round_with_backfill};
 
 /// #152 T4-A1：三条提交路径（斜杠命令 / 纯文本 / 出队）**统一**登记运行态。
 ///
@@ -5525,19 +5507,6 @@ pub fn begin_run(
 ) {
     *running = Some((cancel, handle));
     *awaiting_contract = true;
-}
-
-/// #152 T4-A2：panic 载荷 → 可读文案（`&str` / `String` / 其它）。
-fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = p.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = p.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        soxbot_core::i18n::Key::TuiPanicUnknown
-            .get(soxbot_core::i18n::Lang::Zh)
-            .to_string()
-    }
 }
 
 /// #152 T4-A3：Esc 取消后为可能**在途**的交付契约保留的宽限期。
@@ -5708,154 +5677,6 @@ pub fn drain_stale_run_channels<T, U>(
         outs += 1;
     }
     (evs, outs)
-}
-
-/// #112-P4e：带兜底的单轮执行（纯逻辑包装，lib 可测）——包装 on_event 跟踪 Finished、
-/// 调 `round`、出口按 [`finished_backfill`] 补发终态帧。
-///
-/// #152 T4-A2：`round` 内**任何 panic** 都必须折成 `Err`（→ 出口补发
-/// `Finished(Failed)`），否则该运行线程静默死亡、`Finished` 永不到达、`running` 永不清空，
-/// TUI 永久停在「思考中」——业主实测现象的最强放大器。
-///
-/// `intent-cache-echo` S2（D3=A/D4=A）：出口还按 `RunOnceOutcome::effective_model`
-/// 恰派发一次 [`RunEvent::EffectiveModel`]（**三终态都派**——成功/失败/取消；
-/// runner 返回 `Err` 时无 outcome 载荷 ⇒ 无真值不派发）。呈现 = 瞬时行
-///（`push_event_line_raw` 臂），不入 transcript。
-pub fn run_round_with_backfill(
-    round: impl FnOnce(&mut dyn FnMut(&soxbot_core::agent::RunEvent)) -> Result<RunOnceOutcome, String>,
-    on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
-) -> Result<RunOnceOutcome, String> {
-    use std::cell::Cell;
-    let got_finished = Cell::new(false);
-    let mut wrapped = |ev: &soxbot_core::agent::RunEvent| {
-        if matches!(ev, soxbot_core::agent::RunEvent::Finished(_)) {
-            got_finished.set(true);
-        }
-        on_event_raw(ev);
-    };
-    // `AssertUnwindSafe`：被捕获的 `&mut wrapped` 与 `Cell` 在 panic 跨越点无别名/毒化风险，
-    // 且出口只读 `got_finished`、随后仍按原顺序调用 `wrapped`。
-    let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| round(&mut wrapped))) {
-        Ok(r) => r,
-        Err(p) => Err(soxbot_core::i18n::Key::TuiPanicContained.render(
-            soxbot_core::i18n::Lang::Zh,
-            &[&(panic_text(&*p)).to_string()],
-        )),
-    };
-    if let Some(ev) = finished_backfill(got_finished.get(), &r) {
-        wrapped(&ev);
-    }
-    // `intent-cache-echo` S2：生效模型回显恰一次（三终态都派；`Err`/空串 ⇒ 不派）。
-    if let Ok(o) = &r
-        && !o.effective_model.is_empty()
-    {
-        wrapped(&soxbot_core::agent::RunEvent::EffectiveModel {
-            model: o.effective_model.clone(),
-        });
-    }
-    r
-}
-
-/// **运行级自动续跑（业主 2026-11，Q6A）**：整轮 `StopReason::Error` 后由
-/// [`soxbot_core::agent::GuardianLedger`] 决定是否再跑一次——最多 3 次，退避 2/4/8s，
-/// 耗尽后暂停并把「已暂停」如实告知业主。
-///
-/// # 为什么要它
-///
-/// 业主原话：「如果中途停止了，没有完成预期的目标时，需要继续，就像每次莫名其妙
-/// 停下来，我会输入继续让任务继续进行下去」「这些需要有个调度、管理器……当任务卡住了，
-/// 及时发现并按失败处理」。
-///
-/// 此前 `GuardianLedger` 只有单元测试、生产代码零调用点 —— 中途出错就停在那里等
-/// 业主手动敲「继续」。本函数把它接上。
-///
-/// # 哪些终态才续跑
-///
-/// 只有「整轮以错误结束」才续跑（[`GuardianLedger::decide`] 的判定）：
-/// - `Completed` = 成功，不续；
-/// - `Aborted` = 业主取消 / 预算拦停，**重试违背意图**，不续；
-/// - `MaxTokens` = 粘性结局（重试不改截断），不续。
-///
-/// # 与 `run_round_with_backfill` 的关系
-///
-/// 本函数是它的一层**外包装**：每轮仍走 `run_round_with_backfill`（保留 panic 兜底 +
-/// 终态补帧 + 生效模型回显），只是把「整天重试一次」的命令交给守护账本。
-///
-/// `round` 是 `FnMut`（可重入——续跑要再跑一次）；`stopped_stop_reason` 由调用方从
-/// 本轮事件流中捕获（`RunEvent::StopReason`），因为 `RunOnceOutcome` 不携带它。
-pub fn run_round_with_guardian<F>(
-    round: F,
-    ledger: &mut soxbot_core::agent::GuardianLedger,
-    on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
-) -> Result<RunOnceOutcome, String>
-where
-    F: FnMut(&mut dyn FnMut(&soxbot_core::agent::RunEvent)) -> Result<RunOnceOutcome, String>,
-{
-    run_round_with_guardian_sleep(round, ledger, on_event_raw, &|secs| {
-        std::thread::sleep(std::time::Duration::from_secs(secs))
-    })
-}
-
-/// [`run_round_with_guardian`] 的退避休眠注入版（可测性：单测传 no-op 避免真睡
-/// 2/4/8s —— 真睡会扰动同进程并发测试的调度，实测把存量 flaky 的失败率从 ~1/10
-/// 抬到 4/10）。
-pub(crate) fn run_round_with_guardian_sleep<F>(
-    mut round: F,
-    ledger: &mut soxbot_core::agent::GuardianLedger,
-    on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
-    sleep: &dyn Fn(u64),
-) -> Result<RunOnceOutcome, String>
-where
-    F: FnMut(&mut dyn FnMut(&soxbot_core::agent::RunEvent)) -> Result<RunOnceOutcome, String>,
-{
-    use soxbot_core::agent::{GuardianDecision, RunEvent as Ev, StopReason};
-    loop {
-        // 捕获本轮的 StopReason（`Ok` 且事件流里没有 ⇒ 按 ok 推 Completed / Error）。
-        let mut captured: Option<StopReason> = None;
-        let r = run_round_with_backfill(
-            |on_event| {
-                let mut spy = |ev: &Ev| {
-                    if let Ev::StopReason { reason } = ev {
-                        captured = Some(*reason);
-                    }
-                    on_event(ev);
-                };
-                round(&mut spy)
-            },
-            on_event_raw,
-        );
-        let stop = captured.unwrap_or(match &r {
-            Ok(o) if o.ok => StopReason::Completed,
-            _ => StopReason::Error,
-        });
-        let decision = ledger.decide(stop);
-        match decision {
-            GuardianDecision::None => return r,
-            GuardianDecision::Restart { attempt } => {
-                let backoff = soxbot_core::agent::restart_backoff_secs(attempt);
-                // 落账 + 如实告知（禁止静默重试，ADR-018）。
-                ledger.apply(&decision);
-                on_event_raw(&Ev::GuardianRestart {
-                    attempt,
-                    backoff_secs: backoff,
-                });
-                sleep(backoff);
-            }
-            GuardianDecision::SwitchFallback { .. } => {
-                // fallback 链切换由调用方在安全点执行（本层只持账本、不碰模型配置）——
-                // 无链可切 ⇒ 记一次「当作已切」推进游标，让下一次决策落到 Pause。
-                ledger.apply(&decision);
-                on_event_raw(&Ev::GuardianRestart {
-                    attempt: 0,
-                    backoff_secs: 0,
-                });
-            }
-            GuardianDecision::Pause => {
-                ledger.apply(&decision);
-                return r;
-            }
-        }
-    }
 }
 
 /// **主 Run 的巡检 id（S3）**：父 Run 的模型轮次以 `TrackedKind::Model` 入巡检。
@@ -13796,6 +13617,30 @@ mod tests {
         );
     }
 
+    /// **S4 验收①（TUI 面）**：三面共用的守护入口必须在 TUI 生产路径上被调用。
+    ///
+    /// 断言形态同 S2/S3（`include_str!` 取本文件源码、截掉 `#[cfg(test)]` 之后）——
+    /// 证明 TUI 这一面真的走了 runtime 的单一入口，而不是各写一份。
+    #[test]
+    fn s4_tui_uses_the_shared_guardian_entry() {
+        let full = include_str!("tui_session.rs");
+        let prod = match full.rfind("\n#[cfg(test)]") {
+            Some(i) => &full[..i],
+            None => full,
+        };
+        let flat: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+        // TUI 侧通过 main.rs 的 runner 接线——这里断言的是「本模块不再自带第二份
+        // 守护实现」（旧实现在本文件，S4 已下沉并 re-export）。
+        assert!(
+            !flat.contains(concat!("pubfnrun_round_with_", "guardian<F>")),
+            "cli 不得再自带一份守护实现（必须走 runtime 单一入口）"
+        );
+        assert!(
+            flat.contains("soxbot_runtime::guardian_run"),
+            "本模块须引用 runtime 的守护模块"
+        );
+    }
+
     /// **S3 验收③ 后半**：阈值文案不得写死常量 —— `verdict_line` 用的是巡检器
     /// **当前**阈值（配 600 时文案不能说「300s 后将判失败」）。
     #[test]
@@ -19006,15 +18851,17 @@ mod tests {
     /// （每次必派 `GuardianRestart`，禁止静默）；`Completed` / `Aborted` / `MaxTokens`
     /// 一律不续——重试违背意图或改不了结局。
     ///
-    /// 用注入的 no-op 休眠版（[`run_round_with_guardian_sleep`]）——真睡 2/4/8s 会扰动
-    /// 同进程并发测试的调度（实测把存量 flaky 的失败率从 ~1/10 抬到 4/10）。
+    /// **S4**：入口已下沉到 runtime（`soxbot_runtime::guardian_run::run_with_guardian_sleep`，
+    /// 三面共用）。本测试保留为**cli 侧的行为锁**：它证明「TUI 调用的那个入口」
+    /// 仍满足 Q6A 的续跑口径。
     #[test]
     fn run_round_with_guardian_restarts_on_error_and_stops_on_success() {
         use std::cell::RefCell;
         let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
         let calls = std::cell::Cell::new(0u32);
         let mut ledger = soxbot_core::agent::GuardianLedger::new(Vec::new());
-        let mut round = |on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent)| {
+        let mut round = |on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+                         _cancel: &std::sync::atomic::AtomicBool| {
             calls.set(calls.get() + 1);
             if calls.get() == 1 {
                 // 第一轮：以错误结束。
@@ -19050,9 +18897,13 @@ mod tests {
                 })
             }
         };
-        let r = run_round_with_guardian_sleep(
-            &mut round,
+        let user_cancel = std::sync::atomic::AtomicBool::new(false);
+        let r = soxbot_runtime::guardian_run::run_with_guardian_sleep(
+            0, // idle 关（本测试只测账本续跑，不测看门狗）
+            0, // 墙钟关
+            &user_cancel,
             &mut ledger,
+            &mut round,
             &mut |ev| {
                 seen.borrow_mut().push(format!("{ev:?}"));
             },
@@ -19077,7 +18928,8 @@ mod tests {
         ] {
             let calls = std::cell::Cell::new(0u32);
             let mut ledger = soxbot_core::agent::GuardianLedger::new(Vec::new());
-            let mut round = |on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent)| {
+            let mut round = |on_event: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
+                             _cancel: &std::sync::atomic::AtomicBool| {
                 calls.set(calls.get() + 1);
                 on_event(&soxbot_core::agent::RunEvent::StopReason { reason: stop });
                 on_event(&soxbot_core::agent::RunEvent::Finished(
@@ -19092,7 +18944,16 @@ mod tests {
                     contract: "c".into(),
                 })
             };
-            let _ = run_round_with_guardian_sleep(&mut round, &mut ledger, &mut |_| {}, &|_| {});
+            let user_cancel = std::sync::atomic::AtomicBool::new(false);
+            let _ = soxbot_runtime::guardian_run::run_with_guardian_sleep(
+                0,
+                0,
+                &user_cancel,
+                &mut ledger,
+                &mut round,
+                &mut |_| {},
+                &|_| {},
+            );
             assert_eq!(calls.get(), 1, "{stop:?} 不得续跑");
             assert_eq!(ledger.used_restarts, 0);
         }

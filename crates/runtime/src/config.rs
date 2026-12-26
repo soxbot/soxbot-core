@@ -182,7 +182,8 @@ pub struct Config {
 
 /// **S3（longrun-stability）**：父 Run 活性护栏配置段（`run.*`，camelCase）。
 ///
-/// 现在只有一键：`idleTimeoutSecs`。段本身预留是为了后续 `maxWallSecs`（S4）落同一段。
+/// 两个键：`idleTimeoutSecs`（无进展判死，缺省 300）与 `maxWallSecs`
+/// （墙钟总预算，缺省 0 = 关闭）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSupervisionConfig {
@@ -194,6 +195,14 @@ pub struct RunSupervisionConfig {
     /// [`Config::validate`] fail-closed 并定位到字段（同 `bgTasks.*` 判例）。
     #[serde(default)]
     pub idle_timeout_secs: Option<i64>,
+    /// **S4**：父 Run **墙钟总预算**（秒）。`None`/`Some(0)`（缺省）= **关闭**
+    /// （「一直往前」的缺省语义交给 idle + 轮次两轴）；`Some(n>0)` = 整轮总时长
+    /// 上限，到点 ⇒ 取消本轮且**不续跑**（预算已耗尽，续跑必然立刻再超）。
+    ///
+    /// **缺省关闭的理由**：硬缺省值会砍掉正当长任务（长构建 / 长测试 / 大批量子代理），
+    /// 而 idle 判据已经能抓「真卡住」。负值 ⇒ `validate` fail-closed。
+    #[serde(default)]
+    pub max_wall_secs: Option<i64>,
 }
 
 impl RunSupervisionConfig {
@@ -205,6 +214,17 @@ impl RunSupervisionConfig {
     pub fn resolved_idle_timeout_secs(&self) -> u64 {
         match self.idle_timeout_secs {
             None => soxbot_core::agent::IDLE_FAIL_SECS,
+            Some(v) => u64::try_from(v).unwrap_or(0),
+        }
+    }
+
+    /// **S4**：生效的墙钟总预算（秒；`0` = 关闭）。
+    ///
+    /// 与 [`Self::resolved_idle_timeout_secs`] 同款「唯一折算点」纪律。
+    #[must_use]
+    pub fn resolved_max_wall_secs(&self) -> u64 {
+        match self.max_wall_secs {
+            None => 0,
             Some(v) => u64::try_from(v).unwrap_or(0),
         }
     }
@@ -1143,6 +1163,16 @@ impl Config {
                     domain: ">= 0 (0 disables the idle judgement)".to_string(),
                 }));
             }
+            // **S4**：`run.maxWallSecs` 同款值域（负值 fail-closed；0 = 关闭）。
+            if let Some(v) = self.run.max_wall_secs
+                && v < 0
+            {
+                return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                    field: "run.maxWallSecs".to_string(),
+                    got: v.to_string(),
+                    domain: ">= 0 (0 disables the wall-clock budget)".to_string(),
+                }));
+            }
         }
         // #173：lang 值域 fail-closed（写配置即拒；不静默存脏值）。
         if let Some(raw) = &self.lang
@@ -1285,7 +1315,7 @@ impl Config {
             "jev": {"type":"object","properties": props(&[("provider","string"),("apiKeyRef","string"),("baseUrl","string"),("intentRouting","object")])},
             "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("midThreshold","number"),("timeoutMs","integer"),("showInTui","boolean")])},
             "bgTasks": {"type":"object","properties": props(&[("maxRssMb","integer"),("maxCpuSeconds","integer")])},
-            "run": {"type":"object","properties": props(&[("idleTimeoutSecs","integer")])}
+            "run": {"type":"object","properties": props(&[("idleTimeoutSecs","integer"),("maxWallSecs","integer")])}
         })
         .as_object()
         .cloned()
@@ -1406,7 +1436,8 @@ impl Config {
                         "apiKeyRef": {"type": "string", "description": sdoc(Key::SchemaDocApiKeyRef)},
                         "topN": {"type": "integer", "default": 5, "description": sdoc(Key::SchemaDocTopN)}}}}},
                 "run": {"type": "object", "properties": {
-                    "idleTimeoutSecs": {"type": "integer", "minimum": 0, "default": 300, "description": sdoc(Key::SchemaDocRunIdleTimeoutSecs)}}}
+                    "idleTimeoutSecs": {"type": "integer", "minimum": 0, "default": 300, "description": sdoc(Key::SchemaDocRunIdleTimeoutSecs)},
+                    "maxWallSecs": {"type": "integer", "minimum": 0, "default": 0, "description": sdoc(Key::SchemaDocRunMaxWallSecs)}}}
             }
         })
     }
@@ -2831,6 +2862,56 @@ mod tests {
                 e.to_string().contains("run.idleTimeoutSecs"),
                 "未定位字段：{e}"
             );
+        }
+    }
+
+    // ══ S4（longrun-stability）：`run.maxWallSecs`（墙钟总预算）══
+
+    /// **S4 验收④**：`maxWallSecs` 缺省 = 0（关闭）⇒ 行为与现状一致（旁路基线）。
+    #[test]
+    fn s4_run_max_wall_secs_defaults_to_disabled() {
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        assert_eq!(c.run.max_wall_secs, None, "缺省不写键");
+        assert_eq!(
+            c.run.resolved_max_wall_secs(),
+            0,
+            "缺省 0 = 关闭（不砍正当长任务）"
+        );
+        let schema = Config::json_schema();
+        assert_eq!(
+            schema["properties"]["run"]["properties"]["maxWallSecs"]["type"], "integer",
+            "schema 须登记 run.maxWallSecs"
+        );
+    }
+
+    /// **S4 验收④-b**：显式值生效；负值 fail-closed 并定位字段。
+    #[test]
+    fn s4_run_max_wall_secs_positive_and_negative() {
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"run\": {\"maxWallSecs\": 3600}, \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("正值合法");
+        assert_eq!(c.run.resolved_max_wall_secs(), 3600);
+        // 两键同段并存（`run` 段可同时配 idle 与 wall）。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"run\": {\"idleTimeoutSecs\": 120, \"maxWallSecs\": 900}, \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("两键并存合法");
+        assert_eq!(c.run.resolved_idle_timeout_secs(), 120);
+        assert_eq!(c.run.resolved_max_wall_secs(), 900);
+
+        for bad in ["-1", "-60"] {
+            let json = GOLDEN.replace(
+                "\"logging\":",
+                &format!("\"run\": {{\"maxWallSecs\": {bad}}}, \"logging\":"),
+            );
+            let e = Config::from_json(&json)
+                .expect("解析应成功（校验在 validate）")
+                .validate()
+                .expect_err("负值必须拒");
+            assert!(e.to_string().contains("run.maxWallSecs"), "未定位字段：{e}");
         }
     }
 }

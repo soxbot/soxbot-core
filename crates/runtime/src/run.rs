@@ -627,6 +627,14 @@ fn make_journal_sink(
                 Some(("toolset.changed", serde_json::json!({ "text": text })))
             }
             // 超时预算升级（业主 2026-12）：留痕可回放（存结构不存渲染句——#169 T4-C）。
+            E::RunStallDetected { axis, secs } => Some((
+                "run.stall",
+                serde_json::json!({ "axis": axis.as_str(), "secs": secs }),
+            )),
+            E::GuardianPaused { attempts } => Some((
+                "run.guardian_paused",
+                serde_json::json!({ "attempts": attempts }),
+            )),
             E::TimeoutEscalated {
                 unit,
                 attempt,
@@ -2304,7 +2312,7 @@ impl ChildRunInfo {
 ///
 /// 与看护线程开宽限窗的判据同源（一处函数，两处消费）：子代理在跑一个
 /// 给了 600s 预算的 bash 时，300s 的「无进展」不该把它报成卡住。
-fn tool_timeout_secs(args: &serde_json::Value) -> Option<u64> {
+pub(crate) fn tool_timeout_secs(args: &serde_json::Value) -> Option<u64> {
     args.get("timeout")
         .and_then(serde_json::Value::as_u64)
         .filter(|t| *t > 0)
@@ -2320,7 +2328,7 @@ fn tool_timeout_secs(args: &serde_json::Value) -> Option<u64> {
 ///
 /// 口径：`idle_timeout_secs == 0` ⇒ 关闭（永不判 idle）；宽限窗内 ⇒ 不判；
 /// 否则 `now - last_activity >= idle_timeout_secs` ⇒ 判卡住。
-fn idle_predicate(
+pub(crate) fn idle_predicate(
     now: std::time::Instant,
     last_activity: std::time::Instant,
     idle_timeout_secs: u64,
@@ -5678,6 +5686,10 @@ impl RpcProjector {
             // 运行级自动续跑（Q6A）：同组（进程内呈现 + journal 留痕）。
             | RunEvent::LoopGuard { .. }
             | RunEvent::GuardianRestart { .. }
+            // **S4**：看门狗判死 / 诚实暂停——同组（进程内呈现 + journal 留痕；
+            // 终局 `RunOutcome::Failed` 已随 `RunStateChanged.detail` 上 wire）。
+            | RunEvent::RunStallDetected { .. }
+            | RunEvent::GuardianPaused { .. }
             // 超时预算升级（业主 2026-12）：同组（进程内呈现 + journal 留痕）。
             | RunEvent::TimeoutEscalated { .. } => return None,
         })
@@ -7510,6 +7522,50 @@ mod tests {
             raw.contains("\"duration_ms\":7"),
             "工具耗时必须落盘，实际 = {raw}"
         );
+    }
+
+    /// **S4**：`RunStallDetected` / `GuardianPaused` 两条新事件必须落 journal
+    /// （`run.stall` / `run.guardian_paused`；存**结构**不存渲染句——#169 T4-C 判例）。
+    #[test]
+    fn journal_sink_maps_s4_stall_and_paused_arms() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let store = soxbot_core::session::SessionStore::open(root.path().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("t").expect("建会话");
+        let dropped = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut sink =
+            make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
+        sink(&RunEvent::RunStallDetected {
+            axis: soxbot_core::agent::StallAxis::Idle,
+            secs: 300,
+        });
+        sink(&RunEvent::RunStallDetected {
+            axis: soxbot_core::agent::StallAxis::Wall,
+            secs: 3600,
+        });
+        sink(&RunEvent::GuardianPaused { attempts: 3 });
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "零丢弃"
+        );
+        let raw = std::fs::read_to_string(
+            root.path()
+                .join("sessions")
+                .join(format!("{}.jsonl", meta.id)),
+        )
+        .expect("读 journal");
+        assert!(raw.contains("\"run.stall\""), "判死须留痕：{raw}");
+        assert!(
+            raw.contains("\"axis\":\"idle\""),
+            "存轴名（结构非句子）：{raw}"
+        );
+        assert!(raw.contains("\"axis\":\"wall\""), "墙钟轴同：{raw}");
+        assert!(
+            raw.contains("\"run.guardian_paused\""),
+            "暂停须留痕（旧实现静默 return）：{raw}"
+        );
+        assert!(raw.contains("\"attempts\":3"), "存次数：{raw}");
     }
 
     /// #204 T0（M5）：journal 观测面缺口修复断言——DelegateVerdict/ConstraintLifecycle/

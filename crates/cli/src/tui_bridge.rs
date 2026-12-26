@@ -347,6 +347,22 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
                 ))
             }
         }
+        // **S4（longrun-stability）**：看门狗判「本轮卡住」（两轴文案不同——
+        // 无进展可以续跑，墙钟预算耗尽不续跑；不区分就会误导业主）。
+        RunEvent::RunStallDetected { axis, secs } => {
+            let lang = crate::tui_style::lang();
+            let key = match axis {
+                soxbot_core::agent::StallAxis::Idle => Key::AgRunStallIdle,
+                soxbot_core::agent::StallAxis::Wall => Key::AgRunStallWall,
+            };
+            UiAction::Push(key.render(lang, &[&secs.to_string()]))
+        }
+        // **S4**：账本用尽续跑预算 ⇒ 诚实暂停（旧实现静默 return，业主分不清
+        // 「暂停」与「挂死」）。
+        RunEvent::GuardianPaused { attempts } => {
+            let lang = crate::tui_style::lang();
+            UiAction::Push(Key::AgGuardianPauseNotice.render(lang, &[&attempts.to_string()]))
+        }
     }
 }
 
@@ -591,6 +607,63 @@ mod tests {
                 panic!("期望 Push");
             };
             assert!(!line.is_empty(), "{lang}");
+        }
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+    }
+
+    /// **S4 验收②**：`RunStallDetected` 两轴文案不同（无进展可续跑 / 墙钟不续跑），
+    /// `GuardianPaused` 单独一条（耗尽暂停）——三者三语都不为空。
+    #[test]
+    fn s4_stall_and_pause_events_push_distinct_lines() {
+        let _g = crate::tui_style::test_lock_globals();
+        let st = TuiState::Tool;
+        let idle = translate_run_event(
+            &RunEvent::RunStallDetected {
+                axis: soxbot_core::agent::StallAxis::Idle,
+                secs: 300,
+            },
+            &st,
+        );
+        let wall = translate_run_event(
+            &RunEvent::RunStallDetected {
+                axis: soxbot_core::agent::StallAxis::Wall,
+                secs: 3600,
+            },
+            &st,
+        );
+        let paused = translate_run_event(&RunEvent::GuardianPaused { attempts: 3 }, &st);
+        let (UiAction::Push(a), UiAction::Push(b), UiAction::Push(c)) = (&idle, &wall, &paused)
+        else {
+            panic!("期望 Push：{idle:?} / {wall:?} / {paused:?}");
+        };
+        assert_ne!(a, b, "无进展与墙钟必须不同（前者可续跑、后者不续跑）");
+        assert!(a.contains("300") && b.contains("3600"), "{a} / {b}");
+        assert_ne!(b, c, "墙钟与暂停必须不同");
+        assert!(c.contains('3'), "暂停文案须含次数：{c}");
+        // 三语渲染非空（防半翻译）。
+        for lang in [
+            soxbot_core::i18n::Lang::Zh,
+            soxbot_core::i18n::Lang::En,
+            soxbot_core::i18n::Lang::Ja,
+        ] {
+            crate::tui_style::set_lang(lang);
+            for ev in [
+                RunEvent::RunStallDetected {
+                    axis: soxbot_core::agent::StallAxis::Idle,
+                    secs: 1,
+                },
+                RunEvent::RunStallDetected {
+                    axis: soxbot_core::agent::StallAxis::Wall,
+                    secs: 1,
+                },
+                RunEvent::GuardianPaused { attempts: 1 },
+            ] {
+                let UiAction::Push(line) = translate_run_event(&ev, &st) else {
+                    panic!("期望 Push");
+                };
+                assert!(!line.is_empty(), "{lang}");
+                assert!(!line.contains("{}"), "占位符未替换：{line}");
+            }
         }
         crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
     }

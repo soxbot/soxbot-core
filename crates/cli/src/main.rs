@@ -1285,41 +1285,57 @@ fn cmd_run_print(
             lang,
         );
     }
-    let run_result = match &resume_id {
-        Some(id) => soxbot_runtime::run::run_once_in_session(
-            &config,
-            &paths,
-            &workspace,
-            goal,
-            policy,
-            &cancel,
-            id,
-            &mut on_event,
-            None,
-            role_prompt.as_deref(),
-            role_policy.as_ref(),
-            &skill_roots,
-            mcp_pool.as_ref(),
-            &overrides,
-            role.as_deref(), // #173 M4：can_delegate 门控（续跑面同源）
-        ),
-        None => soxbot_runtime::run::run_once(
-            &config,
-            &paths,
-            &workspace,
-            goal,
-            policy,
-            &cancel,
-            &mut on_event,
-            None,
-            role_prompt.as_deref(),
-            role_policy.as_ref(),
-            &skill_roots,
-            mcp_pool.as_ref(),
-            &overrides,
-            role.as_deref(), // #173 M4（AC-5）：can_delegate 门控与派生链用
-        ),
-    };
+    // **S4（longrun-stability）**：三面共用同一个运行级守护入口。
+    //
+    // 此前 `-p` 直调 `run_once*`：没有看门狗（卡住不判死）、没有账本续跑
+    // （整轮 Error 就停在那里）——与 TUI 的待遇不同源。
+    // 现在 `run_with_guardian` 一次给两样：看门狗（无进展 / 墙钟）+ 账本续跑 ≤3。
+    //
+    // `idle` / `wall` 都从配置折算（`run.idleTimeoutSecs` / `run.maxWallSecs`）——
+    // 与 TUI 巡检、子代理看护同一个真源（唯一折算点 `resolved_*`）。
+    let mut guardian = soxbot_core::agent::GuardianLedger::new(Vec::new());
+    let run_result = soxbot_runtime::guardian_run::run_with_guardian(
+        config.run.resolved_idle_timeout_secs(),
+        config.run.resolved_max_wall_secs(),
+        &cancel,
+        &mut guardian,
+        |on_ev, attempt_cancel| match &resume_id {
+            Some(id) => soxbot_runtime::run::run_once_in_session(
+                &config,
+                &paths,
+                &workspace,
+                goal,
+                policy,
+                attempt_cancel,
+                id,
+                on_ev,
+                None,
+                role_prompt.as_deref(),
+                role_policy.as_ref(),
+                &skill_roots,
+                mcp_pool.as_ref(),
+                &overrides,
+                role.as_deref(), // #173 M4：can_delegate 门控（续跑面同源）
+            ),
+            None => soxbot_runtime::run::run_once(
+                &config,
+                &paths,
+                &workspace,
+                goal,
+                policy,
+                attempt_cancel,
+                on_ev,
+                None,
+                role_prompt.as_deref(),
+                role_policy.as_ref(),
+                &skill_roots,
+                mcp_pool.as_ref(),
+                &overrides,
+                role.as_deref(), // #173 M4（AC-5）：can_delegate 门控与派生链用
+            ),
+        },
+        &mut on_event,
+    );
     match run_result {
         Ok(outcome) => {
             // S7-F2：终态唯一源=事件流 Finished 帧（含 Failed detail）——不再补空 detail 双帧。
@@ -2479,6 +2495,8 @@ fn cmd_tui(
         let intercom_steer = intercom_steer_r.clone();
         let bg_kill = bg_kill_r.clone();
         let lane_c_allowed = std::sync::Arc::clone(&lane_c_allowed);
+        // **S4**：看门狗阈值每轮从配置读（`Arc<Config>` 便宜 clone）。
+        let config_r = std::sync::Arc::clone(&config);
         std::sync::Arc::new(
             move |goal,
                   attachments,
@@ -2492,14 +2510,26 @@ fn cmd_tui(
                 // （退避 2/4/8s），耗尽则停下等业主。账本每轮新建（一次用户消息 = 一局）。
                 // **未接 fallback 链**：当前没有 profile 切换的生产通道 ⇒ 链为空 ⇒
                 // 三次续跑后直接 Pause（honest：不假装切了模型）。
+                //
+                // **S4（longrun-stability）**：改走 runtime 的**三面共用**入口
+                // `run_with_guardian`——它比原来的 cli 版本多两样：
+                //   ① 看门狗（无进展 `run.idleTimeoutSecs` / 墙钟 `run.maxWallSecs`）
+                //      ⇒ 卡住的轮次会被判死并取消（旧实现只告警、没有动作面）；
+                //   ② 判死认领后把终局映射成 `Error` 交给账本 ⇒ 真能续跑
+                //      （业主 Esc 仍是 `Aborted` ⇒ 不续跑，不变式保留）。
+                // `idle` / `wall` 每轮从配置读（热生效：TUI 每轮重读 config.json）。
                 let mut guardian = soxbot_core::agent::GuardianLedger::new(Vec::new());
-                soxbot_cli::tui_session::run_round_with_guardian(
-                    |on_event| {
+                soxbot_runtime::guardian_run::run_with_guardian(
+                    config_r.run.resolved_idle_timeout_secs(),
+                    config_r.run.resolved_max_wall_secs(),
+                    cancel,
+                    &mut guardian,
+                    |on_event, attempt_cancel| {
                         run_tui_round(
                             goal,
                             attachments,
                             policy,
-                            cancel,
+                            attempt_cancel,
                             on_event,
                             on_ask.clone(),
                             &cell_r,
@@ -2520,7 +2550,6 @@ fn cmd_tui(
                             &lane_c_allowed,
                         )
                     },
-                    &mut guardian,
                     on_event_raw,
                 )
             },

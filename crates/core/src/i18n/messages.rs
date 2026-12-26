@@ -4308,6 +4308,11 @@ catalog! { Key:
         en: "parent Run no-progress threshold (seconds); default 300, 0 = disable the idle judgement",
         ja: "親 Run の無進展判定しきい値（秒）；既定 300、0 = idle 判定を無効化"
     },
+    SchemaDocRunMaxWallSecs = {
+        zh: "父 Run 墙钟总预算（秒）；缺省 0 = 关闭（到点取消本轮且不续跑）",
+        en: "parent Run wall-clock budget (seconds); default 0 = disabled (cancels the run without restarting)",
+        ja: "親 Run のウォールクロック予算（秒）；既定 0 = 無効（到達で実行を取消し自動再開しない）"
+    },
     SchemaDocTheme = {
         zh: "#112-P5b：TUI 主题名（dark/light/system/自定义 themes/<name>.json；缺省=TUI 探测）",
         en: "#112-P5b: TUI theme name (dark/light/system/custom themes/<name>.json; default = TUI detection)",
@@ -5699,6 +5704,11 @@ catalog! { Key:
     // 运行级自动续跑（业主 2026-11，Q6A）：整轮 Error 后的续跑（禁止静默，ADR-018）。
     AgGuardianRestart = { zh: "本轮以错误结束——第 {}/{} 次自动续跑（{}s 后重试；连停三次才暂停等您）", en: "run ended with an error — automatic restart {}/{} (retrying after {}s; pauses for you after three)", ja: "実行がエラーで終了 — 自動再開 {}/{} 回目（{}s 後に再試行、3 回で停止し您の指示を待つ）" },
     AgGuardianPaused = { zh: "自动续跑已用尽（{} 次失败）——已暂停，请检查后输入「继续」恢复", en: "automatic restarts exhausted ({} failures) — paused; inspect and type \"continue\" to resume", ja: "自動再開を使い切った（{} 回失敗）— 一時停止しました。確認後「続行」と入力して再開してください" },
+    // **S4（longrun-stability）**：看门狗判「本轮卡住」并已取消它（禁止静默，ADR-018）。
+    AgRunStallIdle = { zh: "本轮被判卡住（无进展 {}s）——已取消本轮，交给守护账本决定是否续跑", en: "this run was judged stuck (no progress for {}s) — the run was cancelled and handed to the guardian ledger to decide on a restart", ja: "この実行は詰まりと判定されました（{}s 進展なし）— 実行をキャンセルし、自動再開の判断をガーディアン台帳に委ねます" },
+    AgRunStallWall = { zh: "本轮超过墙钟总预算 {}s——已取消本轮（预算耗尽，不自动续跑）", en: "this run exceeded its wall-clock budget of {}s — the run was cancelled (budget exhausted; no automatic restart)", ja: "この実行はウォールクロック予算 {}s を超過しました — 実行をキャンセル（予算を使い切ったため自動再開しません）" },
+    // **S4（longrun-stability）**：守护账本用尽续跑预算 ⇒ 诚实暂停（旧况：静默 return）。
+    AgGuardianPauseNotice = { zh: "自动续跑已用尽（{} 次）——已暂停，等你决定（不会自行重试）", en: "automatic restarts exhausted ({} attempts) — paused, waiting for you (no further retries)", ja: "自動再開を使い切った（{} 回）— 一時停止し、あなたの判断を待ちます（自動再試行しません）" },
     // 超时预算升级（业主 2026-12）：超时后下一次调用用指数放大的超时预算（禁止静默）。
     AgTimeoutEscalated = { zh: "超时后升级预算：{} 第 {} 次尝试将用 {}s（指数放大）；模型不必自己加秒数", en: "timeout budget escalated: {} attempt {} will use {}s (exponential); the model does not need to add seconds itself", ja: "タイムアウト後に予算を引き上げ：{} の {} 回目の試行は {}s を使用（指数増加）。モデルが自分で秒数を増やす必要はありません" },
     AgTimeoutExhausted = { zh: "超时重试已用尽（{} 跑了 {} 次，末次预算 {}s）——该调用不再重试，请换策略或拆小命令", en: "timeout retries exhausted ({} ran {} times, last budget {}s) — this call will not be retried; change approach or split the command", ja: "タイムアウトの再試行を使い切りました（{} は {} 回実行、最後の予算 {}s）— この呼び出しは再試行しません。戦略を変えるかコマンドを分割してください" },
