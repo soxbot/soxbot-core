@@ -1,7 +1,7 @@
 # Release Note — 0.12.4（补丁版：四个用户报的 bug + 门禁/夹具加固 + 启动 banner 重做）
 
-> **状态：发布门 round 8 通过（`d0f9aba`）；三轮独立评审 finding 均已整改，第三轮复评为「可放行」** ——本文件为发布门（B 轨）唯一文档产出。
-> 独立评审（MANUAL 步）的结论**以 `docs/tasks/release-0.12.4-review.md`（round 1）、`docs/tasks/release-0.12.4-review-round2.md`（round 2）、`docs/tasks/release-0.12.4-review-round3.md`（round 3，最终评级）为准**（均由评审方产出，实现者不预填）。
+> **状态：发布门 round 8 通过（`d0f9aba`）；四轮独立评审均无未决 blocker，round 3/round 4 均为「可放行」** ——本文件为发布门（B 轨）唯一文档产出。
+> 独立评审（MANUAL 步）的结论**以 `docs/tasks/release-0.12.4-review.md`（round 1）、`…-review-round2.md`、`…-review-round3.md`（7/7 闭合）、`…-review-round4.md`（闭合确认）为准**（均由评审方产出，实现者不预填）。
 
 - 版本：`0.12.4`
 - 用户友好版：`0-12-4`
@@ -271,9 +271,9 @@ round 7 → round 8 之间**零代码改动**（仅重跑）；`d0f9aba` 与 rou
 | --- | --- |
 | 评审者 | 独立子代理（发布门 MANUAL 步，独立于实现者） |
 | 评审范围 | `ee0ed5a..ae620b5`（本批 20 笔）+ `ae620b5..HEAD` 4 笔发布流程提交 |
-| 结论 | **可放行**，B 86/100（0 blocker / 2 中 / 4 低 / 1 极低，共 7 条 finding）；round 2 复评 **需修改** B 84/100；round 3 复评 **可放行**（7/7 闭合 + N1–N3 不阻塞） |
-| 产出文件 | `docs/tasks/release-0.12.4-review.md`（round 1）、`…-review-round2.md`、`…-review-round3.md` |
-| 未决 finding | 见下（F1–F7 均已整改或登记为边界） |
+| 结论 | round 1 **可放行** B 86/100；round 2 **需修改** B 84/100；round 3 **可放行**（7/7 闭合 + N1–N3 不阻塞）；round 4 **可放行但有 3 条不阻塞项**（N1–N3 闭合 3/3，R4-1..R4-3 为文档口径）。**最终评级：可放行** |
+| 产出文件 | `docs/tasks/release-0.12.4-review.md`（round 1）、`…-review-round2.md`、`…-review-round3.md`、`…-review-round4.md` |
+| 未决 finding | **无**（F1–F7、R2-F1..R2-F7、N1–N3 均已整改；R4-1/R4-2 已改、R4-3 已登记） |
 
 评审逐项核查结果（全部带 `文件:行号` 证据）：6 条用户可见变化与代码一致；本批 63 文件 /
 +4100 −156 与逐面数字全部吻合；`installer.rs` 的 tar 守卫本批零改动（只动了 `#[cfg(test)]`
@@ -299,7 +299,7 @@ round 7 → round 8 之间**零代码改动**（仅重跑）；`d0f9aba` 与 rou
 | id | 严重度 | 事由 | 整改 |
 | --- | --- | --- | --- |
 | R2-F1 | 中 | 上轮 F1 自称「三处统一改为 2→13」，实测 `adr-087:93` 仍写 `3→13`（`0ea3405` 只改了两处） | `adr-087:93` 改为 `2→13` 并加勘误注（指向 R2-F1） |
-| R2-F2 | 中 | ADR-093 自称的判据并非全量：仍有未持锁的同类测试（评审举 17 条） | 按判据**再补 34 条锁**（`tui_session.rs`），ADR-093 新增 §3b 列出清单并明写「11 条是抽样、不声称穷尽」 |
+| R2-F2 | 中 | ADR-093 自称的判据并非全量：仍有未持锁的同类测试（评审举 17 条） | 按判据**再补 34 条锁**（`tui_session.rs`），ADR-093 新增 §3b 列出清单并明写「11 条是抽样、不声称穷尽」。（**再加 round 3 N1 的 1 条 ⇒ 实补 35**，见 §4d 与 `adr-093:94`） |
 | R2-F3 | 中 | ADR-092 称「旧 run 的一切迟到输出作废」过强：`do_new_session!` 不排空 `ev_rx`/`outcome_rx` | 宏里补两条排空（`while ev_rx.try_recv().is_ok() {}` / `outcome_rx`），ADR-092 补「仍未覆盖：并行后台态（compact/spawn/council/chain/ask）」 |
 | R2-F4 | 低 | ADR-092 三处数字不准（4 个调用点应为 5；「三处检查」只列 2 条；`666 passed` 应为 667） | 三处均改正（两处检查共 4 个效应 / 5 个调用点 2 生产+3 单测 / 667 passed） |
 | R2-F5 | 低 | Release Note 状态行与 §6 第 6、7 条、§7 首项仍描述整改前状态 | 状态行改「round 5 通过（`88a3823`）」；§6 第 6/7 条改为「已修」并指向 §4b F4/F5；§7 首项改引 round 5。（**随后由 `47f1599` / `5a569f9` 推进到 round 6** —— 见状态行与 §7 现文） |
@@ -320,6 +320,22 @@ round 7 → round 8 之间**零代码改动**（仅重跑）；`d0f9aba` 与 rou
 N1 的补锁已实测：669 passed / 0 failed（`cargo test -p soxbot-cli --lib`），
 且新增锁不改变断言文本（只加 `let _g = test_lock_globals();`）。
 
+## 4e. 第四轮复评（round 4）
+
+第四轮独立评审（`docs/tasks/release-0.12.4-review-round4.md`）：**可放行但有 3 条不阻塞项**。
+这是**只读闭合确认**（明确未跑 `cargo test` / `gate.sh` / `release-gate.sh`），
+判定 N1/N2/N3 **3/3 全部闭合**（逐条带 `文件:行号` 证据），并复算 round 7/8 叙述与失败现场自洽。
+另提 3 条不阻塞新发现：
+
+| id | 严重度 | 事由 | 处置 |
+| --- | --- | --- | --- |
+| R4-1 | 低 | **N3 的三轮表自身引入口径错**：§5 把 round 1 结论记为「需修改」，而 round 1 报告原文（`release-0.12.4-review.md` §结论）是「**可放行**」，且与本文件 §4 结论行矛盾 | **已改**：§5 表 round 1 行改为「**可放行**（原文；有 2 条文档勘误建议）」；删掉「round 1/round 2 的『需修改』」这句错误归并，并加注说明本轮更正 |
+| R4-2 | 极低 | 「34 / 35 条补锁」计数同文件并存未同步 | **已改**：§4c 的 R2-F2 行加脚注「再加 round 3 N1 的 1 条 ⇒ 实补 35」；`adr-093:106` 改为「再补 34 条（连同 N1 的 1 条共 35 条）」 |
+| R4-3 | 极低 | `3445b0f` 提交信息把报告路径写成 `documents/…`，实为 `docs/tasks/…` | **仅登记**（历史不可改写）：提交内容与仓库状态不受影响，此处如实留痕 |
+
+这三条均**不涉及代码、不涉及门禁、不阻塞发布**；R4-1/R4-2 已在本批同一次文档提交中修正
+（并触发 `classify → doc-flags` 复核）。**最终评级仍为「可放行」**。
+
 ## 5. 评分与评级
 
 **三轮评审的口径收敛**（round 3 评审 N3 指出：本节原只记第一轮，而 §4c 又写「需修改，B 84/100」，
@@ -327,12 +343,16 @@ N1 的补锁已实测：669 passed / 0 failed（`cargo test -p soxbot-cli --lib`
 
 | 轮次 | 报告 | 结论 | 得分 | finding |
 | --- | --- | --- | --- | --- |
-| round 1 | `docs/tasks/release-0.12.4-review.md` | 需修改 | **B 86/100** | F1–F7（2 中 / 4 低 / 1 极低），无 blocker |
+| round 1 | `docs/tasks/release-0.12.4-review.md` | **可放行**（原文；有 2 条文档勘误建议） | **B 86/100** | F1–F7（2 中 / 4 低 / 1 极低），无 blocker |
 | round 2 | `docs/tasks/release-0.12.4-review-round2.md` | 需修改 | **B 84/100** | R2-F1..R2-F7，无 blocker |
 | round 3 | `docs/tasks/release-0.12.4-review-round3.md` | **可放行** | 未给分 | 7/7 整改项闭合 + N1/N2/N3 三条不阻塞项 |
+| round 4 | `docs/tasks/release-0.12.4-review-round4.md` | **可放行但有 3 条不阻塞项** | 未给分 | N1–N3 闭合确认 3/3；R4-1..R4-3 均为文档/提交信息口径 |
 
-**最终评级：可放行（round 3）**。round 1/round 2 的「需修改」已由 `0ea3405`、`6a7caf8` 两笔整改闭合，
-round 3 复算 7/7 通过；本节按时间顺序保留历次得分作为扣分台账的上文。
+**最终评级：可放行（round 3）**。round 1 为「可放行 + 7 条建议」、round 2 为「需修改」
+（已由 `0ea3405` 闭环）、round 3 复算 7/7 通过；本节按时间顺序保留历次得分作为扣分台账的上文。
+
+> **round 4 复评（新发现 1）已更正本表**：原把 round 1 结论误记为「需修改」，
+> 与 round 1 报告原文（`docs/tasks/release-0.12.4-review.md` §结论「**可放行**」）及本文件 §4 结论行矛盾。
 
 - 扣分台账（round 1）：
 
@@ -348,6 +368,9 @@ round 3 复算 7/7 通过；本节按时间顺序保留历次得分作为扣分�
 
 - 扣分台账（round 3）：无得分，3 条新发现均「不阻塞」；其中 **N1 已修**（补 `d_wired_arms_dispatch_sweep` 锁，
   见 ADR-093 §3b 补记）、N2/N3 为文档口径修正（本节与 §4c 即其整改）。
+
+- 扣分台账（round 4）：无得分（只读闭合确认），N1–N3 闭合 3/3；3 条新发现 R4-1..R4-3
+  均为文档口径与提交信息拼写，已修正或登记（见 §4e），不降低「可放行」结论。
 
 ## 6. 风险与回滚
 
@@ -379,8 +402,8 @@ round 3 复算 7/7 通过；本节按时间顺序保留历次得分作为扣分�
 ## 7. 发布动作清单
 
 - [x] 发布门 `failed=0`（**round 8**，`d0f9aba`，`passed=5 failed=0 not_implemented=0 manual=1`；round 7 于同提交因既有 socket flake 阻塞，零代码改动重跑通过 —— 见 §3）
-- [ ] 独立评审完成且无未决 finding
-- [ ] `not_implemented` 已由业主明示接受（或本批无）
+- [x] 独立评审完成且无未决 finding（四轮：round 1 可放行 / round 2 需修改 / round 3 可放行 / round 4 可放行但有 3 条不阻塞项；N1–N3 闭合 3/3，R4-1..R4-3 均已修正或登记 —— 见 §4/§4d/§4e）
+- [x] `not_implemented` 已由业主明示接受（或本批无）—— **本批无**（round 8 为 `not_implemented=0`）
 - [x] 版本号已按规则递增并提交（0.12.3 → 0.12.4，`z` 段）
 - [ ] tag 已创建并推送（`v0.12.4`）
 - [ ] 分支已删除，合并回 `main`
