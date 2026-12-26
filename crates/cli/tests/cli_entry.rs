@@ -1079,6 +1079,122 @@ data: [DONE]\n\n";
     port
 }
 
+// ───────────────────────── S2 终局零交付守卫：`-p` 退出码 ─────────────────────────
+
+/// 起一个只回**固定 SSE 体**的本地 mock provider（keep-alive，每请求回同一 canned 流）。
+///
+/// 与 `spawn_mock_provider` 的差别：body 由调用方给（本测要造「有 usage + stop、
+/// 零正文」的假交付），且不关心请求内容。
+fn spawn_canned_sse_provider(body: &'static str) -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("mock bind");
+    let port = listener.local_addr().expect("addr").port();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+    );
+    std::thread::spawn(move || {
+        // **阻塞 accept**（不设 nonblocking ⇒ 无线程空转）。本 mock 只需服务
+        // 少量请求：测试进程结束后线程随进程消失，不需要自行退出条件。
+        // （旧版用 nonblocking + 20ms 轮询 ×6000 ⇒ 最多空转 120s，会把
+        // 计时敏感的既有测试拖进超时——实测 coverage 门禁里
+        // `attach_watch_approval_answer_roundtrip` 因此 20s 超时假红。）
+        for _ in 0..64 {
+            let Ok((mut sock, _)) = listener.accept() else {
+                break;
+            };
+            sock.set_nonblocking(false).ok();
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match std::io::Read::read(&mut sock, &mut chunk) {
+                    Ok(0) => break,
+                    Err(_) => break,
+                    Ok(n) => {
+                        req.extend_from_slice(&chunk[..n]);
+                        if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = std::io::Write::write_all(&mut sock, response.as_bytes());
+            let _ = std::io::Write::flush(&mut sock);
+            // 一次性响应：对端读到 EOF（Connection: close）即收尾。
+            let _ = sock.shutdown(std::net::Shutdown::Write);
+        }
+    });
+    port
+}
+
+/// 写一套指向本地 mock 的最小 home（config.json + models.json）。
+fn write_mock_home(home: &std::path::Path, port: u16) -> String {
+    let _ = bin()
+        .args(["--init"])
+        .env("SOXBOT_HOME", home)
+        .output()
+        .expect("init 失败");
+    let models = format!(
+        r#"{{ "providers": {{ "mock": {{ "api": "openai-completions", "baseUrl": "http://127.0.0.1:{port}", "models": {{ "m": {{ "contextWindow": 32768, "maxTokens": 1024, "supportsTools": true }} }} }} }} }}"#
+    );
+    std::fs::write(home.join("models.json"), models).expect("写 models.json");
+    let cfg = home.join("config.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg).expect("read config")).expect("parse");
+    doc["defaultProvider"] = serde_json::json!("mock");
+    doc["defaultModel"] = serde_json::json!("m");
+    // 关自动重试：本测断言的是「零交付 ⇒ 非零退出」，不是重试预算。
+    doc["retryMaxAttempts"] = serde_json::json!(0);
+    std::fs::write(&cfg, serde_json::to_string(&doc).expect("serialize")).expect("write config");
+    format!("http://127.0.0.1:{port}")
+}
+
+/// **S2 ⑤**：`-p` 面在「有 usage + finish_reason=stop、零正文、零工具调用」时
+/// **exit code ≠ 0**（旧实现 exit 0 —— CI 会把空回答当成功）。
+#[test]
+fn s2_print_face_exits_nonzero_on_zero_delivery() {
+    const EMPTY_DELIVERY: &str = "data: {\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":0}}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let port = spawn_canned_sse_provider(EMPTY_DELIVERY);
+    let _ = write_mock_home(tmp.path(), port);
+    let out = bin()
+        .args(["-p", "目标"])
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("运行 soxbot -p 失败");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "零交付必须 exit 1（不得把空回答当成功）：{out:?}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("没有交付"),
+        "契约文本须说明零交付（不静默）：{stdout}"
+    );
+}
+
+/// **S2 ⑥（回归保护）**：同一 `-p` 面、正文非空 ⇒ 仍 exit 0（新守卫不误伤）。
+#[test]
+fn s2_print_face_exits_zero_when_text_delivered() {
+    const TEXT_DELIVERY: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let port = spawn_canned_sse_provider(TEXT_DELIVERY);
+    let _ = write_mock_home(tmp.path(), port);
+    let out = bin()
+        .args(["-p", "目标"])
+        .env("SOXBOT_HOME", tmp.path())
+        .output()
+        .expect("运行 soxbot -p 失败");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "有正文 ⇒ 成功（不得误伤）：{out:?}"
+    );
+}
+
 // ───────────────────────── #195 M7 T3：审批应答回流端到端钉板 ─────────────────────────
 //
 // AC-4：daemon（ask 策略 + mock provider 回 bash 越界写 tool_call）触发

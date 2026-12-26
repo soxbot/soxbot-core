@@ -5678,6 +5678,8 @@ catalog! { Key:
     AgMaxTokensTrunc = { zh: "输出达到 max_tokens 上限被截断——请缩小目标或调大模型 maxTokens", en: "output truncated at max_tokens — narrow the goal or raise model maxTokens", ja: "出力が max_tokens 上限で切断 — 目的を絞るか maxTokens を増加を" },
     /// agent。
     AgToolCallUnparseable = { zh: "模型声明工具调用但未产出可解析的调用（协议错误）", en: "model declared a tool call but produced no parseable call (protocol error)", ja: "モデルがツール呼び出しを宣言したが解析可能な呼び出しがない（プロトコルエラー）" },
+    /// agent（S2 终局零交付守卫）：上游以正常收尾信号结束却没交付任何正文/完整工具调用。
+    AgEmptyDelivery = { zh: "本轮以正常收尾信号结束，但没有交付任何正文或完整的工具调用——已判失败（不谎报成功）", en: "the round ended with a normal finish signal but delivered no text and no complete tool call — judged as failed (no false success)", ja: "通常の終了信号で終わったが本文も完全なツール呼び出しも届きませんでした——失敗として判定（成功の偽装なし）" },
     // 模型循环检测（业主 2026-11，Q7A）：先提醒、再中止。
     AgLoopRemind = { zh: "检测到循环：同一工具调用已连续重复 {} 次（{}）——换一个策略或换一个参数，不要重复同样的调用", en: "loop detected: the same tool call repeated {} times in a row ({}) — change your approach or its arguments, do not repeat the same call", ja: "ループ検出：同じツール呼び出しが {} 回連続で繰り返されています（{}）— 戦略または引数を変え、同じ呼び出しを繰り返さないこと" },
     AgLoopAbort = { zh: "模型陷入循环：同一工具调用连续重复 {} 次（{}）——已中止本轮", en: "model is looping: the same tool call repeated {} times in a row ({}) — run aborted", ja: "モデルがループに陥った：同じツール呼び出しが {} 回連続（{}）— 実行を中止" },

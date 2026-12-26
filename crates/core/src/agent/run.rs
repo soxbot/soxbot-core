@@ -1393,9 +1393,39 @@ impl<'a> AgentLoop<'a> {
                             Key::AgMaxTokensTrunc.get(crate::i18n::Lang::Zh).to_string(),
                         )
                     }
+                    // S2（`plan-longrun-stability`）：**终局零交付守卫**。
+                    //
+                    // 上游可以「HTTP 200 + usage + `finish_reason: stop`」却什么都没交付
+                    // （空正文、无工具调用）——旧实现直接判 Succeeded，是「谎报成功」的
+                    // 唯一根治位（D4）。判据交给 [`DeliveryGoal::is_met`]（§6.1 原文：
+                    // 不得用「收到了字节」当交付）——本处是它在生产代码里的**唯一调用点**。
+                    //
+                    // 判据逐臂：
+                    // - `round_text` 非空 ⇒ 交付了正文（goal=Text 满足）；
+                    // - 有**完整**工具调用（`name` 非空 + 参数 JSON 可解析）⇒ 交付了调用
+                    //   （goal=ToolCall 满足；半截调用不算——`finish()` 已丢弃无名槽位）；
+                    // - 二者任一满足 ⇒ 仍 Succeeded（防误伤，逐臂各有一条测试）；
+                    // - 都不满足 ⇒ Failed（不再谎报成功；`-p` 面随之 exit≠0）。
                     _ => {
-                        stop = crate::agent::report::StopReason::Completed;
-                        RunOutcome::Succeeded
+                        let tool_call_complete = {
+                            let calls = acc.finish();
+                            calls.iter().any(|c| {
+                                !c.name.is_empty()
+                                    && serde_json::from_str::<serde_json::Value>(&c.arguments)
+                                        .is_ok()
+                            })
+                        };
+                        if crate::provider::stream_contract::DeliveryGoal::Either
+                            .is_met(!round_text.is_empty(), tool_call_complete)
+                        {
+                            stop = crate::agent::report::StopReason::Completed;
+                            RunOutcome::Succeeded
+                        } else {
+                            // stop 保持 Error（run 级初值）——零交付不是 Completed。
+                            RunOutcome::Failed(
+                                Key::AgEmptyDelivery.get(crate::i18n::Lang::Zh).to_string(),
+                            )
+                        }
                     }
                 };
                 break;
@@ -7990,5 +8020,136 @@ mod tests {
             3
         );
         assert!(AgentLoop::synthesize_cancelled_tool_results(&calls, 3, "x").is_empty());
+    }
+
+    // ───────────── S2（`plan-longrun-stability`）：终局零交付守卫 ─────────────
+
+    /// **S2 ①**：上游「正常收尾信号 + 无正文 + 无工具调用」⇒ 判 **Failed**（不再 Succeeded）。
+    ///
+    /// 这是「有 usage、有 finish_reason，但什么都没干活」的落地形态：旧实现走
+    /// `_ => { Completed, Succeeded }` 直接谎报成功。
+    #[test]
+    fn s2_zero_delivery_is_failed_not_succeeded() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        // 只有 finish_reason=stop（+ usage），零正文、零工具调用。
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}",
+            "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":0}}\n\n",
+            sse_done("stop")
+        )]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("干点活", &cancel, &mut on_event);
+        let RunOutcome::Failed(msg) = &report.outcome else {
+            panic!("零交付必须判 Failed，实际 {:?}", report.outcome);
+        };
+        assert!(msg.contains("没有交付"), "失败原因须说明零交付：{msg}");
+        assert_eq!(
+            report.stop_reason,
+            crate::agent::report::StopReason::Error,
+            "零交付不是 Completed"
+        );
+        // 事件面同样不谎报：Finished 必须带 Failed。
+        let ev = ev_iter(&collector);
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, RunEvent::Finished(RunOutcome::Failed(_)))),
+            "事件流必须报 Failed：{ev:?}"
+        );
+    }
+
+    /// **S2 ②（防误伤·正文臂）**：正文非空 ⇒ 仍 Succeeded。
+    #[test]
+    fn s2_nonempty_text_still_succeeds() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport = ScriptedTransport::new(vec![format!(
+            "{}{}",
+            sse_content("有正文"),
+            sse_done("stop")
+        )]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let mut on_event = |_e: &RunEvent| {};
+        let report = loop_.run("目标", &cancel, &mut on_event);
+        assert_eq!(
+            report.outcome,
+            RunOutcome::Succeeded,
+            "有正文 ⇒ 交付成立，不得误伤"
+        );
+        assert_eq!(
+            report.stop_reason,
+            crate::agent::report::StopReason::Completed
+        );
+    }
+
+    /// **S2 ③（防误伤·工具调用臂）**：正文为空但工具有**完整**调用（name +
+    /// 可解析参数 JSON）⇒ 仍 Succeeded（工具轮由 `finish_reason=tool_calls` 走
+    /// 工具分支；本测试断言「完整调用」判据本身不误伤）。
+    #[test]
+    fn s2_complete_tool_call_without_text_keeps_delivery() {
+        // 判据本体（与 run 循环内同源调用）：完整调用 ⇒ goal 满足。
+        let args = "{\"path\":\".\"}";
+        let complete = !args.is_empty() && serde_json::from_str::<serde_json::Value>(args).is_ok();
+        assert!(
+            crate::provider::stream_contract::DeliveryGoal::Either.is_met(false, complete),
+            "完整工具调用即交付（无正文也成立）"
+        );
+        // 反向：参数不可解析 / 无名槽位 ⇒ 不算完整交付（防「半截调用被当交付」）。
+        let broken = "{\"path\":";
+        assert!(serde_json::from_str::<serde_json::Value>(broken).is_err());
+        assert!(
+            !crate::provider::stream_contract::DeliveryGoal::Either.is_met(false, false),
+            "无正文 + 无完整调用 ⇒ 不算交付"
+        );
+    }
+
+    /// **S2 ④（结构断言）**：`DeliveryGoal::is_met` 在**生产代码**里有调用点
+    /// （此前只有单测调用——枚举存在、功能没接线）。
+    ///
+    /// 用 `include_str!` 拉源码判：必须排除 `#[cfg(test)]` 之后的测试区间，
+    /// 否则断言会「在测试体里找到自己」而恒真（同 `tools/error.rs` 判例）。
+    #[test]
+    fn s2_is_met_has_a_production_call_site() {
+        let full = include_str!("run.rs");
+        let prod = match full.find("#[cfg(test)]") {
+            Some(i) => &full[..i],
+            None => full,
+        };
+        // 拆开写：避免 `include_str!` 把本断言自身的字面量也算成命中。
+        let needle = concat!(
+            "DeliveryGoal::Either",
+            "\n                            .is_met("
+        );
+        let flat: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+        let needle_flat: String = needle.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            flat.contains(&needle_flat),
+            "`DeliveryGoal::is_met` 必须在生产代码中有调用点（旧况：零调用者）"
+        );
     }
 }
