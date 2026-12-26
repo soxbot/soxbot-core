@@ -55,8 +55,10 @@
 
    **代次守卫覆盖不到「已在通道里」的输出**（R2-F3 指出，已补）：代次自增**之前**
    已入队的 `ev_rx` 事件（帧内排空早于本宏）与 `outcome_rx` 契约仍会在下一帧/下一轮
-   被读到。宏里补了 `while ev_rx.try_recv().is_ok() {}` 与
-   `while outcome_rx.try_recv().is_ok() {}` 两条排空。
+   被读到。宏里补了排空——**实现形态是抽出的函数**（round 3 评审 N3 更正：
+   本文原写「两条 `while … try_recv().is_ok() {}`」，实为
+   `drain_stale_run_channels(&ev_rx, &outcome_rx)`（`tui_session.rs` 内定义，宏内调用；
+   单测 `drain_stale_run_channels_empties_both_channels` 负责钉住「两条通道都排空」）。
    **仍未覆盖**：`compact_running` / `spawn_running` / `council_running` / `chain_running`
    / `ask_running` 不随 `/new` 取消（它们不属「旧 run」，属并行的后台态）；
    `/new` 之后它们的完成回显仍会出现在新会话里。

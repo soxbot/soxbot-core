@@ -87,6 +87,12 @@ panicked at crates/cli/src/tui_session.rs:24179:9: 中止提示行
 **措辞更正**：「11 条」是当时的**人工抽样**，不是判据的全量结果；本轮补后**仍不声称穷尽**
 （判据本身靠静态文本匹配，会漏会误；真正的闭合靠 §5 的机械守卫）。
 
+**round 3 评审 N1 补记（2026-12-25）**：上述 34 条里**漏了 1 条**——
+`d_wired_arms_dispatch_sweep`（`crates/cli/src/tui_session.rs`，断言 `无助手回复可复制`、
+`正在压缩上下文`、`状态`头、`消息：1 条` 等 zh-only 文案）。该名出现在 round 2 点名列里，
+却未进本节清单。已补锁（`let _g = crate::tui_style::test_lock_globals();`），
+故 **实补 35 条**、本节原列 34 条 + 本条 = 35。
+
 ## 4. 已核不属同类（不补锁）
 
 - `args.rs::t8_mcp_push_error_arms_matrix`：显式 `e.message(Lang::Zh)`，不经全局语言。

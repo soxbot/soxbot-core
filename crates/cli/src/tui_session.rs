@@ -20967,6 +20967,11 @@ mod tests {
 
     #[test]
     fn d_wired_arms_dispatch_sweep() {
+        // 本测的探针里含 zh-only i18n 字面量（`-- 状态 --` / `消息：1 条` /
+        // `正在压缩上下文` / `无助手回复可复制` / `会话（本工作区）` 等），它们都由
+        // `lang()` 渲染 ⇒ 必须持锁，否则并发时读到别的测试留下的 En/Ja 会随机红。
+        // （round 3 评审 N1：R2-F2 整改漏项——该名出现在 round 2 点名列里却未补锁。）
+        let _g = crate::tui_style::test_lock_globals();
         let mut keys: Vec<Key> = Vec::new();
         for cmd in [
             "/status",
