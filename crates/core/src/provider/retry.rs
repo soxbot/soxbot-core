@@ -184,6 +184,30 @@ impl RetryPolicy {
                 phase: TimeoutPhase::Total,
                 ..
             } => RetryEffect::Fail,
+            // ── 流内 error 对象（S1）──
+            // 词表归类的结果直接映射到既有三条路径（不新造第四条）：
+            // 瞬时/限流 ⇒ 退避重发；凭据/余额 ⇒ 暂停（用户可行动）；词表外 ⇒ Fail（不猜）。
+            ProviderError::StreamError { kind, .. } => match kind {
+                crate::provider::error::StreamErrorKind::Credential => RetryEffect::Pause {
+                    kind: PauseKind::Credential,
+                },
+                crate::provider::error::StreamErrorKind::InsufficientBalance => {
+                    RetryEffect::Pause {
+                        kind: PauseKind::InsufficientBalance,
+                    }
+                }
+                crate::provider::error::StreamErrorKind::Transient
+                | crate::provider::error::StreamErrorKind::RateLimit => {
+                    let idx = attempts_used as usize;
+                    let delay = self
+                        .backoff
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(Duration::from_secs(60));
+                    RetryEffect::Retry { delay }
+                }
+                crate::provider::error::StreamErrorKind::Unknown => RetryEffect::Fail,
+            },
             // SSE 协议 / 配置 / 凭据引用 / keychain / 能力：重试无意义。
             ProviderError::Sse { .. }
             | ProviderError::Config { .. }

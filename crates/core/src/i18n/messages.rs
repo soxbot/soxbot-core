@@ -2112,6 +2112,12 @@ catalog! { Key:
         en: "failed to parse the streaming response: bad JSON ({}): {}",
         ja: "ストリーミング応答の解析に失敗：不正な JSON（{}）：{}"
     },
+    /// 流内 error 对象（S1）：`{}` = api 名，`{}` = 归类名，`{}` = 上游给的类型/消息摘要。
+    ProvErrStreamError = {
+        zh: "上游在流内报错（{}）：{}——{}",
+        en: "the upstream reported an error inside the stream ({}): {} — {}",
+        ja: "上流がストリーム内でエラーを報告しました（{}）：{}——{}"
+    },
     /// 超时阶段：首字节（`{}` = 已格式化的 `Duration` Debug 串）。
     ProvErrTimeoutFirstByte = {
         zh: "首字节超时：{} 内未收到响应首字节（T_first_byte）",

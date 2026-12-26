@@ -1696,6 +1696,42 @@ fn send_and_stream<T: Serialize>(
     })
 }
 
+/// 流内 error 对象 → [`ProviderError::StreamError`]（S1 单一构造点，三协议共用）。
+///
+/// 检索串 = 上游 error 对象里的 `type` / `code` / `status` / `message` 拼在一起
+/// （大小写不敏感，由 [`StreamErrorKind::classify`] 归类）；`detail` 取类型 + 消息摘要，
+/// **≤300B UTF-8 安全截断**（与 `InvalidPayload` 同一口径，不整段回显上游 body）。
+fn stream_error_from_value(api: super::error::SseApi, err: &serde_json::Value) -> ProviderError {
+    let field = |k: &str| -> Option<String> {
+        match err.get(k) {
+            Some(serde_json::Value::String(s)) => Some(s.clone()),
+            Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+            _ => None,
+        }
+    };
+    let ty = field("type");
+    let code = field("code");
+    let status = field("status");
+    let message = field("message");
+    let haystack = [ty.clone(), code.clone(), status.clone(), message.clone()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let kind = super::error::StreamErrorKind::classify(&haystack);
+    let detail_src = match (ty.or(code), message) {
+        (Some(t), Some(m)) => format!("{t}: {m}"),
+        (Some(t), None) => t,
+        (None, Some(m)) => m,
+        (None, None) => "stream error".to_string(),
+    };
+    ProviderError::StreamError {
+        api,
+        kind,
+        detail: super::error::truncate_utf8_head(&detail_src, 300),
+    }
+}
+
 /// openai SSE 载荷解析（#92：返回**全部**事件按序；无事件载荷（role-only/usage-only）⇒ 空 Vec，
 /// 由 `[DONE]`/EOF 收尾——禁止制造假 Done 吞掉后续 finish_reason）。
 fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError> {
@@ -1703,6 +1739,11 @@ fn parse_openai_events(payload: &str) -> Result<Vec<StreamEvent>, ProviderError>
         api: super::error::SseApi::OpenAi,
         detail: e.to_string(),
     })?;
+    // S1：流内 error 对象（HTTP 200 但流里报错）。此前无分支 ⇒ 落成零事件（静默当正常），
+    // 若此前已有有效帧则 R3 不再触发 ⇒ 半截正文被当成功收尾。
+    if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+        return Err(stream_error_from_value(super::error::SseApi::OpenAi, err));
+    }
     let mut out = Vec::new();
     // #108-T5：usage 提取（usage-only 块或 choices 内嵌；无 usage ⇒ 无事件——诚实零记录）。
     // #198 T2：openai `prompt_tokens_details.cached_tokens` ⇒ cache_read；
@@ -1907,6 +1948,13 @@ fn parse_codeassist_payload(
     })?;
     let mut out = Vec::new();
     let resp = v.get("response").unwrap_or(&v);
+    // S1：流内 error 对象（codeassist 的 SSE 载荷可能是 `{"error": {...}}`）。
+    if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+        return Err(stream_error_from_value(
+            super::error::SseApi::GeminiCodeAssist,
+            err,
+        ));
+    }
     // usageMetadata
     if let Some(u) = resp.get("usageMetadata") {
         let input = u.get("promptTokenCount").and_then(|t| t.as_u64());
@@ -2484,7 +2532,16 @@ fn parse_anthropic_payload(payload: &str) -> Result<Vec<StreamEvent>, ProviderEr
         Some("message_stop") => Ok(vec![StreamEvent::Done {
             finish_reason: None,
         }] as Vec<StreamEvent>),
-        // ping / content_block_start / content_block_stop / error 等：M1a 透传层忽略
+        // S1：流内 error 事件（anthropic 的 `{"type":"error","error":{"type":...,"message":...}}`）。
+        // 此前与 ping / content_block_* 一起被「M1a 透传层忽略」⇒ 落成零事件（静默当正常）。
+        Some("error") => {
+            let err = v.get("error").unwrap_or(&v);
+            Err(stream_error_from_value(
+                super::error::SseApi::Anthropic,
+                err,
+            ))
+        }
+        // ping / content_block_start / content_block_stop 等：M1a 透传层忽略
         _ => Ok(Vec::new()),
     }
 }
@@ -3066,6 +3123,119 @@ data: [DONE]\n\n";
         let en = e.message(crate::i18n::Lang::En);
         assert!(en.contains("bad JSON") && en.contains("anthropic"), "{en}");
         assert!(!en.contains("坏"), "en 面不得残留中文：{en}");
+    }
+
+    // ── S1（`plan-longrun-stability`）：流内 error 对象 ⇒ 结构化失败（不再静默空白）──
+
+    /// S1-①：openai `{"error":{...}}`（HTTP 200 流内）⇒ `StreamError` + 瞬时归类。
+    #[test]
+    fn s1_openai_inline_error_object_is_structured_and_transient() {
+        let e = parse_openai_events(
+            r#"{"error":{"type":"upstream_error","message":"upstream closed connection"}}"#,
+        )
+        .expect_err("流内 error 必须报错（此前落成零事件）");
+        let ProviderError::StreamError { api, kind, detail } = &e else {
+            panic!("应为 StreamError：{e:?}");
+        };
+        assert_eq!(*api, crate::provider::error::SseApi::OpenAi);
+        assert_eq!(*kind, crate::provider::error::StreamErrorKind::Transient);
+        assert!(detail.contains("upstream_error"), "{detail}");
+        // 归类必须真的可重试（决策表同口径，不是自证）。
+        assert!(e.is_retryable(), "瞬时流内错误应可重试");
+        assert!(matches!(
+            crate::provider::retry::RetryPolicy::default().decide(&e, 0, false),
+            crate::provider::retry::RetryEffect::Retry { .. }
+        ));
+    }
+
+    /// S1-②：anthropic `event: error` ⇒ 同为结构化失败。
+    #[test]
+    fn s1_anthropic_error_event_is_structured_and_transient() {
+        let e = parse_anthropic_payload(
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+        )
+        .expect_err("event: error 必须报错（此前被「M1a 透传层忽略」）");
+        let ProviderError::StreamError { api, kind, .. } = &e else {
+            panic!("应为 StreamError：{e:?}");
+        };
+        assert_eq!(*api, crate::provider::error::SseApi::Anthropic);
+        assert_eq!(*kind, crate::provider::error::StreamErrorKind::Transient);
+        assert!(e.is_retryable(), "overloaded_error 应可重试");
+    }
+
+    /// S1-③：codeassist `error` ⇒ 同为结构化失败。
+    #[test]
+    fn s1_codeassist_error_object_is_structured_and_transient() {
+        let mut seq = 0u32;
+        let e = parse_codeassist_payload(
+            r#"{"error":{"code":"api_error","message":"internal"}}"#,
+            &mut seq,
+        )
+        .expect_err("codeassist 流内 error 必须报错");
+        let ProviderError::StreamError { api, kind, .. } = &e else {
+            panic!("应为 StreamError：{e:?}");
+        };
+        assert_eq!(*api, crate::provider::error::SseApi::GeminiCodeAssist);
+        assert_eq!(*kind, crate::provider::error::StreamErrorKind::Transient);
+    }
+
+    /// S1-⑤：`stream_error_from_value` 的字段组合（type/message/status 数字/仅 message/都没有）
+    /// 与 300B 截断——这些臂在三条协议测试里未必都走到。
+    #[test]
+    fn s1_stream_error_field_shapes_and_truncation() {
+        use crate::provider::error::{SseApi, StreamErrorKind};
+        let mk = |v: &serde_json::Value| stream_error_from_value(SseApi::OpenAi, v);
+        // type + message ⇒ "type: message"
+        let e = mk(&serde_json::json!({"type":"server_error","message":"boom"}));
+        let ProviderError::StreamError { kind, detail, .. } = &e else {
+            panic!("应为 StreamError：{e:?}");
+        };
+        assert_eq!(*kind, StreamErrorKind::Transient);
+        assert_eq!(detail, "server_error: boom");
+        // 仅 type（无 message）⇒ 只类型名
+        let e = mk(&serde_json::json!({"type":"overloaded_error"}));
+        let ProviderError::StreamError { detail, .. } = &e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(detail, "overloaded_error");
+        // 仅 message ⇒ 消息本身；数字 status 也进检索串（`529` 不属词表 ⇒ Unknown）
+        let e = mk(&serde_json::json!({"status":529,"message":"too busy"}));
+        let ProviderError::StreamError { kind, detail, .. } = &e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(*kind, StreamErrorKind::Unknown);
+        assert_eq!(detail, "too busy");
+        // 空对象 ⇒ 兜底串（不空 panic）
+        let e = mk(&serde_json::json!({}));
+        let ProviderError::StreamError { detail, .. } = &e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(detail, "stream error");
+        // 超长 message ⇒ 截断到 ≤300B（UTF-8 安全），不整段回显
+        let long = "x".repeat(1000);
+        let e = mk(&serde_json::json!({"type":"api_error","message": long}));
+        let ProviderError::StreamError { detail, .. } = &e else {
+            panic!("{e:?}");
+        };
+        assert!(detail.len() <= 300, "detail 必须 ≤300B：{}", detail.len());
+    }
+
+    /// S1-④：`ProviderError::Sse` 的归类锁 —— 本次改动不得把它变成可重试。
+    ///
+    /// 断言取自决策表本身（`RetryEffect::Fail` + `is_retryable == false`），
+    /// 而不是「我认为它应该 Fail」。
+    #[test]
+    fn s1_sse_classification_unchanged() {
+        let e = ProviderError::Sse {
+            api: crate::provider::error::SseApi::OpenAi,
+            detail: "bad json".into(),
+        };
+        assert!(!e.is_retryable(), "Sse 仍必须是确定性失败");
+        assert_eq!(
+            crate::provider::retry::RetryPolicy::default().decide(&e, 0, false),
+            crate::provider::retry::RetryEffect::Fail,
+            "Sse 在决策表里仍判 Fail"
+        );
     }
 
     /// #108-T5 TC-D3-7：openai usage-only 块 ⇒ Usage 事件（诚实提取·不造 Done）。

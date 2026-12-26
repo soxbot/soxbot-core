@@ -71,6 +71,23 @@ pub enum ProviderError {
     },
     /// SSE 流解析失败（坏 JSON / 非法事件）。
     Sse { api: SseApi, detail: String },
+    /// **流内 error 对象**（S1 · `plan-longrun-stability`）：HTTP 200 但流里出现
+    /// `{"error": ...}`（openai / codeassist）或 `event: error`（anthropic）。
+    ///
+    /// 此前这三种形态都落成**零事件**（静默当正常），若此前已有有效帧则
+    /// `got_valid` 已置位、R3 不再触发 ⇒ 半截正文被当成功收尾。
+    ///
+    /// `kind` 是**结构化**归类（枚举，不是自由串）；`detail` 是上游给的
+    /// 类型/消息摘要（≤300B，UTF-8 安全截断——同 [`ProviderError::InvalidPayload`] 口径）。
+    ///
+    /// ★ 为什么**不**复用 [`ProviderError::Sse`]：`Sse` 在 `retry.rs` 决策表里是
+    ///   **确定性失败**（重发无意义），复用会让「流一半 `upstream_error`」这类瞬时
+    ///   上游错误变成硬失败（`plan-longrun-stability` D5）。
+    StreamError {
+        api: SseApi,
+        kind: StreamErrorKind,
+        detail: String,
+    },
     /// 流活性看门狗判定超时（Issue #152 §6.2；`phase` 指明卡在哪个预算）。
     Timeout {
         phase: TimeoutPhase,
@@ -181,6 +198,80 @@ pub enum NetworkDetail {
     Transport(String),
     /// **读流**失败（比传输失败多一层定位——旧实现把「读取流失败：」拼进 detail）。
     StreamRead(String),
+}
+
+/// 流内 error 对象的**归类**（S1 · `plan-longrun-stability` ❓1 词表拍板）。
+///
+/// 归类规则（**小词表 + 未知默认 Fail**，不猜可重试）：见 [`StreamErrorKind::classify`]。
+/// 变体到重试决策的映射见 [`crate::provider::retry::RetryPolicy::decide`]：
+/// `Transient` / `RateLimit` ⇒ 退避重发；`Credential` / `InsufficientBalance` ⇒ 暂停
+/// （用户可行动）；`Unknown` ⇒ 确定性失败（不猜）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamErrorKind {
+    /// 瞬时上游错误（`upstream_error` / `api_error` / `overloaded_error` / `server_error`）。
+    Transient,
+    /// 限流（`rate_limit` 系）——与既有 429 限流同口径：退避重发。
+    RateLimit,
+    /// 凭据类（`authentication` 系）——暂停：重配 key 后继续。
+    Credential,
+    /// 余额/配额类（`insufficient_quota` 系）——暂停：充值后继续。
+    InsufficientBalance,
+    /// 词表外（**默认**）——不猜可重试，按确定性失败处理。
+    Unknown,
+}
+
+/// 瞬时类词表（命中 ⇒ [`StreamErrorKind::Transient`]）。
+pub const STREAM_TRANSIENT_KEYS: [&str; 4] = [
+    "upstream_error",
+    "api_error",
+    "overloaded_error",
+    "server_error",
+];
+
+/// 限流类词表（命中 ⇒ [`StreamErrorKind::RateLimit`]）。
+pub const STREAM_RATE_LIMIT_KEYS: [&str; 1] = ["rate_limit"];
+
+/// 凭据类词表（命中 ⇒ [`StreamErrorKind::Credential`]）。
+pub const STREAM_CREDENTIAL_KEYS: [&str; 1] = ["authentication"];
+
+/// 余额类词表（命中 ⇒ [`StreamErrorKind::InsufficientBalance`]）。
+pub const STREAM_BALANCE_KEYS: [&str; 1] = ["insufficient_quota"];
+
+impl StreamErrorKind {
+    /// 线上名（标识符，三语原样——与 [`SseApi::as_str`] 同款）。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StreamErrorKind::Transient => "transient",
+            StreamErrorKind::RateLimit => "rate_limit",
+            StreamErrorKind::Credential => "credential",
+            StreamErrorKind::InsufficientBalance => "insufficient_balance",
+            StreamErrorKind::Unknown => "unknown",
+        }
+    }
+
+    /// 词表归类（**判序即短路序**：余额 → 凭据 → 限流 → 瞬时 → 未知）。
+    ///
+    /// 入参是**已经拼好的检索串**（上游给的 `type` / `status` / `message` 拼在一起，
+    /// 大小写不敏感）——本函数只做纯判定，不做 IO、不持状态。
+    #[must_use]
+    pub fn classify(haystack: &str) -> Self {
+        let h = haystack.to_lowercase();
+        let hit = |keys: &[&str]| keys.iter().any(|k| h.contains(k));
+        if hit(&STREAM_BALANCE_KEYS) {
+            return StreamErrorKind::InsufficientBalance;
+        }
+        if hit(&STREAM_CREDENTIAL_KEYS) {
+            return StreamErrorKind::Credential;
+        }
+        if hit(&STREAM_RATE_LIMIT_KEYS) {
+            return StreamErrorKind::RateLimit;
+        }
+        if hit(&STREAM_TRANSIENT_KEYS) {
+            return StreamErrorKind::Transient;
+        }
+        StreamErrorKind::Unknown
+    }
 }
 
 /// `Sse` 变体来自哪种 api（`{}` = 标识符，**不翻译**）。
@@ -378,6 +469,9 @@ impl ProviderError {
             ProviderError::Sse { api, detail } => {
                 Key::ProvErrSse.render(lang, &[api.as_str(), detail])
             }
+            ProviderError::StreamError { api, kind, detail } => {
+                Key::ProvErrStreamError.render(lang, &[api.as_str(), kind.as_str(), detail])
+            }
             ProviderError::Timeout { phase, elapsed } => {
                 let arg = format!("{elapsed:?}");
                 let body = match phase {
@@ -421,6 +515,11 @@ impl ProviderError {
             | ProviderError::Keychain { .. }
             | ProviderError::Capability { .. }
             | ProviderError::Sse { .. } => false,
+            // 流内 error 对象：只有瞬时 / 限流两类可重试（词表外 = Unknown ⇒ 不猜）。
+            ProviderError::StreamError { kind, .. } => matches!(
+                kind,
+                StreamErrorKind::Transient | StreamErrorKind::RateLimit
+            ),
         }
     }
 }
@@ -773,6 +872,82 @@ mod tests {
             mem.message(Lang::En)
         );
         assert!(mem.message(Lang::En).contains("<in-memory config>"));
+    }
+
+    /// S1 词表归类：余额 → 凭据 → 限流 → 瞬时 → 未知（**判序即短路序**）。
+    #[test]
+    fn s1_stream_error_kind_classification() {
+        use StreamErrorKind as K;
+        assert_eq!(
+            K::classify("insufficient_quota: you exceeded your current quota"),
+            K::InsufficientBalance
+        );
+        assert_eq!(K::classify("authentication_error: invalid key"), K::Credential);
+        assert_eq!(K::classify("rate_limit_exceeded"), K::RateLimit);
+        for ty in [
+            "upstream_error",
+            "api_error",
+            "overloaded_error",
+            "server_error",
+        ] {
+            assert_eq!(K::classify(ty), K::Transient, "{ty}");
+        }
+        // 词表外 ⇒ Unknown（**不猜可重试**）。
+        assert_eq!(K::classify("content_filter"), K::Unknown);
+        assert_eq!(K::classify(""), K::Unknown);
+        // 判序：`insufficient_quota` 同时含 quota 类限流词——余额优先。
+        assert_eq!(
+            K::classify("rate_limit insufficient_quota"),
+            K::InsufficientBalance
+        );
+    }
+
+    /// S1 归类到重试决策的映射 + 渲染三语（`StreamError` 面）。
+    #[test]
+    fn s1_stream_error_retry_mapping_and_message() {
+        use crate::provider::retry::{PauseKind, RetryEffect, RetryPolicy};
+        let p = RetryPolicy::default();
+        let mk = |kind: StreamErrorKind| ProviderError::StreamError {
+            api: SseApi::Anthropic,
+            kind,
+            detail: "d".into(),
+        };
+        for kind in [
+            StreamErrorKind::Transient,
+            StreamErrorKind::RateLimit,
+        ] {
+            let e = mk(kind);
+            assert!(e.is_retryable(), "{kind:?}");
+            assert!(matches!(
+                p.decide(&e, 0, false),
+                RetryEffect::Retry { .. }
+            ));
+        }
+        assert_eq!(
+            p.decide(&mk(StreamErrorKind::Credential), 0, false),
+            RetryEffect::Pause {
+                kind: PauseKind::Credential
+            }
+        );
+        assert_eq!(
+            p.decide(&mk(StreamErrorKind::InsufficientBalance), 0, false),
+            RetryEffect::Pause {
+                kind: PauseKind::InsufficientBalance
+            }
+        );
+        // 词表外 ⇒ Fail，且不可重试（不猜）。
+        let unknown = mk(StreamErrorKind::Unknown);
+        assert!(!unknown.is_retryable());
+        assert_eq!(p.decide(&unknown, 0, false), RetryEffect::Fail);
+
+        // 渲染：三语各自成立、无残留占位符、en 面不得含 CJK。
+        for lang in Lang::ALL {
+            let s = unknown.message(lang);
+            assert!(!s.contains("{}"), "残留占位符：{s}");
+            assert!(s.contains("anthropic"), "载荷原样（api 名）：{s}");
+        }
+        assert!(!unknown.message(Lang::En).contains('上'), "en 面不得残留中文");
+        assert_ne!(unknown.message(Lang::Zh), unknown.message(Lang::En));
     }
 
     /// **T4 守卫**：`is_retryable` 分类在结构收紧后语义不变（逐类对拍）。
