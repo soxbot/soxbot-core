@@ -121,6 +121,7 @@ const KNOWN_KINDS: &[&str] = &[
     "advising.finished",
     "ask_user",
     "bg.task.finished",
+    "bg.task.orphaned",
     "compact.params",
     "constraint.lifecycle",
     "context.compacted",
@@ -257,6 +258,7 @@ pub fn replay(events: &[EventRecord]) -> Result<ResumeState, ResumeError> {
             | "tool.call.finished"
             | "approval-assist"
             | "bg.task.finished"
+            | "bg.task.orphaned"
             | "compact.params"
             | "constraint.lifecycle"
             | "context.compacted"

@@ -486,6 +486,36 @@ fn make_journal_sink(
                     }),
                 ))
             }
+            // #224 §5.3（ADR-031 D2 维持）：孤儿化落双行——事件行 + 消息行。
+            // 修「被终止的后台任务在 journal 中无痕」：此前只有 TUI 瞬时行（按键即清
+            // + 30s 自消），journal/replay/下一轮史全面不可见。形态对齐 Finished 臂：
+            // 消息行走 provenance（User + is_tool_output=true，恒 zh——rtzh），事件行存
+            // **结构**不存渲染句（#169 T4-C）。两条派发路径（Run 结束清理 / 外部 kill
+            // drain）经同一 on_event 链 ⇒ 一处接线两处留痕。
+            E::BackgroundTaskOrphaned { task_id, command } => {
+                let body = rtzh(
+                    soxbot_core::i18n::Key::RtRunBgTaskOrphaned,
+                    &[task_id, command],
+                );
+                if store
+                    .append_message_provenance(
+                        &session_id,
+                        soxbot_core::session::model::Role::User,
+                        &body,
+                        true,
+                    )
+                    .is_err()
+                {
+                    dropped.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                Some((
+                    "bg.task.orphaned",
+                    serde_json::json!({
+                        "task_id": task_id,
+                        "command": command,
+                    }),
+                ))
+            }
             // #201 S4：pre-step 准入拒绝留痕（回放可见；ADR-018 不静默）。
             // 存**结构**（hook + 原始 reason）而非只存渲染句——回放消费者可重建
             // 语义；`text` 渲染句也留（模型可见面同串，对账用）。
@@ -14581,6 +14611,50 @@ mod i165_tests {
             raw.contains("bg.task.finished"),
             "事件行须落 bg.task.finished：{raw}"
         );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **#224 §5.3 TC-BGT-1-2**：孤儿化事件落双行——journal 事件行（`bg.task.orphaned`）+ transcript 消息行（provenance）。
+    ///
+    /// 修「被终止的后台任务在 journal 中无痕」：修复前本 sink 无 `BackgroundTaskOrphaned` 臂 ⇒ 事件与消息都不落盘（红）。
+    #[test]
+    fn tc_bgt_1_2_orphaned_lands_on_disk_as_event_and_message() {
+        let root = std::env::temp_dir().join(format!("soxbot-bgt224-sink-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        let store = std::sync::Arc::new(
+            soxbot_core::session::SessionStore::open(root.join("sessions"), None).expect("开库"),
+        );
+        let meta = store.create_session("Bgt224Sink").expect("建会话");
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut sink = make_journal_sink(
+            std::sync::Arc::clone(&store),
+            meta.id.clone(),
+            std::sync::Arc::clone(&dropped),
+        );
+        store
+            .append_message(&meta.id, soxbot_core::session::model::Role::User, "目标")
+            .expect("写目标");
+        // 孤儿化事件 ⇒ 事件行 + 消息行（is_tool_output=true）。
+        sink(&RunEvent::BackgroundTaskOrphaned {
+            task_id: "bg-1".into(),
+            command: "sleep 300".into(),
+        });
+        let hist = store.load_messages(&meta.id).expect("读历史");
+        assert_eq!(hist.len(), 2, "目标 + 孤儿化消息：{hist:?}");
+        assert!(hist[1].is_tool_output, "消息行须带 provenance 标记");
+        assert!(
+            hist[1].text_ref().contains("[后台任务 bg-1 被终止]"),
+            "{hist:?}"
+        );
+        assert!(hist[1].text_ref().contains("sleep 300"), "{hist:?}");
+        // 事件行：journal 事件面（kind=bg.task.orphaned——直接读 journal 文件断言）。
+        let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
+            .expect("journal 在盘");
+        assert!(
+            raw.contains("bg.task.orphaned"),
+            "事件行须落 bg.task.orphaned：{raw}"
+        );
+        assert!(raw.contains("\"task_id\":\"bg-1\""), "结构留痕：{raw}");
         std::fs::remove_dir_all(&root).ok();
     }
 }

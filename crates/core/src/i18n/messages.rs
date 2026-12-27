@@ -4874,6 +4874,14 @@ catalog! { Key:
         en: "[background task {} finished] exit: {}\n{}",
         ja: "[バックグラウンドタスク {} 完了] exit: {}\n{}"
     },
+    /// #224 §5.3（ADR-031 D2 维持）：孤儿化消息行（journal 持久面，构造点 `rtzh()` 恒 zh）。
+    /// 措辞与 TUI 面 `TuiEvBgOrphaned` 同族：「被终止（未完成即收掉，结果未回收）」——
+    /// 与任务自身失败（exit≠0）显式区分；两条派发路径（Run 结束清理 / 外部 kill）共用。
+    RtRunBgTaskOrphaned = {
+        zh: "[后台任务 {} 被终止] 未完成即收掉（结果未回收）：{}",
+        en: "[background task {} terminated] killed before completion (result not collected): {}",
+        ja: "[バックグラウンドタスク {} 終了] 未完了のまま回収（結果は未回収）：{}"
+    },
     RtRunAdvisorRankLow = {
         zh: "顾问「{}/{}」rank={} < 主模型「{}/{}」rank={}（顾问须 ≥ 主模型）",
         en: "advisor \"{}/{}\" rank={} < main model \"{}/{}\" rank={} (advisor must be >= main)",
