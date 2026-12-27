@@ -155,6 +155,50 @@ gate_is_timeout() {
   [ "${1:-0}" -eq 124 ]
 }
 
+# **#225**：测试执行的有界重试（flaky 族：并行干扰型——Issue #225；
+#   先例 fastlane 2026-12-15 / 2026-12-24 留痕，0.13.0 发布批三连红同族）。
+# 语义边界（R3：不弱化判据）：
+#   · 仅「测试/插桩执行失败」（rc≠0 且非超时）触发重试；超时 = 预算问题，再跑只烧一遍预算 ⇒ 不重试；
+#   · 重试必须**全绿**才放行——真回归两遍都红 ⇒ 门禁依旧红（重试 ≠ 放行）；
+#   · 首遍失败日志留证（<名>.attempt1.log），不静默覆盖；
+#   · 阈值/report/扫描面/增量判据不走本路径。
+gate_run_cov_tests() { # $1=日志文件，其余=cargo llvm-cov 命令（仅测试执行步）
+  local log="$1"
+  shift
+  local attempt=1 rc=0 prev_log=""
+  while :; do
+    # ★ rc 必须**直接**捕获：`if gate_run …; then fi` 条件假且无 else 时 `$?`=0
+    #   （bash 语义，实测坐实）——经 if 吞没后持久失败会返回 0 ⇒ 真回归放行（#225 自测抓出）。
+    gate_run "$log" "$@"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      if [ -n "$prev_log" ]; then
+        printf 'coverage: #225 重试——第 %d 遍全绿（首遍失败证据：%s）\n' "$attempt" "$prev_log"
+      fi
+      return 0
+    fi
+    if gate_is_timeout "$rc"; then
+      printf 'coverage: 插桩运行超时（%ss 预算，exit 124）——超时不重试\n' "$GATE_CMD_TIMEOUT"
+      return "$rc"
+    fi
+    if [ "$attempt" -ge 2 ]; then
+      return "$rc"
+    fi
+    # 首遍失败留证（仅 stderr 有内容才算证据；空日志 = 命令未产出诊断）。
+    if [ -s "$log" ]; then
+      prev_log="${log%.log}.attempt${attempt}.log"
+      mv -f "$log" "$prev_log" 2>/dev/null || prev_log=""
+    fi
+    printf 'coverage: #225 flaky 重试——第 %d 遍失败（rc=%s%s），清 profraw 后重试一次（重试须全绿）\n' \
+      "$attempt" "$rc" "${prev_log:+，证据 $prev_log}"
+    coverage_reset_profraw || {
+      printf 'coverage: **fail-closed**：重试前清理陈旧 profraw 失败 → FAIL\n'
+      return 1
+    }
+    attempt=$((attempt + 1))
+  done
+}
+
 usage() {
   cat <<'USAGE'
 用法: scripts/gate.sh <子命令>
@@ -235,11 +279,27 @@ run_unit() {
   # 也不留日志 ⇒ 失败时只在 stdout 一闪而过（发布门把 GATE-ALL 输出捕获成变量后
   # 只 grep PASS/FAIL 行，其余丢弃），事后无法查哪条测试红、为何红。
   # 现在：输出同时上终端（供实时看）与落盘（供诊断），rc 取被包装命令自身（不从 tee 取）。
-  local log rc
+  #
+  # **#225**：有界重试——首遍失败（非超时）⇒ 日志留证后重试一次；重试须全绿。
+  # 语义边界同 gate_run_cov_tests（超时不重试 / 真回归两遍皆红 / 判据不变）。
+  local log rc attempt=1 prev_log=""
   log="$(gate_log unit-run)"
   : >"$log" 2>/dev/null || true
-  "${SCRIPT_DIR}/run-with-timeout.sh" "$GATE_CMD_TIMEOUT" cargo test --workspace 2>&1 | tee "$log"
-  rc=${PIPESTATUS[0]}
+  while :; do
+    "${SCRIPT_DIR}/run-with-timeout.sh" "$GATE_CMD_TIMEOUT" cargo test --workspace 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    if [ "$rc" -eq 0 ] || gate_is_timeout "$rc" || [ "$attempt" -ge 2 ]; then
+      break
+    fi
+    if [ -s "$log" ]; then
+      prev_log="${log%.log}.attempt${attempt}.log"
+      mv -f "$log" "$prev_log" 2>/dev/null || prev_log=""
+    fi
+    printf 'unit: #225 flaky 重试——第 %d 遍失败（rc=%s%s），重试一次（重试须全绿）\n' \
+      "$attempt" "$rc" "${prev_log:+，证据 $prev_log}"
+    : >"$log" 2>/dev/null || true
+    attempt=$((attempt + 1))
+  done
   if [ "$rc" -ne 0 ]; then
     if gate_is_timeout "$rc"; then
       printf 'unit: 超时（%ss 预算，exit 124）——完整日志 %s\n' "$GATE_CMD_TIMEOUT" "$log"
@@ -247,6 +307,8 @@ run_unit() {
       printf 'unit: 执行失败（rc=%s）——完整日志 %s\n' "$rc" "$log"
     fi
     gate_log_tail "$log"
+  elif [ -n "$prev_log" ]; then
+    printf 'unit: #225 重试——第 %d 遍全绿（首遍失败证据：%s）\n' "$attempt" "$prev_log"
   fi
   return "$rc"
 }
@@ -649,6 +711,14 @@ PY
   return 0
 }
 
+# T5-C 口径（**唯一构造点**，#225 重试复用同一函数——「怎么清」只在一处算）：
+#   每次测量只含本源码版本的本次运行 ⇒ 测试跑前清 profraw/profdata。
+#   T5-E：fresh worktree 无此目录时 `find` rc=1 = 无事可清，不是失败（先 mkdir -p）。
+coverage_reset_profraw() {
+  mkdir -p target/llvm-cov-target
+  find target/llvm-cov-target -maxdepth 1 \( -name '*.profraw' -o -name '*.profdata' \) -delete 2>&1
+}
+
 run_coverage() {
   local out_dir="${ROOT_DIR}/target/coverage"
   local regex run_log json_file html_log  # TG-5（**唯一构造点**）：排除清单构造在**两个分支共用**（复用分支也要同一清单作用于阈值数据源，
@@ -716,7 +786,7 @@ run_coverage() {
     # 清理后标记作废：本次测试成功后重新落盘（失败则下次仍判「陈旧」⇒ 继续重建）。
     rm -f "$(coverage_artifacts_stamp_path)"
   fi
-  if ! find target/llvm-cov-target -maxdepth 1 \( -name '*.profraw' -o -name '*.profdata' \) -delete 2>&1; then
+  if ! coverage_reset_profraw; then
     printf 'coverage: **fail-closed**：清理旧 profraw 失败（见上）→ FAIL\n'
     return 1
   fi
@@ -732,14 +802,14 @@ run_coverage() {
   # **#167 T1**：stderr 落日志（`2>log`），不再 `2>/dev/null` —— 卡住时
   # `Blocking waiting for file lock` 必须留痕（Issue #167 E3）。
   if [ -n "$regex" ]; then
-    gate_run "$run_log" cargo llvm-cov --workspace --lib --tests --no-report --ignore-filename-regex "$regex" || {
+    gate_run_cov_tests "$run_log" cargo llvm-cov --workspace --lib --tests --no-report --ignore-filename-regex "$regex" || {
       printf 'coverage: 测试/插桩失败（stderr 下方；完整日志 %s）→ FAIL\n' "$run_log"
       gate_log_tail "$run_log"
       return 1
     }
   else
     printf 'coverage: 排除清单为空集 → 不传 --ignore-filename-regex（避免空正则匹配全部文件）\n'
-    gate_run "$run_log" cargo llvm-cov --workspace --lib --tests --no-report || {
+    gate_run_cov_tests "$run_log" cargo llvm-cov --workspace --lib --tests --no-report || {
       printf 'coverage: 测试/插桩失败（stderr 下方；完整日志 %s）→ FAIL\n' "$run_log"
       gate_log_tail "$run_log"
       return 1

@@ -266,9 +266,27 @@ fn tc_obs_12_coverage_has_artifacts_freshness_guard() {
     );
 
     // 反向对照：profraw 清理**不能**被当作本守卫的替代（两者解决不同问题）。
+    // #225：清理逻辑提取为 coverage_reset_profraw()（唯一构造点，主路径与 flaky 重试共用）
+    //   ⇒ 钉板改为「run_coverage 真实接线 + helper 体内含真 find」。意图不变（清理必须在场、
+    //   必须被调用），仍抓「清理被整体删除」的原始失效形态；非注释行判定防文案虚设断言。
+    let real_reset_calls = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .filter(|l| l.contains("coverage_reset_profraw"))
+        .count();
     assert!(
-        body.contains("-maxdepth 1") && body.contains("*.profraw"),
-        "既有的 profraw 清理必须保留（治多次运行的计数累积，与新鲜度守卫互补）"
+        real_reset_calls >= 1,
+        "既有的 profraw 清理必须保留（治多次运行的计数累积，与新鲜度守卫互补）：run_coverage 应真实接线 coverage_reset_profraw，实际非注释调用处 {real_reset_calls}"
+    );
+    let helper = gate
+        .split("coverage_reset_profraw() {")
+        .nth(1)
+        .expect("coverage_reset_profraw 必须存在（#225 唯一构造点）");
+    let helper = helper.split("\n}\n").next().unwrap_or(helper);
+    assert!(
+        helper.contains("-maxdepth 1") && helper.contains("*.profraw"),
+        "profraw 清理 helper 体内必须含真 find（-maxdepth 1 / *.profraw），实际：{helper}"
     );
 }
 
