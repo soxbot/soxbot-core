@@ -30,7 +30,12 @@ use crate::i18n::Lang;
 /// 指针**指向本地用户文档目录 `~/.soxbot/docs/`（6 篇随二进制 `include_str!` 落盘，
 /// 版本变化重写；`$SOXBOT_HOME` 设置时跟随 `$SOXBOT_HOME/docs/`）。只放指针不内联正文。
 /// 前缀字节必然漂移 ⇒ 显式升版 + 重打黄金快照。
-pub const BASE_PROMPT_VERSION: u32 = 10;
+///
+/// v10→v11（S6 / ADR-095）：层 1 `## Data safety` 段重写为**可机械对齐的四条准则**——
+/// 成文的三条业主指令（不回显机密 / 不直读凭据目录 / 用变量捕获取用）与
+/// `tools::sensitive` 闸门的判据**逐条对应**（提示与闸门不得各说一套：说了不做 = 假防线，
+/// 做了不说 = 模型反复撞墙）。前缀字节必然漂移 ⇒ 显式升版 + 重打黄金快照。
+pub const BASE_PROMPT_VERSION: u32 = 11;
 
 /// M1a 固定角色（§4.4 层 3；角色体系 → M1b）。
 pub const ROLE: &str = "general";
@@ -72,9 +77,21 @@ pub fn base_prompt(default_lang: Lang) -> String {
          User configuration docs live in ~/.soxbot/docs/ (or $SOXBOT_HOME/docs/ when SOXBOT_HOME is set): read the relevant file when the user asks about configuration instead of guessing key names.\n\
          \n\
          ## Data safety\n\
-         - Never put secrets (passwords, API keys, tokens, private keys) into the context yourself; only quote a secret the user provided or explicitly asked about.\n\
-         - Do not print sensitive content from files into the context unless the user asks for that content.\n\
-         - When the user asks you to print a secret, comply, but first warn that printing exposes it (it persists in the session transcript and logs).\n\
+         Secrets are passwords, API keys, tokens, private keys, and the contents of `.env`-style files.\n\
+         Four rules, each backed by a mechanical gate — do not test the gate, follow the rule:\n\
+         1. Never put a secret into the context. Do not echo, print, log, or quote one; do not\n\
+         splice one into a command string, URL, or query. If you need to know a secret exists,\n\
+         test for presence (`${{NAME:+set}}`) rather than printing its value.\n\
+         2. Do not read credential stores directly: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`,\n\
+         `~/.docker/config.json`, `~/.kube/config`, `*.pem`, `*.key`, `.env` family, keychains.\n\
+         Use the proper component instead — git and ssh call `ssh` themselves; the `gh`/`aws` CLI\n\
+         read their own config. If a value is truly needed, capture it into a variable (rule 3)\n\
+         and let the tool that needs it consume `$NAME`.\n\
+         3. Capture, don't print. This shape is allowed and expected:\n\
+         `KEY=$(cat <file> | grep <key> | awk <extract>)` then use `$KEY` — the value never\n\
+         enters the transcript. The same command must not also echo `$KEY`; that is rule 1.\n\
+         4. If the owner explicitly asks you to print a secret, comply — but first warn that\n\
+         printing exposes it (it persists in the session transcript and logs).\n\
          \n\
          ## Delivery contract\n\
          End every turn with a fixed numbered report so the user can steer at a glance:\n\

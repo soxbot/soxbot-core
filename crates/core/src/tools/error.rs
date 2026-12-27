@@ -47,6 +47,8 @@ pub enum ToolErrorCode {
     FsWriteDenied,
     /// net 域名策略第二层拒绝（#101 AC-1 deny_domains）。
     DomainDenied,
+    /// **S6（安全 L1 / ADR-095）**：出域内容检出敏感形态（凭据形态 / 会话哨兵）。
+    SensitiveOutbound,
     /// net 请求失败（超时/网络/状态异常/超限——AC-7 降级语义）。
     NetFailed,
     /// MCP 桥接执行失败（#108-T2：对端 error/isError/协议违规/进程不可用）。
@@ -222,6 +224,8 @@ pub enum ToolErrorKind {
     UrlEmpty,
     /// `域名被策略拒绝：{}（denyDomains）`
     DomainDenied { host: String },
+    /// **S6（安全 L1 / ADR-095）**：`外发内容检出敏感形态（{}，指纹 {}），已阻断`
+    SensitiveOutbound { label: String, hash: String },
     /// `网络外发被审批拒绝：{}`
     NetDenied { reason: String },
     /// #196 M2：`文件读取被审批拒绝（{}）：{}`
@@ -390,6 +394,7 @@ impl ToolErrorKind {
             Self::NetDisabled => Key::TeMsg55,
             Self::UrlEmpty => Key::TeMsg56,
             Self::DomainDenied { .. } => Key::TeMsg57,
+            Self::SensitiveOutbound { .. } => Key::TeMsgSensitiveOutbound,
             Self::NetDenied { .. } => Key::TeMsg58,
             Self::FsReadDenied { .. } => Key::TeMsgFsReadDenied,
             Self::FsWriteDenied { .. } => Key::TeMsgFsWriteDenied,
@@ -518,6 +523,7 @@ impl ToolErrorKind {
             Self::NetDisabled => Vec::new(),
             Self::UrlEmpty => Vec::new(),
             Self::DomainDenied { host } => vec![host.as_str()],
+            Self::SensitiveOutbound { label, hash } => vec![label.as_str(), hash.as_str()],
             Self::NetDenied { reason } => vec![reason.as_str()],
             Self::FsReadDenied { path, reason } => vec![path.as_str(), reason.as_str()],
             Self::FsWriteDenied { path, reason } => vec![path.as_str(), reason.as_str()],

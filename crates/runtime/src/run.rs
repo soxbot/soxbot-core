@@ -5238,6 +5238,9 @@ fn system_assembly_config<'a>(
         // ADR-043 #186：会话模式真值（调用方传入；Default 链缺省 Normal）。
         session_mode: session_mode.clone(),
         learned_constraints,
+        // **S6（ADR-095）**：安全公告段（带会话哨兵 canary；层 6 前、不计入前缀）。
+        // 展示即实发：run / `/view-prompt` / 装配视图经**同一个** `system_assembly_config`。
+        safety_notice: Some(soxbot_core::prompt::safety_notice_text()),
         net_enabled,
         context_limit: soxbot_core::prompt::AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
         role_override: role,

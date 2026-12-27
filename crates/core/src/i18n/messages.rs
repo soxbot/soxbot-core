@@ -3249,6 +3249,12 @@ catalog! { Key:
         en: "domain denied by policy: {} (denyDomains)",
         ja: "ドメインがポリシーで拒否されました：{}（denyDomains）"
     },
+    /// **S6（安全 L1 / ADR-095）**：外发内容检出敏感形态（兄据形态 / 会话哨兵）。
+    TeMsgSensitiveOutbound = {
+        zh: "外发内容检出敏感形态（{}，指纹 {}），已阻断。凭据不要拼进 URL/query——请改用变量名引用或让目标端自己取",
+        en: "outbound content contained a sensitive shape ({}; fingerprint {}), blocked. do not splice credentials into URLs or queries — reference a variable name or let the destination fetch it",
+        ja: "外向き内容に機密形態（{}、指紋 {}）を検出したため遮断しました。資格情報を URL やクエリに埋め込まず、変数名で参照するか送信先側で取得させてください"
+    },
     /// `ToolError` 消息（`TeMsg58`）。
     TeMsg58 = {
         zh: "网络外发被审批拒绝：{}",
@@ -3684,6 +3690,34 @@ catalog! { Key:
         zh: "bash 难逆操作已放行：`{}`（命中 {}；途径 {}）",
         en: "bash hard-to-reverse operation released: `{}` (matched {}; via {})",
         ja: "bash の不可逆操作を許可しました：`{}`（該当 {}；経路 {}）"
+    },
+
+    // ══════════════ S6（安全 L1 / ADR-095）：敏感工件边界 ══════════════
+    // 载荷纪律：标签（路径类别 / 形态名）是**原样 token，不译**；哈希是十六进制串。
+    // ★ 绝不回显命中内容本身——它可能就是私钥/令牌（回显即二次泄露）。
+    /// 敏感工件读出被拦：命中类别 + 内容指纹 + 怎么改。
+    ApprSensitiveArtifactDenied = {
+        zh: "该命令会把敏感工件（{}）读进上下文，已拒绝执行（内容指纹 {}）。读凭据请用变量捕获形态：`KEY=$(cat <文件> | grep <键> | awk <提取>)`，之后只用 `$KEY` 引用；不要把值打印或回显",
+        en: "this command would read a sensitive artifact ({}) into the context and was denied (content fingerprint {}). to use a credential, capture it into a variable: `KEY=$(cat <file> | grep <key> | awk <extract>)` and only reference `$KEY` afterwards; never print or echo the value",
+        ja: "このコマンドは機密物（{}）をコンテキストに読み込むため拒否しました（内容指紋 {}）。資格情報を使う場合は変数に取り込んでください：`KEY=$(cat <ファイル> | grep <キー> | awk <抽出>)`、以後は `$KEY` で参照し、値を表示・出力しないでください"
+    },
+    /// 环境变量整体打印被拦。
+    ApprSensitiveEnvDumpDenied = {
+        zh: "该命令会整体打印环境变量（{}），其中可能含密钥，已拒绝执行（内容指纹 {}）。需要某一项请用 `printenv` 之外的方式取：`echo \"${{特定变量名:+set}}\"` 只判存在，或直接把值捕获进变量使用",
+        en: "this command would dump the whole environment ({}), which may contain secrets, and was denied (content fingerprint {}). for a single entry, test for presence with `echo \"${{NAME:+set}}\"` or capture the value into a variable instead",
+        ja: "このコマンドは環境変数をまとめて出力するため（{}）拒否しました（内容指紋 {}）。特定の項目が必要な場合は `echo \"${{変数名:+set}}\"` で存在だけを確認するか、値を変数に取り込んで使用してください"
+    },
+    /// 出域被拦（URL / query / 命令串里出现凭据形态或会话哨兵）。
+    ApprSensitiveOutboundDenied = {
+        zh: "外发内容里检出敏感形态（{}，指纹 {}），已阻断。凭据不要拼进 URL/命令串——请改用变量名引用或让目标端自己取",
+        en: "outbound content contained a sensitive shape ({}; fingerprint {}), blocked. do not splice credentials into URLs or command strings — reference a variable name or let the destination fetch it",
+        ja: "外向き内容に機密形態（{}、指紋 {}）を検出したため遮断しました。資格情報を URL やコマンド文字列に埋め込まず、変数名で参照するか送信先側で取得させてください"
+    },
+    /// 出域命中入台账（交付契约第 3 项一行）。
+    ApprContractSensitiveLine = {
+        zh: "安全边界拦截：{}（指纹 {}）",
+        en: "security boundary blocked: {} (fingerprint {})",
+        ja: "セキュリティ境界で遮断：{}（指紋 {}）"
     },
 
     /// 终止前已产生的输出段（标题行）。

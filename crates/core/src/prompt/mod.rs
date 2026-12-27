@@ -17,7 +17,7 @@ mod skills;
 
 pub use assembly::{
     AssembledPrompt, AssemblyConfig, Capabilities, Segment, SegmentKind, ToolDef, assemble,
-    tools_section_bytes,
+    safety_notice_text, tools_section_bytes,
 };
 pub use builtin::{BASE_PROMPT_VERSION, ROLE, base_prompt};
 pub use discovery::{ContextFile, USER_AGENTS_REL, discover_context_files};
@@ -59,7 +59,10 @@ mod tests {
     /// 门面重导出稳定性（下游只认此处签名；构造各公开类型证明可达）。
     #[test]
     fn reexports_are_stable() {
-        assert_eq!(BASE_PROMPT_VERSION, 10, "v10：层 1 新增 Local docs 指针（S10）");
+        assert_eq!(
+            BASE_PROMPT_VERSION, 11,
+            "v11：层 1 Data safety 重写为四条准则，与 tools::sensitive 闸门逐条对应（S6 / ADR-095）"
+        );
         assert_eq!(ROLE, "general");
         assert_eq!(USER_AGENTS_REL, ".soxbot/AGENTS.md");
         assert_eq!(AssemblyConfig::DEFAULT_CONTEXT_LIMIT, 256 * 1024);
@@ -84,7 +87,7 @@ mod tests {
             note: None,
         };
         assert!(cf.note.is_none());
-        assert!(base_prompt(crate::i18n::Lang::En).starts_with("[Soxbot base prompt v10]"));
+        assert!(base_prompt(crate::i18n::Lang::En).starts_with("[Soxbot base prompt v11]"));
         // S10：层 1 含一句英文指针指向本地用户文档目录（不内联正文）。
         let base_en = base_prompt(crate::i18n::Lang::En);
         assert!(

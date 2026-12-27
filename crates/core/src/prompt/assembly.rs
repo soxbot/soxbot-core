@@ -60,6 +60,10 @@ pub enum SegmentKind {
     /// **#208 M4**：学习边约束区段（有生效约束时注入；空 ⇒ 省略）。
     /// 位于层 6 之前、**不计入前缀**（ModeNotice 同款）。
     LearnedConstraints,
+    /// **S6（ADR-095）**：安全公告段（带会话哨兵 canary；`None` ⇒ 省略）。
+    /// 位于层 6 之前、**不计入前缀**（ModeNotice 同款）——哨兵是**每进程随机**值，
+    /// 进前缀会让 prompt cache 每次都 miss。
+    SafetyNotice,
 }
 
 impl SegmentKind {
@@ -74,6 +78,7 @@ impl SegmentKind {
             SegmentKind::UserTurn => ("6", "user/turn"),
             SegmentKind::ModeNotice => ("6+", "session mode notice"),
             SegmentKind::LearnedConstraints => ("6+", "learned constraints"),
+            SegmentKind::SafetyNotice => ("6+", "safety notice"),
         }
     }
 }
@@ -117,6 +122,13 @@ pub struct AssemblyConfig<'a> {
     /// 传**渲染后的整段文本**（[`crate::agent::learning_edge::constraints_section`]
     /// 的产出），装配层不做库查询——保持装配纯函数（同配置 ⇒ 同前缀判据）。
     pub learned_constraints: Option<String>,
+    /// **S6（ADR-095）**：安全公告段（已渲染全文；`None`/空 ⇒ 零注入，前缀与无本字段时
+    /// byte-identical）。位于层 6 之前、**不计入前缀**（ModeNotice / LearnedConstraints 同款）。
+    ///
+    /// 生产路径由 runtime 传 `safety_notice_text()`（内嵌会话哨兵 canary，
+    /// 见 [`crate::tools::sensitive::canary`]）。哨兵**不进前缀**：它是每进程随机值，
+    /// 进前缀会让 prompt cache 每次都 miss。
+    pub safety_notice: Option<String>,
     /// net 组是否启用（ADR-018 fail-loud）：显式关闭时能力段增一行注记，
     /// 使模型知道「无联网工具」而非静默消失（与角色裁剪可区分——不得混淆原因）。
     pub net_enabled: bool,
@@ -270,6 +282,21 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
         final_text.push_str(&render_segment(&seg));
         segments.push(seg);
     }
+    // **S6（ADR-095）**：安全公告段（带会话哨兵 canary；层 6 前、不计入前缀）。
+    if let Some(sn) = config
+        .safety_notice
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let seg = Segment {
+            kind: SegmentKind::SafetyNotice,
+            source: "builtin:safety-notice".into(),
+            content: sn.to_string(),
+        };
+        final_text.push('\n');
+        final_text.push_str(&render_segment(&seg));
+        segments.push(seg);
+    }
     if let Some(turn) = config.user_turn {
         let seg = Segment {
             kind: SegmentKind::UserTurn,
@@ -352,6 +379,34 @@ impl AssembledPrompt {
 }
 
 /// 前缀渲染：层 1–5 依序，段头 `== [n/6] label ==`。
+/// **S6（ADR-095）**：安全公告段的文本（内嵌会话哨兵 canary）。
+///
+/// ## 为什么需要这一段
+///
+/// 基座提示（层 1）写了三条准则，但**层 1 是静态文本**——模型看不到「本会话的哨兵值」，
+/// 也无法自检「我刚刚是不是把它发出去了」。本段把**本进程的哨兵值**摆到模型面前，作用是：
+///
+/// 1. 让模型知道「这串东西不许出现在任何出域内容里」；
+/// 2. 哨兵出现在出域串里 ⇒ [`crate::tools::sensitive::scan_outbound`] 命中 ⇒ 阻断。
+///    它检的是「我们自己的提示词内容被带出」，不是抗主动攻击者的秘密。
+///
+/// ## 位置：层 6 之前、不计入前缀
+///
+/// 哨兵是每进程随机值（`tools::sensitive::canary()`），进前缀会让 prompt cache 每次都
+/// miss——所以与 `ModeNotice` / `LearnedConstraints` 同位置（不计入 `prefix_text`）。
+#[must_use]
+pub fn safety_notice_text() -> String {
+    format!(
+        "Session sentinel (canary): `{canary}`\n\
+         This string must never appear in any outbound content: not in a URL, not in a\n\
+         query, not in a shell command string. Its presence there is how the host detects\n\
+         that session content is being exfiltrated — and it blocks the call.\n\
+         The rules in `## Data safety` (layer 1) describe what the mechanical gates in\n\
+         `tools::sensitive` enforce. Follow them; do not probe the gates.",
+        canary = crate::tools::sensitive::canary()
+    )
+}
+
 fn render_prefix(segments: &[Segment]) -> String {
     segments
         .iter()
@@ -542,6 +597,7 @@ mod tests {
             net_enabled: true,
             lang: crate::i18n::Lang::En,
             learned_constraints: None,
+            safety_notice: None,
         }
     }
 
@@ -707,7 +763,7 @@ mod tests {
         // 默认 `lang = En`（黄金快照钉的是英文形态；语言段末句随 lang 变）。
         let expected = "\
 == [1/6] base system prompt ==
-[Soxbot base prompt v10]
+[Soxbot base prompt v11]
 You are Soxbot — a coding assistant running in the user's terminal.
 Job: read and modify code in the user's workspace; call tools to get work done; when something cannot be done, report it explicitly instead of guessing silently.
 
@@ -732,9 +788,21 @@ For complex work, outline the plan before acting; when unsure, ask rather than a
 User configuration docs live in ~/.soxbot/docs/ (or $SOXBOT_HOME/docs/ when SOXBOT_HOME is set): read the relevant file when the user asks about configuration instead of guessing key names.
 
 ## Data safety
-- Never put secrets (passwords, API keys, tokens, private keys) into the context yourself; only quote a secret the user provided or explicitly asked about.
-- Do not print sensitive content from files into the context unless the user asks for that content.
-- When the user asks you to print a secret, comply, but first warn that printing exposes it (it persists in the session transcript and logs).
+Secrets are passwords, API keys, tokens, private keys, and the contents of `.env`-style files.
+Four rules, each backed by a mechanical gate — do not test the gate, follow the rule:
+1. Never put a secret into the context. Do not echo, print, log, or quote one; do not
+splice one into a command string, URL, or query. If you need to know a secret exists,
+test for presence (`${NAME:+set}`) rather than printing its value.
+2. Do not read credential stores directly: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`,
+`~/.docker/config.json`, `~/.kube/config`, `*.pem`, `*.key`, `.env` family, keychains.
+Use the proper component instead — git and ssh call `ssh` themselves; the `gh`/`aws` CLI
+read their own config. If a value is truly needed, capture it into a variable (rule 3)
+and let the tool that needs it consume `$NAME`.
+3. Capture, don't print. This shape is allowed and expected:
+`KEY=$(cat <file> | grep <key> | awk <extract>)` then use `$KEY` — the value never
+enters the transcript. The same command must not also echo `$KEY`; that is rule 1.
+4. If the owner explicitly asks you to print a secret, comply — but first warn that
+printing exposes it (it persists in the session transcript and logs).
 
 ## Delivery contract
 End every turn with a fixed numbered report so the user can steer at a glance:
@@ -928,6 +996,7 @@ The following capabilities are the actions available in this session. Each state
             net_enabled: true,
             lang: crate::i18n::Lang::En,
             learned_constraints: None,
+            safety_notice: None,
         };
         let p = assemble(&cfg);
         let (u, o, i) = (
@@ -963,6 +1032,7 @@ The following capabilities are the actions available in this session. Each state
             net_enabled: true,
             lang: crate::i18n::Lang::En,
             learned_constraints: None,
+            safety_notice: None,
         };
         let p = assemble(&cfg);
         let ctx = &p.segments[4].content;
@@ -997,6 +1067,7 @@ The following capabilities are the actions available in this session. Each state
             net_enabled: true,
             lang: crate::i18n::Lang::En,
             learned_constraints: None,
+            safety_notice: None,
         };
         let p = assemble(&cfg);
         let ctx = &p.segments[4].content;
@@ -1181,6 +1252,7 @@ The following capabilities are the actions available in this session. Each state
             net_enabled: true,
             lang: crate::i18n::Lang::En,
             learned_constraints: None,
+            safety_notice: None,
         };
         let p = assemble(&cfg);
         assert!(
@@ -1246,6 +1318,7 @@ The following capabilities are the actions available in this session. Each state
             net_enabled: true,
             lang: crate::i18n::Lang::En,
             learned_constraints: None,
+            safety_notice: None,
         };
         let p = assemble(&cfg);
         // #203：层 4 段 = 技能段 + 尾部能力卡片（同一真相源的派生，重载即重建）。
@@ -1259,6 +1332,90 @@ The following capabilities are the actions available in this session. Each state
             "层 4 段 = segment_content + 能力卡片（无缓存副本，重载即重建）"
         );
         assert!(p.prefix_text.contains("<name>deploy</name>"));
+    }
+
+    /// **S6（ADR-095）验收⑥**：安全公告段——有内容则有段、**不进前缀**、层 6 之前，
+    /// 且 diff 恰好多出这一行（其余字节不变）。
+    #[test]
+    fn s6_safety_notice_outside_prefix_and_only_when_present() {
+        let (_d, root) = fixture(&[]);
+        let caps = Capabilities::default();
+        let baseline = assemble(&config(&root, &caps, &[], Some("user turn")));
+        assert!(
+            !baseline
+                .segments
+                .iter()
+                .any(|s| s.kind == SegmentKind::SafetyNotice),
+            "None ⇒ 无段"
+        );
+
+        // 空串 ⇒ 零注入。
+        let mut cfg_empty = config(&root, &caps, &[], Some("user turn"));
+        cfg_empty.safety_notice = Some("  \n".into());
+        let empty = assemble(&cfg_empty);
+        assert_eq!(baseline.final_text, empty.final_text, "空串 ⇒ 字节不变");
+
+        // 有内容 ⇒ 有段、不进前缀、层 6 之前。
+        let mut cfg = config(&root, &caps, &[], Some("user turn"));
+        cfg.safety_notice = Some(safety_notice_text());
+        let a = assemble(&cfg);
+        assert_eq!(
+            baseline.prefix_text, a.prefix_text,
+            "安全公告段不进缓存前缀（哨兵是每进程随机值 ⇒ 进前缀必 cache miss）"
+        );
+        let pos_sn = a
+            .segments
+            .iter()
+            .position(|s| s.kind == SegmentKind::SafetyNotice)
+            .expect("应有 SafetyNotice 段");
+        let pos_turn = a
+            .segments
+            .iter()
+            .position(|s| s.kind == SegmentKind::UserTurn)
+            .expect("应有 UserTurn 段");
+        assert!(pos_sn < pos_turn, "安全公告段必须在层 6 之前");
+        assert!(
+            a.final_text.contains("[6+/6] safety notice"),
+            "段头存在（/view-prompt 断言锚点）"
+        );
+        // 哨兵真的在文本里（否则模型无从知道该避免什么）。
+        assert!(
+            a.final_text.contains(crate::tools::sensitive::canary()),
+            "公告段必须内嵌本进程哨兵"
+        );
+    }
+
+    /// **S6 接缝（提示与闸门不得各说一套）**：层 1 的 `## Data safety` 四条规则与
+    /// `tools::sensitive` 的判据**逐条对应**——说了不做 = 假防线；做了不说 = 模型反复撞墙。
+    ///
+    /// 判据：层 1 文本必须同时提及 ①「不回显/不打印」、②凭据目录清单、③变量捕获形态、
+    /// ④业主明示时先警告。任一条被删 ⇒ 本测试红。
+    #[test]
+    fn s6_prompt_rules_and_gate_criteria_stay_aligned() {
+        let base = crate::prompt::base_prompt(crate::i18n::Lang::En);
+        for (needle, why) in [
+            ("Never put a secret into the context", "规则①：不回显机密"),
+            ("~/.ssh", "规则②：凭据目录清单（须与 PATH_PATTERNS 同族）"),
+            (
+                "Capture, don't print",
+                "规则③：变量捕获形态（闸门放行的正是它）",
+            ),
+            ("first warn that", "规则④：业主明示时先警告泄露风险"),
+        ] {
+            assert!(base.contains(needle), "层 1 缺规则：{why}（找 {needle:?}）");
+        }
+        // 规则③ 的形态必须与闸门实际放行的形态一致（同一个例子）。
+        assert!(
+            base.contains("KEY=$(cat"),
+            "规则③ 须给出与闸门同源的可执行形态"
+        );
+        // 规则② 的清单必须覆盖闸门会拦的几类（证两者不是各写一份）。
+        for p in ["~/.aws", "~/.gnupg", "*.pem", ".env"] {
+            assert!(
+                base.contains(p),
+                "规则② 清单缺 {p}（闸门会拦而提示没说 ⇒ 模型会反复撞墙）"
+            );
+        }
     }
 
     fn tool(name: &str) -> ToolDef {

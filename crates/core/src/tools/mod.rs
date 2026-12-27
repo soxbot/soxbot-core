@@ -38,6 +38,8 @@ pub mod proc;
 pub mod registry;
 pub mod sandbox;
 pub mod search_tools;
+/// S6（安全 L1 / ADR-095）：敏感工件边界——路径判据 / bash 判据 / 出域形态 / 会话哨兵。
+pub mod sensitive;
 pub mod skill_tool;
 
 /// 工具执行结果（#131 / #125 MM-3）：**文本 + 追加内容块**。

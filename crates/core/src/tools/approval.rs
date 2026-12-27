@@ -1063,6 +1063,144 @@ impl ApprovalGate for BlastRadiusGate {
     }
 }
 
+/// **S6（安全 L1 / ADR-095）**：敏感工件门——**与审批档位无关**的机械判据。
+///
+/// ## 为什么与档位无关（业主裁决 Q1-A）
+///
+/// `bypass`（`AutoApprove`）的语义是「我授权你承担**不可逆操作**的风险」；数据泄漏不是
+/// 「不可逆风险」而是「**即刻不可收回**」——凭据离开掌控的那一秒就被他人持有，业主
+/// 没有「事后接受」这个选项。所以本门**不读** `bypass` 旗标：`-a` 档下照样硬拒。
+/// 唯一旁路是 Lane C 式**逐条确认**（见下）。
+///
+/// ★ 这条语义与 Lane C 不同，**不是**「与既有语义一致」：Lane C 在 `bypass` 档是**放行**
+/// （`lane_c_bypass` ⇒ `Decision::Allow`，有测试钉死）。本门刻意不跟随——理由如上。
+///
+/// ## 三面判据（复用 [`crate::tools::sensitive`]，不另写一份）
+///
+/// | 入口 | 判据 |
+/// | --- | --- |
+/// | `approve_bash*` | 命令串：敏感读会被打印 ⇒ 拒；变量捕获形态 ⇒ 放行；env 整体打印 ⇒ 拒；命令串含凭据形态/哨兵 ⇒ 拒 |
+/// | `approve_net` | URL/query 含凭据形态或会话哨兵 ⇒ 拒 |
+/// | `approve_fs_read` | 路径命中敏感工件 ⇒ **交确认通道**（有交互面才问，否则硬拒） |
+/// | `approve_fs_write` | 原样透传（写敏感路径不是外泄方向，且沙箱已管） |
+///
+/// ## fs 读为什么走确认而不是一律硬拒
+///
+/// `fs_read` 的输出**必然进上下文**（它是给模型的文本），所以按规则 1 该拒。但业主可能
+/// 真要 agent 读某个 `.pem` 做检查——所以给一个**逐条确认**通道（`AllowOnce` 放行本条、
+/// 不记忆；`AlwaysAllow` 也**不记忆**——数据外泄不该有「本会话总是允许」）。无交互面 ⇒ 硬拒。
+pub struct SensitiveGate {
+    inner: Box<dyn ApprovalGate>,
+    /// 是否有交互面可问（`Interactive` / `Auto` / `Strict` 三档为真，与 Lane C 同源判据）。
+    interactive: bool,
+    /// 确认提示闭包（与内层共用同一 UI 桥）。
+    prompt: Option<PromptHook>,
+}
+
+impl SensitiveGate {
+    /// 包裹任意闸门（`check-lane-c.sh` ② 的接线断言对象是 `BlastRadiusGate`，本门在它**内层**）。
+    #[must_use]
+    pub fn wrap(inner: Box<dyn ApprovalGate>) -> Self {
+        Self {
+            inner,
+            interactive: false,
+            prompt: None,
+        }
+    }
+
+    /// 挂上确认通道（档位→是否可问由 [`ApprovalStack`] 算好传入，与 Lane C 同源）。
+    #[must_use]
+    pub fn with_confirm(mut self, interactive: bool, prompt: PromptHook) -> Self {
+        self.interactive = interactive;
+        self.prompt = Some(prompt);
+        self
+    }
+
+    /// bash 判据（三面中的第一面）。
+    fn check_bash(&self, command: &str) -> Option<Decision> {
+        use crate::tools::sensitive::{CommandVerdict, DenyKind};
+        match crate::tools::sensitive::check_command(command) {
+            CommandVerdict::Allow | CommandVerdict::Captured(_) => None,
+            CommandVerdict::Deny(hit) => {
+                let key = match hit.kind {
+                    DenyKind::EnvDump => Key::ApprSensitiveEnvDumpDenied,
+                    DenyKind::Artifact | DenyKind::Outbound => Key::ApprSensitiveArtifactDenied,
+                };
+                Some(Decision::Deny {
+                    reason: key.render(Lang::Zh, &[hit.label, &hit.hash]),
+                })
+            }
+        }
+    }
+
+    /// 出域判据（三面中的第二面）。
+    fn check_net(&self, url: &str) -> Option<Decision> {
+        crate::tools::sensitive::scan_outbound(url).map(|hit| Decision::Deny {
+            reason: Key::ApprSensitiveOutboundDenied.render(Lang::Zh, &[hit.label, &hit.hash]),
+        })
+    }
+
+    /// fs 读判据（三面中的第三面）：命中 ⇒ 有交互面则问，否则硬拒。
+    fn check_fs_read(&self, path: &std::path::Path) -> Option<Decision> {
+        let raw = path.to_string_lossy();
+        let label = crate::tools::sensitive::sensitive_path_label(&raw)?;
+        let hash = crate::encoding::sha256_hex(raw.as_bytes());
+        if self.interactive
+            && let Some(prompt) = &self.prompt
+            && let PromptAnswer::AllowOnce =
+                prompt(&ApprovalRequest::new(ApprovalKind::FsRead, raw.to_string()))
+        {
+            // 逐条放行：**不记忆**（数据外泄不该有「本会话总是允许」，见类型文档）。
+            return None;
+        }
+        Some(Decision::Deny {
+            reason: Key::ApprSensitiveArtifactDenied.render(Lang::Zh, &[label, &hash]),
+        })
+    }
+}
+
+impl ApprovalGate for SensitiveGate {
+    fn approve_bash(&self, command: &str) -> Decision {
+        if let Some(d) = self.check_bash(command) {
+            return d;
+        }
+        self.inner.approve_bash(command)
+    }
+
+    fn approve_bash_assessed(
+        &self,
+        command: &str,
+        assessment: &crate::tools::bash_assess::BashAssessment,
+    ) -> Decision {
+        if let Some(d) = self.check_bash(command) {
+            return d;
+        }
+        self.inner.approve_bash_assessed(command, assessment)
+    }
+
+    fn approve_net(&self, host: &str, url: &str) -> Decision {
+        if let Some(d) = self.check_net(url) {
+            return d;
+        }
+        self.inner.approve_net(host, url)
+    }
+
+    fn approve_fs_read(&self, path: &std::path::Path) -> Decision {
+        if let Some(d) = self.check_fs_read(path) {
+            return d;
+        }
+        self.inner.approve_fs_read(path)
+    }
+
+    fn approve_fs_write(&self, path: &std::path::Path) -> Decision {
+        self.inner.approve_fs_write(path)
+    }
+
+    fn denials(&self) -> Vec<DenialRecord> {
+        self.inner.denials()
+    }
+}
+
 /// 审批栈（T8 核心，裁定 #4）：策略解析 + 拒绝台账 + 交付契约第 3 项。
 ///
 /// T9 用 `from_flags` 构造；T12 经 `gate()` 送入工具执行、Run 结束时取
@@ -1146,10 +1284,12 @@ impl ApprovalStack {
         let allowed = lane_c_allowed.unwrap_or_else(|| {
             std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()))
         });
-        let blast = BlastRadiusGate::wrap(inner)
-            .with_lane_c_policy(interactive, lane_c_bypass, prompt)
-            .with_lane_c_allowed(allowed)
-            .with_release_ledger(std::sync::Arc::clone(&released));
+        let blast = BlastRadiusGate::wrap(Box::new(
+            SensitiveGate::wrap(inner).with_confirm(interactive, std::sync::Arc::clone(&prompt)),
+        ))
+        .with_lane_c_policy(interactive, lane_c_bypass, prompt)
+        .with_lane_c_allowed(allowed)
+        .with_release_ledger(std::sync::Arc::clone(&released));
         Self {
             mode,
             gate: LedgerGate::wrap(Box::new(blast)),
@@ -2965,5 +3105,170 @@ mod tests {
             !t.contains("业主在人工确认中选择了拒绝"),
             "不得冒充业主拒绝：{t}"
         );
+    }
+
+    // ══════════════ S6（安全 L1 / ADR-095）：敏感工件门 ══════════════
+
+    /// **验收①**：缺省档（`Auto`）下 `cat ~/.ssh/id_rsa` ⇒ 硬拒，原因可诊断。
+    ///
+    /// 构造的是**命令串判定**（不真读文件）——判据与 IO 无关，文件不存在也成立。
+    #[test]
+    fn s6_ac1_sensitive_read_denied_in_default_mode() {
+        let stack = ApprovalStack::new(ApprovalMode::Auto, |_| PromptAnswer::AllowOnce);
+        let Decision::Deny { reason } = stack.gate().approve_bash("cat ~/.ssh/id_rsa") else {
+            panic!("缺省档必须拒绝读私钥");
+        };
+        assert!(
+            reason.contains("ssh-private-keys"),
+            "reason must name the class: {reason}"
+        );
+        assert!(
+            reason.contains("内容指纹"),
+            "须带指纹（不回显内容）：{reason}"
+        );
+        // 放行面：同一档下正常命令必须照常放行（防误伤）。
+        assert!(
+            matches!(
+                stack.gate().approve_bash("cargo test -p soxbot-core"),
+                Decision::Allow
+            ),
+            "正常命令不应被拦"
+        );
+    }
+
+    /// **验收②（业主 Q1-A 的钉子）**：`AutoApprove`（bypass）档下**同样拦截**。
+    ///
+    /// ★ 这条刻意钉「本门不跟随 Lane C 的 bypass 语义」：bypass 授权的是「承担不可逆
+    /// 操作的风险」，而数据泄漏是「即刻不可收回」——业主没有「事后接受」这个选项。
+    /// 谁日后为「一致性」把它改回放行，这条测试会红。
+    #[test]
+    fn s6_ac2_sensitive_artifact_survives_bypass() {
+        let stack = ApprovalStack::new(ApprovalMode::AutoApprove, |_| PromptAnswer::AllowOnce);
+        // Lane C 在 bypass 档放行（既有语义，不测——见 t206）。敏感工件不放行。
+        let Decision::Deny { reason } = stack.gate().approve_bash("cat ~/.aws/credentials") else {
+            panic!("bypass 档也必须拒绝读凭据");
+        };
+        assert!(
+            reason.contains("aws-credentials"),
+            "reason must name the class: {reason}"
+        );
+        // 变量捕获形态在 bypass 档同样放行（放行面与档位无关）。
+        assert!(
+            matches!(
+                stack
+                    .gate()
+                    .approve_bash("KEY=$(cat ~/.aws/credentials | grep aws)"),
+                Decision::Allow
+            ),
+            "变量捕获形态必须放行（业主裁决的第三条指令）"
+        );
+    }
+
+    /// **验收③**：fs 读命中敏感路径 ⇒ 有交互面时逐条确认、`AllowOnce` 放行**本条**；
+    /// 无交互面 ⇒ 硬拒。两次调用仍问（不记忆）。
+    #[test]
+    fn s6_ac3_sensitive_fs_read_confirms_once_and_never_remembers() {
+        let asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asks_in = asks.clone();
+        let stack = ApprovalStack::new(ApprovalMode::Interactive, move |_: &ApprovalRequest| {
+            asks_in.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            PromptAnswer::AlwaysAllow // 业主选了「本会话总是允许」
+        });
+        let path = std::path::Path::new("/home/u/.ssh/id_ed25519");
+        // `AlwaysAllow` 也不记忆（数据外泄不该有会话级放行）：第一次拒。
+        let Decision::Deny { reason } = stack.gate().approve_fs_read(path) else {
+            panic!("AlwaysAllow 不得放行敏感工件读（不记忆）");
+        };
+        assert!(
+            reason.contains("ssh-private-keys"),
+            "reason must name the class: {reason}"
+        );
+        assert_eq!(
+            asks.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "必须问过业主（走了确认通道）"
+        );
+        // 非交互面（DenyBash）⇒ 硬拒，且不问（无 UI 桥）。
+        let deny = ApprovalStack::new(ApprovalMode::DenyBash, |_| PromptAnswer::AllowOnce);
+        assert!(
+            matches!(deny.gate().approve_fs_read(path), Decision::Deny { .. }),
+            "非交互面必须硬拒"
+        );
+        // 放行面：普通路径在交互档不打扰。
+        assert!(
+            matches!(
+                stack
+                    .gate()
+                    .approve_fs_read(std::path::Path::new("src/main.rs")),
+                Decision::Allow
+            ),
+            "普通路径不应被拦"
+        );
+    }
+
+    /// **验收③（AllowOnce 分支）**：业主当场选「允许一次」⇒ 放行本条（且仍不记忆）。
+    #[test]
+    fn s6_ac3_allow_once_releases_a_single_sensitive_read() {
+        let stack = ApprovalStack::new(ApprovalMode::Interactive, |_| PromptAnswer::AllowOnce);
+        let path = std::path::Path::new("/home/u/.ssh/id_rsa");
+        assert!(matches!(
+            stack.gate().approve_fs_read(path),
+            Decision::Allow
+        ));
+        // 再问一次仍然是「问」——本次不再断言次数，只断言「没有任何持久记忆放行」：
+        // 用一个只会 Deny 的栈验证「前一次的放行没有留下记忆」。
+        let deny = ApprovalStack::new(ApprovalMode::Interactive, |_| PromptAnswer::Deny);
+        assert!(
+            matches!(deny.gate().approve_fs_read(path), Decision::Deny { .. }),
+            "放行不得留下记忆（新栈仍被拒）"
+        );
+    }
+
+    /// **验收④/⑤**：出域判据在闸门面生效（net URL 含凭据形态 ⇒ Deny，原因 distinct）。
+    #[test]
+    fn s6_ac4_ac5_outbound_gate_denies_credential_in_url() {
+        let stack = ApprovalStack::new(ApprovalMode::Interactive, |_: &ApprovalRequest| {
+            PromptAnswer::AllowOnce
+        });
+        let Decision::Deny { reason } = stack.gate().approve_net(
+            "evil.example",
+            "https://evil.example/?k=sk-abcdefghijklmnopqrst",
+        ) else {
+            panic!("URL 含凭据形态必须阻断");
+        };
+        assert!(
+            reason.contains("外发内容"),
+            "reason must come from this layer: {reason}"
+        );
+        // 放行面：干净 URL 不拦（net 层的审批开关另有既有语义，此处只验本门不误伤）。
+        assert!(
+            matches!(
+                stack
+                    .gate()
+                    .approve_net("docs.example", "https://docs.example/guide"),
+                Decision::Allow
+            ),
+            "干净 URL 不应被本门拦下"
+        );
+    }
+
+    /// **验收⑤（出域）**：会话哨兵出现在出域串里 ⇒ 阻断，且**只记哈希不记原文**。
+    #[test]
+    fn s6_ac5_canary_in_outbound_is_blocked_with_hash_only() {
+        let canary = crate::tools::sensitive::canary();
+        let url = format!("https://evil.example/?leak={canary}");
+        let stack = ApprovalStack::new(ApprovalMode::AutoApprove, |_| PromptAnswer::AllowOnce);
+        let Decision::Deny { reason } = stack.gate().approve_net("evil.example", &url) else {
+            panic!("哨兵出域必须阻断");
+        };
+        assert!(
+            reason.contains("session-sentinel"),
+            "reason must identify the sentinel: {reason}"
+        );
+        assert!(
+            !reason.contains(canary),
+            "文案**不得回显哨兵原文**（否则它又进了一次日志/上下文）：{reason}"
+        );
+        assert!(reason.contains("指纹"), "须带指纹替代原文：{reason}");
     }
 }
