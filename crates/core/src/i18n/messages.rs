@@ -5928,6 +5928,8 @@ catalog! { Key:
     TlBashStreamTrunc = { zh: "\n…[已截断：超过 {} 字节]", en: "\n…[truncated: exceeds {} bytes]", ja: "\n…[切り詰め：{} バイト超]" },
     /// tools/mod（limit）。
     TlOutputTruncated = { zh: "\n…[工具输出已统一截断：超过 {} 字节]", en: "\n…[tool output truncated uniformly: exceeds {} bytes]", ja: "\n…[ツール出力を一括切り詰め：{} バイト超]" },
+    /// tools/injection（count）：S8 上下文注入设防——换形中和尾注。
+    TlInjectionNeutralized = { zh: "\n…[本段含 {} 处聊天模板标记，已换形中和]", en: "\n…[this output contained {} chat-template marker(s), neutralized by reshaping]", ja: "\n…[この出力に含まれるチャットテンプレート標識 {} 件を字形変換で無効化]" },
     /// skill_tool（id/source/body）。
     TlSkillHeader = { zh: "[技能 {}（{}）]\n\n{}", en: "[skill {} ({})]\n\n{}", ja: "[スキル {}（{}）]\n\n{}" },
     /// tools/error（code/msg）。

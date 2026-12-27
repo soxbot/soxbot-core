@@ -32,6 +32,8 @@ pub mod decode;
 pub mod error;
 pub mod fs_tools;
 pub mod git_tool;
+/// S8（安全 L2 / ADR-097）：上下文注入设防——聊天模板边界标记换形中和。
+pub mod injection;
 pub mod net_tools;
 /// #174：进程树生命周期控制（spawn 自成进程组 + 整组回收 + stdin 置空）。
 pub mod proc;

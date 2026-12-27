@@ -791,10 +791,12 @@ pub fn execute(
     }
     match TOOL_TABLE.iter().find(|t| t.name == name) {
         Some(t) => match t.exec_rich {
-            Some(rich) => rich(args, ctx).map(|o| crate::tools::cap_tool_output_with(o, ctx.lang)),
+            // S8 / ADR-097：出口单点 = `finalize_tool_output`（截断 + 注入中和 + 来源豁免）。
+            Some(rich) => rich(args, ctx)
+                .map(|o| crate::tools::injection::finalize_tool_output(o, ctx.lang, name, args).0),
             None => (t.exec)(args, ctx)
                 .map(ToolOutput::from)
-                .map(|o| crate::tools::cap_tool_output_with(o, ctx.lang)),
+                .map(|o| crate::tools::injection::finalize_tool_output(o, ctx.lang, name, args).0),
         },
         None => Err(ToolError::new(
             ToolErrorCode::InvalidParams,
@@ -1209,7 +1211,8 @@ impl Registry {
             return pool
                 .call(name, args)
                 .map(ToolOutput::from)
-                .map(|o| crate::tools::cap_tool_output_with(o, ctx.lang))
+                // S8 / ADR-097：MCP 与 native **同一个出口**（外来内容一视同仁）。
+                .map(|o| crate::tools::injection::finalize_tool_output(o, ctx.lang, name, args).0)
                 .map_err(|e| {
                     // 外来体：MCP 错误已整链结构化（T4-A），这里取 zh 面（journal/机器可读面）。
                     ToolError::new(ToolErrorCode::McpFailed, ForeignMessage(e.to_string()))
@@ -2471,6 +2474,63 @@ mod tests {
                 .unwrap_or_else(|| panic!("{}: 非法参数 {} 须被拒", row.tool, invalid));
             m5_check_invalid(row.invalid_expect, &err, row.tool);
         }
+    }
+
+    /// S8 / ADR-097（AC1–AC4 端到端）：真实工具执行 ⇒ registry 出口已中和。
+    ///
+    /// 三条路径一次跑通：`.md` 走 `fs_read` ⇒ 逐字节不变（豁免）；`.py` ⇒ 换形 + 尾注；
+    /// `bash` 的 `echo` ⇒ 换形 + 尾注（即使内容来自 `.md`）。
+    #[test]
+    fn s8_registry_exit_neutralizes_markers_end_to_end() {
+        use crate::i18n::Lang;
+        let (d, s) = fixture();
+        let gate = AllowAllGate;
+        let cfg = BashConfig::default();
+        std::fs::write(
+            d.path().join("plan.md"),
+            "计划：聊天模板标记 <|im_start|> 出现在文档里",
+        )
+        .expect("写 md");
+        std::fs::write(d.path().join("tool.py"), "x = '<|system|>'").expect("写 py");
+        let c = ctx(&s, &gate, &cfg).with_lang(Lang::Zh);
+
+        // ① fs_read + .md ⇒ 豁免，文本逐字节不变
+        let md = execute("fs_read", &serde_json::json!({"path": "plan.md"}), &c).expect("读 md");
+        assert!(
+            md.text.contains("<|im_start|>"),
+            "豁免 ⇒ 字面量仍在：{}",
+            md.text
+        );
+        assert!(
+            !md.text.contains("换形中和"),
+            "豁免 ⇒ 不得加尾注：{}",
+            md.text
+        );
+
+        // ② fs_read + .py ⇒ 中和
+        let py = execute("fs_read", &serde_json::json!({"path": "tool.py"}), &c).expect("读 py");
+        assert!(
+            !py.text.contains("<|system|>"),
+            "非白名单扩展名必须中和：{}",
+            py.text
+        );
+        assert!(py.text.contains("〈|system|〉"), "换形形态：{}", py.text);
+        assert!(py.text.contains("换形中和"), "须有尾注：{}", py.text);
+
+        // ③ bash 通道 ⇒ 中和（来源豁免与通道无关，bash 一律中和）
+        let bash =
+            execute("bash", &serde_json::json!({"command": "cat plan.md"}), &c).expect("bash");
+        assert!(
+            !bash.text.contains("<|im_start|>"),
+            "bash 通道必须中和（不因内容是 md 而豁免）：{}",
+            bash.text
+        );
+        assert!(
+            bash.text.contains("〈|im_start|〉"),
+            "换形形态：{}",
+            bash.text
+        );
+        assert!(bash.text.contains("换形中和"), "须有尾注：{}", bash.text);
     }
 
     /// TC-M5-2（AC-8 变异）：新工具注册而矩阵未含 ⇒ 缺行检测必红（防恒真）。
