@@ -6403,6 +6403,7 @@ pub fn failure_contract(reason: &str) -> RunOnceOutcome {
         artifacts: Vec::new(),
         tool_calls_executed: 0,
         bash_denials: Vec::new(),
+        released_ops: Vec::new(),
         failure: Some(reason.to_string()),
         stop_reason: soxbot_core::agent::StopReason::Error,
         retry_count: 0,

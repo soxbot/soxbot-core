@@ -71,6 +71,16 @@ pub trait ApprovalGate: Send + Sync {
         Vec::new()
     }
 
+    /// **S10（AC7）**：Lane C **放行**台账快照（默认空——仅 [`BlastRadiusGate`] 持有）。
+    ///
+    /// 为什么必须在 trait 上：`RunReport` 在 `run.rs` 构建，那里只有 `&dyn ApprovalGate`
+    /// （拿不到具体类型 `ApprovalStack`），而 `released()` 只挂在 `ApprovalStack` 上
+    /// ⇒ 生产路径**取不到**放行台账，「难逆操作被放行」这一事实此前静默（S10 要修的缺口）。
+    /// 与 [`Self::denials`] 对称：拒绝与放行同一条通道。
+    fn released_ops(&self) -> Vec<LaneCReleasedRecord> {
+        Vec::new()
+    }
+
     /// **S9（安全 L4 / AC5）**：推入一条安全事件（默认空操作——只有台账闸门持有收集器）。
     ///
     /// 为什么走 trait 而不是新加参数：`ctx.gate` 已经是全链路（工具层 / net / Run 循环）
@@ -644,6 +654,11 @@ impl ApprovalGate for PendingGate {
     fn denials(&self) -> Vec<DenialRecord> {
         self.inner.denials()
     }
+
+    /// **S10（AC7）**：放行台账透传（本门只限时，不持台账）。
+    fn released_ops(&self) -> Vec<LaneCReleasedRecord> {
+        self.inner.released_ops()
+    }
 }
 
 /// 装饰器：包装任意闸门，记录每次拒绝并**原样透传**（不吞不缓）。
@@ -708,6 +723,12 @@ impl ApprovalGate for LedgerGate {
 
     fn denials(&self) -> Vec<DenialRecord> {
         self.denials.lock().expect("台账锁").clone()
+    }
+
+    /// **S10（AC7）**：放行台账透传（`BlastRadiusGate` 持表，本门只转发——不在
+    /// `LedgerGate` 另持一份，否则又是「同一事实两处各自算」）。
+    fn released_ops(&self) -> Vec<LaneCReleasedRecord> {
+        self.inner.released_ops()
     }
 
     /// #99-T3：评估面透传 + 越界放行留痕（AC-8）。
@@ -1131,6 +1152,17 @@ impl ApprovalGate for BlastRadiusGate {
         self.inner.denials()
     }
 
+    /// **S10（AC7）**：放行台账快照——**本门是唯一持有者**（`released` 表在此）。
+    ///
+    /// `ApprovalStack::released()` 读的也是同一个 `Arc`（同一事实一个来源）。
+    fn released_ops(&self) -> Vec<LaneCReleasedRecord> {
+        self.released
+            .as_ref()
+            .and_then(|led| led.lock().ok())
+            .map(|v| v.clone())
+            .unwrap_or_default()
+    }
+
     fn record_security(&self, rec: crate::agent::events::SecurityRecord) {
         self.inner.record_security(rec);
     }
@@ -1379,6 +1411,10 @@ impl ApprovalGate for SensitiveGate {
         self.inner.denials()
     }
 
+    fn released_ops(&self) -> Vec<LaneCReleasedRecord> {
+        self.inner.released_ops()
+    }
+
     fn record_security(&self, rec: crate::agent::events::SecurityRecord) {
         self.inner.record_security(rec);
     }
@@ -1500,6 +1536,10 @@ impl ApprovalStack {
     /// 难逆操作（[`ApprovalStack::contract_lines`]）。
     #[must_use]
     pub fn released(&self) -> Vec<LaneCReleasedRecord> {
+        // **S10 备注**：本方法与 `gate.released_ops()` 读的是**同一个 `Arc`**（`released`
+        // 字段是 `BlastRadiusGate.released` 的 clone）⇒ 两者是「同一数据的两个句柄」，
+        // 不是「两处各自算」。已实测：把本方法改成走 `gate.released_ops()` 是**等价
+        // 重构**（反向验证不转红），故不改——保留既有读法，改动面最小。
         self.released.lock().expect("Lane C 放行台账锁").clone()
     }
 
@@ -1553,12 +1593,20 @@ impl ApprovalStack {
             .collect();
         // #221：难逆操作被**放行**同样进交付契约（业主当场确认 / 会话记忆 / bypass 档）。
         for r in self.released() {
-            lines.push(
-                Key::ApprContractReleasedLine.render(Lang::Zh, &[&r.command, &r.entry, r.via]),
-            );
+            lines.push(released_contract_line(&r));
         }
         lines
     }
+}
+
+/// **S10（AC7）**：难逆操作「已放行」契约行的**唯一渲染点**。
+///
+/// 两个消费方共用：`ApprovalStack::contract_lines()`（测试/直接查询面）与
+/// `agent::contract::build_contract`（生产交付契约面，经 `RunReport.released_ops`）。
+/// 若各写一份模板，两处「各自正确」但措辞会漂（AGENTS.md §7）。
+#[must_use]
+pub fn released_contract_line(r: &LaneCReleasedRecord) -> String {
+    Key::ApprContractReleasedLine.render(Lang::Zh, &[&r.command, &r.entry, r.via])
 }
 
 /// #192 T2：`Arc<ApprovalStack>` 直接作为闸门（codemode seam 闭包需 owned 共享
@@ -1585,6 +1633,10 @@ impl ApprovalGate for std::sync::Arc<ApprovalStack> {
     }
     fn denials(&self) -> Vec<DenialRecord> {
         self.gate().denials()
+    }
+
+    fn released_ops(&self) -> Vec<LaneCReleasedRecord> {
+        self.gate().released_ops()
     }
 
     fn record_security(&self, rec: crate::agent::events::SecurityRecord) {
@@ -2910,6 +2962,32 @@ mod tests {
             let _ = tx.send(PromptAnswer::AlwaysAllow);
             assert_eq!(gate.approve_bash("echo a"), Decision::Allow);
             // always-allow 置位由内层 InteractiveGate 持有（同一实例语义）。
+        }
+
+        /// **S10（AC7）转发链**：`PendingGate` 与 `Arc<ApprovalStack>` 也必须转发
+        /// `released_ops()`——否则 codemode 里的嵌套调用（闸门被包在 `PendingGate`
+        /// 里）放行一条难逆操作，台账在那一层就丢了（转发链每一层都必要）。
+        #[test]
+        fn s10_released_ops_survives_pending_gate_and_arc_stack() {
+            let stack = Arc::new(ApprovalStack::new(ApprovalMode::AutoApprove, |_| {
+                PromptAnswer::Deny
+            }));
+            let _ = stack.gate().approve_bash("git push --force origin main");
+            assert_eq!(
+                stack.released_ops().len(),
+                1,
+                "Arc<ApprovalStack> 必须转发 released_ops"
+            );
+            let slot = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            // `ApprovalGate` 实现挂在 `Arc<ApprovalStack>` 上（不是 `ApprovalStack`），
+            // 故再套一层 `Arc` 才能得到 `Arc<dyn ApprovalGate>`。
+            let gate: Arc<dyn ApprovalGate> = Arc::new(Arc::clone(&stack));
+            let pending = PendingGate::wrap(gate, slot);
+            assert_eq!(
+                pending.released_ops().len(),
+                1,
+                "PendingGate 必须转发 released_ops（codemode 嵌套路径）"
+            );
         }
 
         /// net 与 assessed 路径同样经预算（smoke：net allow / assessed deny）。

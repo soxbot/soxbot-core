@@ -585,6 +585,7 @@ fn t5d_contract_face_is_always_zh() {
         artifacts: Vec::new(),
         tool_calls_executed: 0,
         bash_denials: Vec::new(),
+        released_ops: Vec::new(),
         failure: None,
         stop_reason: crate::agent::StopReason::Error,
         retry_count: 0,

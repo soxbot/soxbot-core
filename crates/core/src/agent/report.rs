@@ -63,6 +63,12 @@ pub struct RunReport {
     pub tool_calls_executed: usize,
     /// bash 审批拒绝快照（契约③原料——§4.6 拒绝不静默）。
     pub bash_denials: Vec<String>,
+    /// **S10（AC7）**：Lane C **放行**快照（契约③原料——难逆操作被放行同样不得静默）。
+    ///
+    /// 与 `bash_denials` **分列**：两者各由 `build_contract` 用各自的模板渲染
+    /// （若把 `bash_denials` 换成 `contract_lines()` 的成品会双重包装，见 plan F14）。
+    /// 来源是 `gate.released_ops()`（trait 通道，`BlastRadiusGate` 是唯一持有者）。
+    pub released_ops: Vec<crate::tools::approval::LaneCReleasedRecord>,
     /// 循环级失败原因（provider/轮次上限/截断/协议）。
     pub failure: Option<String>,
     /// **终局语义化原因**（#201 S2：五态粘性——委派结算据此保留 max-tokens 语义）。
@@ -138,6 +144,7 @@ mod tests {
             artifacts: vec!["/tmp/x".into()],
             tool_calls_executed: 3,
             bash_denials: vec!["拒绝".into()],
+            released_ops: Vec::new(),
             failure: None,
             stop_reason: StopReason::Completed,
             retry_count: 0,

@@ -88,6 +88,12 @@ pub fn build_contract(report: &RunReport) -> Vec<String> {
     for d in &report.bash_denials {
         lines.push(crate::i18n::Key::CtrBashDenied.render(crate::i18n::Lang::Zh, &[d]));
     }
+    // **S10（AC7）**：难逆操作被**放行**同样进契约第 3 项（§4.6「拒绝/放行不得静默」）。
+    // 与上面的拒绝行分列：模板不同（`ApprContractReleasedLine` 带命中条目 + 途径），
+    // 故不能走 `CtrBashDenied`（否则双重包装，plan F14）。
+    for r in &report.released_ops {
+        lines.push(crate::tools::approval::released_contract_line(r));
+    }
     if matches!(report.outcome, RunOutcome::Cancelled) {
         lines.push(
             crate::i18n::Key::CtrRunCancelledByUser
@@ -384,6 +390,7 @@ mod tests {
             artifacts: artifacts.into_iter().map(PathBuf::from).collect(),
             tool_calls_executed: 0,
             bash_denials: denials.into_iter().map(String::from).collect(),
+            released_ops: Vec::new(),
             failure: failure.map(String::from),
             stop_reason: crate::agent::report::StopReason::Completed,
             retry_count: 0,
@@ -524,6 +531,7 @@ mod tests {
             artifacts: Vec::new(),
             tool_calls_executed: 0,
             bash_denials: Vec::new(),
+            released_ops: Vec::new(),
             failure: failure.map(String::from),
             stop_reason: crate::agent::report::StopReason::Completed,
             retry_count,

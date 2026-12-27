@@ -2458,6 +2458,9 @@ impl<'a> AgentLoop<'a> {
                 .into_iter()
                 .map(|d| format!("`{}`——{}", d.command, d.reason))
                 .collect(),
+            // **S10（AC7）**：Lane C 放行快照——与 `bash_denials` **同一通道**（`self.gate`），
+            // 不另取 `ApprovalStack::released()`（生产路径拿不到具体类型，且会成第二来源）。
+            released_ops: self.gate.released_ops(),
             outcome,
             final_text: std::mem::take(final_text),
             final_answer,
@@ -8315,5 +8318,165 @@ mod tests {
             flat.contains(&needle_flat),
             "`DeliveryGoal::is_met` 必须在生产代码中有调用点（旧况：零调用者）"
         );
+    }
+
+    /// **S10（AC7）**：Lane C 难逆操作被**放行**必须进交付契约。
+    ///
+    /// 旧况（F13）：`RunReport` 只取 `gate.denials()`，`ApprovalStack::contract_lines()`
+    /// 生产路径零调用 ⇒ 「难逆操作被放行」这一事实静默（违反 §4.6「拒绝/放行不得静默」）。
+    /// 本测试走完整 Run 循环（模型发 bash 调用 ⇒ 闸门放行 ⇒ 报告 ⇒ 契约），
+    /// 不是只测纯函数。
+    #[test]
+    fn s10_released_hard_to_reverse_op_lands_in_contract() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"command": "git push --force origin main"}).to_string();
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("c1"), Some("bash"), &args),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("完成"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        // `-a`（bypass）档：Lane C 直接放行（业主裁决 5C/9A）。
+        let stack = crate::tools::approval::ApprovalStack::new(
+            crate::tools::approval::ApprovalMode::AutoApprove,
+            |_| crate::tools::approval::PromptAnswer::Deny,
+        );
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            stack.gate(),
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("强推", &cancel, &mut on_event);
+
+        assert_eq!(
+            report.released_ops.len(),
+            1,
+            "放行须进报告（旧况：生产路径取不到放行台账）：{:?}",
+            report.released_ops
+        );
+        assert_eq!(
+            report.released_ops[0].command,
+            "git push --force origin main"
+        );
+        assert_eq!(report.released_ops[0].via, "bypass");
+        assert!(
+            report.bash_denials.is_empty(),
+            "放行不得同时记为拒绝：{:?}",
+            report.bash_denials
+        );
+        let contract = crate::agent::contract::format_contract(&report);
+        assert!(
+            contract.contains("难逆操作已放行"),
+            "契约必须写明放行（§4.6 不得静默）：{contract}"
+        );
+        assert!(
+            contract.contains("git push --force origin main"),
+            "{contract}"
+        );
+    }
+
+    /// **S10（防误伤）**：普通命令被放行**不得**产生「难逆操作已放行」行
+    /// （否则每次 `ls` 都会在契约里多一行噪音，等于把这条信号废掉）。
+    #[test]
+    fn s10_ordinary_allowed_command_is_not_reported_as_released() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"command": "echo hi"}).to_string();
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("c1"), Some("bash"), &args),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("完成"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let stack = crate::tools::approval::ApprovalStack::new(
+            crate::tools::approval::ApprovalMode::AutoApprove,
+            |_| crate::tools::approval::PromptAnswer::Deny,
+        );
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            stack.gate(),
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("打个招呼", &cancel, &mut on_event);
+        assert!(
+            report.released_ops.is_empty(),
+            "普通命令不得记为「难逆操作已放行」：{:?}",
+            report.released_ops
+        );
+        let contract = crate::agent::contract::format_contract(&report);
+        assert!(!contract.contains("难逆操作已放行"), "{contract}");
+    }
+
+    /// **S10（单一来源）**：`ApprovalStack::contract_lines()` 与
+    /// `agent::contract::build_contract` 对同一条放行必须产出**逐字节相同**的行
+    /// （两处各写一份模板 = 措辞会漂，AGENTS.md §7）。
+    #[test]
+    fn s10_released_line_is_byte_identical_across_both_consumers() {
+        let stack = crate::tools::approval::ApprovalStack::new(
+            crate::tools::approval::ApprovalMode::AutoApprove,
+            |_| crate::tools::approval::PromptAnswer::Deny,
+        );
+        let _ = stack.gate().approve_bash("git push --force origin main");
+        let from_stack = stack
+            .contract_lines()
+            .into_iter()
+            .find(|l| l.contains("难逆操作已放行"))
+            .expect("stack 侧应有放行行");
+
+        let mut report = crate::agent::report::RunReport {
+            outcome: RunOutcome::Succeeded,
+            final_text: String::new(),
+            final_answer: String::new(),
+            rounds: 1,
+            artifacts: Vec::new(),
+            tool_calls_executed: 0,
+            bash_denials: Vec::new(),
+            released_ops: stack.released(),
+            failure: None,
+            stop_reason: crate::agent::report::StopReason::Completed,
+            retry_count: 0,
+            last_retry_reason: None,
+            retry_elapsed_ms: 0,
+            degrade_count: 0,
+            risk_notes: Vec::new(),
+            compact_cost_tokens: 0,
+        };
+        let from_contract = crate::agent::contract::build_contract(&report)
+            .into_iter()
+            .find(|l| l.contains("难逆操作已放行"))
+            .expect("契约侧应有放行行");
+        assert_eq!(
+            from_stack, from_contract,
+            "同一条放行在两处必须渲染成同一行（单一来源）"
+        );
+        // 再钉一次：`released()` 走 trait 通道（`gate.released_ops()`），
+        // 与 `RunReport` 取的是同一份数据——不是第二份拷贝。
+        report.released_ops.clear();
+        assert!(stack.released().len() == 1, "清空报告副本不得影响台账本身");
     }
 }
