@@ -1159,6 +1159,7 @@ impl<'a> AgentLoop<'a> {
                     {
                         risk_notes.push(diag);
                     }
+                    self.note_model_mismatch(&e, on_event);
                     if cancel.load(Ordering::SeqCst) {
                         outcome = RunOutcome::Cancelled;
                         stop = crate::agent::report::StopReason::Aborted;
@@ -1231,6 +1232,7 @@ impl<'a> AgentLoop<'a> {
                 }
             }
             if let Some(e) = stream_error {
+                self.note_model_mismatch(&e, on_event);
                 // 流中途错误（每个事件单独判错——T5 设计）：循环级故障。
                 // #166 放宽 AC-7b：已收**纯文本**载荷（零工具执行）+ 可重试错误 ⇒
                 // 可安全重试。理由：工具执行发生在流成功后（line 489+），流中断 ⇒
@@ -1890,6 +1892,14 @@ impl<'a> AgentLoop<'a> {
                     summary: crate::agent::events::truncate_tool_text(&out.text),
                     duration_ms,
                 });
+                // **S9（安全 L4 / AC5）**：把本次工具调用期间产生的安全事件派发出去。
+                //
+                // 为什么在这里 drain：事件只能由 Run 循环派发（`on_event` 在循环手里），
+                // 而安全事件的产生点在闸门 / net / 注入出口（工具层）。闸门是全链路共用的
+                // 同一个对象 ⇒ 一次 drain 就收齐全部（不按类目分别取，避免漏一类）。
+                for rec in self.gate.drain_security_events() {
+                    on_event(&rec.into_event());
+                }
                 // ADR-031 D9：bash_bg 启动/排队事件（register 设 last_started/last_queued → take 派发）。
                 if call.name == "bash_bg"
                     && ok
@@ -2344,6 +2354,28 @@ impl<'a> AgentLoop<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// **S9（安全 L4 / AC6 ⑤）**：模型不匹配 ⇒ 派发一条 `security.event`。
+    ///
+    /// 判据由 S7 的 [`crate::provider::ProviderError::ModelMismatch`] 提供（ADR-096），
+    /// 本处只做**翻译**（不另写一份判据）。`subject` = 上游回显的模型名（截断在
+    /// `SecurityRecord::new` 内统一做）；凭据形态无关 ⇒ 无哈希。
+    ///
+    /// 非 `ModelMismatch` ⇒ 无动作（其他错误各有自己的呈现面，不混进安全审计）。
+    fn note_model_mismatch(&self, e: &ProviderError, on_event: &mut dyn FnMut(&RunEvent)) {
+        if let ProviderError::ModelMismatch { got, .. } = e {
+            on_event(
+                &crate::agent::events::SecurityRecord::new(
+                    crate::agent::events::SecurityClass::ModelMismatch,
+                    got,
+                    crate::agent::events::SecurityDecision::Blocked,
+                    "model-mismatch",
+                    None,
+                )
+                .into_event(),
+            );
+        }
+    }
+
     fn finish(
         &self,
         outcome: RunOutcome,
@@ -3772,6 +3804,138 @@ mod tests {
             ev.iter()
                 .any(|e| matches!(e, RunEvent::ToolFinished { ok: false, .. }))
         );
+    }
+
+    /// **S9 验收 AC6 ①（端到端）**：敏感工件被拒 ⇒ Run 循环**真的派发**
+    /// `RunEvent::SecurityEvent`（不是「类型定义了」）。
+    #[test]
+    fn s9_ac6_1_security_event_is_dispatched_end_to_end() {
+        use crate::agent::events::{SecurityClass, SecurityDecision};
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"command": "cat ~/.ssh/id_rsa"});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("c1"), Some("bash"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content("改用 fs 完成"), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        // 缺省档（AutoApprove）下敏感工件照样被拒（ADR-095 决定 4）。
+        let stack = crate::tools::approval::ApprovalStack::new(
+            crate::tools::approval::ApprovalMode::AutoApprove,
+            |_| crate::tools::approval::PromptAnswer::AllowOnce,
+        );
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            stack.gate(),
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("读个密钥", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        let sec: Vec<_> = ev_iter(&collector)
+            .into_iter()
+            .filter_map(|e| match e {
+                RunEvent::SecurityEvent {
+                    class,
+                    subject,
+                    decision,
+                    reason,
+                    hash,
+                } => Some((class, subject, decision, reason, hash)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !sec.is_empty(),
+            "敏感工件被拒必须派发 security.event（不能只有台账）"
+        );
+        assert!(
+            sec.iter().any(|(c, _, d, _, h)| *c == SecurityClass::SensitivePath
+                && *d == SecurityDecision::Denied
+                && h.is_some()),
+            "应有 sensitive_path/denied + 哈希：{sec:?}"
+        );
+        assert!(
+            sec.iter().all(|(_, subj, _, _, _)| !subj.contains("id_rsa")),
+            "subject 不得回显敏感路径原文：{sec:?}"
+        );
+    }
+
+    /// **S9 验收 AC6 ⑤（端到端）**：上游回显别的模型 ⇒ `ModelMismatch` 同时产出
+    /// 一条 `security.event`（`class=model_mismatch`, `decision=blocked`）。
+    #[test]
+    fn s9_ac6_5_model_mismatch_emits_security_event() {
+        use crate::agent::events::{SecurityClass, SecurityDecision};
+        /// 回显了别的模型的假 transport（走真实解析 + 真实比对路径）。
+        struct WrongModelTransport;
+        impl ChatTransport for WrongModelTransport {
+            fn stream(
+                &self,
+                sel: &SelectedModel,
+                _req: &ChatRequest,
+                _use_tools: bool,
+            ) -> Result<ChatStream, ProviderError> {
+                let body = format!(
+                    "data: {}\n\n{}",
+                    serde_json::json!({"model": "totally-different-model", "choices":[{"delta":{"content":"hi"}}]}),
+                    sse_done("stop")
+                );
+                Ok(
+                    ChatStream::from_sse_text(crate::provider::config::Api::OpenAiCompletions, &body)
+                        .with_expected_model(&sel.model),
+                )
+            }
+        }
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let stack = crate::tools::approval::ApprovalStack::new(
+            crate::tools::approval::ApprovalMode::AutoApprove,
+            |_| crate::tools::approval::PromptAnswer::AllowOnce,
+        );
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &WrongModelTransport,
+            &registry,
+            &sandbox,
+            stack.gate(),
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("打个招呼", &cancel, &mut on_event);
+        assert!(
+            matches!(report.outcome, RunOutcome::Failed(_)),
+            "模型不匹配 ⇒ 本轮失败：{:?}",
+            report.outcome
+        );
+        let found = ev_iter(&collector).into_iter().any(|e| {
+            matches!(
+                e,
+                RunEvent::SecurityEvent {
+                    class: SecurityClass::ModelMismatch,
+                    decision: SecurityDecision::Blocked,
+                    ..
+                }
+            )
+        });
+        assert!(found, "ModelMismatch 必须产出 security.event");
     }
 
     /// bash 被审批拒绝 ⇒ 台账进 RunReport（契约③原料，TC-AC5-4 贯通）。

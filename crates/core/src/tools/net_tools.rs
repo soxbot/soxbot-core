@@ -237,6 +237,32 @@ fn http_get(
     // ★ 诚实边界：本层只看 URL（`http_get` 拿不到请求体——GET 无体；也拿不到后续
     //   响应体）。`bash` 面另有命令串判据。边界登记在 ADR-095 与 threat-matrix。
     if let Some(hit) = crate::tools::sensitive::scan_outbound(url) {
+        // **S9（安全 L4 / AC6 ②③）**：出域阻断留痕（F7 的真缺口——此前这条路径
+        // **零留痕**：缺省 `require_approval=false` ⇒ `approve_net` 不被调用 ⇒
+        // 既无 denial 记录也无 journal 行。最危险的那一面反而留痕最弱）。
+        //
+        // 哨兵命中与凭据形态命中分列两类（与 `SensitiveGate::check_net` 同口径）。
+        let (class, reason) = if hit.label == "session-sentinel" {
+            (
+                crate::agent::events::SecurityClass::Canary,
+                "canary-in-url",
+            )
+        } else {
+            (
+                crate::agent::events::SecurityClass::SensitiveOutbound,
+                "sensitive-outbound",
+            )
+        };
+        // ★ `subject` 取 **host** 而不是完整 URL：命中就在 query 里（`?k=sk-…` /
+        //   `?x=<哨兵>`），把 URL 原样写进 subject 等于把密钥又落一次盘（journal 是
+        //   持久层，写进去删不掉）。host 足以回答「要发给谁」，指纹由 `hash` 侧证。
+        gate.record_security(crate::agent::events::SecurityRecord::new(
+            class,
+            &host,
+            crate::agent::events::SecurityDecision::Blocked,
+            reason,
+            Some(hit.hash.clone()),
+        ));
         return Err(ToolError::new(
             ToolErrorCode::SensitiveOutbound,
             ToolErrorKind::SensitiveOutbound {

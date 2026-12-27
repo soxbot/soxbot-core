@@ -635,6 +635,26 @@ fn make_journal_sink(
                 "run.guardian_paused",
                 serde_json::json!({ "attempts": attempts }),
             )),
+            // **S9（安全 L4 / AC5）**：安全事件落 journal（`security.event`）。
+            //
+            // ★ 载荷**无自由文本**：`reason` 是机器可读键（不是渲染句）、`subject` 已
+            //   截断 ≤200B、凭据形态只留 `hash`（SHA-256）。存结构不存渲染句（#169 T4-C）。
+            E::SecurityEvent {
+                class,
+                subject,
+                decision,
+                reason,
+                hash,
+            } => Some((
+                "security.event",
+                serde_json::json!({
+                    "class": class.as_str(),
+                    "subject": subject,
+                    "decision": decision.as_str(),
+                    "reason": reason,
+                    "hash": hash,
+                }),
+            )),
             E::TimeoutEscalated {
                 unit,
                 attempt,
@@ -5693,6 +5713,9 @@ impl RpcProjector {
             // 终局 `RunOutcome::Failed` 已随 `RunStateChanged.detail` 上 wire）。
             | RunEvent::RunStallDetected { .. }
             | RunEvent::GuardianPaused { .. }
+            // **S9（安全 L4）**：安全事件同组（进程内呈现 + journal 留痕；终局
+            // `RunOutcome::Failed` 已随 `RunStateChanged.detail` 上 wire）。
+            | RunEvent::SecurityEvent { .. }
             // 超时预算升级（业主 2026-12）：同组（进程内呈现 + journal 留痕）。
             | RunEvent::TimeoutEscalated { .. } => return None,
         })
@@ -7525,6 +7548,51 @@ mod tests {
             raw.contains("\"duration_ms\":7"),
             "工具耗时必须落盘，实际 = {raw}"
         );
+    }
+
+    /// **S9 验收 AC5**：`security.event` 落 journal —— 载荷**无自由文本**、
+    /// 凭据只留哈希、`subject` ≤200B（存结构不存渲染句，#169 T4-C 判例）。
+    #[test]
+    fn journal_sink_maps_s9_security_event() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let store = soxbot_core::session::SessionStore::open(root.path().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("t").expect("建会话");
+        let dropped = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut sink =
+            make_journal_sink(std::sync::Arc::new(store), meta.id.clone(), dropped.clone());
+        sink(&RunEvent::SecurityEvent {
+            class: soxbot_core::agent::SecurityClass::SensitiveOutbound,
+            subject: "evil.example".into(),
+            decision: soxbot_core::agent::SecurityDecision::Denied,
+            reason: "sensitive-outbound".into(),
+            hash: Some("deadbeef".into()),
+        });
+        sink(&RunEvent::SecurityEvent {
+            class: soxbot_core::agent::SecurityClass::ModelMismatch,
+            subject: "totally-different-model".into(),
+            decision: soxbot_core::agent::SecurityDecision::Blocked,
+            reason: "model-mismatch".into(),
+            hash: None,
+        });
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "零丢弃"
+        );
+        let raw = std::fs::read_to_string(
+            root.path()
+                .join("sessions")
+                .join(format!("{}.jsonl", meta.id)),
+        )
+        .expect("读 journal");
+        assert!(raw.contains("\"security.event\""), "须落盘：{raw}");
+        assert!(raw.contains("\"class\":\"sensitive_outbound\""), "存类目短名：{raw}");
+        assert!(raw.contains("\"class\":\"model_mismatch\""), "第二类同：{raw}");
+        assert!(raw.contains("\"decision\":\"denied\""), "存裁决短名：{raw}");
+        assert!(raw.contains("\"decision\":\"blocked\""), "第二裁决同：{raw}");
+        assert!(raw.contains("\"reason\":\"sensitive-outbound\""), "reason 是机器键：{raw}");
+        assert!(raw.contains("\"hash\":\"deadbeef\""), "哈希随行：{raw}");
     }
 
     /// **S4**：`RunStallDetected` / `GuardianPaused` 两条新事件必须落 journal

@@ -51,6 +51,73 @@ impl StallAxis {
     }
 }
 
+/// **S9（安全 L4 / AC5）**：安全事件类别（`security.event` 的 `class` 字段）。
+///
+/// 五类是 plan 的 AC5 枚举（敏感工件 / 出域形态 / 会话哨兵 / Lane C 放行 / 模型不匹配），
+/// 外加 [`Self::InjectionExempt`]：AC3（S8 的来源豁免）要求「豁免也要记一条
+/// `security.event`」，但 AC5 的枚举里没有对应类目 ⇒ 补第六类，避免把豁免硬塞进
+/// 语义不符的类目（那会让审计面撒谎）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityClass {
+    /// 敏感工件（路径 / 环境整体打印）被拒或需确认。
+    SensitivePath,
+    /// 出域字符串（URL / 命令串）含凭据形态。
+    SensitiveOutbound,
+    /// 会话哨兵（canary）出现在出域面或命令串里。
+    Canary,
+    /// Lane C（难逆操作）被放行。
+    LaneCRelease,
+    /// 响应模型与请求不符（上游换了模型 / 中转替换端点）。
+    ModelMismatch,
+    /// 聊天模板标记命中（中和或来源豁免）——记账以便回溯「有人试图注入」。
+    ///
+    /// ★ AC5 的枚举只列了五类，本类是**第六类**：AC3 要求「豁免也要记一条
+    /// `security.event`」，而五类里没有语义相符的类目。硬塞进别的类目会让审计面
+    /// 撒谎，故单列。中和（`decision=blocked`）与豁免（`allowed_by_exemption`）共用本类。
+    InjectionMarker,
+}
+
+impl SecurityClass {
+    /// journal / 机器面用的稳定短名（**不随语言变**）。
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::SensitivePath => "sensitive_path",
+            Self::SensitiveOutbound => "sensitive_outbound",
+            Self::Canary => "canary",
+            Self::LaneCRelease => "lane_c_release",
+            Self::ModelMismatch => "model_mismatch",
+            Self::InjectionMarker => "injection_marker",
+        }
+    }
+}
+
+/// **S9（安全 L4 / AC5）**：安全事件的裁决（`security.event` 的 `decision` 字段）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityDecision {
+    /// 在工具执行前被拦下（出域形态 / 哨兵 / 模型不匹配）。
+    Blocked,
+    /// 被审批闸门拒绝（敏感工件）。
+    Denied,
+    /// 被放行（Lane C 难逆操作 / 逐条确认后的敏感工件读）。
+    Allowed,
+    /// 命中但按来源豁免（不中和，仍记账）。
+    AllowedByExemption,
+}
+
+impl SecurityDecision {
+    /// journal / 机器面用的稳定短名（**不随语言变**）。
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::Denied => "denied",
+            Self::Allowed => "allowed",
+            Self::AllowedByExemption => "allowed_by_exemption",
+        }
+    }
+}
+
 /// Run 事件（循环过程与终态的统一流）。
 // `IntentRouted.confidence` 是 f64 ⇒ 枚举只能 derive `PartialEq`（`Eq` 需全字段
 // 总序；`AssertParamIsEq` 判例）。既有消费面全部按臂匹配，无 `Eq` 依赖。
@@ -412,6 +479,145 @@ pub enum RunEvent {
         /// 丢弃原因（仅学习失败时非空；`unstructured-source` 等）。
         discard_reason: String,
     },
+    /// **S9（安全 L4 / AC5）**：安全事件（五类 + 注入豁免）——**当场可见 + 落 journal**。
+    ///
+    /// # 为什么是一个事件而不是五个
+    ///
+    /// 五类安全事件的**字段集完全相同**（类 / 对象 / 裁决 / 原因 / 可选哈希）。若每类各造
+    /// 一个变体，就会出现五份各自「正确」但接缝处对不齐的字段（AGENTS.md §7 那条判例）。
+    /// 统一成一个变体 + [`SecurityClass`] 判别，消费方（journal sink / TUI / 交付契约）
+    /// 只需一处扩展。
+    ///
+    /// # 载荷纪律（承 #169 T4-C「存结构不存渲染句」）
+    ///
+    /// * **无自由文本**：`reason` 是机器可读键（如 `sensitive-path` / `canary` /
+    ///   `model-mismatch`），不是渲染好的句子——渲染留给呈现层按生效语言做；
+    /// * `subject` ≤200 字节（`subject` 可能是命令串 / URL / 路径，**截断而非全文**）；
+    /// * 凭据形态 / 哨兵**只留 SHA-256**（`hash`），绝不回显原文（ADR-095 F10 口径）。
+    ///
+    /// # 不上 wire（同 `RunStallDetected` 判例）
+    ///
+    /// 进程内呈现 + journal 留痕；终局的 `RunOutcome::Failed` 已随
+    /// `RunStateChanged.detail` 上 wire，无需再扩 RPC 契约面。
+    SecurityEvent {
+        /// 事件类别。
+        class: SecurityClass,
+        /// 对象标识（命令串 / URL / 路径 / 模型名；已截断 ≤200B）。
+        subject: String,
+        /// 裁决。
+        decision: SecurityDecision,
+        /// 机器可读原因键（**不是渲染句**）。
+        reason: String,
+        /// 可选：凭据形态 / 哨兵 / 对象的 SHA-256（**只留哈希，不回显原文**）。
+        hash: Option<String>,
+    },
+}
+
+/// `security.event` 的 `subject` 硬上限（AC5：`subject` ≤200 字节）。
+///
+/// 取 200 的理由：够放一条命令串或 URL 的诊断前段，又不至于把整条含密文的命令写进
+/// journal（journal 是持久层，写进去就删不掉）。
+pub const SECURITY_SUBJECT_LIMIT_BYTES: usize = 200;
+
+/// 把 `security.event` 的 `subject` 截断到 [`SECURITY_SUBJECT_LIMIT_BYTES`]（UTF-8 安全）。
+///
+/// **不追加截断标记**：本字段是机器面标识（不是给人读的正文），追加标记会污染标识；
+/// 原长由 `hash`（对**原始** subject 的哈希）侧证。未超限 ⇒ 原样返回。
+#[must_use]
+pub fn truncate_security_subject(text: &str) -> String {
+    if text.len() <= SECURITY_SUBJECT_LIMIT_BYTES {
+        return text.to_string();
+    }
+    let mut end = SECURITY_SUBJECT_LIMIT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// **S9（安全 L4 / AC5）**：一条安全事件的结构载荷（[`RunEvent::SecurityEvent`] 的原料）。
+///
+/// 为什么单独成类型而不是在每个产生点直接构造事件：产生点在**工具层**（闸门 / net / 注入），
+/// 而事件只能由 **Run 循环**派发（`on_event` 在循环手里）。所以工具层先把它交给台账，
+/// 循环在每次工具调用后取走并派发——**同一事实只有一个构造点**（AGENTS.md §7）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecurityRecord {
+    /// 事件类别。
+    pub class: SecurityClass,
+    /// 对象标识（已按 [`SECURITY_SUBJECT_LIMIT_BYTES`] 截断）。
+    pub subject: String,
+    /// 裁决。
+    pub decision: SecurityDecision,
+    /// 机器可读原因键（**不是渲染句**）。
+    pub reason: String,
+    /// 可选：凭据形态 / 哨兵 / 对象的 SHA-256（**只留哈希，不回显原文**）。
+    pub hash: Option<String>,
+}
+
+impl SecurityRecord {
+    /// 构造一条记录（**唯一构造点**：`subject` 在这里统一截断，避免各产生点各截一份）。
+    #[must_use]
+    pub fn new(
+        class: SecurityClass,
+        subject: impl AsRef<str>,
+        decision: SecurityDecision,
+        reason: impl Into<String>,
+        hash: Option<String>,
+    ) -> Self {
+        Self {
+            class,
+            subject: truncate_security_subject(subject.as_ref()),
+            decision,
+            reason: reason.into(),
+            hash,
+        }
+    }
+
+    /// 转成 Run 事件（派发面唯一入口）。
+    #[must_use]
+    pub fn into_event(self) -> RunEvent {
+        RunEvent::SecurityEvent {
+            class: self.class,
+            subject: self.subject,
+            decision: self.decision,
+            reason: self.reason,
+            hash: self.hash,
+        }
+    }
+}
+
+/// **S9（安全 L4）**：工具层的安全事件收集器（`Mutex` 版；由 Run 循环持一份、工具层推入）。
+///
+/// 为什么需要它：事件只能由 **Run 循环**派发（`on_event` 在循环手里），但「注入豁免」这个
+/// 事实是在**工具出口**（`finalize_tool_output`）产生的。所以出口把它推进这里，循环在
+/// 每次工具调用后取走并派发——**同一事实只有一个构造点**（AGENTS.md §7）。
+#[derive(Debug, Default)]
+pub struct SecuritySink {
+    items: std::sync::Mutex<Vec<SecurityRecord>>,
+}
+
+impl SecuritySink {
+    /// 空收集器。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 推入一条（锁中毒不抛——留痕缺失不该让工具调用失败）。
+    pub fn push(&self, rec: SecurityRecord) {
+        if let Ok(mut v) = self.items.lock() {
+            v.push(rec);
+        }
+    }
+
+    /// 取走全部（顺序即发生顺序）。
+    #[must_use]
+    pub fn take(&self) -> Vec<SecurityRecord> {
+        self.items
+            .lock()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default()
+    }
 }
 
 /// 工具结果正文在**事件面**的硬上限（Epic #136 TUI-1）：1 MiB。

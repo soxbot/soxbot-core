@@ -46,7 +46,7 @@ pub mod verdict;
 
 pub use admission::{GateDecision, PreStepHook, PreStepRegistry};
 pub use contract::{build_contract, format_contract};
-pub use events::{RunEvent, RunOutcome, StallAxis};
+pub use events::{RunEvent, RunOutcome, SecurityClass, SecurityDecision, StallAxis};
 pub use guardian::{
     BASE_BACKOFF_SECS, GuardianDecision, GuardianLedger, MAX_RESTARTS, restart_backoff_secs,
 };

@@ -209,8 +209,15 @@ impl RetryPolicy {
                 crate::provider::error::StreamErrorKind::Unknown => RetryEffect::Fail,
             },
             // SSE 协议 / 配置 / 凭据引用 / keychain / 能力：重试无意义。
+            //
+            // ★ `ModelMismatch`（S7 / ADR-096）：同一端点再发一次仍会回同一个错模型
+            //   —— 重试只会白烧 10 次退避（实测 303 秒）。**S9 补**：S7 只把它写进了
+            //   `ProviderError::is_retryable()`（那里返回 false），但生产路径走的是本
+            //   决策表，而它当时落进 `_ => Retry` 兜底 ⇒ 两处对同一事实给了不同答案。
+            //   接缝测试 `seam_is_retryable_agrees_with_decide` 钉住这两处必须一致。
             ProviderError::Sse { .. }
             | ProviderError::Config { .. }
+            | ProviderError::ModelMismatch { .. }
             | ProviderError::CredentialRefused { .. }
             | ProviderError::EnvVarMissing { .. }
             | ProviderError::Keychain { .. }
@@ -293,6 +300,75 @@ mod tests {
 
     fn policy() -> RetryPolicy {
         RetryPolicy::default()
+    }
+
+    /// **S9 接缝对拍（AGENTS.md §7）**：同一输入下，`ProviderError::is_retryable()`
+    /// 与 `RetryPolicy::decide()` 必须给出**一致**的可重试结论。
+    ///
+    /// # 为什么需要这条
+    ///
+    /// S7 把 `ModelMismatch` 写进了 `is_retryable()`（返回 false），但生产路径走的是
+    /// `decide()` —— 它当时落进 `_ => Retry` 兜底 ⇒ **同一事实两处答案相反**：
+    /// 单测在 `is_retryable` 那边绿，实跑却退避重试 10 次（实测 303 秒）。
+    /// 两处各自「正确」，接缝处互相抬杠 —— 正是本仓那条判例要防的形态。
+    #[test]
+    fn seam_is_retryable_agrees_with_decide() {
+        let p = policy();
+        let cases: Vec<(&str, ProviderError)> = vec![
+            (
+                "model-mismatch",
+                ProviderError::ModelMismatch {
+                    expected: "gpt-4o".into(),
+                    got: "gpt-3.5".into(),
+                },
+            ),
+            (
+                "sse",
+                ProviderError::Sse {
+                    api: crate::provider::error::SseApi::OpenAi,
+                    detail: "bad frame".into(),
+                },
+            ),
+            (
+                "network",
+                ProviderError::Network {
+                    url: "u".into(),
+                    detail: crate::provider::error::NetworkDetail::Transport("eof".into()),
+                },
+            ),
+            (
+                "empty-response",
+                ProviderError::EmptyResponse { url: "u".into() },
+            ),
+            ("api-429", api(429, "rate limit", None)),
+            ("api-500", api(500, "server error", None)),
+            ("api-400", api(400, "bad request", None)),
+            (
+                "stream-transient",
+                ProviderError::StreamError {
+                    api: crate::provider::error::SseApi::OpenAi,
+                    kind: crate::provider::error::StreamErrorKind::Transient,
+                    detail: "upstream_error".into(),
+                },
+            ),
+            (
+                "stream-unknown",
+                ProviderError::StreamError {
+                    api: crate::provider::error::SseApi::OpenAi,
+                    kind: crate::provider::error::StreamErrorKind::Unknown,
+                    detail: "weird".into(),
+                },
+            ),
+        ];
+        for (name, e) in cases {
+            let by_flag = e.is_retryable();
+            // decide 的三态里，只有 Retry 算「可重试」（Pause/Fail 都不是重发）。
+            let by_table = matches!(p.decide(&e, 0, false), RetryEffect::Retry { .. });
+            assert_eq!(
+                by_flag, by_table,
+                "{name}：is_retryable={by_flag} 与 decide={by_table} 必须一致"
+            );
+        }
     }
 
     /// 400/413 ⇒ Fail（诊断交付，不重发）。

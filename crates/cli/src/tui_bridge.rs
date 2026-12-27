@@ -363,6 +363,29 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
             let lang = crate::tui_style::lang();
             UiAction::Push(Key::AgGuardianPauseNotice.render(lang, &[&attempts.to_string()]))
         }
+        // **S9（安全 L4 / AC5）**：安全事件当场可见（Q4=A 的「当场可见」那一半；
+        // 另一半是 journal `security.event` 落盘）。
+        //
+        // 类目 / 裁决用**稳定短名**（不译）：它们是机器面标识，翻译会让 `grep` 与
+        // 审计对不上号；只有整句外壳按生效语言渲染。
+        RunEvent::SecurityEvent {
+            class,
+            subject,
+            decision,
+            reason,
+            ..
+        } => {
+            let lang = crate::tui_style::lang();
+            UiAction::Push(Key::AgSecurityEvent.render(
+                lang,
+                &[
+                    class.as_str(),
+                    decision.as_str(),
+                    subject.as_str(),
+                    reason.as_str(),
+                ],
+            ))
+        }
     }
 }
 
@@ -1057,5 +1080,48 @@ mod tests {
             }
         }
         crate::tui_style::set_lang(Lang::Zh);
+    }
+    /// **S9 验收 AC5**：安全事件当场可见——三语都不为空，且**类目/裁决用稳定短名**
+    /// （不译：翻译会让 `grep` 与审计对不上号）。
+    #[test]
+    fn s9_security_event_renders_three_langs_with_stable_tokens() {
+        let _g = crate::tui_style::test_lock_globals();
+        let ev = RunEvent::SecurityEvent {
+            class: soxbot_core::agent::SecurityClass::SensitiveOutbound,
+            subject: "evil.example".into(),
+            decision: soxbot_core::agent::SecurityDecision::Denied,
+            reason: "sensitive-outbound".into(),
+            hash: Some("deadbeef".into()),
+        };
+        let st = TuiState::Producing;
+        for lang in [
+            soxbot_core::i18n::Lang::Zh,
+            soxbot_core::i18n::Lang::En,
+            soxbot_core::i18n::Lang::Ja,
+        ] {
+            crate::tui_style::set_lang(lang);
+            let UiAction::Push(line) = translate_run_event(&ev, &st) else {
+                panic!("安全事件必须 Push 一行：{lang:?}");
+            };
+            assert!(!line.is_empty(), "三语都不为空：{lang:?}");
+            // 稳定短名**不译**（机器面锚点）。
+            assert!(
+                line.contains("sensitive_outbound"),
+                "类目短名必须原样出现：{lang:?} → {line}"
+            );
+            assert!(
+                line.contains("denied"),
+                "裁决短名必须原样出现：{lang:?} → {line}"
+            );
+            assert!(
+                line.contains("evil.example"),
+                "对象（host）必须出现：{lang:?} → {line}"
+            );
+            assert!(
+                line.contains("sensitive-outbound"),
+                "原因键必须出现：{lang:?} → {line}"
+            );
+        }
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
     }
 }
