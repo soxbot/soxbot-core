@@ -139,5 +139,5 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 - [x] 独立评审完成且无未决 finding（主会话四维评审 + 业主 A 方案裁决；无 B/M finding，2 m + 1 n 均已登记处置 —— 见 §4）
 - [x] `not_implemented` 已由业主明示接受（或本批无）—— **本批无**（round 4 为 `not_implemented=0`）
 - [x] 版本号已按规则递增并提交（0.12.4 → 0.13.0，`y` 段，Epic 级批次）
-- [ ] tag 已创建并推送
-- [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
+- [x] tag 已创建并推送（`v0.13.0`，annotated，指向 `3c6a47a6`）
+- [x] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
