@@ -1683,10 +1683,19 @@ fn handle_bg_task_event(ev: crate::tui_bridge::BgTaskEvent, bg_tasks: &mut Vec<B
             task_id,
             exit_code,
             summary,
+            death_cause,
             ..
         } => {
             if let Some(row) = bg_tasks.iter_mut().find(|r| r.task_id == task_id) {
-                row.status = BgTaskStatus::Finished { exit_code, summary };
+                // **#224**：我方主动终止（`KilledByUs`，exit = -1）⇒ 树节点保持/标记
+                // Orphaned——不得翻成 Failed（那是「任务自身失败」的语义；Esc 全停路径
+                // 会先收 Orphaned 再收本事件，旧形态把节点从孤儿翻红成失败）。
+                row.status =
+                    if death_cause == soxbot_core::agent::bg_registry::DeathCause::KilledByUs {
+                        BgTaskStatus::Orphaned
+                    } else {
+                        BgTaskStatus::Finished { exit_code, summary }
+                    };
             }
         }
         BgTaskEvent::Orphaned { task_id, command } => {
@@ -2303,6 +2312,19 @@ fn push_event_line_at(
     msg: String,
     at: std::time::Instant,
 ) {
+    // **#224：通道契约「一条 = 一行」的通道级兜底**——环条目不得含换行符（渲染层对
+    // 每条只推一行帧行；换行原样进帧 ⇒ 屏上粘连，#224 根因 4）。生产侧已逐行化
+    // （`compose_tick_notification` 返回 `Vec<String>`）；此处兜住其余可能的多行载荷：
+    // 折成一行（空行丢弃、以 " / " 连接）——宁可折行也不破契约。
+    let msg = if msg.contains('\n') {
+        msg.split('\n')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    } else {
+        msg
+    };
     if let Some(pos) = events.iter().position(|(_, _, m)| *m == msg) {
         let (_, s, m) = events.remove(pos).expect("pos 来自 iter().position()");
         events.push_back((at, s, m)); // 刷新时间戳 + 移到最新位（顺序即「旧→新」）
@@ -2338,6 +2360,35 @@ fn trunc_for_event(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars).collect();
     out.push('…');
     out.trim_end().to_string()
+}
+
+/// **#224（§5.1）**：后台任务通知的 tick 排空——compose 逐行产出 ⇒ 逐条独立环条目。
+///
+/// 旧实现把「任务行 + 升级行」用 `\n` 拼成**一个**字符串当一条推 ⇒ events 通道的
+/// 契约是「一条 = 一行」（渲染层 [`soxbot_shell_tui::render::build_frame`] 对每条只
+/// 推一行帧），换行原样进帧 ⇒ 屏上粘连成「…| 3.3s⚠ 2 consecutive abnormal…」
+/// （#224 根因 4）。现在生产侧逐行 + [`push_event_line_at`] 通道级兜底，两侧同守。
+///
+/// 分级映射（#224）：真实异常 = 红（`EV_ERR`）/ 仅我方终止 = 黄（`EV_WARN`，取消类）
+/// / 全正常 = 绿（`EV_OK`）。返回 `true` = 推了至少一行（调用方据此标 dirty）。
+pub(crate) fn drain_bg_notices(
+    bg: &soxbot_core::agent::bg_registry::BgTaskRegistry,
+    events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>,
+) -> bool {
+    let batch = bg.take_pending_notices();
+    let Some(notice) = bg.compose_tick_notification(&batch, crate::tui_style::lang()) else {
+        return false;
+    };
+    use soxbot_core::agent::bg_registry::NoticeSeverity;
+    let sgr = match notice.severity {
+        NoticeSeverity::Ok => EV_OK,
+        NoticeSeverity::Warn => EV_WARN,
+        NoticeSeverity::Err => EV_ERR,
+    };
+    for line in &notice.lines {
+        push_event_line(events, sgr, line.clone());
+    }
+    !notice.lines.is_empty()
 }
 
 /// RunEvent → 事件行的集中判定（主循环 `translate_run_event` **分发之前**调用）。
@@ -7375,16 +7426,12 @@ pub fn run_tui(
 
         // **S2（#bg-governance）**：后台任务完成通知——每 tick 独立 drain 通知 tap
         // （与 agent loop 的 `finished_rx` 消费互不干扰）：同 tick 多个完成事件合并为
-        // 一条（O3 去抖）；异常死亡 ⇒ 红行带资源摘要；连续 ≥2 次异常 ⇒ 升级提醒。
+        // 一条（O3 去抖）。**#224（§5.1）**：compose 逐行产出 ⇒ 逐条独立环条目
+        // （通道契约「一条 = 一行」），分级映射环色（真实异常=红 / 仅我方终止=黄 /
+        // 全正常=绿）——见 [`drain_bg_notices`]。
         // 关键：不等 Run 下一轮工具调用——Run 空闲（`running.is_none()`）时也生效。
         if let Some(bg) = bg_kill.as_ref() {
-            let batch = bg.take_pending_notices();
-            if let Some(notice) = bg.compose_tick_notification(&batch, crate::tui_style::lang()) {
-                push_event_line(
-                    &mut events,
-                    if notice.abnormal { EV_ERR } else { EV_OK },
-                    notice.text,
-                );
+            if drain_bg_notices(bg, &mut events) {
                 frame_dirty = true;
             }
         }
@@ -7705,7 +7752,9 @@ pub fn run_tui(
                 }
                 crate::tui_bridge::UiAction::BgTask(bg_ev) => {
                     // 业主方案 C（2026-11-06）：后台任务失败/孤儿化 ⇒ current events 行
-                    // （红；任务树终态行会被清理，瞬时行保证「别错过」）。
+                    // （任务树终态行会被清理，瞬时行保证「别错过」）。
+                    // **#224（§5.1）**：分级着色——任务自身失败 = 红 ✗；我方终止
+                    // （孤儿化 / `KilledByUs`）= 黄 ⚠ + `sb` 持久行（见 Orphan 臂）。
                     // 先取告警（借 `bg_ev`），再移交所有权给 `handle_bg_task_event`。
                     let alarm: Option<(String, String)> = match &bg_ev {
                         crate::tui_bridge::BgTaskEvent::Finished {
@@ -7715,9 +7764,12 @@ pub fn run_tui(
                             death_cause,
                             peak_rss_kb,
                             elapsed_ms,
-                        } if *exit_code != 0 => {
+                        } if death_cause.is_abnormal() => {
                             // **S2（#bg-governance）**：异常死亡告警带资源摘要
                             // （死因 · 峰值 RSS · 耗时）——「死得明」。
+                            // **#224**：守卫从 `exit_code != 0` 改为 `is_abnormal()`——
+                            // `KilledByUs`（exit = -1）是我方清理的预期终态，不是任务
+                            // 自身失败，不报红（孤儿化告警已由 Orphan 臂覆盖）。
                             let lang = crate::tui_style::lang();
                             let rss = if *peak_rss_kb == 0 {
                                 soxbot_core::i18n::Key::AgBgRssUnknown.get(lang).to_string()
@@ -7747,13 +7799,21 @@ pub fn run_tui(
                                 ),
                             ))
                         }
-                        crate::tui_bridge::BgTaskEvent::Orphaned { task_id, command } => Some((
-                            EV_ERR.to_string(),
-                            soxbot_core::i18n::Key::TuiEvBgOrphaned.render(
+                        crate::tui_bridge::BgTaskEvent::Orphaned { task_id, command } => {
+                            // **#224（§5.1/AC-1/AC-4）**：双写——环瞬时行（黄）+ `sb` 持久行。
+                            // 持久行不受「任一按键清红行」（`ack_red_events` 只清环）与 TTL
+                            // 到期影响——「被终止、结果未回收」必须立刻可见且可回看
+                            // （业主事故 `33cba976`：两条红行 30s 自消、按键即清，业主误判
+                            // 「机器资源有问题」并丢掉一轮验证结果）。
+                            // 措辞与「任务自身失败」（红 ✗「失败（exit N）」）显式区分。
+                            let msg = soxbot_core::i18n::Key::TuiEvBgOrphaned.render(
                                 crate::tui_style::lang(),
                                 &[task_id, &trunc_for_event(command, 60)],
-                            ),
-                        )),
+                            );
+                            sb.push(&format!("{msg}\n"));
+                            push_event_line(&mut events, EV_WARN, msg);
+                            None
+                        }
                         _ => None,
                     };
                     handle_bg_task_event(bg_ev, &mut bg_tasks);
@@ -24482,6 +24542,17 @@ mod tests {
 
     /// 跑一轮 TUI（可脚本化按键 + 事件流），返回 Mock 后端便于断言帧序列。
     fn run_tui4(keys: Vec<Key>, gate: Option<&str>, events: Vec<RunEvent>) -> MockBackend {
+        run_tui4_with_bg(keys, gate, events, None)
+    }
+
+    /// **#224**：`run_tui4` + 可注入会话级后台注册表（`bg_kill` 通道）——tick 通知
+    /// 链路（`drain_bg_notices` → 环条目 → 帧行）的帧级断言用（TC-BGT-3-2）。
+    fn run_tui4_with_bg(
+        keys: Vec<Key>,
+        gate: Option<&str>,
+        events: Vec<RunEvent>,
+        bg: Option<std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>>,
+    ) -> MockBackend {
         let mut backend = match gate {
             Some(kw) => MockBackend::with_answer_gate(keys, true, kw),
             None => MockBackend::new(keys, true),
@@ -24527,7 +24598,7 @@ mod tests {
             soxbot_core::prompt::SkillRoots::default(),
             None,
             None,
-            None,
+            bg,
         );
 
         assert_eq!(exit, TuiExit::Quit);
@@ -25693,9 +25764,10 @@ mod tests {
         );
     }
 
-    /// A 类 #1：后台任务孤儿化（Run 结束被 kill）⇒ 红色事件行。
+    /// A 类 #1：**#224 更新**——后台任务孤儿化（Run 结束/Esc 全停被 kill）⇒
+    /// 黄 ⚠ 事件行（取消类，非失败红）**+ `sb` 持久行**（双写）。
     #[test]
-    fn ev_bg_task_orphaned_shows_red_event_line() {
+    fn ev_bg_task_orphaned_shows_warning_and_persistent_line() {
         let _g = crate::tui_style::test_lock_globals();
         let events = vec![RunEvent::BackgroundTaskOrphaned {
             task_id: "bg-7".into(),
@@ -25709,6 +25781,201 @@ mod tests {
         assert!(
             backend.frames_contain("后台任务 bg-7 被终止"),
             "应有孤儿化事件行"
+        );
+        // #224：持久面（docs/已提交行）也必须有——环行会被 TTL/按键清走，持久行不会。
+        assert!(
+            backend.docs_contain("后台任务 bg-7 被终止"),
+            "孤儿化必须双写 sb 持久行（#224 §5.1）"
+        );
+    }
+
+    /// **#224 TC-BGT-4-1（AC-4）**：孤儿化行在「任意真实按键」之后仍在记录面——
+    /// `ack_red_events` 只清环（瞬时行），`sb` 持久行不受影响；且措辞与
+    /// 「任务自身失败」（✗「失败（exit N）」）不同。
+    ///
+    /// 回归语义：修复前孤儿化**只**走环（红、按键即清、30s TTL）——业主在事故
+    /// `33cba976` 里敲了一个键就永远失去了「任务被终止」的唯一提示。
+    /// 反向验证（修复前代码上实跑转红）：✅ 2026-12-27 在 main 上实跑确认。
+    #[test]
+    fn tc_bgt_4_1_orphaned_line_survives_keypress() {
+        let _g = crate::tui_style::test_lock_globals();
+        // 'x' = 真实按键（非鼠标/非 Enter）⇒ 触发 ack_red_events 清环。
+        // 断言不依赖按键与事件的先后：持久行在 `sb`，与环清理无关——这正是修复点。
+        let keys = text_keys("目标")
+            .into_iter()
+            .chain([Key::Enter, Key::Char('x')])
+            .collect();
+        let backend = run_tui4(
+            keys,
+            None,
+            vec![RunEvent::BackgroundTaskOrphaned {
+                task_id: "bg-7".into(),
+                command: "sleep 60".into(),
+            }],
+        );
+        assert!(
+            backend.docs_contain("后台任务 bg-7 被终止"),
+            "按键清环后持久行必须仍在记录面（#224 AC-4）"
+        );
+        assert!(
+            !backend.docs_contain("后台任务 bg-7 失败"),
+            "措辞须与任务自身失败区分（那是 ✗「失败（exit N）」）"
+        );
+    }
+
+    /// **#224 TC-BGT-3-2（AC-3）**：tick 通知的帧级对账——任务死因行与升级行是
+    /// **两条独立帧行**；任何帧行不得粘连（帧内除 `\r\n` 行分隔外不得有裸换行——
+    /// 修复前 compose 拼含 `\n` 的单串 ⇒ 「…| 3.3s⚠ 2 consecutive…」粘在一行）。
+    ///
+    /// 真实路径：两个自杀任务（signal 9，非我方 kill）⇒ 连击 2 ⇒ 升级行必现。
+    /// 反向验证（修复前代码上实跑转红，挂在「帧内裸换行」断言）：✅ 2026-12-27。
+    #[test]
+    fn tc_bgt_3_2_notice_lines_are_separate_frame_lines() {
+        let _g = crate::tui_style::test_lock_globals();
+        let dir = std::env::temp_dir().join("bg-tcbgt32-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let bg = std::sync::Arc::new(
+            soxbot_core::agent::bg_registry::BgTaskRegistry::with_concurrency(
+                dir.clone(),
+                std::env::temp_dir(),
+                4,
+            ),
+        );
+        // 注册即开跑（监控线程独立于 TUI）：`kill -9 $$` 毫秒级自杀 ⇒ 通知必在
+        // runner 的 250ms 窗口内进入 tap，主循环每 tick drain。
+        bg.register("kill -9 $$").expect("注册 1 应成功");
+        bg.register("kill -9 $$").expect("注册 2 应成功");
+        let backend = run_tui4_with_bg(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            vec![],
+            Some(std::sync::Arc::clone(&bg)),
+        );
+        bg.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let frames = backend.frames_text();
+        assert!(!frames.is_empty(), "应有帧产出");
+        // ① 通道契约：帧 = 行以 `\r\n` 连接；去掉分隔后不得再有裸 `\n`
+        //    （裸换行 = 有条目把多行塞进了一条 ⇒ 粘连的物理形态）。
+        for f in &frames {
+            assert!(
+                !f.replace("\r\n", "").contains('\n'),
+                "帧内出现裸换行（通道契约破坏）：{:?}",
+                f.chars().take(160).collect::<String>()
+            );
+        }
+        // ② 任务死因行与升级行都出现，且各自独立成行。
+        let all_lines: Vec<&str> = frames.iter().flat_map(|f| f.lines()).collect();
+        assert!(
+            all_lines
+                .iter()
+                .any(|l| l.contains("[bg-1]") && l.contains("信号 9")),
+            "应有任务死因行（signal 9）"
+        );
+        assert!(
+            all_lines.iter().any(|l| l.contains("连续 2 次")),
+            "连击 2 ⇒ 应有升级行"
+        );
+        // ③ 无粘连：没有任何一行同时含资源摘要与升级措辞。
+        assert!(
+            !all_lines
+                .iter()
+                .any(|l| (l.contains("MiB") || l.contains("RSS")) && l.contains("连续")),
+            "存在粘连行（任务行与升级行挤在一行）"
+        );
+    }
+
+    /// **#224 TC-BGT-3-1 通道级配套**：`push_event_line` 的多行载荷兜底——折成一行
+    /// （空行丢弃、以 " / " 连接），环条目永不含换行符（「一条 = 一行」契约）。
+    #[test]
+    fn tc_bgt_push_event_line_folds_multiline() {
+        let mut ev: std::collections::VecDeque<(std::time::Instant, String, String)> =
+            std::collections::VecDeque::new();
+        push_event_line(&mut ev, EV_ERR, "line1\n\nline2  \nline3".into());
+        assert_eq!(ev.len(), 1, "多行载荷仍是一条");
+        let (_, sgr, msg) = ev.front().expect("一条在环");
+        assert_eq!(sgr, EV_ERR);
+        assert!(!msg.contains('\n'), "环条目不得含换行符：{msg:?}");
+        assert_eq!(msg, "line1 / line2 / line3", "空行丢弃、以 ' / ' 连接");
+    }
+
+    /// **#224**：`drain_bg_notices` 分级映射的**真实路径**——全正常 ⇒ 绿线；
+    /// 仅我方终止（Run 结束清理序列杀）⇒ 黄线（取消类）。红线（真实异常）由
+    /// TC-BGT-3-2 覆盖；本例补 Ok/Warn 两态 + 死因标签「由 soxbot 主动终止」。
+    #[test]
+    fn tc_bgt_drain_maps_severity_to_ring_colors() {
+        let dir = std::env::temp_dir().join("bg-tcbgt-drain-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let bg =
+            soxbot_core::agent::bg_registry::BgTaskRegistry::new(dir.clone(), std::env::temp_dir());
+        let mut ev: std::collections::VecDeque<(std::time::Instant, String, String)> =
+            std::collections::VecDeque::new();
+
+        // ① 全正常（echo hi ⇒ exit 0）⇒ 绿线。
+        bg.register("echo hi").expect("注册应成功");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !drain_bg_notices(&bg, &mut ev) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "exit 0 通知应在 10s 内进入 tap"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (_, sgr, msg) = ev.back().expect("通知行");
+        assert_eq!(sgr, EV_OK, "全正常 ⇒ 绿");
+        assert!(msg.contains("[bg-1]") && !msg.contains('\n'), "{msg}");
+
+        // ② 仅我方终止（sleep 30 + kill_all = Run 结束清理同序）⇒ 黄线。
+        bg.register("sleep 30").expect("注册 2 应成功");
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        bg.kill_all();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !drain_bg_notices(&bg, &mut ev) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "KilledByUs 通知应在 10s 内进入 tap"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (_, sgr, msg) = ev.back().expect("通知行");
+        assert_eq!(sgr, EV_WARN, "仅我方终止 ⇒ 黄（取消类，非失败红）");
+        assert!(
+            msg.contains("由 soxbot 主动终止"),
+            "死因标签须自明「不是任务的错」：{msg}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **#224**：`Finished` 携 `KilledByUs`（我方终止，exit = -1）⇒ **不报红**——
+    /// 「失败（exit N）」是任务自身失败的语义；孤儿化告警由 Orphaned 事件承担，
+    /// 任务树节点保持 Orphaned（不翻 Failed）。反向验证：修复前守卫是
+    /// `exit_code != 0` ⇒ -1 命中 ⇒ 红「失败」行出现 ⇒ 本例转红。
+    #[test]
+    fn tc_bgt_finished_killed_by_us_is_not_red_failure() {
+        let _g = crate::tui_style::test_lock_globals();
+        let events = vec![
+            RunEvent::BackgroundTaskStarted {
+                task_id: "bg-9".into(),
+                command: "sleep 60".into(),
+            },
+            RunEvent::BackgroundTaskFinished {
+                task_id: "bg-9".into(),
+                exit_code: -1,
+                summary: String::new(),
+                death_cause: soxbot_core::agent::bg_registry::DeathCause::KilledByUs,
+                peak_rss_kb: 2048,
+                elapsed_ms: 3000,
+            },
+        ];
+        let backend = run_tui4(
+            text_keys("目标").into_iter().chain([Key::Enter]).collect(),
+            None,
+            events,
+        );
+        assert!(
+            !backend.frames_contain("后台任务 bg-9 失败"),
+            "我方终止不得报红「失败」（#224 §5.1 措辞/着色区分）"
         );
     }
 

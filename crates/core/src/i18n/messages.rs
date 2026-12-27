@@ -2706,11 +2706,15 @@ catalog! { Key:
         en: "✗ background task {} failed (exit {}): {}",
         ja: "✗ バックグラウンドタスク {} 失敗（exit {}）：{}"
     },
-    /// 后台任务孤儿化告警（Run 结束时未完成被 kill；红）。
+    /// 后台任务孤儿化告警（Run 结束/Esc 全停时未完成被 kill；黄——取消类，非失败）。
+    ///
+    /// **#224（§5.1）重措辞**：旧文「未随会话完成」误导（业主以为会话/机器出了问题）；
+    /// 新文明确「未完成即收掉，结果未回收」——与我方清理语义一致，且与任务自身失败
+    /// （`TuiEvBgFailed`「失败（exit N）」红行）措辞区分。
     TuiEvBgOrphaned = {
-        zh: "✗ 后台任务 {} 被终止（未随会话完成）：{}",
-        en: "✗ background task {} was killed (not finished before session ended): {}",
-        ja: "✗ バックグラウンドタスク {} は終了されました（セッション終了時に未完了）：{}"
+        zh: "⚠ 后台任务 {} 被终止（未完成即收掉，结果未回收）：{}",
+        en: "⚠ background task {} was terminated (ended before completion; result discarded): {}",
+        ja: "⚠ バックグラウンドタスク {} が未完了のまま終了されました（結果は破棄）：{}"
     },
     /// **S2（#bg-governance）**：后台任务完成/死亡通知行（资源摘要：死因 · 峰值 RSS · 耗时）。
     ///
@@ -2749,6 +2753,15 @@ catalog! { Key:
         zh: "超资源上限被终止",
         en: "terminated by resource limit",
         ja: "リソース上限超過で終了"
+    },
+    /// **#224（§5.1/§5.2）**：死因——我方主动终止（Run 结束清理 / Esc 全停 / Drop 兜底）。
+    ///
+    /// 与「任务自身失败」显式区分（业主事故 `33cba976`：旧形态报 signal 15 并被计成
+    /// 异常连击 ⇒ 误报「机器资源不足」）。文案自明：读者无需上下文即知「不是任务的错」。
+    AgBgCauseKilledByUs = {
+        zh: "由 soxbot 主动终止（非任务自身失败）",
+        en: "terminated by soxbot (not a task failure)",
+        ja: "soxbot による能動終了（タスク自身の失敗ではない）"
     },
     /// **S3（#bg-governance）**：超资源上限收口标注（附生效上限：RSS MiB / CPU 秒）。
     AgBgResourceLimitHit = {
