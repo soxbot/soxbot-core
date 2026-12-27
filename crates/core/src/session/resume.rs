@@ -102,24 +102,72 @@ impl fmt::Display for ResumeError {
 
 impl std::error::Error for ResumeError {}
 
-/// 已知事件白名单（F-7）：M1a 既有词汇 + AgentEvent 三态 + M1b 节点生命周期。
+/// 已知事件白名单（F-7）：journal **生产写入点**产出的全部 kind 的单一真源。
 ///
-/// #151：补登 `tool.call.finished`（既有遗漏——journal 由 runtime 写入但白名单未列）
-/// 与 `advising.finished`（顾问完成事件），保 AC-8「回放 = 实发一致」。
+/// #151 / #201 的教训：旧实现是「每次撞上一个未知 kind 就补一个」，从未做过**全集对账**
+/// ⇒ 实测累积 31 个未登记 kind（`run.stall` / `round.started` / `delegate.spawned` …，
+/// 见本批 backlog S11）。危害不是 fail-closed 返回错误，而是 `replay` 匹配落入
+/// `unreachable!()` 而 **panic**。故本表改为全集对账（两条 `seam_*` 测试机械化守门）：
+///
+/// * `seam_journal_producers_are_all_whitelisted`：`make_journal_sink` 的 kind 表
+///   与 `crates/**/src/**/*.rs` 里生产 `append_event` 的 kind 字面量都必须 ⊆ 本表；
+/// * `seam_every_known_kind_replays_without_panic`：本表逐条喂给 `replay`，任一条在
+///   match 里缺臂 ⇒ panic ⇒ 测试红（这是「白名单与 match 必须同步」的机械守门，
+///   取代原先只靠注释声明的纪律）。
+///
+/// 顺序保持字典序，便于人眼对账。
 const KNOWN_KINDS: &[&str] = &[
-    "run.queued",
-    "run.queue",
-    "tool.call.started",
-    "tool.call.finished",
+    "approval-assist",
     "advising.finished",
-    // #201 S2：终局语义化原因（journal 由 runtime 写入——白名单同步，#151 遗漏判例）。
-    "run.stop_reason",
-    "queued",
     "ask_user",
-    "waiting_input",
-    "node.started",
+    "bg.task.finished",
+    "compact.params",
+    "constraint.lifecycle",
+    "context.compacted",
+    "delegate.finished",
+    "delegate.resumed",
+    "delegate.spawn_started",
+    "delegate.spawned",
+    "delegate.verdict",
+    "handover.received",
+    "handover.sent",
+    "intent-route",
     "node.finished",
+    "node.started",
+    "prestep.rejected",
+    "queued",
+    "round.started",
+    "run.cancelled",
+    "run.failed",
+    "run.finished",
+    "run.guardian_paused",
+    "run.notices",
+    "run.queue",
+    "run.queued",
+    "run.retrying",
+    "run.stall",
+    "run.stop_reason",
+    "run.thinking_degraded",
+    // 前置登记：本批 S9 将产出的安全事件行（尚未有写入点，先入表防后续漏登记）。
+    "security.event",
+    "shell_command",
+    "steer.injected",
+    "stream.interrupted",
+    "subagent.finished",
+    "subagent.started",
+    "timeout.escalated",
+    "tool.call.finished",
+    "tool.call.started",
+    "toolset.changed",
+    "wait.completed",
+    "waiting_input",
 ];
+
+/// 回放白名单只读视图（接缝对拍与 RPC 侧共用；**勿在别处复制本表**）。
+#[must_use]
+pub fn known_kinds() -> &'static [&'static str] {
+    KNOWN_KINDS
+}
 
 /// 从 journal 事件流重建 Run 记账（被动；fail-closed）。
 ///
@@ -197,13 +245,48 @@ pub fn replay(events: &[EventRecord]) -> Result<ResumeState, ResumeError> {
                     },
                 );
             }
-            // #201 S2：确认可读（记账归既有路径——白名单只保证「读得懂」）。
+            // 「确认可读」臂：**逐条显式列出**（不用 `other` 兜底——见文件末
+            // `unreachable!()` 的纪律说明）。含义是「本 kind 语义与 Run 记账无关，
+            // 回放只确认读得懂，不重建状态」。
             //
-            // ★ 本臂修的是一个**既有缺陷**（非 #201 引入）：`tool.call.finished` /
-            //   `advising.finished` 早已登记进 `KNOWN_KINDS`（#151 补登），却从未在
-            //   本 match 中出现 ⇒ 一旦回放到这两类事件就落 `other =>` 的
-            //   `unreachable!()` **panic**。此处一并归入「确认可读」臂。
-            "run.stop_reason" | "advising.finished" | "tool.call.finished" => {}
+            // ★ 逐个列出而非用通配：若有人把某 kind 加进 `KNOWN_KINDS` 却忘在本
+            //   match 里出现，就会落 `unreachable!()` panic —— 这条失败是**期望的**
+            //   （`seam_every_known_kind_replays_without_panic` 会先把它抓出来）。
+            "run.stop_reason"
+            | "advising.finished"
+            | "tool.call.finished"
+            | "approval-assist"
+            | "bg.task.finished"
+            | "compact.params"
+            | "constraint.lifecycle"
+            | "context.compacted"
+            | "delegate.finished"
+            | "delegate.resumed"
+            | "delegate.spawn_started"
+            | "delegate.spawned"
+            | "delegate.verdict"
+            | "handover.received"
+            | "handover.sent"
+            | "intent-route"
+            | "prestep.rejected"
+            | "round.started"
+            | "run.cancelled"
+            | "run.failed"
+            | "run.finished"
+            | "run.guardian_paused"
+            | "run.notices"
+            | "run.retrying"
+            | "run.stall"
+            | "run.thinking_degraded"
+            | "security.event"
+            | "shell_command"
+            | "steer.injected"
+            | "stream.interrupted"
+            | "subagent.finished"
+            | "subagent.started"
+            | "timeout.escalated"
+            | "toolset.changed"
+            | "wait.completed" => {}
             "run.queued" | "run.queue" | "tool.call.started" | "queued" | "ask_user"
             | "waiting_input" => {
                 // M1a 词汇：重放器只确认可读，记账归既有 store.resume 消息回放路径。
@@ -382,5 +465,313 @@ mod tests {
             replay(&[ev(1, "node.finished", json!({"node_id": "a"}))]),
             Err(ResumeError::BadPayload { .. })
         ));
+    }
+
+    /// **接缝①：白名单覆盖全部 journal 生产写入点**（S11 全集对账）。
+    ///
+    /// 判据两侧都从**真实代码**取，不手工抄表：
+    /// * 左：`make_journal_sink` 的 `Some(("kind", …))` 字面量；
+    /// * 右：全仓 `crates/**/src/**/*.rs` 里生产代码 `append_event(…, "kind", …)` 的
+    ///   第 2 实参字面量。
+    ///
+    /// 两侧都**跳过 `#[cfg(test)]` 块**与注释/字符串内容——测试代码里的 kind 字面量
+    /// 不构成生产事实（本文件自己的 `ev()` 构造与各测试夹具就在测试块内）。
+    ///
+    /// 为什么必须扫源码而不是只测 sink：`make_journal_sink` 之外还有 11 类 kind
+    /// （`compact.params` / `delegate.spawned` / `intent-route` / `handover.sent` …）
+    /// 由各调用点直写 journal，旧的「只测 sink」覆盖不到它们。
+    #[test]
+    fn seam_journal_producers_are_all_whitelisted() {
+        let mut produced: Vec<String> = Vec::new();
+
+        // 左：make_journal_sink 的 kind 字面量（取自 runtime 真实源码）。
+        let run_src = include_str!("../../../runtime/src/run.rs");
+        produced.extend(sink_kinds(run_src));
+
+        // 右：全仓生产代码的 append_event 第 2 实参字面量。
+        let mut scanned = 0usize;
+        for (_path, src) in workspace_sources() {
+            scanned += 1;
+            produced.extend(append_event_kinds(&src));
+        }
+        assert!(scanned >= 160, "扫描面过小（{scanned} 个源文件），判据失效");
+        assert!(!produced.is_empty(), "未扫到任何生产 kind ⇒ 扫描器失效");
+
+        produced.sort();
+        produced.dedup();
+
+        let known: std::collections::BTreeSet<&str> = KNOWN_KINDS.iter().copied().collect();
+        let missing: Vec<&String> = produced
+            .iter()
+            .filter(|k| !known.contains(k.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "journal 生产写入点产出了白名单外的 kind（回放会 panic）：{missing:?}\n\
+             ⇒ 把下列 kind 登记进 KNOWN_KINDS 并在 replay 的 match 里加臂：{missing:?}"
+        );
+    }
+
+    /// **接缝②：白名单每一条都能被 `replay` 读到（不 panic）**。
+    ///
+    /// 喂 `KNOWN_KINDS` 的**每一条**（`node.*` 需要合法负载，故给最小合法载荷）。
+    /// 若某 kind 入了白名单却漏在 `replay` 的 match 里，就会落 `unreachable!()` panic
+    /// ⇒ 本测试红。这取代了原先「白名单与 match 必须同步」只靠注释声明的纪律
+    /// （#151 / #201 两次都是靠人撞上才发现）。
+    #[test]
+    fn seam_every_known_kind_replays_without_panic() {
+        for kind in KNOWN_KINDS {
+            let payload = match *kind {
+                "node.started" => json!({ "node_id": "probe" }),
+                "node.finished" => json!({ "node_id": "probe", "ok": true }),
+                _ => json!({}),
+            };
+            let r = replay(&[ev(1, kind, payload)]);
+            assert!(
+                r.is_ok(),
+                "白名单内的 kind `{kind}` 回放失败（match 缺臂或负载判据过严）：{:?}",
+                r.err()
+            );
+        }
+    }
+
+    /// 「此处是代码（非注释、非字符串内容）」的字节位图。
+    ///
+    /// ★ **不改动原文偏移**：返回与 `src` 等长的 `Vec<bool>`，`true` 表示该字节位于
+    ///   代码区。所有扫描都基于 `(src, mask)` 二元组——早期实现试图「把注释/字符串
+    ///   替换成空格」再扫，但多字节字符被换成单字节后**字节偏移与原文错位**，随后任何
+    ///   `&src[a..b]` 切片都会切在 char 边界外 panic（本仓实测踩过两次）。
+    fn code_mask(src: &str) -> Vec<bool> {
+        let b = src.as_bytes();
+        let n = b.len();
+        let mut code = vec![true; n];
+        let mut i = 0;
+        while i < n {
+            if b[i] == b'/' && i + 1 < n && b[i + 1] == b'/' {
+                while i < n && b[i] != b'\n' {
+                    code[i] = false;
+                    i += 1;
+                }
+            } else if b[i] == b'/' && i + 1 < n && b[i + 1] == b'*' {
+                let mut j = i;
+                while j + 1 < n && !(b[j] == b'*' && b[j + 1] == b'/') {
+                    code[j] = false;
+                    j += 1;
+                }
+                let end = (j + 2).min(n);
+                for k in i..end {
+                    code[k] = false;
+                }
+                i = end;
+            } else if b[i] == b'"' {
+                // 字符串内容为数据（非代码）；定界符本身也算数据。
+                code[i] = false;
+                i += 1;
+                while i < n {
+                    if b[i] == b'\\' {
+                        code[i] = false;
+                        if i + 1 < n {
+                            code[i + 1] = false;
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    let is_close = b[i] == b'"';
+                    code[i] = false;
+                    i += 1;
+                    if is_close {
+                        break;
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+        code
+    }
+
+    /// 在「代码区」内查子串首次出现（返回字节偏移）。
+    fn find_code(hay: &str, mask: &[bool], needle: &str, from: usize) -> Option<usize> {
+        let mut at = from;
+        while let Some(pos) = hay[at..].find(needle) {
+            let p = at + pos;
+            if mask[p..p + needle.len()].iter().all(|c| *c) {
+                return Some(p);
+            }
+            at = p + 1;
+        }
+        None
+    }
+
+    /// 从 `start` 起找 item 结束偏移（字节）：先遇代码区 `{` ⇒ 配平到对应 `}`；
+    /// 先遇代码区 `;` ⇒ 到分号。
+    fn item_end(src: &str, mask: &[bool], start: usize) -> usize {
+        let b = src.as_bytes();
+        let mut depth: isize = 0;
+        let mut started = false;
+        let mut i = start;
+        while i < b.len() {
+            if mask[i] {
+                match b[i] {
+                    b'{' => {
+                        depth += 1;
+                        started = true;
+                    }
+                    b'}' => {
+                        depth -= 1;
+                        if depth <= 0 && started {
+                            return i + 1;
+                        }
+                    }
+                    b';' if !started => return i + 1,
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        b.len()
+    }
+
+    /// 剔除 `#[cfg(test)]` 块后的源码（用于 append_event 扫描）。
+    fn strip_cfg_test(src: &str) -> String {
+        let mask = code_mask(src);
+        let mut cuts: Vec<(usize, usize)> = Vec::new();
+        let mut from = 0usize;
+        while let Some(at) = find_code(src, &mask, "#[cfg(test)]", from) {
+            let end = item_end(src, &mask, at + "#[cfg(test)]".len());
+            cuts.push((at, end));
+            from = end.max(at + 1);
+        }
+        if cuts.is_empty() {
+            return src.to_string();
+        }
+        let mut out = String::with_capacity(src.len());
+        let mut last = 0usize;
+        for (a, b) in cuts {
+            out.push_str(&src[last..a]);
+            last = b;
+        }
+        out.push_str(&src[last..]);
+        out
+    }
+
+    /// `make_journal_sink` 体内 `Some(("kind", …))` 的 kind 字面量。
+    fn sink_kinds(run_src: &str) -> Vec<String> {
+        let mask = code_mask(run_src);
+        let Some(at) = find_code(run_src, &mask, "fn make_journal_sink", 0) else {
+            return Vec::new();
+        };
+        let Some(rel) = run_src[at..]
+            .bytes()
+            .enumerate()
+            .find_map(|(o, c)| (c == b'{' && mask[at + o]).then_some(at + o))
+        else {
+            return Vec::new();
+        };
+        let end = item_end(run_src, &mask, rel);
+        let body = &run_src[rel..end];
+        let body_mask = &mask[rel..end];
+        let mut out = Vec::new();
+        // ★ 查找串只到 `Some((`（全为代码区字节）；**不能把 `"` 写进查找串**——
+        //   引号被 `code_mask` 标为非代码区，`find_code` 会永远匹配不上（反向验证
+        //   实测踩过：删掉一个 kind 后测试仍绿，说明本函数返回空集）。
+        let mut from = 0usize;
+        while let Some(p) = find_code(body, body_mask, "Some((", from) {
+            let mut k = p + "Some((".len();
+            while k < body.len() && (body.as_bytes()[k] as char).is_whitespace() {
+                k += 1;
+            }
+            if body.as_bytes().get(k) != Some(&b'"') {
+                from = p + 1;
+                continue;
+            }
+            if let Some(q) = body[k + 1..].find('"') {
+                out.push(body[k + 1..k + 1 + q].to_string());
+                from = k + 1 + q + 1;
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    /// `append_event(` 的第 2 实参为字面量时取其 kind（只看代码区）。
+    fn append_event_kinds(src: &str) -> Vec<String> {
+        let stripped = strip_cfg_test(src);
+        let mask = code_mask(&stripped);
+        let b = stripped.as_bytes();
+        let mut out = Vec::new();
+        let mut from = 0usize;
+        while let Some(at) = find_code(&stripped, &mask, "append_event(", from) {
+            let after = at + "append_event(".len();
+            let mut depth: isize = 1;
+            let mut commas = 0usize;
+            let mut i = after;
+            let mut arg2 = None;
+            while i < b.len() {
+                if mask[i] {
+                    match b[i] {
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        b',' if depth == 1 => {
+                            commas += 1;
+                            if commas == 1 {
+                                let mut j = i + 1;
+                                while j < b.len() && (b[j] as char).is_whitespace() {
+                                    j += 1;
+                                }
+                                arg2 = Some(j);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                i += 1;
+            }
+            let Some(s) = arg2 else {
+                from = after;
+                continue;
+            };
+            if b.get(s) == Some(&b'"')
+                && let Some(q) = stripped[s + 1..].find('"')
+            {
+                out.push(stripped[s + 1..s + 1 + q].to_string());
+            }
+            from = s.max(after);
+        }
+        out
+    }
+
+    /// 工作区全部 `crates/**/src/**/*.rs` 源码（运行时读盘；扫描面即生产面）。
+    fn workspace_sources() -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs")
+                    && p.to_string_lossy().contains("/src/")
+                    && let Ok(s) = std::fs::read_to_string(&p)
+                {
+                    out.push((p.to_string_lossy().to_string(), s));
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates/core 的父目录")
+            .to_path_buf();
+        let mut out = Vec::new();
+        walk(&root, &mut out);
+        out
     }
 }
