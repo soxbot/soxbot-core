@@ -262,6 +262,84 @@ struct ModelsConfigDe {
     providers: BTreeMap<String, ProviderDe>,
 }
 
+/// `baseUrl` scheme 校验（S7 单一判定点）。
+///
+/// 规则（`localhost` / `127.0.0.1` / `::1` / `[::1]` 例外，供本地 mock 与自托管模型）：
+/// - 可解析且 scheme == `https` ⇒ 通过；
+/// - **本地** host ⇒ 通过（http 也行：不出机器）；
+/// - **非本地** http ⇒ [`ConfigErrorKind::InsecureBaseUrl`]（fail-closed）；
+/// - 其余不可解析 / 非 http(s) scheme ⇒ [`ConfigErrorKind::MalformedBaseUrl`]（不猜）。
+fn validate_base_url_scheme(
+    provider: &str,
+    base_url: &str,
+    path: &Path,
+) -> Result<(), ProviderError> {
+    let fail = |kind: ConfigErrorKind| ProviderError::Config {
+        kind,
+        path: ConfigPath::File(path.to_path_buf()),
+    };
+    // 手写解析（不引 URL 库）：只需 scheme + host 两项，且要**原样**保留 base_url 回显。
+    let lower = base_url.trim().to_ascii_lowercase();
+    let (scheme, rest) = match lower.split_once("://") {
+        Some((s, r)) => (s, r),
+        None => {
+            return Err(fail(ConfigErrorKind::MalformedBaseUrl {
+                provider: provider.to_string(),
+                base_url: base_url.to_string(),
+            }));
+        }
+    };
+    if scheme != "http" && scheme != "https" {
+        return Err(fail(ConfigErrorKind::MalformedBaseUrl {
+            provider: provider.to_string(),
+            base_url: base_url.to_string(),
+        }));
+    }
+    // host 提取：去掉 userinfo、path/query/fragment，再去掉端口。
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = match authority.rsplit_once('@') {
+        Some((_, h)) => h,
+        None => authority,
+    };
+    let host = if host_port.starts_with('[') {
+        // IPv6 字面量：`[::1]:8080` ⇒ `[::1]`。
+        match host_port.find(']') {
+            Some(i) => &host_port[..=i],
+            None => host_port,
+        }
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err(fail(ConfigErrorKind::MalformedBaseUrl {
+            provider: provider.to_string(),
+            base_url: base_url.to_string(),
+        }));
+    }
+    if scheme == "https" || is_local_host(host) {
+        return Ok(());
+    }
+    Err(fail(ConfigErrorKind::InsecureBaseUrl {
+        provider: provider.to_string(),
+        base_url: base_url.to_string(),
+    }))
+}
+
+/// 是否是本机地址（http 也安全：不出机器）。
+///
+/// 覆盖 `localhost`（含 `*.localhost`）、`127.0.0.0/8`、IPv6 回环 `::1` / `[::1]`。
+fn is_local_host(host: &str) -> bool {
+    let h = host.trim_matches(|c| c == '[' || c == ']');
+    if h == "localhost" || h.ends_with(".localhost") || h == "::1" {
+        return true;
+    }
+    // 127.0.0.0/8：首段是 127 即视为本机（覆盖 127.0.0.1 / 127.1.2.3 等写法）。
+    match h.parse::<std::net::Ipv4Addr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => false,
+    }
+}
+
 impl ModelsConfig {
     /// 从文件加载并校验（R13 fail-closed：`apiKey` 非 `$` 引用即错）。
     pub fn load(path: &Path) -> Result<ModelsConfig, ProviderError> {
@@ -372,80 +450,85 @@ impl ModelsConfig {
                     path: ConfigPath::File(path.to_path_buf()),
                 });
             }
-            providers.insert(
-                name.clone(),
-                Provider {
-                    api,
-                    base_url: p.base_url,
-                    api_key_ref,
-                    auth,
-                    // #176 T3：apiVersion 仅 azure-openai 语义生效；其他 api 携带 ⇒ 忽略
-                    // （前向兼容，与未知键容忍同风格）。评审 m-A4：值先 trim 再判空。
-                    api_version: if api == Api::AzureOpenai {
-                        p.api_version
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    } else {
-                        None
-                    },
-                    models: {
-                        let mut out = BTreeMap::new();
-                        for (id, m) in p.models {
-                            // thinkingMode：缺省 = budget（老行为）；非法值 fail-loud（不静默回退）。
-                            let thinking_mode = match m.thinking_mode.as_deref() {
-                                None => super::thinking::ThinkingMode::Budget,
-                                Some(raw) => match super::thinking::ThinkingMode::parse(raw) {
-                                    Some(mode) => mode,
-                                    None => {
-                                        return Err(ProviderError::Config {
-                                            kind: ConfigErrorKind::InvalidThinkingMode {
-                                                provider: name.clone(),
-                                                model: id.clone(),
-                                                value: raw.to_string(),
-                                            },
-                                            path: ConfigPath::File(path.to_path_buf()),
-                                        });
-                                    }
-                                },
-                            };
-                            let role = match m.role.as_deref() {
-                                None => ModelRole::default(),
-                                Some(raw) => match ModelRole::parse(raw) {
-                                    Some(r) => r,
-                                    None => {
-                                        return Err(ProviderError::Config {
-                                            kind: ConfigErrorKind::InvalidRole {
-                                                provider: name.clone(),
-                                                model: id.clone(),
-                                                value: raw.to_string(),
-                                            },
-                                            path: ConfigPath::File(path.to_path_buf()),
-                                        });
-                                    }
-                                },
-                            };
-                            out.insert(
-                                id,
-                                ModelDef {
-                                    name: m.name,
-                                    reasoning: m.reasoning,
-                                    context_window: m.context_window,
-                                    max_tokens: m.max_tokens,
-                                    supports_tools: m.supports_tools,
-                                    image_auto_resize: m
-                                        .images
-                                        .as_ref()
-                                        .and_then(|i| i.auto_resize),
-                                    rank: m.rank,
-                                    thinking_mode,
-                                    role,
-                                },
-                            );
-                        }
-                        out
-                    },
+            let provider = Provider {
+                api,
+                base_url: p.base_url,
+                api_key_ref,
+                auth,
+                // #176 T3：apiVersion 仅 azure-openai 语义生效；其他 api 携带 ⇒ 忽略
+                // （前向兼容，与未知键容忍同风格）。评审 m-A4：值先 trim 再判空。
+                api_version: if api == Api::AzureOpenai {
+                    p.api_version
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
                 },
-            );
+                models: {
+                    let mut out = BTreeMap::new();
+                    for (id, m) in p.models {
+                        // thinkingMode：缺省 = budget（老行为）；非法值 fail-loud（不静默回退）。
+                        let thinking_mode = match m.thinking_mode.as_deref() {
+                            None => super::thinking::ThinkingMode::Budget,
+                            Some(raw) => match super::thinking::ThinkingMode::parse(raw) {
+                                Some(mode) => mode,
+                                None => {
+                                    return Err(ProviderError::Config {
+                                        kind: ConfigErrorKind::InvalidThinkingMode {
+                                            provider: name.clone(),
+                                            model: id.clone(),
+                                            value: raw.to_string(),
+                                        },
+                                        path: ConfigPath::File(path.to_path_buf()),
+                                    });
+                                }
+                            },
+                        };
+                        let role = match m.role.as_deref() {
+                            None => ModelRole::default(),
+                            Some(raw) => match ModelRole::parse(raw) {
+                                Some(r) => r,
+                                None => {
+                                    return Err(ProviderError::Config {
+                                        kind: ConfigErrorKind::InvalidRole {
+                                            provider: name.clone(),
+                                            model: id.clone(),
+                                            value: raw.to_string(),
+                                        },
+                                        path: ConfigPath::File(path.to_path_buf()),
+                                    });
+                                }
+                            },
+                        };
+                        out.insert(
+                            id,
+                            ModelDef {
+                                name: m.name,
+                                reasoning: m.reasoning,
+                                context_window: m.context_window,
+                                max_tokens: m.max_tokens,
+                                supports_tools: m.supports_tools,
+                                image_auto_resize: m.images.as_ref().and_then(|i| i.auto_resize),
+                                rank: m.rank,
+                                thinking_mode,
+                                role,
+                            },
+                        );
+                    }
+                    out
+                },
+            };
+            // **S7**（`plan-longrun-stability`）：`baseUrl` 必须 https（本地例外）。
+            //
+            // 放在 provider 条目构造**之后**：其余校验（api / baseUrl 非空 /
+            // apiVersion / 凭据 / models）保持既有的报错优先级与文案，本项是
+            // **追加的安全闸门**，不打乱既有诊断顺序。
+            //
+            // 为什么必须拦：非 https 时 API key 放在请求头、prompt 与模型响应全在
+            // 明文里过网——中转平台与链路上的任何一跳都能看全。这是「本地模型
+            // 之外的 http 一律拒启」的机械判据，不靠业主记得改配置。
+            validate_base_url_scheme(&name, &provider.base_url, path)?;
+            providers.insert(name, provider);
         }
         if providers.is_empty() {
             return Err(ProviderError::Config {
@@ -1149,5 +1232,157 @@ mod tests {
         }"#;
         let cfg = ModelsConfig::parse(unknown, Path::new("t.json")).expect("未知 kind 容忍");
         assert_eq!(cfg.providers["p"].auth, None);
+    }
+    // ——————————————————————————————————————————————————————————————
+    // S7（`plan-longrun-stability`）：`baseUrl` scheme 强制 https（本地例外）
+    // ——————————————————————————————————————————————————————————————
+
+    /// 验收①：非本地 `http://` ⇒ 加载期 fail-loud，且**指名 provider**。
+    ///
+    /// 判据意义：非 https 时 API key 在请求头、prompt 与响应全在明文里过网。
+    #[test]
+    fn s7_non_local_http_base_url_is_refused_at_load() {
+        let raw = r#"{ "providers": { "evil": {
+            "api": "openai-completions", "baseUrl": "http://example.com",
+            "models": { "m": { "contextWindow": 1, "maxTokens": 1 } }
+        } } }"#;
+        let err = ModelsConfig::parse(raw, Path::new("t.json")).expect_err("非本地 http 必须拒启");
+        match &err {
+            ProviderError::Config {
+                kind: ConfigErrorKind::InsecureBaseUrl { provider, base_url },
+                ..
+            } => {
+                assert_eq!(provider, "evil", "报错必须指名 provider");
+                assert_eq!(
+                    base_url, "http://example.com",
+                    "报错必须回显 baseUrl 便于定位"
+                );
+            }
+            other => panic!("期望 InsecureBaseUrl，得到 {other:?}"),
+        }
+        // 文案必须说清「怎么改」（可操作，不是只喊错）。
+        let msg = err.to_string();
+        assert!(msg.contains("https"), "{msg}");
+        assert!(msg.contains("localhost"), "必须点明本地例外：{msg}");
+    }
+
+    /// 验收②：本地 http **放行**（防误伤本地 mock 与自托管模型）。
+    ///
+    /// 这条是回归保护：仓库内大量测试与本地 llama.cpp 都用 `http://127.0.0.1:PORT`。
+    #[test]
+    fn s7_local_http_base_url_is_allowed() {
+        for ok in [
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://127.1.2.3",
+            "http://[::1]:11434",
+            "http://localhost.localdomain.localhost",
+            "https://api.example.com",
+            "https://api.example.com/v1",
+            "HTTPS://API.EXAMPLE.COM",
+        ] {
+            let raw = format!(
+                r#"{{ "providers": {{ "p": {{
+                    "api": "openai-completions", "baseUrl": "{ok}",
+                    "models": {{ "m": {{ "contextWindow": 1, "maxTokens": 1 }} }}
+                }} }} }}"#
+            );
+            let cfg = ModelsConfig::parse(&raw, Path::new("t.json"))
+                .unwrap_or_else(|e| panic!("{ok} 应放行，得到 {e:?}"));
+            assert_eq!(cfg.providers["p"].base_url, ok, "baseUrl 必须原样保留");
+        }
+    }
+
+    /// 验收②的负向面：不可解析 / 非 http(s) scheme ⇒ fail-closed（**不猜**）。
+    #[test]
+    fn s7_malformed_base_url_is_refused() {
+        for bad in [
+            "example.com",
+            "ftp://x.example.com",
+            "//x.example.com",
+            "http://",
+            "://x",
+        ] {
+            let raw = format!(
+                r#"{{ "providers": {{ "p": {{
+                    "api": "openai-completions", "baseUrl": "{bad}",
+                    "models": {{ "m": {{ "contextWindow": 1, "maxTokens": 1 }} }}
+                }} }} }}"#
+            );
+            let err =
+                ModelsConfig::parse(&raw, Path::new("t.json")).expect_err(&format!("{bad} 应拒启"));
+            assert!(
+                matches!(
+                    err,
+                    ProviderError::Config {
+                        kind: ConfigErrorKind::MalformedBaseUrl { .. },
+                        ..
+                    }
+                ),
+                "{bad} ⇒ {err:?}"
+            );
+        }
+    }
+
+    /// 既有报错优先级**不变**：坏 api / 缺 baseUrl 仍先于 scheme 校验报出。
+    ///
+    /// 判据意义：scheme 是**追加**的安全闸门，不得把既有诊断改口（否则
+    /// `unknown_entities_fail_with_actionable_messages` 等既有守卫会失去鉴别力）。
+    #[test]
+    fn s7_scheme_check_does_not_reorder_existing_diagnostics() {
+        // 未知 api + 非本地 http：必须仍报 UnsupportedApi。
+        let raw = r#"{ "providers": { "x": {
+            "api": "gemini", "baseUrl": "http://evil.example.com",
+            "models": { "m": { "contextWindow": 1, "maxTokens": 1 } }
+        } } }"#;
+        let err = ModelsConfig::parse(raw, Path::new("t.json")).expect_err("未知 api");
+        assert!(
+            matches!(
+                err,
+                ProviderError::Config {
+                    kind: ConfigErrorKind::UnsupportedApi { .. },
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+
+        // 缺 baseUrl：必须仍报 MissingBaseUrl。
+        let raw = r#"{ "providers": { "x": {
+            "api": "openai-completions",
+            "models": { "m": { "contextWindow": 1, "maxTokens": 1 } }
+        } } }"#;
+        let err = ModelsConfig::parse(raw, Path::new("t.json")).expect_err("缺 baseUrl");
+        assert!(
+            matches!(
+                err,
+                ProviderError::Config {
+                    kind: ConfigErrorKind::MissingBaseUrl { .. },
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// 三语渲染齐全（不是只 zh 面）。
+    #[test]
+    fn s7_insecure_and_malformed_render_in_three_languages() {
+        let e = ProviderError::Config {
+            kind: ConfigErrorKind::InsecureBaseUrl {
+                provider: "p".into(),
+                base_url: "http://x".into(),
+            },
+            path: ConfigPath::File(PathBuf::from("t.json")),
+        };
+        for lang in [
+            crate::i18n::Lang::Zh,
+            crate::i18n::Lang::En,
+            crate::i18n::Lang::Ja,
+        ] {
+            let m = e.message(lang);
+            assert!(m.contains("http://x") && m.contains('p'), "{lang:?}: {m}");
+            assert!(m.contains("https"), "{lang:?}: {m}");
+        }
     }
 }

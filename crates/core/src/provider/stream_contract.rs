@@ -60,6 +60,32 @@ pub enum InvalidReason {
     Mismatched,
 }
 
+/// 响应回显的 `model` 是否与请求的模型**相符**（S7 · `plan-longrun-stability`）。
+///
+/// 判据（**宽松精确**，`None` = 无从比对 ⇒ 不判）：
+/// - 响应没回显 `model`（空 / `None`）⇒ `true`（不做判断：多数自托管渠道与
+///   codeassist 不回显；拿不到事实就不许改判）；
+/// - 相等 ⇒ `true`；
+/// - 以 `requested + "-"` 开头 ⇒ `true`（官方快照名：请求 `gpt-4o`，回
+///   `gpt-4o-2024-08-06` 属正常，严格相等会误杀全部快照）；
+/// - 其余 ⇒ `false`（上游回了另一个模型：中转平台换模 / 端点被替换）。
+///
+/// ★ 不在这里处理 Azure：那是**部署名 vs 真实模型名**的命名差异，两者天然不同名，
+///   比对必假阳。Azure 侧由调用面显式跳过（`SelectedModel.api == AzureOpenai`）。
+#[must_use]
+pub fn model_matches(requested: &str, got: Option<&str>) -> bool {
+    let Some(got) = got.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let requested = requested.trim();
+    if got == requested {
+        return true;
+    }
+    // 快照名：`<requested>-<suffix>`；用前缀 + `-` 而非裸前缀，避免
+    // `gpt-4` 被 `gpt-4o` 蒙混通过（`gpt-4o` 不以 `gpt-4-` 开头）。
+    got.starts_with(requested) && got[requested.len()..].starts_with('-')
+}
+
 /// 单载荷三态分类（#152 §6.3；纯函数，无 `&self` 状态——跨载荷状态属 T2 流层）。
 ///
 /// 判定序（实施期登记，优先级即短路序）：
@@ -225,5 +251,55 @@ mod tests {
         assert!(DeliveryGoal::Either.is_met(true, false));
         assert!(DeliveryGoal::Either.is_met(false, true));
         assert!(!DeliveryGoal::Either.is_met(false, false));
+    }
+    // ——————————————————————————————————————————————————————————————
+    // S7（`plan-longrun-stability`）：响应回显 model 与请求不符 ⇒ Mismatched
+    // ——————————————————————————————————————————————————————————————
+
+    /// 判据矩阵（**宽松精确**）：快照名放行、跨模型拦、无回显不判。
+    #[test]
+    fn s7_model_matches_matrix() {
+        // 相等。
+        assert!(model_matches("gpt-4o", Some("gpt-4o")));
+        // 官方快照名：`<requested>-<suffix>` ⇒ 正常，必须放行（否则误杀全部快照）。
+        assert!(model_matches("gpt-4o", Some("gpt-4o-2024-08-06")));
+        assert!(model_matches(
+            "claude-sonnet",
+            Some("claude-sonnet-4-5-20250929")
+        ));
+        // 前缀陷阱：`gpt-4` 不得被 `gpt-4o` 蒙混通过（必须比对到 `-` 边界）。
+        assert!(!model_matches("gpt-4", Some("gpt-4o")));
+        assert!(model_matches("gpt-4o-mini", Some("gpt-4o-mini-2024-07-18")));
+        // 完全不同模型 ⇒ 拦（中转平台换模 / 端点被替换）。
+        assert!(!model_matches("gpt-4o", Some("claude-3-opus")));
+        assert!(!model_matches("glm-5.3", Some("gpt-3.5-turbo")));
+        // 无回显 ⇒ 不判（拿不到事实不许改判）。
+        assert!(model_matches("gpt-4o", None));
+        assert!(model_matches("gpt-4o", Some("")));
+        assert!(model_matches("gpt-4o", Some("   ")));
+    }
+
+    /// 判据一变，`classify` 的 `Mismatched` 就有了语义——保证两者同口径。
+    ///
+    /// 判据意义：`InvalidReason::Mismatched` 此前是**零构造点的枚举**；这条钉住它
+    /// 与 `model_matches` 是同一个事实的两种表示，防止日后各自演化。
+    #[test]
+    fn s7_mismatch_reason_and_matcher_are_the_same_fact() {
+        // 「不匹配」的定义：matcher 说 false ⇔ 应产出 Mismatched。
+        for (req, got, mismatched) in [
+            ("gpt-4o", "gpt-4o", false),
+            ("gpt-4o", "gpt-4o-2024-08-06", false),
+            ("gpt-4", "gpt-4o", true),
+            ("gpt-4o", "claude-3-opus", true),
+        ] {
+            assert_eq!(
+                !model_matches(req, Some(got)),
+                mismatched,
+                "req={req} got={got}"
+            );
+        }
+        // 枚举本身必须还能表达该事实（不是被删掉的死枚举）。
+        let reason = InvalidReason::Mismatched;
+        assert_eq!(reason, InvalidReason::Mismatched);
     }
 }

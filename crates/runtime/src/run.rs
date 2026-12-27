@@ -12747,7 +12747,7 @@ data: [DONE]\n\n";
                 "providers": {
                     "mock": {
                         "api": "openai-completions",
-                        "baseUrl": "http://mock",
+                        "baseUrl": "https://mock.example.com",
                         "models": {
                             "m1": { "contextWindow": 32000, "maxTokens": 4096 },
                             "m2": { "contextWindow": 32000, "maxTokens": 4096 }

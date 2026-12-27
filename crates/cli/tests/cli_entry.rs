@@ -632,9 +632,9 @@ fn write_models(home: &std::path::Path, body: &str) {
 
 const MODELS_THREE: &str = r#"{
   "providers": {
-    "envhit":  { "api": "openai-completions", "baseUrl": "http://a", "apiKey": "$SOXBOT_TEST_ENV_HIT",  "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } },
-    "envmiss": { "api": "anthropic-messages", "baseUrl": "http://b", "apiKey": "$SOXBOT_TEST_ENV_MISS", "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } },
-    "noauth":  { "api": "openai-completions", "baseUrl": "http://c", "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } }
+    "envhit":  { "api": "openai-completions", "baseUrl": "https://a.example.com", "apiKey": "$SOXBOT_TEST_ENV_HIT",  "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } },
+    "envmiss": { "api": "anthropic-messages", "baseUrl": "https://b.example.com", "apiKey": "$SOXBOT_TEST_ENV_MISS", "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } },
+    "noauth":  { "api": "openai-completions", "baseUrl": "https://c.example.com", "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } }
   }
 }"#;
 
@@ -698,8 +698,8 @@ fn auth_check_exit_code_matrix() {
         tmp2.path(),
         r#"{
   "providers": {
-    "envhit":  { "api": "openai-completions", "baseUrl": "http://a", "apiKey": "$SOXBOT_TEST_ENV_HIT",  "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } },
-    "noauth":  { "api": "openai-completions", "baseUrl": "http://c", "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } }
+    "envhit":  { "api": "openai-completions", "baseUrl": "https://a.example.com", "apiKey": "$SOXBOT_TEST_ENV_HIT",  "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } },
+    "noauth":  { "api": "openai-completions", "baseUrl": "https://c.example.com", "models": { "m": { "contextWindow": 1, "maxTokens": 1 } } }
   }
 }"#,
     );

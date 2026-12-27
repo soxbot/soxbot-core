@@ -1993,6 +1993,18 @@ catalog! { Key:
         en: "invalid model config ({}): provider \"{}\" is missing baseUrl",
         ja: "モデル設定が無効（{}）：provider「{}」に baseUrl がありません"
     },
+    /// models.json：非本地 `baseUrl` 不是 https（凭据与 prompt 会明文过网）。
+    ProvErrConfigInsecureBaseUrl = {
+        zh: "模型配置无效（{}）：provider「{}」的 baseUrl「{}」不是 https——非本地端点必须用 https（仅 localhost / 127.0.0.1 / ::1 例外，本地 mock 与自托管模型）",
+        en: "invalid model config ({}): provider \"{}\" baseUrl \"{}\" is not https — non-local endpoints must use https (only localhost / 127.0.0.1 / ::1 are exempt, for local mocks and self-hosted models)",
+        ja: "モデル設定が無効（{}）：provider「{}」の baseUrl「{}」が https ではありません——ローカル以外の端点は https 必須です（localhost / 127.0.0.1 / ::1 のみ例外、ローカル mock と自ホスト模型）"
+    },
+    /// models.json：`baseUrl` 不是可解析的 url（fail-closed，不猜）。
+    ProvErrConfigMalformedBaseUrl = {
+        zh: "模型配置无效（{}）：provider「{}」的 baseUrl「{}」不是可解析的 URL（需要 http(s)://host[:port][/path] 形态）",
+        en: "invalid model config ({}): provider \"{}\" baseUrl \"{}\" is not a parseable URL (expected http(s)://host[:port][/path])",
+        ja: "モデル設定が無効（{}）：provider「{}」の baseUrl「{}」は解析可能な URL ではありません（http(s)://host[:port][/path] の形が必要）"
+    },
     /// models.json：provider 下无 `models`。
     ProvErrConfigNoModels = {
         zh: "模型配置无效（{}）：provider「{}」没有 models",
@@ -2153,6 +2165,12 @@ catalog! { Key:
         zh: "流式响应在交付任何有效内容前就结束了（{}）——建议：本地模型查 server 日志；云端查配额/计费/内容过滤",
         en: "the streaming response ended before delivering any valid content ({}) — advice: check the server logs for a local model; check quotas/billing/content filtering in the cloud",
         ja: "ストリーミング応答が有効な内容を返す前に終了しました（{}）——対処：ローカルモデルは server ログを、クラウドは割り当て・課金・コンテンツフィルタを確認してください"
+    },
+    /// 响应回显的 model 与请求的 model 不符（上游换了模型／中转平台）。
+    ProvErrModelMismatch = {
+        zh: "上游回的模型与请求不符：请求「{}」，响应「{}」——建议：确认 models.json 里的模型名，以及该 provider 是否被中转/替换（此轮已中止，未采信该响应的内容）",
+        en: "the upstream answered with a different model than requested: asked for \"{}\", got \"{}\" — advice: confirm the model name in models.json, and whether this provider is proxied or swapped (the turn was aborted; its content was not trusted)",
+        ja: "上流が返したモデルが要求と一致しません：要求「{}」、応答「{}」——対処：models.json のモデル名と、この provider が中継・差し替えされていないかを確認してください（このターンは中止され、応答内容は採用していません）"
     },
     /// profile fallback 引用了未声明的 profile（S5）。
     ProfErrUnknownRef = {

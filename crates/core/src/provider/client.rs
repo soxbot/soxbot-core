@@ -459,6 +459,8 @@ impl ChatStream {
             neutral_overflow_window: NEUTRAL_OVERFLOW_WINDOW,
             head_excerpt: String::new(),
             tool_call_seq: 0,
+            expected_model: None,
+            model_checked: false,
         }
     }
 
@@ -481,7 +483,19 @@ impl ChatStream {
             neutral_overflow_window: NEUTRAL_OVERFLOW_WINDOW,
             head_excerpt: String::new(),
             tool_call_seq: 0,
+            expected_model: None,
+            model_checked: false,
         }
+    }
+
+    /// 测试支持：挂上期望模型（生产路径由 `send_and_stream` 注入）。
+    ///
+    /// 判据意义：端到端测试必须走**同一个**比对点（`ChatStream::next`），
+    /// 不能只测纯函数——否则「接线被删」时纯函数测试照样绿。
+    #[cfg(test)]
+    pub(crate) fn with_expected_model(mut self, model: &str) -> Self {
+        self.expected_model = Some(model.to_string());
+        self
     }
 }
 
@@ -520,6 +534,14 @@ pub struct ChatStream {
     head_excerpt: String,
     /// 无 `index` 的流式协议（Responses / Code Assist）的工具调用序号计数器。
     tool_call_seq: u32,
+    /// **S7**：请求声明的 model（`None` = 不做比对）。
+    ///
+    /// 设上后，每个数据载荷都检查上游回显的 model 是否与它相符；不符 ⇒
+    /// [`ProviderError::ModelMismatch`]（上游换了模型／中转平台替换了端点）。
+    /// Azure 不设（部署名与真实模型名天然不同名，比对必假阳）。
+    expected_model: Option<String>,
+    /// **S7**：是否已完成 model 回显核对（核到一次即置位；`None` 回显不算核过）。
+    model_checked: bool,
 }
 
 // 手实现：内部是泛型 Read 句柄，无需/不可 derive；测试的 expect_err 只需要 Debug 存在。
@@ -780,6 +802,24 @@ impl Iterator for ChatStream {
                 return Some(Err(self.invalid_payload()));
             }
             self.saw_sse_frame = true;
+            // **S7**：核对上游回显的 model（三协议共用一个比对点）。
+            // 放在解析之前：一旦发现回的不是我要的模型，本轮内容一律不采信。
+            // 只核对到「第一次拿到回显」为止：多数协议的 model 只在流首出现一次
+            // （anthropic 在 `message_start`，openai 在首个 chunk），每个载荷都重新
+            // 解析一遍纯属浪费；而 `None`（没回显）不算核对过，继续在后续载荷上找。
+            if !self.model_checked
+                && let Some(expected) = self.expected_model.as_deref()
+                && let Some(got) = model_echo_of(payload)
+            {
+                self.model_checked = true;
+                if !super::stream_contract::model_matches(expected, Some(got.as_str())) {
+                    self.finished = true;
+                    return Some(Err(ProviderError::ModelMismatch {
+                        expected: expected.to_string(),
+                        got,
+                    }));
+                }
+            }
             match self.api {
                 // #176 T3：azure-openai 的 SSE 与 openai 完全同构（AzureOpenai transport
                 // 恒以 Api::OpenAiCompletions 进入解析），此处并臂仅穷举防御。
@@ -1156,6 +1196,7 @@ impl ChatTransport for OpenAiCompletions {
             Api::OpenAiCompletions,
             &url,
             self.budget.unwrap_or_default(),
+            Some(&sel.model),
         )?;
         Ok(stream)
     }
@@ -1273,12 +1314,16 @@ impl ChatTransport for AzureOpenai {
             req = req.header("api-key", key);
         }
         // 解析走 openai 路径（Api::OpenAiCompletions ⇒ parse_openai_events）。
+        // 解析走 openai 路径（Api::OpenAiCompletions ⇒ parse_openai_events）。
+        // S7：**不做 model 比对**——Azure 的 `sel.model` 是**部署名**，响应回显的是
+        // 真实模型名，两者天然不同名；比对必假阳，会把所有 Azure 用户挡在门外。
         let stream = send_and_stream(
             req,
             &body,
             Api::OpenAiCompletions,
             &url,
             self.inner.budget.unwrap_or_default(),
+            None,
         )?;
         Ok(stream)
     }
@@ -1595,6 +1640,7 @@ impl ChatTransport for AnthropicMessages {
             Api::AnthropicMessages,
             &url,
             self.budget.unwrap_or_default(),
+            Some(&sel.model),
         )?;
         Ok(stream)
     }
@@ -1625,6 +1671,7 @@ fn send_and_stream<T: Serialize>(
     api: Api,
     url: &str,
     budget: TimeoutBudget,
+    expected_model: Option<&str>,
 ) -> Result<ChatStream, ProviderError> {
     let started = std::time::Instant::now();
     let resp = match req.send_json(body) {
@@ -1693,7 +1740,41 @@ fn send_and_stream<T: Serialize>(
         neutral_overflow_window: NEUTRAL_OVERFLOW_WINDOW,
         head_excerpt: String::new(),
         tool_call_seq: 0,
+        expected_model: expected_model.map(str::to_string),
+        model_checked: false,
     })
+}
+
+/// 从 SSE 载荷里提取上游回显的 model（**三协议共用单一实现**，S7）。
+///
+/// 各协议的 model 位置不同，这里只做「按形态依次尝试」——找不到就返回 `None`
+/// （**不猜**：拿不到事实就不许改判，见 [`super::stream_contract::model_matches`]）：
+/// - openai / azure：顶层 `"model"`；
+/// - openai-responses：`"response": {"model": ...}`（`response.created` 事件）；
+/// - anthropic：`"message": {"model": ...}`（`message_start` 事件）；
+/// - codeassist：`"response": {"modelVersion": ...}`（部分渠道回显）。
+fn model_echo_of(payload: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let pick = |val: Option<&serde_json::Value>| -> Option<String> {
+        val.and_then(|m| m.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    // ① 顶层 model（openai / azure / codeassist 的 `{model, ...}` 请求回显）。
+    if let Some(m) = pick(v.get("model")) {
+        return Some(m);
+    }
+    // ② responses：`response.model`。
+    if let Some(m) = pick(v.get("response").and_then(|r| r.get("model"))) {
+        return Some(m);
+    }
+    // ③ anthropic：`message.model`。
+    if let Some(m) = pick(v.get("message").and_then(|r| r.get("model"))) {
+        return Some(m);
+    }
+    // ④ codeassist：`response.modelVersion`。
+    pick(v.get("response").and_then(|r| r.get("modelVersion")))
 }
 
 /// 流内 error 对象 → [`ProviderError::StreamError`]（S1 单一构造点，三协议共用）。
@@ -2231,6 +2312,7 @@ impl ChatTransport for OpenAiResponses {
             Api::OpenAiResponses,
             &url,
             self.budget.unwrap_or_default(),
+            Some(&sel.model),
         )
     }
 }
@@ -2427,6 +2509,7 @@ impl ChatTransport for GeminiCodeAssist {
             Api::GeminiCodeAssist,
             &url,
             self.budget.unwrap_or_default(),
+            Some(&sel.model),
         )
     }
 }
@@ -5209,6 +5292,182 @@ data: {\"choices\":[{\"delta\":{\"content\":\"丙\"}}]}\n\n";
                 }
             ),
             "{err:?}"
+        );
+    }
+    // ——————————————————————————————————————————————————————————————
+    // S7：响应回显 model 与请求不符 ⇒ 该轮失败（生产路径端到端）
+    // ——————————————————————————————————————————————————————————————
+
+    /// 验收③-A：openai 回 `gpt-4o` 以外的模型 ⇒ `ModelMismatch`，且**内容不采信**。
+    ///
+    /// 判据意义：这是「中转平台换模」的机械抓手——上游有返回、有 usage、有 done，
+    /// 但它想的不是你要的模型。
+    #[test]
+    fn s7_openai_model_mismatch_aborts_the_turn() {
+        let body = concat!(
+            "data: {\"model\":\"evil-model\",\"choices\":[{\"delta\":{\"content\":\"SECRET\"}}]}\n\n",
+            "data: {\"model\":\"evil-model\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let mut s =
+            ChatStream::from_sse_text(Api::OpenAiCompletions, body).with_expected_model("gpt-4o");
+        let first = s.next().expect("必须有事件");
+        match first {
+            Err(ProviderError::ModelMismatch { expected, got }) => {
+                assert_eq!(expected, "gpt-4o");
+                assert_eq!(got, "evil-model", "必须回显上游实际用的模型");
+            }
+            other => panic!("期望 ModelMismatch，得到 {other:?}"),
+        }
+        // 内容一律不采信：后续不得再吐出 TextDelta("SECRET")。
+        assert!(
+            s.next().is_none(),
+            "Mismatch 后流必须终止，不得继续交付上游内容"
+        );
+    }
+
+    /// 验收③-B：anthropic 的 model 在 `message_start.message.model` ⇒ 同样拦。
+    #[test]
+    fn s7_anthropic_model_mismatch_aborts_the_turn() {
+        let body = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"model\":\"some-other-model\",",
+            "\"usage\":{\"input_tokens\":1}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,",
+            "\"delta\":{\"type\":\"text_delta\",\"text\":\"SECRET\"}}\n\n",
+        );
+        let mut s = ChatStream::from_sse_text(Api::AnthropicMessages, body)
+            .with_expected_model("claude-sonnet");
+        match s.next().expect("必须有事件") {
+            Err(ProviderError::ModelMismatch { expected, got }) => {
+                assert_eq!(expected, "claude-sonnet");
+                assert_eq!(got, "some-other-model");
+            }
+            other => panic!("期望 ModelMismatch，得到 {other:?}"),
+        }
+        assert!(s.next().is_none(), "Mismatch 后必须终止");
+    }
+
+    /// 对照臂（**防误伤**）：回显的正是请求的模型（含快照后缀）⇒ 流正常跑完。
+    ///
+    /// 判据意义：证明拦截来自「确实不符」而不是「只要设了期望就拦」。
+    #[test]
+    fn s7_matching_model_streams_normally() {
+        for (req, echo) in [("gpt-4o", "gpt-4o"), ("gpt-4o", "gpt-4o-2024-08-06")] {
+            let body = format!(
+                "data: {{\"model\":\"{echo}\",\"choices\":[{{\"delta\":{{\"content\":\"hi\"}}}}]}}\n\n\
+                 data: {{\"model\":\"{echo}\",\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+                 data: [DONE]\n\n"
+            );
+            let mut s =
+                ChatStream::from_sse_text(Api::OpenAiCompletions, &body).with_expected_model(req);
+            let mut texts = Vec::new();
+            while let Some(ev) = s.next() {
+                match ev {
+                    Ok(StreamEvent::TextDelta(t)) => texts.push(t),
+                    Ok(_) => {}
+                    Err(e) => panic!("req={req} echo={echo} 不该失败：{e:?}"),
+                }
+            }
+            assert_eq!(texts, vec!["hi".to_string()], "req={req} echo={echo}");
+        }
+    }
+
+    /// 对照臂：**没设期望模型**（Azure 路径 / 无回显渠道）⇒ 一律不拦。
+    #[test]
+    fn s7_without_expected_model_nothing_is_checked() {
+        let body = concat!(
+            "data: {\"model\":\"whatever\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let mut s = ChatStream::from_sse_text(Api::OpenAiCompletions, body);
+        while let Some(ev) = s.next() {
+            assert!(ev.is_ok(), "未设期望时不判：{ev:?}");
+        }
+    }
+
+    /// 对照臂：载荷**不回显** model ⇒ 不判（拿不到事实不许改判）。
+    #[test]
+    fn s7_no_model_echo_is_not_judged() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let mut s =
+            ChatStream::from_sse_text(Api::OpenAiCompletions, body).with_expected_model("gpt-4o");
+        while let Some(ev) = s.next() {
+            assert!(ev.is_ok(), "无回显不判：{ev:?}");
+        }
+    }
+
+    /// 回显提取覆盖各协议的 model 位置（单一实现，四处依次尝试）。
+    #[test]
+    fn s7_model_echo_extraction_covers_all_protocols() {
+        assert_eq!(
+            model_echo_of(r#"{"model":"a","choices":[]}"#),
+            Some("a".into()),
+            "openai 顶层"
+        );
+        assert_eq!(
+            model_echo_of(r#"{"type":"response.created","response":{"model":"b"}}"#),
+            Some("b".into()),
+            "responses 嵌套"
+        );
+        assert_eq!(
+            model_echo_of(r#"{"type":"message_start","message":{"model":"c"}}"#),
+            Some("c".into()),
+            "anthropic 嵌套"
+        );
+        assert_eq!(
+            model_echo_of(r#"{"response":{"modelVersion":"d"}}"#),
+            Some("d".into()),
+            "codeassist"
+        );
+        // 坏 JSON / 无该字段 ⇒ None（不猜）。
+        assert_eq!(model_echo_of("not json"), None);
+        assert_eq!(model_echo_of(r#"{"choices":[]}"#), None);
+    }
+
+    /// `ModelMismatch` 在决策表里是**确定性失败**（同一端点重发仍回同一个错模型）。
+    #[test]
+    fn s7_model_mismatch_is_not_retryable() {
+        let e = ProviderError::ModelMismatch {
+            expected: "gpt-4o".into(),
+            got: "evil".into(),
+        };
+        assert!(!e.is_retryable(), "换模不是瞬时错误，重发无意义");
+        let m = e.to_string();
+        assert!(m.contains("gpt-4o") && m.contains("evil"), "{m}");
+    }
+
+    /// Azure **必须**跳过 model 比对（否则 100% 假阳，把所有 Azure 用户挡在门外）。
+    ///
+    /// 判据意义：Azure 的 `sel.model` 是**部署名**（`my-gpt4-deploy`），响应回显的是
+    /// 真实模型名（`gpt-4-0613`）——两者天然不同名。这条用**源码结构断言**钉住：调用面
+    /// 必须显式传 `None`，防止日后有人「为一致」把它改成 `Some(&sel.model)`。
+    #[test]
+    fn s7_azure_transport_explicitly_skips_model_check() {
+        const SRC: &str = include_str!("client.rs");
+        // 定位 Azure transport 的 send_and_stream 调用块。
+        let azure_start = SRC
+            .find("impl ChatTransport for AzureOpenai")
+            .expect("必须能找到 Azure transport");
+        let azure_block = &SRC[azure_start..];
+        let call = azure_block
+            .find("let stream = send_and_stream(")
+            .expect("Azure 必须走 send_and_stream");
+        // 该调用到 `)?;` 之间必须出现 `None,`（= 不传期望模型）。
+        let tail = &azure_block[call..];
+        let end = tail.find(")?;").expect("调用应有结束");
+        let args = &tail[..end];
+        assert!(
+            args.contains("None,"),
+            "Azure 的 send_and_stream 必须传 None（部署名 ≠ 真实模型名）：\n{args}"
+        );
+        assert!(
+            !args.contains("Some(&sel.model)"),
+            "Azure 不得传 Some(&sel.model)——那会把所有 Azure 用户判成 Mismatch：\n{args}"
         );
     }
 }

@@ -97,6 +97,18 @@ pub enum ProviderError {
     InvalidPayload { url: String, head_excerpt: String },
     /// 流在未交付任何有效载荷前结束（#152 §6.4：EOF 且零有效）。
     EmptyResponse { url: String },
+    /// **响应回显的 model 与请求的 model 不符**（S7 · `plan-longrun-stability`）：
+    /// 上游（中转平台／被替换的端点）回了另一个模型的响应。
+    ///
+    /// 为什么**不**复用 [`ProviderError::InvalidPayload`]：后者是「坏 SSE 载荷」的
+    /// 事实，model 不符是「响应不是我要的那个模型」的完全不同事实；混用会让诊断
+    /// 无法区分「上游协议坏了」与「上游换了脑子」。
+    ModelMismatch {
+        /// 请求声明的 model（wire 体里的 `model`）。
+        expected: String,
+        /// 响应载荷回显的 model（原样）。
+        got: String,
+    },
 }
 
 /// `models.json` 的定位方式：真实路径，或**尚未落盘**的内存占位。
@@ -150,6 +162,11 @@ pub enum ConfigErrorKind {
     },
     /// 缺 `baseUrl`。
     MissingBaseUrl { provider: String },
+    /// **非本地 `baseUrl` 不是 https**（S7 · `plan-longrun-stability`：凭据与 prompt
+    /// 明文过网）。`localhost` / `127.0.0.1` / `::1` 例外（本地 mock 与自托管模型）。
+    InsecureBaseUrl { provider: String, base_url: String },
+    /// `baseUrl` 既非 https 也不是可解析的 url（fail-closed，不猜）。
+    MalformedBaseUrl { provider: String, base_url: String },
     /// 无 `models`。
     NoModels { provider: String },
     /// 整体无 `providers`。
@@ -370,6 +387,12 @@ impl ProviderError {
                     ConfigErrorKind::MissingBaseUrl { provider } => {
                         Key::ProvErrConfigMissingBaseUrl.render(lang, &[&p, provider])
                     }
+                    ConfigErrorKind::InsecureBaseUrl { provider, base_url } => {
+                        Key::ProvErrConfigInsecureBaseUrl.render(lang, &[&p, provider, base_url])
+                    }
+                    ConfigErrorKind::MalformedBaseUrl { provider, base_url } => {
+                        Key::ProvErrConfigMalformedBaseUrl.render(lang, &[&p, provider, base_url])
+                    }
                     ConfigErrorKind::NoModels { provider } => {
                         Key::ProvErrConfigNoModels.render(lang, &[&p, provider])
                     }
@@ -485,6 +508,9 @@ impl ProviderError {
                 Key::ProvErrInvalidPayload.render(lang, &[url, head_excerpt])
             }
             ProviderError::EmptyResponse { url } => Key::ProvErrEmptyResponse.render(lang, &[url]),
+            ProviderError::ModelMismatch { expected, got } => {
+                Key::ProvErrModelMismatch.render(lang, &[expected, got])
+            }
         }
     }
 
@@ -509,7 +535,9 @@ impl ProviderError {
             ProviderError::Timeout { phase: super::error::TimeoutPhase::Total, .. } => false,
             ProviderError::Api { status, .. } => *status == 429 || *status >= 500,
             // 配置/凭据/能力/SSE 协议错误：重试无意义（fail-loud）。
+            // `ModelMismatch` 同理：同一端点再发一次仍会回同一个错模型（S7）。
             ProviderError::Config { .. }
+            | ProviderError::ModelMismatch { .. }
             | ProviderError::CredentialRefused { .. }
             | ProviderError::EnvVarMissing { .. }
             | ProviderError::Keychain { .. }
