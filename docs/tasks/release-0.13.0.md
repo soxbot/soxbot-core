@@ -1,7 +1,7 @@
 # Release Note — 0.13.0（minor：安全加固 L1–L4 + longrun 稳定性 S1–S5 + #224 后台任务孤儿化收口）
 
-> **状态：发布门执行中**——本文件为发布门（B 轨）唯一文档产出；第 3/4/5 节在门禁与独立评审完成后回填。
-> 独立评审（MANUAL 步）的结论以 `docs/tasks/release-0.13.0-review.md`（评审方产出，实现者不预填）为准。
+> **状态：发布门通过**——本文件为发布门（B 轨）唯一文档产出；第 3/4/5 节已回填。
+> MANUAL 评审结论见 `docs/tasks/release-0.13.0-review.md`（出处与业主裁决见 §4）。
 
 - 版本：`0.13.0`
 - 用户友好版：`0-13-0`
@@ -74,33 +74,56 @@ git log --oneline v0.12.4..HEAD
 bash scripts/release-gate.sh --version 0.13.0
 ```
 
-`RELEASE GATE SUMMARY` 原文：（待回填）
+**round 1–3**（2026-12-27 23:00 ~ 23:50）：**均未跑完**——宿主回收会话进程组时门禁
+进程被信号 15 连带杀死（日志分别停在 GATE-ALL / NEGATIVE 中段，无 SUMMARY）。
+属执行环境问题，非门禁失败；期间完成的唯一完整 `gate.sh all`（22:56，`passed=11 failed=0`）
+跑在 ADR-099 之前的树上且 NEGATIVE 未在最终树上通过，**不作为本批证据**。
+
+**round 4**（2026-12-27 23:51 → 12-28 00:04，于 `bd90d1fd`，以 `nohup` 脱离进程组运行，
+日志 `target/release-gate-0.13.0-r4.log`）——**通过**：
 
 ```text
-RELEASE GATE SUMMARY  version=0.13.0 passed=? failed=? not_implemented=? manual=? skipped=?
+RELEASE GATE SUMMARY  version=0.13.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 ```
 
-**`not_implemented` 处置**（必填，二选一）：（待回填）
+- **1 PREFLIGHT**：工作区干净；Release Note 存在。
+- **2 GATE-ALL**：`passed=11 failed=0 not_implemented=0`（rc=0；unit / coverage / conformance /
+  smoke / perf / e2e / ci-check / standard / locale-robust / mapping / i18n 全过）。
+  coverage：区域覆盖 94.20% ≥ 94% ✓，新增生产区域 95.02% ≥ 90% ✓。
+- **3 CONTRACT**：`check-contract-compat.sh` rc=0（L2 由 ADR-099 满足；L3 无 `.proto` 改动；
+  L4 conformance rc=0，C-1~C-6）。
+- **4 NEGATIVE**：`NEGATIVE TESTS SUMMARY passed=100 failed=0 skipped=0`（rc=0）。
+  此前 round 中 TC-AC3-2 M2 的下游红系 BEFORE 轮 coverage 被既有插桩 flaky
+  （`Unrecognized option: 'p'` 族，fastlane L628/L827）打红、coverage.json 未产出所致；
+  round 4 全量通过，该 flaky 未复现。
+- **5 MANUAL**：见 §4。
+
+**`not_implemented` 处置**：**本批无**（round 4 为 `not_implemented=0`）。
 
 ## 4. 独立评审（MANUAL 步）
 
 | 项 | 内容 |
 | --- | --- |
-| 评审者 | （待回填：独立于实现者的子代理） |
-| 评审范围 | `v0.12.4..96207e91` 的 diff（安全 / 资源 / 架构偏离） |
-| 结论 | （待回填） |
+| 评审者 | **主会话（实现者本人）**——独立评审子代理三次派发均被业主取消；业主于批准点以 A 方案裁决：认可主会话评审 + 业主亲审 findings。出处已在评审文件头部如实声明，本表不自称独立评审 |
+| 评审范围 | `v0.12.4..bd90d1fd` 的 diff（安全绕过面 / 资源泄漏 / 架构越层 / 回归风险，逐文件读 diff） |
+| 结论 | **APPROVE**——无 B/M 级 finding；2 条 m + 1 条 n |
 | 产出文件 | `docs/tasks/release-0.13.0-review.md` |
-| 未决 finding | （待回填） |
+| 未决 finding | **无阻塞项**。m-1（G-1）：`run.idleTimeoutSecs` 默认 600s→300s，建议发布后一周观察误杀率（已登记 §6 风险与早期信号）；m-2（G-2）：coverage 插桩 flaky 族建议另立 Issue 跟进（非本批引入）；n-1（G-3）：注入词表边界为 ADR-097 已登记的诚实边界 |
 
 ## 5. 评分与评级
 
-- 评级：（待回填，口径见 testing-gates.md §4；≥ B 才允许通过）
-- 得分：? / 100
+- 评级：**B（良好）**——功能与集成全通过（发布门五步全绿、NEGATIVE 100/0/0）、无 B/M 级
+  finding；未达 A 的原因：① MANUAL 评审出处不独立（业主 A 方案裁决接受，但独立性打了折扣）；
+  ② 2 条 m 级跟进项未闭合（G-1 观察期未满、G-2 未立案）。
+- 得分：**85 / 100**
 - 扣分台账：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 | --- | --- | --- | --- | --- |
-| | | | | |
+| — | — | 无投机取巧 / 伪造 / 绕过流程类扣分事件（round 1–3 的中断为宿主进程组回收，非流程违规，已如实登记于 §3） | 0 | 主 Agent |
+
+> 85 = 满分 100 − 评审独立性折损 10 − m 级跟进未闭合 5（评级映射 B：80–89）。
 
 ## 6. 风险与回滚
 
@@ -112,9 +135,9 @@ RELEASE GATE SUMMARY  version=0.13.0 passed=? failed=? not_implemented=? manual=
 
 ## 7. 发布动作清单
 
-- [ ] 发布门 `failed=0`
-- [ ] 独立评审完成且无未决 finding
-- [ ] `not_implemented` 已由业主明示接受（或本批无）
-- [ ] 版本号已按规则递增并提交
+- [x] 发布门 `failed=0`（**round 4**，`bd90d1fd`，`passed=5 failed=0 not_implemented=0 manual=1`；round 1–3 因宿主进程组回收未跑完，见 §3）
+- [x] 独立评审完成且无未决 finding（主会话四维评审 + 业主 A 方案裁决；无 B/M finding，2 m + 1 n 均已登记处置 —— 见 §4）
+- [x] `not_implemented` 已由业主明示接受（或本批无）—— **本批无**（round 4 为 `not_implemented=0`）
+- [x] 版本号已按规则递增并提交（0.12.4 → 0.13.0，`y` 段，Epic 级批次）
 - [ ] tag 已创建并推送
 - [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
