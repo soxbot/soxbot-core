@@ -145,6 +145,13 @@ pub struct AgentLoop<'a> {
     /// 与 `bg_registry`（Run 线程内消费面）分离：本字段只承载**外部 kill**语义，
     /// Run 线程自己的 `bg_registry` 消费路径零变化。`None` = 未接线 = 现状。
     pub bg_kill: Option<std::sync::Arc<crate::agent::bg_registry::BgTaskRegistry>>,
+    /// **ADR-031 v4（#227）**：Run 结束清理策略——是否杀死在途后台任务。
+    ///
+    /// `true`（缺省）= ADR-031 D6/D10 原语义：Run 结束派发 orphaned + `kill_all`
+    /// （CLI `-p` 面 / 派生链的**私有注册表**——任务生命周期 = Run）。
+    /// `false` = **会话级注册表**（TUI 共享实例，跨 Run 存活）：Run 结束**不杀**任务，
+    /// 完成事件留在队列里，由下一 Run 的轮首注入或 TUI 空闲唤醒通道（#227 D2）消费。
+    pub bg_kill_on_end: bool,
     /// **#esc-stop-all（2026-11）**：取消位共享句柄（runtime 构造的 `Arc<AtomicBool>`；
     /// 调用方线程持有同一 Arc 并负责把外部取消位镜像进来）。
     ///
@@ -544,6 +551,7 @@ impl<'a> AgentLoop<'a> {
             bg_registry: None,
             mid_run_compact: None,
             bg_kill: None,
+            bg_kill_on_end: true,
             cancel_shared: None,
             subagent_model: None,
             skills: None,
@@ -2421,7 +2429,10 @@ impl<'a> AgentLoop<'a> {
             });
         }
         // ADR-031 D6/D10：Run 结束清理——先消费已完成（避免误报孤儿），再派发 orphaned + kill。
-        if let Some(bg) = self.bg_registry {
+        // **ADR-031 v4（#227）**：`bg_kill_on_end == false`（会话级注册表，TUI 共享实例）
+        // ⇒ 整块跳过——任务跨 Run 存活；完成事件留在队列，由下一 Run 轮首注入或
+        // TUI 空闲唤醒通道消费（「等 bg-x 报告回来再继续」不再是永不响应的承诺）。
+        if self.bg_kill_on_end && let Some(bg) = self.bg_registry {
             // 消费已完成（注入点漏掉的——监控线程延迟）→ 派发 Finished（不丢事件）。
             while let Some(finished) = bg.try_recv_finished() {
                 on_event(&RunEvent::BackgroundTaskFinished {
@@ -3390,6 +3401,58 @@ mod tests {
             )),
             "应有 BackgroundTaskOrphaned 事件"
         );
+        bg.kill_all();
+        let _ = std::fs::remove_dir_all(&bg_dir);
+    }
+
+    /// **ADR-031 v4（#227 D1）**：会话级注册表（`bg_kill_on_end = false`）⇒ Run 结束
+    /// **不杀**在途任务、不派发 orphaned——任务跨 Run 存活，完成事件留给下一 Run
+    /// 轮首注入或 TUI 空闲唤醒通道消费（「等 bg-x 报告回来再继续」不再是死承诺）。
+    #[test]
+    fn adr031_v4_bg_survives_run_end_when_session_scoped() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let transport =
+            ScriptedTransport::new(vec![format!("{}{}", sse_content("ok"), sse_done("stop"))]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let bg_dir = std::env::temp_dir().join("bg-survive-test");
+        let _ = std::fs::remove_dir_all(&bg_dir);
+        let bg =
+            crate::agent::bg_registry::BgTaskRegistry::new(bg_dir.clone(), std::env::temp_dir());
+        let _id = match bg.register("sleep 30").expect("注册") {
+            crate::agent::bg_registry::RegisterOutcome::Started { task_id } => task_id,
+            _ => panic!("应立即启动"),
+        };
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.bg_registry = Some(&bg);
+        // **会话级语义**：Run 结束清理不杀（TUI 共享注册表形态）。
+        loop_.bg_kill_on_end = false;
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("测试", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        let evs = collector.events();
+        assert!(
+            !evs.iter().any(|e| matches!(e, RunEvent::BackgroundTaskOrphaned { .. })),
+            "会话级注册表：Run 结束不得派发 orphaned（任务仍存活）"
+        );
+        assert_eq!(
+            bg.running_count(),
+            1,
+            "会话级注册表：Run 结束后在途任务必须存活（sleep 30 仍在跑）"
+        );
+        // 清理：杀掉存活任务 + 删目录。
         bg.kill_all();
         let _ = std::fs::remove_dir_all(&bg_dir);
     }

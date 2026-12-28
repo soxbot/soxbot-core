@@ -6214,6 +6214,10 @@ pub fn run_once_with_prompt(
     // **#esc-stop-all（2026-11）**：kill 通道（共享实例时 = 同一对象；私有实例时
     // 旗标恒 false ⇒ drain 恒不触发——零行为变化）。
     loop_.bg_kill = Some(std::sync::Arc::clone(&bg_registry));
+    // **ADR-031 v4（#227）**：共享注册表（调用方携带 = TUI 会话级）⇒ 任务跨 Run
+    // 存活，Run 结束清理不杀（完成事件留给下一轮首注入或 TUI 空闲唤醒）；
+    // 私有实例（`bg_kill == None` = CLI -p 面 / 派生链）⇒ D6/D10 原语义零变化。
+    loop_.bg_kill_on_end = bg_kill.is_none();
     // **状态区显示（业主 2B 裁定）**：子代理生效模型名解析 seam——状态区据此显示
     // 「SubagentN (模型): 目标」，不显示则留空（呈现层不编造）。
     let model_fn = |role: Option<&str>| {

@@ -375,6 +375,8 @@ fn exec_bash(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, 
 ///
 /// 复用 bash 审批闸门（assess + approve_bash_assessed）；register → 立即返回 task_id；
 /// 完成时下一轮注入 task.finished（M1 注入点已就绪）。
+/// **ADR-031 v4（#227）**：会话级注册表（TUI）下任务跨 Run 存活——Run 结束不杀，
+/// 完成事件由 TUI 空闲唤醒通道或下一 Run 轮首消费；私有注册表（CLI -p）维持 Run 级生命周期。
 fn exec_bash_bg(args: &serde_json::Value, ctx: &ToolContext<'_>) -> Result<String, ToolError> {
     let p: bash_tool::BashParams = parse_params("bash_bg", r#"{"command": "…"}"#, args)?;
     let cmd = p.command.trim();
@@ -586,7 +588,7 @@ pub static TOOL_TABLE: &[ToolSpec] = &[
     ToolSpec {
         name: "bash_bg",
         group: "bash",
-        description: "Run a shell command in the background (does not block the turn): returns a task_id immediately, and injects exit_code plus an output summary in the next round when done. ★ Same approval gate as bash; suited to long commands (cargo test / release-gate); concurrency capped at 4 (AC-3)",
+        description: "Run a shell command in the background (does not block the turn): returns a task_id immediately. Session-scoped — the task keeps running after your turn ends; when done, its exit code, death cause and output summary are injected into the next round, or wake the session automatically if it is idle. Full output artifact: bg-tasks/<task_id>.out. ★ Same approval gate as bash; suited to long commands (cargo test / release-gate); concurrency capped at 4 (AC-3)",
         schema: schema_bash_bg,
         exec: exec_bash_bg,
         exec_rich: None,

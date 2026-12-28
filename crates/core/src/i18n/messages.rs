@@ -5871,9 +5871,14 @@ catalog! { Key:
     /// bg_registry（limit）。
     AgBgTimeout = { zh: "[超时] 后台任务超过 {}s 被整组终止（ADR-031 m3；建议拆小命令）\n", en: "[timeout] background task exceeded {}s and the group was terminated (ADR-031 m3; consider splitting the command)\n", ja: "[タイムアウト] バックグラウンドタスクが {}s 超過でグループ終了（ADR-031 m3；コマンド分割を推奨）\n" },
     /// registry（task_id/task_id）。
-    AgBgStarted = { zh: "后台任务 {} 已启动（完成时下一轮注入报告；工件存 bg-tasks/{}.out）", en: "background task {} started (report injected next turn on completion; artifact at bg-tasks/{}.out)", ja: "バックグラウンドタスク {} を開始（完了時次ターンで報告；成果物は bg-tasks/{}.out）" },
+    /// **ADR-031 v4（#227 D4）**：文案说真话——任务会话级存活，完成时自动回报/唤醒。
+    AgBgStarted = { zh: "后台任务 {} 已启动（会话级——回合结束后继续运行，完成时自动回报死因并唤醒会话；工件存 bg-tasks/{}.out）", en: "background task {} started (session-scoped: keeps running after the turn ends; on completion its death cause is reported and the session is woken automatically; artifact at bg-tasks/{}.out)", ja: "バックグラウンドタスク {} を開始（セッションレベル——ターン終了後も継続実行、完了時に死因を報告してセッションを自動起動；成果物は bg-tasks/{}.out）" },
     /// registry（task_id/task_id）。
     AgBgQueued = { zh: "后台任务 {} 已排队（并发满，等待 slot 空出后自动启动；工件存 bg-tasks/{}.out）", en: "background task {} queued (concurrency full; starts automatically when a slot frees; artifact at bg-tasks/{}.out)", ja: "バックグラウンドタスク {} をキュー投入（同時実行満杯，空き次第自動開始；成果物は bg-tasks/{}.out）" },
+    /// **#227 D2**：空闲唤醒的合成报告正文（reports = 逐任务行，[`Key::AgBgWakeLine`] 产出）。
+    AgBgWakeReport = { zh: "【后台任务报告】以下后台任务已结束：\n{}\n请根据以上结果继续处理；如无需进一步操作，简短确认即可。", en: "[background task report] the following background tasks have finished:\n{}\nPlease continue based on the results above; if nothing further is needed, acknowledge briefly.", ja: "【バックグラウンドタスク報告】以下のタスクが終了：\n{}\n上記の結果に基づいて処理を続けてください。追加作業が不要なら簡潔に確認してください。" },
+    /// **#227 D2**：唤醒报告的逐任务行（task_id/死因/exit code/耗时/输出摘要）。
+    AgBgWakeLine = { zh: "- {}：{}（exit {}），耗时 {}；输出摘要：{}", en: "- {}: {} (exit {}), elapsed {}; output summary: {}", ja: "- {}：{}（exit {}）、所要 {}；出力要約：{}" },
     /// skills（root/err）。
     SklRootUnreadable = { zh: "技能根目录不可读，已跳过：{}（{}）", en: "skill root unreadable, skipped: {} ({})", ja: "スキルルートが読めずスキップ：{}（{}）" },
     /// skills（path）。
@@ -6114,6 +6119,12 @@ catalog! { Key:
     TuiRunFail = { zh: "运行失败：{}", en: "Run failed: {}", ja: "実行失敗: {}" },
     /// TuiAbortHint。
     TuiAbortHint = { zh: "已中止：响应不完整（Ctrl+C/Esc 取消）", en: "Aborted: incomplete response (Ctrl+C/Esc to cancel)", ja: "中止: 応答が不完全（Ctrl+C/Esc で取消）" },
+    /// **#226 F1**：Esc 取消/全停时丢弃的排队消息回显（n）——不静默（那些提示词
+    /// 本是发给被取消的会话流的，静默漂到新 Run 执行等于换了上下文）。
+    TuiQueueDropped = { zh: "⚠ 已丢弃 {} 条排队消息（取消后队列不再自动起新 Run）", en: "⚠ dropped {} queued message(s) (after cancel, the queue no longer starts new runs automatically)", ja: "⚠ キュー待ちメッセージ {} 件を破棄（キャンセル後、キューからの自動実行再開なし）" },
+    /// **#226 F1**：全停时丢弃的对端插话回显（n）——否则 idle 后 steer 消息自动起新 Run，
+    /// 「连按 Esc 也停不干净」。
+    TuiSteerDropped = { zh: "⚠ 已丢弃 {} 条对端插话（全停）", en: "⚠ dropped {} peer steer message(s) (full stop)", ja: "⚠ peer 割り込みメッセージ {} 件を破棄（全停止）" },
     /// `intent-cache-echo` S2：每 run 结束的生效模型回显（D3=A；`{}` = `provider/model`，
     /// 与 `/model`、`/status` 口径一致）。瞬时行（不入 transcript）；无真值不派发。
     TuiEffModel = { zh: "⟳ 模型：{}", en: "⟳ model: {}", ja: "⟳ モデル: {}" },

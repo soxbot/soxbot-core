@@ -375,6 +375,11 @@ fn spawn_user_message_run(
     let ep_at_spawn = ep.load(std::sync::atomic::Ordering::SeqCst);
     let handle = std::thread::spawn(move || {
         let mut on_event = |ev: &RunEvent| {
+            // **#226 F2**：取消后迟到事件在源头丢弃（ghost 线程不再上屏——Esc 即时生效）；
+            // outcome 契约通道不受本守卫影响（AC-13：终局交付保留）。
+            if cancel_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
             if ep.load(std::sync::atomic::Ordering::SeqCst) == ep_at_spawn {
                 let _ = tx.send(ev.clone());
             }
@@ -391,6 +396,8 @@ fn spawn_user_message_run(
             return; // 会话已切换（/new）⇒ 旧 run 的输出与回写一律作废
         }
         // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
+        // **AC-4 契约（ice_s2 钉板）**：取消终态也须回显——生效模型是元信息不是响应输出；
+        // #226 F2 的静音只覆盖 on_event 事件流（迟到正文/进度），不覆盖本回显。
         emit_effective_model(&tx, &r);
         let _ = outcome_t.send(match r {
             Ok(o) => {
@@ -2389,6 +2396,29 @@ pub(crate) fn drain_bg_notices(
         push_event_line(events, sgr, line.clone());
     }
     !notice.lines.is_empty()
+}
+
+/// **#227 D2**：唤醒报告的逐任务行（纯函数，可测）——task_id + 死因 + exit code + 耗时 + 输出摘要。
+/// 摘要按任务截 400 字符（完整工件在 `bg-tasks/{task_id}.out`，模型需要时可读——唤醒消息保持紧凑）。
+fn bg_wake_line(
+    f: &soxbot_core::agent::bg_registry::TaskFinished,
+    lang: soxbot_core::i18n::Lang,
+) -> String {
+    let elapsed = if f.elapsed_ms < 1000 {
+        format!("{}ms", f.elapsed_ms)
+    } else {
+        format!("{:.1}s", f.elapsed_ms as f64 / 1000.0)
+    };
+    soxbot_core::i18n::Key::AgBgWakeLine.render(
+        lang,
+        &[
+            &f.task_id,
+            &f.death_cause.label(lang),
+            &f.exit_code.to_string(),
+            &elapsed,
+            &trunc_for_event(&f.summary, 400),
+        ],
+    )
 }
 
 /// RunEvent → 事件行的集中判定（主循环 `translate_run_event` **分发之前**调用）。
@@ -5611,8 +5641,8 @@ const STATUS_TERMINAL_DWELL: Duration = Duration::from_millis(1200);
 /// 「有东西被停」）。纯逻辑可测（不碰终端 IO；终端反馈由调用方推瞬时行）。
 ///
 /// 语义：单按 Esc = 既有级联（只停一个）；**再按一次**（本函数）= 全停。
-/// 后台 shell 任务的 kill 是**旗标式**（共享注册表置位，Run 线程轮边界 drain）——
-/// 不在本线程直接杀进程（避免与 Run 线程的 registry 消费竞态）。
+/// 后台 shell 任务的 kill 是**即时**的（**ADR-031 v4 / #227 D3**）：派后台线程调
+/// `kill_all_external`（`terminate_group` 每任务最长阻塞 2s，不得冻结主线程；跨线程安全）。
 pub fn esc_stop_all(
     approval_wait: &mut Option<std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>>,
     ans_tx: &std::sync::mpsc::Sender<soxbot_core::tools::approval::PromptAnswer>,
@@ -5643,6 +5673,9 @@ pub fn esc_stop_all(
         std::thread::JoinHandle<()>,
     )>,
     contract_grace: &mut Option<std::time::Instant>,
+    // **#226 F3**：detach 后的 ghost 线程句柄收集处——取消后的主 Run 句柄入内，
+    // 计入 `in_flight`（ghost 在途时连按 Esc 仍可达全停路径；每帧 `is_finished` 回收）。
+    detached: &mut Vec<std::thread::JoinHandle<()>>,
     subagents: &std::sync::Arc<soxbot_runtime::subagent::SubagentRegistry>,
     bg_kill: &Option<std::sync::Arc<soxbot_core::agent::bg_registry::BgTaskRegistry>>,
 ) -> usize {
@@ -5680,16 +5713,24 @@ pub fn esc_stop_all(
         n += 1;
     }
     // 主 Run：cancel_running（置旗标 + 当场释放 + 契约宽限）。
+    // **#226 F3**：detach 的 ghost 句柄入 `detached`——计入 in_flight（连按全停判定诚实）。
     if running.is_some() {
-        let _ = cancel_running(running, contract_grace);
+        let (_, ghost) = cancel_running(running, contract_grace);
+        if let Some(g) = ghost {
+            detached.push(g);
+        }
         n += 1;
     }
-    // 后台 shell 任务：共享注册表置 kill 旗标（Run 线程轮边界 drain 收口——
-    // 不在本线程直接杀进程，避免与 Run 线程的 registry 消费竞态）。
+    // 后台 shell 任务：**即时杀**（**ADR-031 v4 / #227 D3**）——`kill_all_external`
+    // 跨线程安全（Mutex 短临界区、无嵌套）；但 `terminate_group` 每任务最长阻塞
+    // KILL_GRACE(2s) ⇒ 派后台线程执行，不冻结 TUI 主线程。旧形态用 `request_kill()`
+    // 旗标（Run 线程轮边界 drain）——无活动 Run 时旗标无人消费，在途任务根本
+    // 死不掉（#227 根因 3）。
     if let Some(bg) = bg_kill
         && (bg.running_count() > 0 || bg.pending_count() > 0)
     {
-        bg.request_kill();
+        let bg2 = std::sync::Arc::clone(bg);
+        std::thread::spawn(move || bg2.kill_all_external());
         n += 1;
     }
     n
@@ -5709,14 +5750,16 @@ pub fn cancel_running(
         std::thread::JoinHandle<()>,
     )>,
     grace: &mut Option<std::time::Instant>,
-) -> bool {
+) -> (bool, Option<std::thread::JoinHandle<()>>) {
     let had = running.is_some();
-    if let Some((c, _)) = running.as_ref() {
+    // **#226 F3**：返回 detach 的线程句柄——调用方计入 `detached_runs`（in_flight
+    // 判定用：ghost 在途时连按 Esc 仍可达全停路径）。
+    let ghost = running.take().map(|(c, h)| {
         c.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-    *running = None;
+        h
+    });
     *grace = Some(std::time::Instant::now());
-    had
+    (had, ghost)
 }
 
 /// `/new` 时排空旧 run 遗留在通道里的输出（**R2-F3**）。
@@ -6809,6 +6852,10 @@ pub fn run_tui(
     // **#149 P4a**：队列载荷 =（文本，附件）——排队与直发**同一形态**（否则排队一轮
     // 静默丢掉附件：用户以为回了文件，模型没收到）。
     let mut run_queue: std::collections::VecDeque<Pending> = std::collections::VecDeque::new();
+    // **#226 F3**：detach 后的 ghost 线程句柄收集处——Esc 取消主 Run 后线程已 detach
+    // （可能仍在收尾当前流），但不再计入 `in_flight` ⇒ 连按 Esc 会「失明」落不进全停路径。
+    // 此处收住句柄：计入 in_flight，每帧 `is_finished()` 回收（防无界增长）。
+    let mut detached_runs: Vec<std::thread::JoinHandle<()>> = Vec::new();
     // #151 AC-9：顾问 token 会话级累加（单列，不混入主模型 Usage；/runs 显示）。
     let mut advisor_tokens: (u64, u64) = (0, 0);
     #[allow(clippy::too_many_arguments)]
@@ -7424,6 +7471,11 @@ pub fn run_tui(
             }
         }
 
+        // **#226 F3**：回收已结束的 detach ghost 线程（is_finished 非阻塞）——
+        // `detached_runs` 计入 in_flight，回收后不再影响全停判定。
+        if !detached_runs.is_empty() {
+            detached_runs.retain(|h| !h.is_finished());
+        }
         // **S2（#bg-governance）**：后台任务完成通知——每 tick 独立 drain 通知 tap
         // （与 agent loop 的 `finished_rx` 消费互不干扰）：同 tick 多个完成事件合并为
         // 一条（O3 去抖）。**#224（§5.1）**：compose 逐行产出 ⇒ 逐条独立环条目
@@ -9282,6 +9334,9 @@ pub fn run_tui(
                     || chain_running.is_some()
                     || ask_running.is_some()
                     || running.is_some()
+                    // **#226 F3**：取消后的 ghost 线程（detach 但仍在收尾当前流）也算在途——
+                    // 否则首按 Esc 后 `running` 已置 None ⇒ 连按落到 `line.clear()` 空转。
+                    || !detached_runs.is_empty()
                     || bg_kill
                         .as_ref()
                         .is_some_and(|b| b.running_count() > 0 || b.pending_count() > 0);
@@ -9300,10 +9355,26 @@ pub fn run_tui(
                         &mut ask_running,
                         &mut running,
                         &mut contract_grace,
+                        &mut detached_runs,
                         &subagents,
                         &bg_kill,
                     );
                     esc_streak = 0;
+                    // **#226 F1**：全停同时清队列 + 排空对端插话——否则 idle 后排队消息 /
+                    // steer 消息会自动起新 Run（=「连按 Esc 也停不干净」）。丢弃如实回显（不静默）。
+                    let qd = run_queue.len();
+                    run_queue.clear();
+                    let sd = match intercom.as_deref_mut() {
+                        Some(ic) => ic
+                            .steer
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clear(),
+                        None => 0,
+                    };
+                    // **#226 F2**：已排队事件当场排空——被取消 Run 的迟到输出不上屏
+                    // （outcome 契约通道不排：AC-13 终局交付保留）。
+                    while ev_rx.try_recv().is_ok() {}
                     if n > 0 {
                         let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
                         sb.push(&format!(
@@ -9311,6 +9382,24 @@ pub fn run_tui(
                             crate::tui_style::paint(
                                 crate::tui_style::Role::ToolErr,
                                 soxbot_core::i18n::Key::TuiAbortHint.get(crate::tui_style::lang())
+                            )
+                        ));
+                    }
+                    if qd > 0 {
+                        sb.push(&format!(
+                            "{}\n",
+                            soxbot_core::i18n::Key::TuiQueueDropped.render(
+                                crate::tui_style::lang(),
+                                &[&qd.to_string()]
+                            )
+                        ));
+                    }
+                    if sd > 0 {
+                        sb.push(&format!(
+                            "{}\n",
+                            soxbot_core::i18n::Key::TuiSteerDropped.render(
+                                crate::tui_style::lang(),
+                                &[&sd.to_string()]
                             )
                         ));
                     }
@@ -9378,7 +9467,17 @@ pub fn run_tui(
                     // `is_finished()` 永不为真 ⇒ 「4.5) 契约拉取」的 `thread_done` 门控永不满足
                     // ⇒ Esc 后仍永久卡死。故此处直接释放 `running`（线程句柄 detach，其后自行退出）
                     // 并清掉契约等待，走 `pending_ack` 回 idle。
-                    let _ = cancel_running(&mut running, &mut contract_grace);
+                    let (_, ghost) = cancel_running(&mut running, &mut contract_grace);
+                    // **#226 F3**：detach 的 ghost 线程计入 in_flight（连按 Esc 全停判定诚实）。
+                    if let Some(g) = ghost {
+                        detached_runs.push(g);
+                    }
+                    // **#226 F1**：清队列——排队消息不得在取消后自动起新 Run
+                    // （=「按 Esc 还是继续请求模型 API」的主力根因，#226）。
+                    let qd = run_queue.len();
+                    run_queue.clear();
+                    // **#226 F2**：已排队事件当场排空（outcome 通道不排——AC-13 契约保留）。
+                    while ev_rx.try_recv().is_ok() {}
                     let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
                     sb.push(&format!(
                         "{}\n",
@@ -9387,6 +9486,15 @@ pub fn run_tui(
                             soxbot_core::i18n::Key::TuiAbortHint.get(crate::tui_style::lang())
                         )
                     ));
+                    if qd > 0 {
+                        sb.push(&format!(
+                            "{}\n",
+                            soxbot_core::i18n::Key::TuiQueueDropped.render(
+                                crate::tui_style::lang(),
+                                &[&qd.to_string()]
+                            )
+                        ));
+                    }
                 } else if menu_open {
                     // **#149 P3**：菜单开着 ⇒ Esc 只**关菜单**（已输入的 `/xx` 不吞掉；
                     // 再按一次才轮到「清空输入行」的老行为）。
@@ -9436,7 +9544,11 @@ pub fn run_tui(
                     () => {{
                         let mut dropped = 0usize;
                         if running.is_some() {
-                            let _ = cancel_running(&mut running, &mut contract_grace);
+                            let (_, ghost) = cancel_running(&mut running, &mut contract_grace);
+                            // **#226 F3**：ghost 线程同样收住（/new 后连按 Esc 仍可见其在途）。
+                            if let Some(g) = ghost {
+                                detached_runs.push(g);
+                            }
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::Cancelled);
                             // 立刻回 idle（Failed → Idle 是 §4.7 的合法边）。
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
@@ -12487,6 +12599,10 @@ pub fn run_tui(
                         let ep_at_spawn = ep.load(std::sync::atomic::Ordering::SeqCst);
                         let handle = std::thread::spawn(move || {
                             let mut on_event = |ev: &RunEvent| {
+                                // **#226 F2**：取消后迟到事件在源头丢弃（与 `spawn_user_message_run` 同口径）。
+                                if cancel_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                                    return;
+                                }
                                 if ep.load(std::sync::atomic::Ordering::SeqCst) == ep_at_spawn {
                                     let _ = tx.send(ev.clone());
                                 }
@@ -12503,6 +12619,7 @@ pub fn run_tui(
                                 return; // 会话已切换（/new）⇒ 旧 run 的输出与回写一律作废
                             }
                             // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
+                            // **AC-4 契约**：取消终态也须回显——F2 静音只覆盖 on_event 事件流。
                             emit_effective_model(&tx, &r);
                             // 交付契约走专用 outcome 通道（#94：与 RunEvent 队列解耦）。
                             let _ = outcome_t.send(match r {
@@ -12827,6 +12944,10 @@ pub fn run_tui(
                 let run_req = text.clone();
                 let handle = std::thread::spawn(move || {
                     let mut on_event = |ev: &RunEvent| {
+                        // **#226 F2**：取消后迟到事件在源头丢弃（与 `spawn_user_message_run` 同口径）。
+                        if cancel_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                            return;
+                        }
                         if ep.load(std::sync::atomic::Ordering::SeqCst) == ep_at_spawn {
                             let _ = tx.send(ev.clone());
                         }
@@ -12843,6 +12964,7 @@ pub fn run_tui(
                         return; // 会话已切换（/new）⇒ 旧 run 的输出与回写一律作废
                     }
                     // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
+                    // **AC-4 契约**：取消终态也须回显——F2 静音只覆盖 on_event 事件流。
                     emit_effective_model(&tx, &r);
                     let _ = outcome_t.send(match r {
                         Ok(o) => {
@@ -12868,16 +12990,70 @@ pub fn run_tui(
                 // 单条处理（Q1 slice 1），剩余文本留队列由下次 idle 再消费。
             }
         }
-        // 5) done/failed 展示后回 idle（短暂展示，裁定 #3 双通道；时长见 [`DONE_ACK_WINDOW`]）
-        if let Some(t) = pending_ack
-            && t.elapsed() >= DONE_ACK_WINDOW
+        // **ADR-031 v4 / #227 D2**：后台任务完成唤醒——会话完全空闲时消费完成队列：
+        // ① Finished 事件重注入正常管线（状态区收口/告警行——与 Run 线程派发同链）；
+        // ② 死因 ≠ KilledByUs 的报告聚合成合成消息入队 ⇒ 经下方出队门起新 Run，
+        //    会话从「等报告」继续（模型看到死因 + 摘要，不再是永不响应的承诺）。
+        // KilledByUs = 我方清理的预期终态（#224 语义）——不唤醒；notice tap 已有黄行。
+        // 每任务恰消费一次（try_recv 移除）⇒ 每任务至多唤醒一次；同 tick 多完成批量合并防风暴。
+        if let Some(bg) = bg_kill.as_ref()
+            && running.is_none()
+            && pending_ack.is_none()
+            && !awaiting_contract
+            && approval_wait.is_none()
         {
-            let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
-            pending_ack = None;
-            frame_dirty = true; // #161：AckReturn 状态变化 ⇒ 需渲染
-            // intercom 排水已统一到帧首常驻块（M-4 修复）——ack 帧置 pending_ack=None
-            // 后下一帧即被常驻块接管（延迟一帧 ≈16ms，无缝）；此处不再重复排水
-            // （重复副本恒空队列 = 死路径，ADR-018 不摆死代码）。
+            let mut wake_lines: Vec<String> = Vec::new();
+            let mut consumed = false;
+            while let Some(f) = bg.try_recv_finished() {
+                consumed = true;
+                // 状态区/事件环收口——重注入正常管线（与 Run 线程派发同链，不另造呈现面）。
+                let _ = ev_tx.send(RunEvent::BackgroundTaskFinished {
+                    task_id: f.task_id.clone(),
+                    exit_code: f.exit_code,
+                    summary: f.summary.clone(),
+                    death_cause: f.death_cause,
+                    peak_rss_kb: f.peak_rss_kb,
+                    elapsed_ms: f.elapsed_ms,
+                });
+                bg.remove(&f.task_id);
+                if f.death_cause == soxbot_core::agent::bg_registry::DeathCause::KilledByUs {
+                    continue; // 我方终止 = 预期终态，不唤醒会话（#224 语义）。
+                }
+                wake_lines.push(bg_wake_line(&f, crate::tui_style::lang()));
+            }
+            if consumed {
+                // 提升排队任务（slot 空出 ⇒ pending 队首自动启动；与 Run 线程注入点同口径）。
+                // ★ 以 `consumed` 为门而非 `wake_lines`——KilledByUs 消费也空出 slot，
+                //   不提升会让 pending 任务饿死（虽近不可达，语义必须对）。
+                for (task_id, command) in bg.try_promote() {
+                    let _ = ev_tx.send(RunEvent::BackgroundTaskStarted { task_id, command });
+                }
+            }
+            if !wake_lines.is_empty() {
+                let body = wake_lines.join("\n");
+                run_queue.push_back((
+                    soxbot_core::i18n::Key::AgBgWakeReport.render(
+                        crate::tui_style::lang(),
+                        &[&body],
+                    ),
+                    Vec::new(),
+                ));
+            }
+        }
+        // 5) done/failed 展示后回 idle（短暂展示，裁定 #3 双通道；时长见 [`DONE_ACK_WINDOW`]）
+        //    **bg-wake（#227）**：出队条件从「ack 窗口到期帧」放宽为「完全空闲」——
+        //    D2 唤醒消息入队时会话可能早已 idle（pending_ack=None），旧形态只挂 ack
+        //    到期帧 ⇒ 唤醒消息无人消费。ack 未到期/非完全空闲时行为与旧形态逐字同。
+        let ack_due = pending_ack.is_none_or(|t| t.elapsed() >= DONE_ACK_WINDOW);
+        if ack_due && running.is_none() && !awaiting_contract {
+            if pending_ack.is_some() {
+                let _ = m.handle(soxbot_shell_tui::event::TuiEvent::AckReturn);
+                pending_ack = None;
+                frame_dirty = true; // #161：AckReturn 状态变化 ⇒ 需渲染
+                // intercom 排水已统一到帧首常驻块（M-4 修复）——ack 帧置 pending_ack=None
+                // 后下一帧即被常驻块接管（延迟一帧 ≈16ms，无缝）；此处不再重复排水
+                // （重复副本恒空队列 = 死路径，ADR-018 不摆死代码）。
+            }
             // #99 T5：回 idle 后自动出队（保留原顺序；提交流程与 Text 臂一致）。
             if let Some((next, next_at)) = run_queue.pop_front() {
                 // **TUI-layout M3**：出队即新一轮提交 ⇒ 失败 shell 节点回看窗口关闭。
@@ -12901,6 +13077,10 @@ pub fn run_tui(
                 let ep_at_spawn = ep.load(std::sync::atomic::Ordering::SeqCst);
                 let handle = std::thread::spawn(move || {
                     let mut on_event = |ev: &RunEvent| {
+                        // **#226 F2**：取消后迟到事件在源头丢弃（与 `spawn_user_message_run` 同口径）。
+                        if cancel_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                            return;
+                        }
                         if ep.load(std::sync::atomic::Ordering::SeqCst) == ep_at_spawn {
                             let _ = tx.send(ev.clone());
                         }
@@ -12917,6 +13097,7 @@ pub fn run_tui(
                         return; // 会话已切换（/new）⇒ 旧 run 的输出与回写一律作废
                     }
                     // `intent-cache-echo` S2：生效模型回显（三终态恰一次；无真值不派）。
+                    // **AC-4 契约**：取消终态也须回显——F2 静音只覆盖 on_event 事件流。
                     emit_effective_model(&tx, &r);
                     let _ = outcome_t.send(match r {
                         Ok(o) => {
@@ -19140,6 +19321,8 @@ mod tests {
         let mut ask_running = Some((cancel(), handle()));
         let mut running = Some((cancel(), handle()));
         let mut contract_grace = None;
+        // **#226 F3**：ghost 句柄收集处（esc_stop_all 新参）。
+        let mut detached: Vec<std::thread::JoinHandle<()>> = Vec::new();
         // 后台任务 kill 通道：构造一个有在途任务的注册表。
         let dir = std::env::temp_dir().join("esc-stop-all-test");
         let _ = std::fs::remove_dir_all(&dir);
@@ -19163,6 +19346,7 @@ mod tests {
             &mut ask_running,
             &mut running,
             &mut contract_grace,
+            &mut detached,
             &subagents,
             &bg_kill,
         );
@@ -19180,8 +19364,25 @@ mod tests {
             ans_rx.try_recv(),
             Ok(soxbot_core::tools::approval::PromptAnswer::Deny)
         ));
-        // 后台任务 kill 旗标已置位。
-        assert!(bg.take_kill_request(), "kill 旗标应被置位");
+        // **#226 F3**：主 Run 的 ghost 句柄已收进 detached（计入 in_flight）。
+        assert_eq!(detached.len(), 1, "detach 的主 Run 句柄应被收集");
+        // 后台任务被**实际终止**（#227 D3：后台线程 kill_all_external——不再是无人消费的旗标）：
+        // 轮询等监控线程发出 KilledByUs 完成事件（TERM 即时生效，3s 预算充裕）。
+        let mut killed = None;
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if let Some(f) = bg.try_recv_finished() {
+                killed = Some(f);
+                break;
+            }
+        }
+        let f =
+            killed.expect("3s 内应收到 KilledByUs 完成事件（D3 即时杀，非旗标空转）");
+        assert_eq!(
+            f.death_cause,
+            soxbot_core::agent::bg_registry::DeathCause::KilledByUs,
+            "Esc 全停终止应归因 KilledByUs（#224 语义）"
+        );
         // 空状态 ⇒ 0。
         let n2 = esc_stop_all(
             &mut approval_wait,
@@ -19193,6 +19394,7 @@ mod tests {
             &mut ask_running,
             &mut running,
             &mut contract_grace,
+            &mut detached,
             &subagents,
             &None,
         );
@@ -19233,7 +19435,12 @@ mod tests {
         let h = std::thread::spawn(|| {});
         let mut running = Some((cancel.clone(), h));
         let mut grace: Option<std::time::Instant> = None;
-        assert!(cancel_running(&mut running, &mut grace), "此前在运行");
+        let (had, ghost) = cancel_running(&mut running, &mut grace);
+        assert!(had, "此前在运行");
+        assert!(
+            ghost.is_some(),
+            "必须返回 detach 的线程句柄（#226 F3：计入 in_flight）"
+        );
         assert!(
             cancel.load(std::sync::atomic::Ordering::SeqCst),
             "取消旗标必须置位（运行线程轮界据此退出）"
@@ -19246,10 +19453,92 @@ mod tests {
             grace.is_some(),
             "必须为在途契约开宽限（AC-13 不得吞掉取消契约）"
         );
-        assert!(
-            !cancel_running(&mut running, &mut grace),
-            "幂等：非运行态调用返回 false"
+        let (had2, ghost2) = cancel_running(&mut running, &mut grace);
+        assert!(!had2, "幂等：非运行态调用返回 false");
+        assert!(ghost2.is_none(), "幂等：非运行态无句柄可返");
+    }
+
+    /// **#226 F2**：取消后 Run 的迟到事件在源头丢弃（不上屏），但 outcome 契约通道
+    /// 不受影响（AC-13：终局交付保留）。
+    #[test]
+    fn cancelled_run_mutes_late_events_but_keeps_contract() {
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel::<RunEvent>();
+        let (outcome_tx, outcome_rx) = std::sync::mpsc::channel::<Option<String>>();
+        let cell: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let epoch = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        // mock runner：80ms 后发两条事件再返回 Ok——测试侧在该窗口内置 cancel。
+        let runner: std::sync::Arc<RunFn> =
+            std::sync::Arc::new(|_g, _at, _p, _cancel, on_event, _ask| {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                let _ = on_event(&RunEvent::TextDelta("迟到输出一".into()));
+                let _ = on_event(&RunEvent::TextDelta("迟到输出二".into()));
+                Ok(RunOnceOutcome {
+                    contract: "契约".to_string(),
+                    model_text: String::new(),
+                    ok: true,
+                    session_id: String::new(),
+                    compact_cost_tokens: 0,
+                    effective_model: String::new(),
+                })
+            });
+        let (cancel, handle) = spawn_user_message_run(
+            "goal".to_string(),
+            &runner,
+            None,
+            soxbot_runtime::ApprovalPolicy::Ask,
+            &cell,
+            &ev_tx,
+            &outcome_tx,
+            &epoch,
         );
+        // spawn 后立即置 cancel——远早于 runner 的 80ms 迟到窗口（无竞态）。
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().expect("线程不 panic");
+        assert!(
+            ev_rx.try_recv().is_err(),
+            "取消后的迟到事件必须在源头丢弃（#226 F2）"
+        );
+        // AC-13：终局契约交付不受取消守卫影响。
+        assert_eq!(
+            outcome_rx
+                .recv_timeout(std::time::Duration::from_millis(500))
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("契约")
+        );
+    }
+
+    /// **#227 D2**：唤醒报告逐任务行——task_id/死因/exit code/耗时/摘要俱全；
+    /// 摘要超 400 字符截断；耗时 <1s 用 ms、≥1s 用秒。
+    #[test]
+    fn bg_wake_line_renders_cause_and_truncates_summary() {
+        use soxbot_core::agent::bg_registry::{DeathCause, TaskFinished};
+        let f = TaskFinished {
+            task_id: "bg-9".to_string(),
+            exit_code: 0,
+            summary: "ok".repeat(500), // 1000 字符——超 400 截断阈
+            death_cause: DeathCause::Exit(0),
+            peak_rss_kb: 0,
+            elapsed_ms: 2500,
+        };
+        let line = bg_wake_line(&f, soxbot_core::i18n::Lang::Zh);
+        assert!(line.contains("bg-9"), "task_id 必在：{line}");
+        assert!(line.contains("耗时 2.5s"), "耗时格式化（≥1s 用秒）：{line}");
+        assert!(line.contains('…'), "超长摘要应截断：{line}");
+        let f2 = TaskFinished {
+            task_id: "bg-10".to_string(),
+            exit_code: 124,
+            summary: String::new(),
+            death_cause: DeathCause::Timeout,
+            peak_rss_kb: 0,
+            elapsed_ms: 350,
+        };
+        let line2 = bg_wake_line(&f2, soxbot_core::i18n::Lang::Zh);
+        assert!(line2.contains("bg-10"), "task_id 必在：{line2}");
+        assert!(line2.contains("350ms"), "耗时 <1s 用 ms：{line2}");
+        assert!(line2.contains("124"), "exit code 必在：{line2}");
     }
 
     /// #152 T4-A2：`round` panic ⇒ 折成 `Err` + 出口恰补一次 `Finished(Failed)`。
@@ -31959,6 +32248,480 @@ mod ice_s2_tests {
         assert!(
             backend.frames_contain("⟳ 模型：jingyuan/glm-4.7"),
             "取消终态也须回显生效模型（AC-4 三终态各恰一行）"
+        );
+    }
+
+    /// **#227 D2**：会话完全空闲 + 后台任务已完成 ⇒ 自动唤醒——合成报告入队并经
+    /// 出队门起新 Run（模型收到死因 + 摘要；「等报告回来再继续」成为可兑现的承诺）。
+    /// 时序无竞态：任务在 `run_tui` 启动**前**注册并等待完成（完成事件早已在队列），
+    /// D2 块只在完全空闲时消费；退出预算（8 帧真空闲 + 60ms）远大于唤醒所需 1-2 帧。
+    #[test]
+    fn bg_completion_wakes_idle_session() {
+        let dir = std::env::temp_dir().join("bg-wake-idle-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let bg = std::sync::Arc::new(
+            soxbot_core::agent::bg_registry::BgTaskRegistry::new(dir.clone(), std::env::temp_dir()),
+        );
+        // 预注册快任务并等它完成——`true` 即刻退出（DeathCause::Exit(0) ≠ KilledByUs ⇒ 应唤醒）。
+        let _id = bg.register("true").expect("注册");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let mut backend = MockBackend::new(
+            text_keys("甲").into_iter().chain([Key::Enter]).collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, _cancel, on_event, _ask| {
+            goals2.lock().unwrap().push(goal.to_string());
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                contract: "── 交付契约 ──\n① 结论：ok\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+            Some(std::sync::Arc::clone(&bg)),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        let goals = goals.lock().unwrap();
+        assert_eq!(
+            goals.len(),
+            2,
+            "应恰为：一次唤醒 Run + 用户提交 Run（每任务至多唤醒一次）：{:?}",
+            goals
+        );
+        // 唤醒在启动帧即空闲时先行消费完成事件（早于 Enter 键）⇒ goals[0] 为报告。
+        assert!(
+            goals[0].contains("后台任务报告"),
+            "唤醒消息应含报告标题：{}",
+            goals[0]
+        );
+        assert!(
+            goals[0].contains("bg-1"),
+            "唤醒消息应含 task_id：{}",
+            goals[0]
+        );
+        assert_eq!(goals[1].as_str(), "甲", "用户提交应为第二轮");
+        drop(bg); // Arc 析构兜底杀残留（本例无在途任务，幂等）。
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **#226 F1/F2（单按 Esc）**：运行中排队的消息在取消时被丢弃（不再自动起新 Run，
+    /// =「按 Esc 还是继续请求模型 API」的主力根因）；取消后迟到事件在源头静音
+    /// （Text 臂 spawn 的 F2 守卫）；已排队事件当场排空。
+    #[test]
+    fn esc_cancel_clears_queue_and_mutes_late_events() {
+        let _g = crate::tui_style::test_lock_globals();
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut backend = MockBackend::new(
+            text_keys("任务")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("排队"))
+                .chain([Key::Enter, Key::Esc])
+                .collect(),
+            true,
+        )
+        .with_startup_gate(Arc::clone(&started));
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        let started2 = Arc::clone(&started);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, cancel, on_event, _ask| {
+            started2.store(true, std::sync::atomic::Ordering::SeqCst);
+            goals2.lock().unwrap().push(goal.to_string());
+            // 洪泛事件：保证 Esc 帧时 ev_rx 里有排队事件（覆盖 ev_rx 当场排空臂）。
+            for _ in 0..500 {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                on_event(&RunEvent::Usage {
+                    used: 100,
+                    limit: 1000,
+                    input: 90,
+                    output: 10,
+                    cache_read: 0,
+                    cache_write: 0,
+                });
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            // 取消后迟到正文：F2 守卫须在源头丢弃（不上屏）。
+            on_event(&RunEvent::TextDelta("迟到正文".into()));
+            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Cancelled));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: false,
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                contract: "── 交付契约 ──\n① 结论：Run 已取消\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert_eq!(
+            goals.lock().unwrap().as_slice(),
+            ["任务"],
+            "取消清队列：排队消息不得在取消后自动起新 Run（#226 F1）"
+        );
+        assert!(
+            backend.frames_contain("已丢弃 1 条排队消息"),
+            "丢弃须如实回显（不静默）"
+        );
+        assert!(
+            !backend.frames_contain("迟到正文"),
+            "取消后迟到事件须在源头静音（#226 F2）"
+        );
+    }
+
+    /// **#226 F1（全停）**：首按 Esc 走审批臂（队列保留），连按 Esc 全停须同时清
+    /// 队列 + 排空对端 steer（否则 idle 后自动起新 Run）。覆盖全停的 `qd`/`sd` 回显臂。
+    #[test]
+    fn esc_full_stop_clears_queue_and_steer() {
+        let _g = crate::tui_style::test_lock_globals();
+        // 用启动门而非审批门：审批门要求 `prompt_pending`（只在新审批时重武装），
+        // 第二下 Esc 永远无法交付（runner 超时后 steer 会在 idle 被消费——
+        // 与本测试要验的全停语义无关）。启动门只要求「任务已启动」，两下 Esc
+        // 都可交付：首下走取消臂，第二下经 `detached_runs` 全停。
+        // 启动门由 steer 线程在「插话已投递」后置位——保证 Esc 只在插话已入队
+        // 时交付（否则全停先于投递，插话会在 idle 被消费，测不到清 steer）。
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut backend = MockBackend::new(
+            text_keys("任务")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("排队"))
+                .chain([Key::Enter, Key::Esc, Key::Esc, Key::CtrlC])
+                .collect(),
+            true,
+        )
+        .with_startup_gate(Arc::clone(&started));
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        // 不发起审批：首下 Esc 走取消臂（`approval_wait` 若被 hook 触发则无人
+        // 作答、会话永不 idle——与全停语义无关）。runner 保持 running 等取消
+        // 旗标，第二下 Esc 经 `detached_runs` 全停，清队列 + 排空 steer。
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, cancel, _on_event, _on_ask| {
+            goals2.lock().unwrap().push(goal.to_string());
+            for _ in 0..500 {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // 取消后仍保持 ghost 在途 300ms——第二下 Esc 须在 ghost 回收前
+            // 命中全停（否则 `detached_runs` 空 ⇒ `in_flight` 变假、Esc 落空）。
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: false,
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                contract: "── 交付契约 ──\n① 结论：Run 已取消\n".into(),
+            })
+        });
+        let mut intercom = crate::intercom::IntercomRuntime::start(
+            paths.root().to_path_buf(),
+            crate::intercom::peer_socket_path(paths.root()),
+            None,
+        )
+        .expect("serve 启动");
+        for _ in 0..100 {
+            if intercom.socket_path.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // 预投一条对端插话：全停须排空它（#226 F1）。须等「任务」runner 真的启动
+        // 后再投——启动帧的常驻排水块会在 idle 时立即开轮消费它（抢在「任务」之前）。
+        let go_t = Arc::clone(&goals);
+        let q_t = Arc::clone(&intercom.steer);
+        let ready_t = Arc::clone(&started);
+        std::thread::spawn(move || {
+            for _ in 0..2000 {
+                if go_t.lock().expect("锁").iter().any(|x| x == "任务") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            q_t.lock().expect("锁").push_steer(soxbot_runtime::steer::QueuedMessage {
+                session_id: String::new(),
+                text: "来自 peer 的插话".into(),
+            });
+            // 插话已入队 ⇒ 放行 Esc（启动门）。
+            ready_t.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            Some(&mut intercom),
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert_eq!(
+            goals.lock().unwrap().as_slice(),
+            ["任务"],
+            "全停清队列 + 排空 steer：排队消息与插话不得起新 Run（#226 F1）"
+        );
+        assert!(
+            intercom.steer.lock().expect("锁").is_empty(),
+            "全停须排空 steer 队列"
+        );
+        assert!(
+            backend.frames_contain("已丢弃 1 条排队消息"),
+            "队列丢弃须如实回显"
+        );
+        assert!(
+            backend.frames_contain("已丢弃 1 条对端插话"),
+            "steer 丢弃须如实回显"
+        );
+        intercom.stop().expect("stop");
+    }
+
+    /// **#227 D2**：`KilledByUs` 终态不唤醒（我方清理的预期终态）；消费后空出 slot
+    /// 须提升 pending 任务（`try_promote`），被提升任务的真终态再唤醒会话。
+    #[test]
+    fn bg_killed_by_us_does_not_wake_but_promotes_pending() {
+        let dir = std::env::temp_dir().join("bg-wake-killed-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let bg = std::sync::Arc::new(
+            soxbot_core::agent::bg_registry::BgTaskRegistry::with_concurrency(
+                dir.clone(),
+                std::env::temp_dir(),
+                1,
+            ),
+        );
+        let _id1 = bg.register("sleep 30").expect("注册 bg-1");
+        let _id2 = bg.register("true").expect("注册 bg-2（pending）");
+        assert_eq!(bg.pending_count(), 1, "并发上限 1 ⇒ 第二个任务 pending");
+        // 会话运行中杀 bg-1 ⇒ KilledByUs 完成事件排队（唤醒块消费时须跳过它、
+        // 不唤醒）。用 `kill_all`（不清空 pending）而非 `kill_all_external`
+        // （后者清 pending ⇒ 提升无从谈起）。runner 保持 500ms 慢完成，给
+        // kill 线程留出窗口；唤醒块在 idle 时消费完成事件并提升 bg-2。
+        let bg_killer = std::sync::Arc::clone(&bg);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            bg_killer.kill_all();
+        });
+
+        let mut backend = MockBackend::new(
+            text_keys("甲").into_iter().chain([Key::Enter]).collect(),
+            true,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, _cancel, on_event, _ask| {
+            goals2.lock().unwrap().push(goal.to_string());
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: true,
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                contract: "── 交付契约 ──\n① 结论：ok\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+            Some(std::sync::Arc::clone(&bg)),
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        let goals = goals.lock().unwrap();
+        assert!(
+            goals.iter().any(|g| g.contains("bg-2")),
+            "pending 任务被提升后真终态应唤醒会话：{:?}",
+            goals
+        );
+        assert!(
+            !goals.iter().any(|g| g.contains("bg-1")),
+            "KilledByUs 终态不得唤醒：{:?}",
+            goals
+        );
+        drop(bg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **#226 F2（出队 spawn）**：排队消息出队起 Run 后被 Esc 取消，迟到事件须在
+    /// 源头静音（出队 spawn 的 F2 守卫）。
+    #[test]
+    fn dequeued_run_mutes_late_events_after_cancel() {
+        let _g = crate::tui_style::test_lock_globals();
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut backend = MockBackend::new(
+            text_keys("甲")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("乙"))
+                .chain([Key::Enter, Key::Esc])
+                .collect(),
+            true,
+        )
+        .with_startup_gate(Arc::clone(&started));
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let goals2 = Arc::clone(&goals);
+        let started2 = Arc::clone(&started);
+        let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, cancel, on_event, _ask| {
+            goals2.lock().unwrap().push(goal.to_string());
+            if goal == "甲" {
+                // 慢一拍完成 ⇒ 「乙」在运行中排队，甲结束后出队。
+                std::thread::sleep(Duration::from_millis(200));
+                on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Succeeded));
+                return Ok(RunOnceOutcome {
+                    session_id: String::new(),
+                    model_text: String::new(),
+                    ok: true,
+                    compact_cost_tokens: 0,
+                    effective_model: String::new(),
+                    contract: "── 交付契约 ──\n① 结论：甲完成\n".into(),
+                });
+            }
+            // 「乙」：启动门放行 Esc；等取消后发迟到正文（须被 F2 守卫丢弃）。
+            started2.store(true, std::sync::atomic::Ordering::SeqCst);
+            for _ in 0..500 {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            on_event(&RunEvent::TextDelta("迟到正文".into()));
+            on_event(&RunEvent::Finished(soxbot_core::agent::RunOutcome::Cancelled));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                model_text: String::new(),
+                ok: false,
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                contract: "── 交付契约 ──\n① 结论：乙已取消\n".into(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )), // ADR-043 #186
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        assert_eq!(
+            goals.lock().unwrap().as_slice(),
+            ["甲", "乙"],
+            "乙应出队起 Run 后被取消"
+        );
+        assert!(
+            !backend.frames_contain("迟到正文"),
+            "出队 Run 取消后迟到事件须在源头静音（#226 F2）"
         );
     }
 }

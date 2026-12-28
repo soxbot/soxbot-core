@@ -23,6 +23,9 @@
 > - **New-M2**：D6/D10 孤儿事件派发改 run() 清理阶段（Finished 之前）+ Drop 只 kill
 > - **New-M3**：D8 澄清 ADR-015 RefCell 禁令仅限 session state（BgTaskRegistry per-Run 可用 RefCell）
 > - **New-m1/m2**：D7 Receiver 归属 BgTaskRegistry + output_dir 由 runtime 传入
+>
+> **v4 修订摘要**（2026-12-28，#227，业主批准 D1-D4）：D6/D10 收窄至**私有注册表**
+> （Run 级生命周期）；**会话级注册表**（TUI 共享实例）⇒ 任务跨 Run 存活 + 空闲完成唤醒（§9）。
 
 ## 1. 背景
 
@@ -286,3 +289,57 @@ RunEvent::BackgroundTaskOrphaned { task_id: String, command: String }
 | **M3** | e2e + 门禁接入（negative 全量转后台——吃自己的狗粮） | e2e TC-5 ✅ |
 
 > **本 ADR 覆盖 M1 决策骨架（含 S2 修订）；M2/M3 的 TUI 与门禁接入细节在实现前细化。**
+
+## 9. v4 修订（2026-12-28，#227）：会话级生命周期 + 完成唤醒
+
+> 状态：accepted（业主批准 D1-D4；载体 Issue #227，拆分自实测反馈）。
+> 本节修订 **D6/D10** 的适用范围，并新增 **D11 空闲唤醒**；其余决策（D1-D5、D7-D9）不变。
+
+### 9.1 背景（业主实测事故）
+
+模型在回合内派发 `bash_bg` 并声明「等 bg-x 报告回来再继续」⇒ Run 自然结束 ⇒
+D6/D10 清理阶段把在途任务**全部杀死**；或任务在 idle 期间自行完成/报错退出——
+会话都永远不会继续：完成事件只在 Run 存活期间的轮首注入，idle 后无任何唤醒路径。
+「完成唤醒」（本 ADR 标题承诺）在 TUI 主会话场景失效。
+
+### 9.2 决策（按注册表归属分叉）
+
+| 注册表形态 | 使用方 | Run 结束清理（D6/D10） | 完成事件消费 |
+| --- | --- | --- | --- |
+| **私有实例**（`RunOverrides.bg_kill = None`） | CLI `-p` / 派生链 / 测试面 | 照旧：orphaned + kill_all（Run 级生命周期） | Run 轮首注入 |
+| **会话级共享**（`bg_kill = Some(Arc<…>)`） | TUI 主会话 | **跳过**（`AgentLoop.bg_kill_on_end = false`）：任务跨 Run 存活 | 下一 Run 轮首注入；或 **D11 空闲唤醒** |
+
+判据 = 「注册表是否由调用方携带共享」——与 `bg_kill` seam 的既有语义（#esc-stop-all）
+同源，不新增配置项；runtime 侧 `loop_.bg_kill_on_end = bg_kill.is_none()` 一行接线。
+Drop 兕底不变：退出 TUI ⇒ Arc 析构 ⇒ 杀残留进程（进程级清理语义保留）。
+
+### 9.3 D11：空闲完成唤醒（TUI）
+
+会话**完全空闲**（无 Run / 无 ack 展示窗 / 无契约在途 / 无审批等待）时，每帧消费完成队列：
+
+1. **呈现同链**：`TaskFinished` 重注入正常事件管线（状态区收口/告警行——与 Run 线程派发同链，不另造呈现面）；
+2. **合成唤醒**：死因 ≠ `KilledByUs` 的报告聚合为一条合成消息（task_id + 死因 + exit code + 耗时 + 摘要截断 400 字符）入 `run_queue`，经出队门起新 Run——模型看到死因并继续处理；
+3. **防风暴**：每任务恰消费一次（`try_recv` 移除）⇒ 每任务至多唤醒一次；同 tick 多完成批量合并为一条消息；
+4. **`KilledByUs` 不唤醒**：我方终止（Esc 全停）是预期终态（#224 语义），notice tap 已有黄行；
+5. **slot 提升**：唤醒消费后 `try_promote()`（pending 队首自动启动，与 Run 线程注入点同口径）。
+
+配套（同轮落地）：出队门从「ack 窗口到期帧」放宽为「完全空闲」（否则 idle 入队的唤醒消息无人消费）；
+Esc 取消/全停清空 `run_queue` + 全停排空 steer 队列（#226 F1，取消后不再自动起新 Run）。
+
+### 9.4 D6/D10 的 Esc 全停修订（#227 D3）
+
+全停对后台任务的终止从「旗标式」（`request_kill()` 置位、Run 线程轮边界 drain）改为
+**即时杀**：TUI 派后台线程调 `kill_all_external()`（跨线程安全；`terminate_group` 每任务
+最长阻塞 KILL_GRACE=2s，不得冻结主线程）。旧形态的前提「registry 随 Run 析构、旗标
+无人消费则无副作用」在会话级注册表下已失效——无活动 Run 时旗标永远无人消费。
+
+### 9.5 后果
+
+- **收益**：`bash_bg` 的核心承诺（完成唤醒）在 TUI 主会话真正成立；「等报告再继续」
+  成为可兑现的工作流；死因（正常/报错/超时/信号）如实回报给模型。
+- **代价**：idle 期间任务完成会自动起新 Run（消耗 token）——这是 `wake=task_result`
+  分类的定义行为（pi 同款），且每任务至多一次、批量合并。
+- **风险**：唤醒 Run 与用户手动输入可能交错——出队门保序（FIFO），且唤醒消息带
+  明确系统前缀（不冒充用户输入）。
+- **验证**：`adr031_v4_bg_survives_run_end_when_session_scoped`（core）+
+  `esc_stop_all_cancels_everything`（D3 即时杀断言）+ `bg_wake_line_*`（唤醒文案）。
