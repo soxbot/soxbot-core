@@ -191,7 +191,7 @@ if [ -n "${DEPLOY_HOST}" ]; then
   # 远端：备份现役 → 原子 mv 换 inode（运行中的旧进程不受影响）→ sha 比对 + 冒烟
   ssh -o BatchMode=yes "${DEPLOY_HOST}" "
     set -eu
-    STAGED=\"$HOME/.local/bin/.soxbot-new-${HASH}\"
+    STAGED=\$HOME/.local/bin/.soxbot-new-${HASH}
     DEST=\"\$HOME/.local/bin/soxbot\"
     chmod 755 \"\$STAGED\"
     if [ -f \"\$DEST\" ]; then
