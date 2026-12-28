@@ -6093,6 +6093,10 @@ catalog! { Key:
  TuiPreFail = { zh: "前置失败（详见交付契约）", en: "precondition failed (see delivery contract)", ja: "事前条件失敗（成果物契約を参照）" },
  TuiPanicUnknown = { zh: "未知 panic 载荷", en: "unknown panic payload", ja: "未知の panic ペイロード" },
  TuiPanicContained = { zh: "内部错误（已兜底，未挂死）：{}", en: "internal error (contained, not hung): {}", ja: "内部エラー（回収済み、停止なし）: {}" },
+ /// 回放中发现未完成 Run（E5 `interrupted`）：如实告知「上次进程退出时这轮未交付，未自动续跑」。
+ TuiInterruptedResume = { zh: "⚠ 本会话有 {} 轮 Run 在上次进程退出时被中断（已标记 interrupted，未自动续跑）——如需继续，请重新发送任务。\n", en: "⚠ {} run(s) of this session were interrupted when the previous process exited (marked interrupted, not auto-resumed) — resend the task to continue.\n", ja: "⚠ このセッションには前回プロセス終了時に中断された Run が {} 件あります（interrupted とマーク済み、自動再開なし）——続けるにはタスクを再送信してください。\n" },
+ /// 回放未配对的 `tool.call.started`（进程退出时工具未收尾）：渲染为「已中断」而非「执行中」。
+ TuiToolInterrupted = { zh: "（已中断：进程退出时工具未收尾，无结果）", en: "(interrupted: process exited before the tool finished; no result)", ja: "（中断：プロセス終了時にツール未完了、結果なし）" },
  TuiThemeApplied = { zh: "✔ {}\n（已生效）\n", en: "✔ {}\n(applied)\n", ja: "✔ {}\n（反映済み）\n" },
  TuiThemeHotFail = { zh: "⚠ {}；热生效失败：{}\n（下次启动生效）\n", en: "⚠ {}; hot-reload failed: {}\n(takes effect on next start)\n", ja: "⚠ {}; ホット反映失敗: {}\n（次回起動時に反映）\n" },
  TuiCfgReloadFail = { zh: "配置重读失败：{}", en: "config reload failed: {}", ja: "config 再読み込み失敗: {}" },

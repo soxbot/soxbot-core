@@ -19,6 +19,9 @@ use soxbot_runtime::paths::RuntimePaths;
 use soxbot_shell_tui::backend::{Terminal, TuiMode};
 
 fn main() {
+    // panic 落盘：备用屏内 stderr 不可见、退出后被清掉——hook 把载荷
+    // 落 `<soxbot_home>/panics/panics.log`，事后可查（见 `panic_log` 模块）。
+    soxbot_cli::panic_log::install();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let command = match parse_args(&argv) {
         Ok(c) => c,

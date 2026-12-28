@@ -229,8 +229,24 @@ pub fn run_round_with_backfill(
     r
 }
 
+/// **通用 panic 兜底**：`catch_unwind` 把 `f` 的 panic 折成 `Err(文案)`，
+/// 不让 panic 越过调用点。主轮（`run_round_with_backfill`）与子代理 /
+/// 后台交付线程共用同一文案口径（`TuiPanicContained`），避免各面各写一套。
+///
+/// 适用判据：`f` 可能 panic、调用方需要拿到一个 `Err` 继续收口（配对
+/// `Finished` / 发送完成事件 / 释放预算守卫）。**不适用**：纯内存无副作用
+/// 的计算——那里 panic 应暴露为 bug 而非被吞掉。
+pub fn contain_panic<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(p) => Err(soxbot_core::i18n::Key::TuiPanicContained
+            .render(soxbot_core::i18n::Lang::Zh, &[&panic_text(&*p)])),
+    }
+}
+
 /// panic 载荷 → 可读文案（`&str` / `String` / 其它）。
-fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+#[must_use]
+pub fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = p.downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = p.downcast_ref::<String>() {
@@ -975,5 +991,45 @@ mod tests {
             "无窗且无进展 ⇒ 判死 ⇒ 每次判死都续跑（耗满 {MAX_RESTARTS} 次后诚实暂停）"
         );
         assert_eq!(ledger.used_restarts, MAX_RESTARTS);
+    }
+
+    /// `contain_panic`：panic ⇒ `Err` 且文案含载荷原文（不吞、不裸崩）；
+    /// 正常 `Ok`/`Err` 逐字节透传（兜底不得改动正常路径的语义）。
+    #[test]
+    fn contain_panic_folds_panic_into_err_and_passes_normal_results_through() {
+        let r: Result<i32, String> = contain_panic(|| panic!("boom-42"));
+        let e = r.expect_err("panic 必须折成 Err");
+        assert!(
+            e.contains("boom-42"),
+            "Err 文案应含 panic 载荷原文：{e}"
+        );
+        assert_eq!(
+            contain_panic(|| Ok::<i32, String>(7)),
+            Ok(7),
+            "Ok 透传"
+        );
+        assert_eq!(
+            contain_panic(|| Err::<i32, String>("业务错误".to_string())),
+            Err("业务错误".to_string()),
+            "业务 Err 透传（不被 panic 文案覆盖）"
+        );
+    }
+
+    /// `contain_panic` 捕获的是 panic 载荷而非 panic 后的状态：
+    /// 闭包在 panic 前已执行的副作用保留，调用方仍能继续收口（配对 `Finished`）。
+    #[test]
+    fn contain_panic_preserves_pre_panic_side_effects() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let touched = std::sync::Arc::new(AtomicBool::new(false));
+        let t = std::sync::Arc::clone(&touched);
+        let r: Result<(), String> = contain_panic(move || {
+            t.store(true, Ordering::SeqCst);
+            panic!("mid-flight");
+        });
+        assert!(r.is_err());
+        assert!(
+            touched.load(Ordering::SeqCst),
+            "panic 前的副作用应已发生（兜底不回滚）"
+        );
     }
 }

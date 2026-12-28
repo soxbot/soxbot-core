@@ -1071,21 +1071,26 @@ fn execute_delegate_spawn<'scope, 'env>(
         // RAII 预算守卫：线程任何退出路径都释放并发计数。
         let _guard = BudgetGuard(budget);
         let mut no_op = |_ev: &soxbot_core::agent::RunEvent| {};
-        let child = run_delegate_child(
-            config,
-            paths,
-            workspace,
-            &goal,
-            policy,
-            cancel,
-            on_ask,
-            skills,
-            mcp,
-            overrides,
-            child_role.as_deref(),
-            None,
-            ChildEventSink::Direct(&mut no_op),
-        );
+        // 兜底：panic 折成 `Err` 后仍走下面的收尾——`SubagentFinished` 与
+        // `delegate.finished` 恰发一次，预算守卫与唤醒照常；此前 worker
+        // panic 时这三件全丢（状态区永久 Running、唤醒永不到达）。
+        let child = crate::guardian_run::contain_panic(|| {
+            run_delegate_child(
+                config,
+                paths,
+                workspace,
+                &goal,
+                policy,
+                cancel,
+                on_ask,
+                skills,
+                mcp,
+                overrides,
+                child_role.as_deref(),
+                None,
+                ChildEventSink::Direct(&mut no_op),
+            )
+        });
         let (child_ok, child_text, child_session_id, child_stop) = match child {
             Err(role_err) => (
                 false,
@@ -1523,21 +1528,25 @@ pub fn run_delegate_spawn(
             _ => {}
         }
     };
-    let child = match run_delegate_child(
-        config,
-        paths,
-        workspace,
-        goal,
-        policy,
-        cancel,
-        on_ask,
-        skills,
-        mcp,
-        overrides,
-        child_role,
-        steer_inbox,
-        ChildEventSink::Direct(&mut fwd),
-    ) {
+    // `Err(e)` 臂：首棒失败也给 Started 配对 Finished（评审 M-3），且 panic
+    // 折成的 `Err` 走同一臂——`SubagentFinished` 恰发一次、状态区不留幽灵条目。
+    let child = match crate::guardian_run::contain_panic(|| {
+        run_delegate_child(
+            config,
+            paths,
+            workspace,
+            goal,
+            policy,
+            cancel,
+            on_ask,
+            skills,
+            mcp,
+            overrides,
+            child_role,
+            steer_inbox,
+            ChildEventSink::Direct(&mut fwd),
+        )
+    }) {
         Ok(c) => c,
         Err(e) => {
             // 评审 M-3：首棒 Err 也要给 Started 配对 Finished——否则状态区残留
@@ -2007,13 +2016,41 @@ pub fn run_delegate_resume(
                     std::thread::sleep(std::time::Duration::from_millis(200));
                 }
             });
-            child_result = Some(run_once_in_session(
+            child_result = Some(crate::guardian_run::contain_panic(|| {
+                run_once_in_session(
+                    config,
+                    paths,
+                    workspace,
+                    message,
+                    policy,
+                    &child_cancel,
+                    child_session_id,
+                    &mut child_on_event,
+                    on_ask,
+                    child_role_prompt.as_deref(),
+                    child_role_policy.as_ref(),
+                    skills,
+                    mcp,
+                    &child_overrides,
+                    None, // role_name = None ⇒ 无 seam（深度=1 结构性防环）
+                )
+            }));
+            // scope 收线放行（同 `run_delegate_child` 实测教训：不置位则挂满墙钟）。
+            child_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        match child_result {
+            Some(r) => r?,
+            None => return Err("delegate: internal error — child run did not execute".to_string()),
+        }
+    } else {
+        crate::guardian_run::contain_panic(|| {
+            run_once_in_session(
                 config,
                 paths,
                 workspace,
                 message,
                 policy,
-                &child_cancel,
+                cancel,
                 child_session_id,
                 &mut child_on_event,
                 on_ask,
@@ -2023,32 +2060,8 @@ pub fn run_delegate_resume(
                 mcp,
                 &child_overrides,
                 None, // role_name = None ⇒ 无 seam（深度=1 结构性防环）
-            ));
-            // scope 收线放行（同 `run_delegate_child` 实测教训：不置位则挂满墙钟）。
-            child_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
-        match child_result {
-            Some(r) => r?,
-            None => return Err("delegate: internal error — child run did not execute".to_string()),
-        }
-    } else {
-        run_once_in_session(
-            config,
-            paths,
-            workspace,
-            message,
-            policy,
-            cancel,
-            child_session_id,
-            &mut child_on_event,
-            on_ask,
-            child_role_prompt.as_deref(),
-            child_role_policy.as_ref(),
-            skills,
-            mcp,
-            &child_overrides,
-            None, // role_name = None ⇒ 无 seam（深度=1 结构性防环）
-        )?
+            )
+        })?
     };
     // 预算超限判定（诚实交付口径与 spawn 一致）。
     // #201 S3：结算单一真源 `settle_parts`（文本 + ok；resume 面无 stop 载体——

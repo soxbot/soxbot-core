@@ -354,6 +354,32 @@ impl TuiDocument {
         self.push_tool(name, serde_json::Value::Null, Some(done));
     }
 
+    /// 回放收尾：把所有仍未结束的工具块标为**已中断**（进程退出时工具未收尾，
+    /// journal 里只有 `tool.call.started`、没有配对的 `tool.call.finished`）。
+    ///
+    /// 判据与实时路径的差别：实时执行中是「将完成」，回放里永远不会再完成——
+    /// 若不标，文档会把历史工具块永久渲染为「执行中」，误导为「还在跑」。
+    /// 标为失败终态（错误背景 + 本地化说明）即诚实交付：无结果、不猜。
+    pub fn mark_unfinished_tools_interrupted(&mut self) {
+        let summary = Key::TuiToolInterrupted.get(crate::tui_style::lang());
+        for i in 0..self.blocks.len() {
+            if let Block::Tool {
+                done: d @ None,
+                started_at,
+                ..
+            } = &mut self.blocks[i]
+            {
+                *d = Some(ToolDone {
+                    ok: false,
+                    summary: summary.to_string(),
+                    duration_ms: 0,
+                });
+                *started_at = None;
+                self.touch_block(i);
+            }
+        }
+    }
+
     /// 块数（测试/台账用）。
     #[must_use]
     pub fn block_count(&self) -> usize {
@@ -542,6 +568,9 @@ impl TuiDocument {
                 },
             }
         }
+        // 回放收尾：未配对的 `tool.call.started` ⇒ 标「已中断」而非「执行中」
+        // （回放里它们永远不会再完成——不标会误导为「还在跑」）。
+        doc.mark_unfinished_tools_interrupted();
         doc
     }
 
@@ -1425,6 +1454,50 @@ mod tests {
         let iu = lines.find("你好").expect("用户条");
         let ia = lines.find("第一段").expect("助手文本");
         assert!(iu < ia, "回放顺序必须按 seq：{iu} vs {ia}");
+    }
+
+    /// **回放未配对的 `tool.call.started`**：journal 只有 started、没有
+    /// finished（进程退出时工具未收尾）⇒ 回放后该工具块必须是**失败终态**
+    /// （错误背景 + 「已中断」说明），**不得**渲染为「执行中」——回放里它
+    /// 永远不会再完成，误标会让业主误以为还在跑。
+    #[test]
+    fn doc5_from_journal_marks_unpaired_tool_start_as_interrupted() {
+        let _g = lock_colors(false);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("s2.jsonl");
+        {
+            let mut j = soxbot_core::session::SessionJournal::create(&path, "s2").expect("create");
+            j.append_message(soxbot_core::session::Role::User, "跑一个")
+                .expect("user");
+            j.append_event(
+                "tool.call.started",
+                serde_json::json!({"name": "bash", "args": {"cmd": "cargo test"}}),
+            )
+            .expect("tool start");
+            j.sync().expect("sync");
+        }
+        let j = soxbot_core::session::SessionJournal::open(&path).expect("open");
+        let mut d = TuiDocument::from_journal(&j.messages(), &j.events());
+        assert_eq!(d.tool_count(), 1, "工具块 1 个");
+        // 结构层：终态而非执行中。
+        let is_terminal = d.blocks.iter().any(|b| {
+            matches!(b, Block::Tool { done, .. } if done.is_some())
+        });
+        assert!(
+            is_terminal,
+            "回放后工具块必须已收尾（done.is_some()）：{:?}",
+            d.blocks
+        );
+        d.set_tools_expanded(true);
+        let lines = d.render_lines(120, None).join("\n");
+        assert!(
+            lines.contains("已中断"),
+            "展开后必须显示「已中断」说明：{lines}"
+        );
+        assert!(
+            !lines.contains("已运行"),
+            "不得渲染为「已运行」执行中态：{lines}"
+        );
     }
 
     /// **业主实测反馈（「深色背景下文字块出现白底」）⇒ 钉住不变量**：**暗色主题的**

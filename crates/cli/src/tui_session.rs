@@ -508,22 +508,26 @@ fn spawn_delegate_run(
         let mut on_event = |ev: &RunEvent| {
             let _ = ev_t.send(ev.clone());
         };
-        let r = soxbot_runtime::run::run_delegate_spawn(
-            &config,
-            &paths,
-            &workspace,
-            &goal,
-            role.as_deref(),
-            &parent_session_id,
-            approval_policy,
-            &cancel,
-            on_ask,
-            &skill_roots,
-            mcp.as_ref(),
-            &overrides,
-            Some(inbox),
-            &mut on_event,
-        );
+        // 兜底：panic 折成 Err 后仍走状态迁移与 done_t（此前线程 panic 时
+        // `done_t.send` 永不到达、注册表永久 Running）。
+        let r = soxbot_runtime::guardian_run::contain_panic(|| {
+            soxbot_runtime::run::run_delegate_spawn(
+                &config,
+                &paths,
+                &workspace,
+                &goal,
+                role.as_deref(),
+                &parent_session_id,
+                approval_policy,
+                &cancel,
+                on_ask,
+                &skill_roots,
+                mcp.as_ref(),
+                &overrides,
+                Some(inbox),
+                &mut on_event,
+            )
+        });
         // 状态迁移：Err/取消 ⇒ Finished（不可续）；正常 ⇒ Idle（可 resume）。
         // session_id 由 Err 文本拿不到 ⇒ 空串（registry 的 resume 键只在 Idle+已回填时给）。
         match &r {
@@ -613,33 +617,38 @@ fn start_ask(
     let handle = std::thread::spawn(move || {
         // Esc 置 cancel ⇒ 客户端 5s 读超时兜底 + ask_done 轮询清理（cancel 只能提前
         // 退出**等待**，阻塞中的 UnixStream::read 由 set_read_timeout 收口）。
-        let r = soxbot_runtime::intercom::ask_peer(
-            std::path::Path::new(&target.socket_path),
-            &cid,
-            &mine,
-            &q,
-        );
+        // 兜底：panic 折成 Err 后仍经 done_t 回主循环（此前 panic 时 done_t 永不到达）。
+        // 渲染分支对 `Err(String)` 成立，与正常 Err 同形。
+        let r = soxbot_runtime::guardian_run::contain_panic(|| {
+            Ok(soxbot_runtime::intercom::ask_peer(
+                std::path::Path::new(&target.socket_path),
+                &cid,
+                &mine,
+                &q,
+            ))
+        });
         let _ = done_t.send(match r {
-            soxbot_runtime::intercom::AskOutcome::Answered { ok: true, answer } => Ok(format!(
+            Ok(soxbot_runtime::intercom::AskOutcome::Answered { ok: true, answer }) => Ok(format!(
                 "{}\n{}",
                 soxbot_core::i18n::Key::TuiAskDone
                     .render(crate::tui_style::lang(), &[&sid_t, &answer]),
                 ""
             )),
-            soxbot_runtime::intercom::AskOutcome::Answered { ok: false, answer } => {
+            Ok(soxbot_runtime::intercom::AskOutcome::Answered { ok: false, answer }) => {
                 Err(soxbot_core::i18n::Key::TuiAskFailed
                     .render(crate::tui_style::lang(), &[&sid_t, &answer]))
             }
-            soxbot_runtime::intercom::AskOutcome::Rejected { code, detail } => {
+            Ok(soxbot_runtime::intercom::AskOutcome::Rejected { code, detail }) => {
                 Err(soxbot_core::i18n::Key::TuiAskRejected.render(
                     crate::tui_style::lang(),
                     &[&sid_t, &code.to_string(), &detail],
                 ))
             }
-            soxbot_runtime::intercom::AskOutcome::Unreachable { reason } => {
+            Ok(soxbot_runtime::intercom::AskOutcome::Unreachable { reason }) => {
                 Err(soxbot_core::i18n::Key::TuiAskUnreachable
                     .render(crate::tui_style::lang(), &[&sid_t, &reason]))
             }
+            Err(e) => Err(e),
         });
     });
     *cancel_out = Some((cancel, handle));
@@ -715,12 +724,15 @@ fn start_handover(
     let paths_t = std::sync::Arc::clone(paths);
     let done_t = done_tx.clone();
     let handle = std::thread::spawn(move || {
-        let r = soxbot_runtime::intercom::handover_to_peer(
-            std::path::Path::new(&target.socket_path),
-            &cid,
-            &sid_t,
-            &payload,
-        );
+        // 兜底：panic 折成 Err 后仍经 done_t 回主循环（此前 panic 时 done_t 永不到达）。
+        let r = soxbot_runtime::guardian_run::contain_panic(|| {
+            Ok(soxbot_runtime::intercom::handover_to_peer(
+                std::path::Path::new(&target.socket_path),
+                &cid,
+                &sid_t,
+                &payload,
+            ))
+        });
         // A 侧留痕（fail-open：留痕失败不阻断移交回执）。
         if let Ok(store) = soxbot_core::session::SessionStore::open_skip_recover(
             &paths_t.root().join("sessions"),
@@ -737,24 +749,25 @@ fn start_handover(
             );
         }
         let _ = done_t.send(match r {
-            soxbot_runtime::intercom::AskOutcome::Answered { ok: true, answer } => {
+            Ok(soxbot_runtime::intercom::AskOutcome::Answered { ok: true, answer }) => {
                 Ok(soxbot_core::i18n::Key::TuiHandoverDone
                     .render(crate::tui_style::lang(), &[&sid_t, &sid_t, &answer]))
             }
-            soxbot_runtime::intercom::AskOutcome::Answered { ok: false, answer } => {
+            Ok(soxbot_runtime::intercom::AskOutcome::Answered { ok: false, answer }) => {
                 Err(soxbot_core::i18n::Key::TuiHandoverFailed
                     .render(crate::tui_style::lang(), &[&sid_t, &answer]))
             }
-            soxbot_runtime::intercom::AskOutcome::Rejected { code, detail } => {
+            Ok(soxbot_runtime::intercom::AskOutcome::Rejected { code, detail }) => {
                 Err(soxbot_core::i18n::Key::TuiHandoverFailed.render(
                     crate::tui_style::lang(),
                     &[&sid_t, &format!("code={code}: {detail}")],
                 ))
             }
-            soxbot_runtime::intercom::AskOutcome::Unreachable { reason } => {
+            Ok(soxbot_runtime::intercom::AskOutcome::Unreachable { reason }) => {
                 Err(soxbot_core::i18n::Key::TuiHandoverFailed
                     .render(crate::tui_style::lang(), &[&sid_t, &reason]))
             }
+            Err(e) => Err(e),
         });
     });
     *cancel_out = Some((cancel, handle));
@@ -831,26 +844,30 @@ fn start_wait_peer(
             timeout_secs
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
-        let r = soxbot_runtime::intercom::wait_peer(
-            std::path::Path::new(&target.socket_path),
-            &cid,
-            &sid_t,
-            deadline,
-            &cancel_t,
-        );
+        // 兜底：panic 折成 Err 后仍经 done_t 回主循环（此前 panic 时 done_t 永不到达）。
+        let r = soxbot_runtime::guardian_run::contain_panic(|| {
+            Ok(soxbot_runtime::intercom::wait_peer(
+                std::path::Path::new(&target.socket_path),
+                &cid,
+                &sid_t,
+                deadline,
+                &cancel_t,
+            ))
+        });
         // OQ-24:发起方 journal 留痕(fail-open)。
         if let Ok(store) = soxbot_core::session::SessionStore::open_skip_recover(
             &paths_t.root().join("sessions"),
             None,
         ) {
             let (state, ok) = match &r {
-                soxbot_runtime::intercom::WaitOutcome::Finished { state, .. } => {
+                Ok(soxbot_runtime::intercom::WaitOutcome::Finished { state, .. }) => {
                     (state.clone(), true)
                 }
-                soxbot_runtime::intercom::WaitOutcome::Timeout => ("timeout".to_string(), false),
-                soxbot_runtime::intercom::WaitOutcome::Unreachable { .. } => {
+                Ok(soxbot_runtime::intercom::WaitOutcome::Timeout) => ("timeout".to_string(), false),
+                Ok(soxbot_runtime::intercom::WaitOutcome::Unreachable { .. }) => {
                     ("unreachable".to_string(), false)
                 }
+                Err(_) => ("panic".to_string(), false),
             };
             let _ = store.append_event(
                 &mine,
@@ -864,7 +881,7 @@ fn start_wait_peer(
             );
         }
         let _ = done_t.send(match r {
-            soxbot_runtime::intercom::WaitOutcome::Finished { state, summary } => {
+            Ok(soxbot_runtime::intercom::WaitOutcome::Finished { state, summary }) => {
                 if state.is_empty() {
                     Err(soxbot_core::i18n::Key::TuiWaitPeerNoRun
                         .render(crate::tui_style::lang(), &[&sid_t]))
@@ -873,14 +890,15 @@ fn start_wait_peer(
                         .render(crate::tui_style::lang(), &[&sid_t, &state, &summary]))
                 }
             }
-            soxbot_runtime::intercom::WaitOutcome::Timeout => {
+            Ok(soxbot_runtime::intercom::WaitOutcome::Timeout) => {
                 Err(soxbot_core::i18n::Key::TuiWaitPeerTimeout
                     .render(crate::tui_style::lang(), &[&sid_t]))
             }
-            soxbot_runtime::intercom::WaitOutcome::Unreachable { reason } => {
+            Ok(soxbot_runtime::intercom::WaitOutcome::Unreachable { reason }) => {
                 Err(soxbot_core::i18n::Key::TuiWaitPeerFailed
                     .render(crate::tui_style::lang(), &[&sid_t, &reason]))
             }
+            Err(e) => Err(e),
         });
     });
     *cancel_out = Some((cancel, handle));
@@ -987,7 +1005,11 @@ fn start_council(
     let done_t = done_tx.clone();
     let cancel2 = Arc::clone(&cancel);
     let handle = std::thread::spawn(move || {
-        let r = soxbot_runtime::run::run_council_manual(&cfg, &pth, &sid, &q, &cancel2);
+        // 兜底：panic 折成 Err 后仍经 done_t 回主循环（此前线程 panic 时
+        // `done_t.send` 永不到达 ⇒ 主循环永久等不到 council 结果）。
+        let r = soxbot_runtime::guardian_run::contain_panic(|| {
+            soxbot_runtime::run::run_council_manual(&cfg, &pth, &sid, &q, &cancel2)
+        });
         let _ = done_t.send(r);
     });
     *cancel_out = Some((cancel, handle));
@@ -1066,24 +1088,28 @@ fn start_chain(
     let handle = std::thread::spawn(move || {
         // 观测面转发（评审 F1 修复）：链内 resume 棒补发的 SubagentStarted/Finished
         // 经 ev_tx 进 TUI 状态区树（与 spawn_delegate_run 判例同口径——不丢事件）。
-        let r = soxbot_runtime::run::run_delegate_chain(
-            &cfg,
-            &pth,
-            &wks,
-            &steps_owned,
-            role.as_deref(),
-            &sid,
-            approval_policy,
-            &cancel2,
-            on_ask,
-            &skill_roots,
-            mcp.as_ref(),
-            &overrides,
-            Some(inbox),
-            &mut |ev: &soxbot_core::agent::RunEvent| {
-                let _ = ev_t.send(ev.clone());
-            },
-        );
+        // 兜底：panic 折成 Err 后仍经 done_t 回主循环（此前线程 panic 时
+        // `done_t.send` 永不到达 ⇒ 主循环永久等不到链结果）。
+        let r = soxbot_runtime::guardian_run::contain_panic(|| {
+            soxbot_runtime::run::run_delegate_chain(
+                &cfg,
+                &pth,
+                &wks,
+                &steps_owned,
+                role.as_deref(),
+                &sid,
+                approval_policy,
+                &cancel2,
+                on_ask,
+                &skill_roots,
+                mcp.as_ref(),
+                &overrides,
+                Some(inbox),
+                &mut |ev: &soxbot_core::agent::RunEvent| {
+                    let _ = ev_t.send(ev.clone());
+                },
+            )
+        });
         let _ = done_t.send(r);
     });
     *cancel_out = Some((cancel, handle, sub_handle));
@@ -5272,6 +5298,25 @@ fn resume_into(
     sb: &mut StreamBuffer,
 ) -> Option<String> {
     let (echo, newid) = resume_or_list(st, arg, scope);
+    // **E5 可见性（TUI 面补齐）**：`store.resume()` 只如实返回状态、不续跑——
+    // 此前 `resume_into` 完全忽略这部分 ⇒ resume 后界面没有任何「上次这轮被
+    // 中断」的提示。现查一次 `runs`：有 `interrupted` ⇒ 提示轮数并指明
+    // 未自动续跑（恢复是被动回放，不替业主把活干完）。
+    if let Some(id) = newid.as_deref()
+        && let Ok(view) = st.resume(id)
+    {
+        let interrupted = view
+            .runs
+            .iter()
+            .filter(|r| r.state == soxbot_core::session::RunState::Interrupted)
+            .count();
+        if interrupted > 0 {
+            sb.push(
+                &soxbot_core::i18n::Key::TuiInterruptedResume
+                    .render(crate::tui_style::lang(), &[&interrupted.to_string()]),
+            );
+        }
+    }
     // #142 DOC-5：回放该会话（pi 在 resume 时重建 transcript）——**双模式**：
     // 全屏 = 文档替换（自绘重绘）；regular = [`replay_to_stream`] 推进 scrollback
     // （2026-10-11 业主裁定：scrollback 里是上一个会话的输出，不回放 ⇒ 恢复后无上下文）。
@@ -7067,7 +7112,10 @@ pub fn run_tui(
             let sid_t = sid.to_string();
             std::thread::spawn(move || {
                 let root = soxbot_core::tasks::default_root(&ws);
-                let r = soxbot_runtime::run::handoff_now(&cfg, &p, &sid_t, &root, &id_t, &cancel);
+                // 兜底：panic 折成 Err 后仍经 tx 回主循环（此前 panic 时 tx 永不到达）。
+                let r = soxbot_runtime::guardian_run::contain_panic(|| {
+                    soxbot_runtime::run::handoff_now(&cfg, &p, &sid_t, &root, &id_t, &cancel)
+                });
                 let _ = tx.send(r.map(|s| (id_t.clone(), s)).map_err(|e| (id_t, e)));
             });
         };
@@ -8816,17 +8864,20 @@ pub fn run_tui(
                                         let account_for_thread = cfg.account.clone();
                                         std::thread::spawn(move || {
                                             use crate::onboard::OnboardOAuth as _;
-                                            // sink 让提示行（授权 URL / 设备码）**即时**送达主循环。
-                                            let mut io = HeadlessOnboardIo {
-                                                lines: Vec::new(),
-                                                sink: Some(tx.clone()),
-                                            };
-                                            let res = crate::onboard::RealOAuth.run(
-                                                &cfg,
-                                                &mut io,
-                                                crate::tui_style::lang(),
-                                            );
-                                            let outcome = match res {
+                                            // 兜底：panic 折成 Err 后仍经 tx 回主循环（此前 panic 时
+                                            // `LoginOauthEvent::Done` 永不到达、登录界面永久等待）。
+                                            let r = soxbot_runtime::guardian_run::contain_panic(|| {
+                                                let mut io = HeadlessOnboardIo {
+                                                    lines: Vec::new(),
+                                                    sink: Some(tx.clone()),
+                                                };
+                                                crate::onboard::RealOAuth.run(
+                                                    &cfg,
+                                                    &mut io,
+                                                    crate::tui_style::lang(),
+                                                )
+                                            });
+                                            let outcome = match r {
                                                 Ok(token_json) => {
                                                     let account = &account_for_thread;
                                                     match crate::onboard::store_key(
@@ -10854,22 +10905,26 @@ pub fn run_tui(
                                             let mut on_event = |ev: &RunEvent| {
                                                 let _ = ev_t.send(ev.clone());
                                             };
-                                            let r = soxbot_runtime::run::run_delegate_resume(
-                                                &cfg2,
-                                                &paths2,
-                                                &ws2,
-                                                &sess2,
-                                                &msg2,
-                                                role.as_deref(),
-                                                policy2,
-                                                &cancel_ref,
-                                                ask2,
-                                                &skills2,
-                                                mcp2.as_ref(),
-                                                &ov,
-                                                Some(inbox),
-                                                &mut on_event,
-                                            );
+                                            // 兜底：panic 折成 Err 后仍走状态迁移与
+                                            // done_tx（此前 panic 时注册表永久 Running）。
+                                            let r = soxbot_runtime::guardian_run::contain_panic(|| {
+                                                soxbot_runtime::run::run_delegate_resume(
+                                                    &cfg2,
+                                                    &paths2,
+                                                    &ws2,
+                                                    &sess2,
+                                                    &msg2,
+                                                    role.as_deref(),
+                                                    policy2,
+                                                    &cancel_ref,
+                                                    ask2,
+                                                    &skills2,
+                                                    mcp2.as_ref(),
+                                                    &ov,
+                                                    Some(inbox),
+                                                    &mut on_event,
+                                                )
+                                            });
                                             match &r {
                                                 Ok(out) => {
                                                     reg2.transition(&h2, soxbot_runtime::subagent::SubagentState::Idle, &out.session_id, "");
@@ -11740,9 +11795,13 @@ pub fn run_tui(
                                                     .get(crate::tui_style::lang()),
                                             );
                                             let handle = std::thread::spawn(move || {
-                                                let r = soxbot_runtime::run::compact_now(
-                                                    &cfg, &p, &id, &cancel_t,
-                                                );
+                                                // 兜底：panic 折成 Err 后仍经 tx 回主循环
+                                                // （此前线程 panic 时 tx 永不到达）。
+                                                let r = soxbot_runtime::guardian_run::contain_panic(|| {
+                                                    soxbot_runtime::run::compact_now(
+                                                        &cfg, &p, &id, &cancel_t,
+                                                    )
+                                                });
                                                 let _ = tx.send(r);
                                             });
                                             compact_running = Some((cancel, handle));
@@ -12470,9 +12529,12 @@ pub fn run_tui(
                                         let sid_t = sid.clone().unwrap_or_default();
                                         std::thread::spawn(move || {
                                             let root = soxbot_core::tasks::default_root(&ws);
-                                            let r = soxbot_runtime::run::handoff_now(
-                                                &cfg, &p, &sid_t, &root, &id_t, &cancel_t,
-                                            );
+                                            // 兜底：panic 折成 Err 后仍经 tx 回主循环（此前 panic 时 tx 永不到达）。
+                                            let r = soxbot_runtime::guardian_run::contain_panic(|| {
+                                                soxbot_runtime::run::handoff_now(
+                                                    &cfg, &p, &sid_t, &root, &id_t, &cancel_t,
+                                                )
+                                            });
                                             let _ = tx.send(
                                                 r.map(|s| (id_t.clone(), s)).map_err(|e| (id_t, e)),
                                             );
@@ -28336,6 +28398,65 @@ mod session_cli_tests {
         assert!(sb2.text().contains("已回放会话"), "全屏回放提示在");
     }
 
+    /// **E5 可见性（TUI 面）**：会话有 `interrupted` Run（上次进程退出时未交付）
+    /// ⇒ `resume_into` 必须提示轮数并指明未自动续跑；无中断 Run 时不提示。
+    #[test]
+    fn resume_into_reports_interrupted_runs() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（中断提示）：防并发 set_lang(En) flake
+        let d = tempfile::tempdir().expect("tmp");
+        let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
+        let m = st.create_session_in("中断会话", Some("/ws")).expect("建会话");
+        // 造一轮中断 Run：start_run 落 queued，再 mark_run(Interrupted)
+        // （与 E5 恢复落点同语义——queued|running ⇒ interrupted）。
+        let run = st.start_run(&m.id).expect("start_run");
+        st.mark_run(&run.id, soxbot_core::session::RunState::Interrupted)
+            .expect("mark interrupted");
+        let mut doc = crate::tui_document::TuiDocument::new();
+        let mut viewport = soxbot_shell_tui::viewport::Viewport::new();
+        let mut sb = StreamBuffer::new();
+        let got = resume_into(
+            &st,
+            &m.id,
+            "/ws",
+            false,
+            80,
+            None,
+            &mut doc,
+            &mut viewport,
+            &mut sb,
+        );
+        assert_eq!(got.as_deref(), Some(m.id.as_str()));
+        let text = sb.text();
+        assert!(
+            text.contains("interrupted"),
+            "中断提示必须在：{text}"
+        );
+        assert!(
+            text.contains("未自动续跑"),
+            "必须如实说明未自动续跑：{text}"
+        );
+        // 反向臂：无中断 Run 的会话不提示（不误报）。
+        let m2 = st.create_session_in("干净会话", Some("/ws")).expect("建会话 2");
+        let mut sb2 = StreamBuffer::new();
+        let got2 = resume_into(
+            &st,
+            &m2.id,
+            "/ws",
+            false,
+            80,
+            None,
+            &mut doc,
+            &mut viewport,
+            &mut sb2,
+        );
+        assert_eq!(got2.as_deref(), Some(m2.id.as_str()));
+        assert!(
+            !sb2.text().contains("interrupted"),
+            "无中断 Run 不得误报：{}",
+            sb2.text()
+        );
+    }
+
     /// 选择器空库 ⇒ fail-loud（不静默挑一个）；不触 stdin。
     #[test]
     fn picker_empty_store_fails_loud() {
@@ -28637,6 +28758,7 @@ mod session_cli_tests {
     /// 与选择器同一落盘路径（全量校验 + 跨 provider 切换）。
     #[test]
     fn apply_model_choice_text_full_name_switches_provider() {
+        let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（切换拒绝）：防并发 set_lang(En) flake
         let tmp = tempfile::tempdir().expect("tmp");
         let cfg = format!(
             r#"{{

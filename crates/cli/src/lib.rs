@@ -17,6 +17,7 @@ pub mod intercom;
 pub mod keybindings;
 pub mod okhsl;
 pub mod onboard;
+pub mod panic_log;
 pub mod pi_theme;
 pub mod render_gallery;
 pub mod spawn_daemon;
