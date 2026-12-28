@@ -148,12 +148,24 @@ esac
 STRINGS_OUT="$(strings "${OUT}" 2>/dev/null)"
 # panic 落盘路径是 PathBuf::join 动态拼出的，strings 里不会出现完整字串；
 # 校验两个片段（"panics" 目录 + "panics.log" 文件名）同时存在即可。
-{ printf '%s\n' "${STRINGS_OUT}" | grep -qF "panics.log" \
-  && printf '%s\n' "${STRINGS_OUT}" | grep -qF "panics"; } \
-  || fail "产物未包含 panic 落盘标记（panics.log / panics，疑似旧构建产物）"
-printf '%s\n' "${STRINGS_OUT}" | grep -qxF "${HASH}" \
-  || fail "产物未包含注入的构建 hash ${HASH}（疑似旧构建产物）"
-printf '%s\n' "${STRINGS_OUT}" | grep -qF "soxbot" || fail "产物 strings 异常（未见 soxbot 标记）"
+# 用 case 模式匹配而非 `printf | grep -q`：脚本开了 pipefail，grep -q 提前匹配
+# 会让 printf 收到 SIGPIPE、整条管道判失败（实测误报）。case 不走管道，无此问题。
+case "${STRINGS_OUT}" in
+  *panics.log*) ;;
+  *) fail "产物未包含 panic 落盘标记 panics.log（疑似旧构建产物）" ;;
+esac
+case "${STRINGS_OUT}" in
+  *panics*) ;;
+  *) fail "产物未包含 panic 落盘标记 panics（疑似旧构建产物）" ;;
+esac
+case "${STRINGS_OUT}" in
+  *"${HASH}"*) ;;
+  *) fail "产物未包含注入的构建 hash ${HASH}（疑似旧构建产物）" ;;
+esac
+case "${STRINGS_OUT}" in
+  *soxbot*) ;;
+  *) fail "产物 strings 异常（未见 soxbot 标记）" ;;
+esac
 if command -v shasum >/dev/null 2>&1; then
   LOCAL_SHA="$(shasum -a 256 "${OUT}" | awk '{print $1}')"
 else
