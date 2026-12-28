@@ -119,8 +119,14 @@ if [ "${DO_BUILD}" -eq 1 ]; then
   say "[build-linux] 构建 ${TRIPLE} release（SOXBOT_BUILD_HASH=${HASH}，CC/LINKER=shim）…"
   # 环境变量名含 ${TRIPLE_UPPER}，bash 不支持 CARGO_TARGET_${VAR}_CC=... 这种
   # 动态前缀赋值（会把整串当文件名）；必须用 export "NAME=value" 形式。
+  # cc-rs 只读 CC_<triple> / TARGET_CC / CC（日志实证：CARGO_TARGET_*_CC 不被转发
+  # 进 build script），故三形式都设；LINKER 走 Cargo 自己的 CARGO_TARGET_*_LINKER。
   export "CARGO_TARGET_${TRIPLE_UPPER}_CC=${SHIM}"
+  export "CC_${TRIPLE_UPPER}=${SHIM}"
+  export "CC=${SHIM}"
   export "CARGO_TARGET_${TRIPLE_UPPER}_AR=zig ar"
+  export "AR_${TRIPLE_UPPER}=zig ar"
+  export "AR=zig ar"
   export "CARGO_TARGET_${TRIPLE_UPPER}_LINKER=${SHIM}"
   export SOXBOT_BUILD_HASH="${HASH}"
   cargo build --release --target "${TRIPLE}" -p soxbot-cli \
