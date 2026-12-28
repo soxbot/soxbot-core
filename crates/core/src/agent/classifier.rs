@@ -122,7 +122,7 @@ pub fn classify_with_policy(
     };
     let mut attempt = 0usize;
     let (text, usage, final_err) = loop {
-        let stream = match transport.stream(classifier, &request, false) {
+        let stream = match transport.stream(classifier, &request, false, cancel) {
             Ok(s) => s,
             Err(e) => {
                 match policy.decide(&e, attempt as u32, false) {
@@ -292,12 +292,13 @@ mod tests {
         }
     }
     impl ChatTransport for FixedTransport {
-        fn stream(
+        fn stream<'a>(
             &self,
             _sel: &SelectedModel,
             request: &ChatRequest,
             _use_tools: bool,
-        ) -> Result<ChatStream, ProviderError> {
+            _cancel: &'a std::sync::atomic::AtomicBool,
+        ) -> Result<ChatStream<'a>, ProviderError> {
             self.seen.lock().expect("锁").push(request.clone());
             if self.fail_first.load(Ordering::SeqCst) > 0 {
                 self.fail_first.fetch_sub(1, Ordering::SeqCst);

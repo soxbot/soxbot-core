@@ -109,6 +109,11 @@ pub enum ProviderError {
         /// 响应载荷回显的 model（原样）。
         got: String,
     },
+    /// **用户取消**（#228）：流消费中取消位已置 ⇒ 立即中断，不重试、不算失败。
+    ///
+    /// 与 `Timeout` 的区别：超时是上游/预算事实，取消是用户意图——重试无意义，
+    /// 消费侧（`agent/run.rs`）据此收 `Cancelled` 终态。
+    Cancelled,
 }
 
 /// `models.json` 的定位方式：真实路径，或**尚未落盘**的内存占位。
@@ -511,6 +516,7 @@ impl ProviderError {
             ProviderError::ModelMismatch { expected, got } => {
                 Key::ProvErrModelMismatch.render(lang, &[expected, got])
             }
+            ProviderError::Cancelled => Key::ProvErrCancelled.get(lang).to_string(),
         }
     }
 
@@ -536,7 +542,9 @@ impl ProviderError {
             ProviderError::Api { status, .. } => *status == 429 || *status >= 500,
             // 配置/凭据/能力/SSE 协议错误：重试无意义（fail-loud）。
             // `ModelMismatch` 同理：同一端点再发一次仍会回同一个错模型（S7）。
+            // `Cancelled`：用户意图，不是上游事实——重发即违背取消。
             ProviderError::Config { .. }
+            | ProviderError::Cancelled
             | ProviderError::ModelMismatch { .. }
             | ProviderError::CredentialRefused { .. }
             | ProviderError::EnvVarMissing { .. }

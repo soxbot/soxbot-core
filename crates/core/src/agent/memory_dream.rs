@@ -242,7 +242,7 @@ fn stream_text(
     request: &ChatRequest,
     cancel: &AtomicBool,
 ) -> Result<String, ProviderError> {
-    let stream = transport.stream(sel, request, false)?;
+    let stream = transport.stream(sel, request, false, cancel)?;
     let mut text = String::new();
     let mut usage: Option<StreamUsage> = None;
     for ev in stream {
@@ -963,12 +963,13 @@ mod tests {
     }
 
     impl ChatTransport for FixedTransport {
-        fn stream(
+        fn stream<'a>(
             &self,
             _sel: &SelectedModel,
             request: &ChatRequest,
             _use_tools: bool,
-        ) -> Result<ChatStream, ProviderError> {
+            _cancel: &'a std::sync::atomic::AtomicBool,
+        ) -> Result<ChatStream<'a>, ProviderError> {
             self.seen.lock().expect("锁").push(request.clone());
             if self.fail_first.load(Ordering::SeqCst) > 0 {
                 self.fail_first.fetch_sub(1, Ordering::SeqCst);

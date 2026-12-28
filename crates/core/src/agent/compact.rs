@@ -431,7 +431,7 @@ fn send_summarize(
         thinking: summary_params.thinking.unwrap_or(ThinkingLevel::Off),
     };
     let stream = transport
-        .stream(sel, &request, false)
+        .stream(sel, &request, false, cancel)
         .map_err(|e| CompactError::ProviderError(e.to_string()))?;
     let mut text = String::new();
     let mut usage: Option<StreamUsage> = None;
@@ -488,12 +488,13 @@ mod tests {
         }
     }
     impl ChatTransport for ScriptedTransport {
-        fn stream(
+        fn stream<'a>(
             &self,
             _sel: &SelectedModel,
             _request: &ChatRequest,
             _use_tools: bool,
-        ) -> Result<ChatStream, ProviderError> {
+            _cancel: &'a std::sync::atomic::AtomicBool,
+        ) -> Result<ChatStream<'a>, ProviderError> {
             self.served.fetch_add(1, Ordering::SeqCst);
             Ok(ChatStream::from_sse_text(
                 Api::OpenAiCompletions,
@@ -625,12 +626,13 @@ mod tests {
         // TC-5 变体：provider 报错 ⇒ CompactFailed。
         struct ErrorTransport;
         impl ChatTransport for ErrorTransport {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 _sel: &SelectedModel,
                 _request: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 Err(ProviderError::Network {
                     url: "mock".into(),
                     detail: crate::provider::error::NetworkDetail::Transport("模拟错误".into()),
@@ -751,12 +753,13 @@ mod tests {
         );
         struct UsageTransport(String);
         impl ChatTransport for UsageTransport {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 _sel: &SelectedModel,
                 _request: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 Ok(ChatStream::from_sse_text(Api::OpenAiCompletions, &self.0))
             }
         }

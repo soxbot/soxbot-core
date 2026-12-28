@@ -2172,6 +2172,12 @@ catalog! { Key:
         en: "the upstream answered with a different model than requested: asked for \"{}\", got \"{}\" — advice: confirm the model name in models.json, and whether this provider is proxied or swapped (the turn was aborted; its content was not trusted)",
         ja: "上流が返したモデルが要求と一致しません：要求「{}」、応答「{}」——対処：models.json のモデル名と、この provider が中継・差し替えされていないかを確認してください（このターンは中止され、応答内容は採用していません）"
     },
+    /// 用户取消流式响应（#228）。
+    ProvErrCancelled = {
+        zh: "流式响应已被用户取消",
+        en: "the streaming response was cancelled by the user",
+        ja: "ストリーミング応答はユーザーによってキャンセルされました"
+    },
     /// profile fallback 引用了未声明的 profile（S5）。
     ProfErrUnknownRef = {
         zh: "profile `{}`：fallback 引用了未声明的 profile `{}`",

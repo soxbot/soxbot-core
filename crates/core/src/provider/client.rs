@@ -9,6 +9,7 @@
 //! 流式只透传 delta（工具调用增量聚合属 T12）；非 2xx ⇒ `Api` 错误（含状态与体摘要）。
 
 use std::io::{BufRead, BufReader, Read as _};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -397,12 +398,17 @@ impl StreamUsage {
 /// 传输抽象（测试用 mock 替换；生产为 HTTP）。
 pub trait ChatTransport: Send + Sync {
     /// 发起流式请求并返回事件迭代器（懒拉取；每个事件单独判错）。
-    fn stream(
+    ///
+    /// `cancel`（#228）：消费侧取消位——流消费中置位 ⇒ `next()` 在 ≤20ms 内
+    /// 返 `ProviderError::Cancelled`（生产路径经读取线程+通道轮询，不等 socket
+    /// 超时）。`send` 阶段仍受首字节预算约束（不在本参数覆盖内）。
+    fn stream<'a>(
         &self,
         sel: &SelectedModel,
         request: &ChatRequest,
         use_tools: bool,
-    ) -> Result<ChatStream, ProviderError>;
+        cancel: &'a std::sync::atomic::AtomicBool,
+    ) -> Result<ChatStream<'a>, ProviderError>;
 }
 
 #[cfg(test)]
@@ -431,7 +437,7 @@ fn to_wire_openai(m: &ChatMessage) -> WireMessage<'_> {
     }
 }
 
-impl ChatStream {
+impl ChatStream<'_> {
     /// 测试支持：直接从 SSE 文本构造流（走真实解析路径）。
     ///
     /// 供本 crate 与组合层（runtime/cli）的 mock 测试使用——生产代码不应调用。
@@ -440,12 +446,15 @@ impl ChatStream {
     /// 供本 crate 与组合层（runtime/cli）的 mock 测试使用——生产代码不应调用。
     /// `cfg(test)` 附加：任意 reader 构造（组合层「流中断」测试用；不发布）。
     #[cfg(test)]
-    pub(crate) fn from_buf_reader(api: Api, reader: Box<dyn BufRead + Send>) -> ChatStream {
+    pub(crate) fn from_buf_reader(api: Api, reader: Box<dyn BufRead + Send>) -> ChatStream<'static> {
         ChatStream {
             pending: std::collections::VecDeque::new(),
             inner: reader,
+            line_rx: None,
+            cancel: None,
             api,
             finished: false,
+            reader_done: None,
             budget: None,
             url: "<memory-sse>".into(),
             started: std::time::Instant::now(),
@@ -464,12 +473,15 @@ impl ChatStream {
         }
     }
 
-    pub fn from_sse_text(api: Api, body: &str) -> ChatStream {
+    pub fn from_sse_text(api: Api, body: &str) -> ChatStream<'static> {
         ChatStream {
             pending: std::collections::VecDeque::new(),
             inner: Box::new(BufReader::new(std::io::Cursor::new(body.to_string()))),
+            line_rx: None,
+            cancel: None,
             api,
             finished: false,
+            reader_done: None,
             budget: None,
             url: "<memory-sse>".into(),
             started: std::time::Instant::now(),
@@ -497,11 +509,21 @@ impl ChatStream {
         self.expected_model = Some(model.to_string());
         self
     }
+
 }
 
 /// 事件流（BufRead 行驱动）。
-pub struct ChatStream {
+pub struct ChatStream<'a> {
     inner: Box<dyn BufRead + Send>,
+    /// #228：生产路径的**行通道**（读取线程逐行转发；`None` = 直接 `inner` 读）。
+    /// 通道形态下 `next()` 用 `recv_timeout` 轮询取消位（≤20ms），不被 socket
+    /// 空闲超时（60s）绑架；读取线程在取消后至多再等一个 socket 超时即自行退出。
+    line_rx: Option<std::sync::mpsc::Receiver<std::io::Result<String>>>,
+    /// #228：消费侧取消位（借用，寿命 = 调用方 `run` 帧；`None` = 不可取消）。
+    cancel: Option<&'a std::sync::atomic::AtomicBool>,
+    /// #228：读取线程退出旗标（消费侧终结时置位 ⇒ 读取线程在下一轮
+    /// 检查时 drop body 释放连接池，恢复旧实现的「[DONE] 后 drop」语义）。
+    reader_done: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     api: Api,
     /// openai：遇 `[DONE]` 即终止；anthropic：`message_stop` 即终止。
     finished: bool,
@@ -545,7 +567,7 @@ pub struct ChatStream {
 }
 
 // 手实现：内部是泛型 Read 句柄，无需/不可 derive；测试的 expect_err 只需要 Debug 存在。
-impl std::fmt::Debug for ChatStream {
+impl<'a> std::fmt::Debug for ChatStream<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChatStream")
             .field("api", &self.api)
@@ -600,7 +622,7 @@ const NEUTRAL_RUN_LIMIT: u32 = 5;
 /// 留足余量，同时把病态全中性流的有害停留约束在 `T_total` 之前。
 const NEUTRAL_OVERFLOW_WINDOW: Duration = Duration::from_secs(10);
 
-impl ChatStream {
+impl<'a> ChatStream<'a> {
     /// 挂上流活性看门狗（#152 §6.7 注册契约；T2 接线点）。
     ///
     /// - `budget` 任一预算为 `Duration::ZERO` = 该项关闭；三项全零等价于不挂（行为与
@@ -706,16 +728,93 @@ impl ChatStream {
     }
 }
 
-impl Iterator for ChatStream {
+/// 一次取行结果（`next()` 的取行抽象；通道路径与直接路径共用判据）。
+enum LineRead {
+    /// EOF（通道哨兵空串 / 直接读 0 字节）。
+    Eof,
+    /// 一行原文（含行尾；处理层统一 `trim_end_matches`）。
+    Line(String),
+    /// 读错误（直接路径 `read_line` 的 `Err` / 通道转发的 `Err`）。
+    IoErr(std::io::Error),
+    /// #228：轮询期间取消位置位。
+    Cancelled,
+    /// 轮询期间看门狗到点（与 `Ok(0)`/`Err` 臂的自计时判定同口径）。
+    Watchdog(ProviderError),
+}
+
+impl<'a> ChatStream<'a> {
+    /// 终结流并通知读取线程退出（drop body 释放连接池）。
+    fn mark_done(&mut self) {
+        self.finished = true;
+        if let Some(done) = &self.reader_done {
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// #228：挂上消费侧取消位（测试用；生产路径由 `send_and_stream` 注入）。
+    #[cfg(test)]
+    pub(crate) fn with_cancel(mut self, cancel: &'a std::sync::atomic::AtomicBool) -> ChatStream<'a> {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    /// 取一行：通道路径轮询取消位/看门狗（20ms 周期），直接路径阻塞读。
+    ///
+    /// 通道路径下 socket 空闲超时仍由 `FixedIdle` 层落到读取线程（60s 级），
+    /// 本方法只在**消费侧**等行——取消位在下一个 20ms 周期即被看见，
+    /// 不再被 `read_line` 的阻塞绑架（#228 AC-5：Esc ≤100ms）。
+    fn read_next_line(&mut self) -> LineRead {
+        if let Some(rx) = &self.line_rx {
+            loop {
+                if self.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    return LineRead::Cancelled;
+                }
+                if self.budget.is_some()
+                    && let Some(err) = self.check_watchdog()
+                {
+                    return LineRead::Watchdog(err);
+                }
+                match rx.recv_timeout(Duration::from_millis(20)) {
+                    Ok(Ok(line)) => {
+                        if line.is_empty() {
+                            return LineRead::Eof;
+                        }
+                        return LineRead::Line(line);
+                    }
+                    Ok(Err(e)) => return LineRead::IoErr(e),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return LineRead::Eof;
+                    }
+                }
+            }
+        }
+        let mut line = String::new();
+        match self.inner.read_line(&mut line) {
+            Ok(0) => LineRead::Eof,
+            Ok(_) => LineRead::Line(line),
+            Err(e) => LineRead::IoErr(e),
+        }
+    }
+}
+
+impl<'a> Iterator for ChatStream<'a> {
     type Item = Result<StreamEvent, ProviderError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.finished {
             return None;
         }
+        // #228：取消位置位 ⇒ 立即中断（丢弃 pending 缓冲；已交付事件不回滚，
+        // 消费侧据 `Cancelled` 收 Cancelled 终态）。生产路径的读阻塞由通道
+        // 轮询兜住（`read_next_line`），此处兜住行间/pending 情形。
+        if self.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            self.mark_done();
+            return Some(Err(ProviderError::Cancelled));
+        }
         if let Some(ev) = self.pending.pop_front() {
             if matches!(ev, StreamEvent::Done { .. }) {
-                self.finished = true;
+                self.mark_done();
             }
             return Some(Ok(ev));
         }
@@ -725,13 +824,12 @@ impl Iterator for ChatStream {
             if self.budget.is_some()
                 && let Some(err) = self.check_watchdog()
             {
-                self.finished = true;
+                self.mark_done();
                 return Some(Err(err));
             }
-            let mut line = String::new();
-            match self.inner.read_line(&mut line) {
-                Ok(0) => {
-                    self.finished = true;
+            let line = match self.read_next_line() {
+                LineRead::Eof => {
+                    self.mark_done();
                     // spike 副产品①：读错误先过看门狗自计时，再降级为 IO 错
                     // （S1 层把 SO_RCVTIMEO 设为 min(T_idle,T_total)，静默读在
                     // 对端不关时到点报错；此时不能误报 Network）。
@@ -760,9 +858,9 @@ impl Iterator for ChatStream {
                         finish_reason: None,
                     }));
                 }
-                Ok(_) => {}
-                Err(e) => {
-                    self.finished = true;
+                LineRead::Line(l) => l,
+                LineRead::IoErr(e) => {
+                    self.mark_done();
                     // 同上：先过看门狗（T_idle/T_total 自计时），不依赖 ErrorKind；
                     // 未到点 ⇒ 真网络错误。若从未见 SSE 帧且头部非空 ⇒ banner（R1）。
                     if let Some(err) = self.check_watchdog() {
@@ -776,7 +874,15 @@ impl Iterator for ChatStream {
                         detail: super::error::NetworkDetail::StreamRead(e.to_string()),
                     }));
                 }
-            }
+                LineRead::Cancelled => {
+                    self.mark_done();
+                    return Some(Err(ProviderError::Cancelled));
+                }
+                LineRead::Watchdog(err) => {
+                    self.mark_done();
+                    return Some(Err(err));
+                }
+            };
             let line = line.trim_end_matches(['\n', '\r']);
             let Some(payload) = line.strip_prefix("data:") else {
                 // 非 `data:` 行：空行 / 注释 / `event:` 行是 SSE 规范内成分（中性）；
@@ -798,7 +904,7 @@ impl Iterator for ChatStream {
             // （例如 2xx + HTML banner），判定本轮交付不可能成立 ⇒ fail-loud，
             // 不得静默 continue（现状 E8 缺陷的机械修复点之一）。
             if !self.saw_sse_frame && !self.head_excerpt.is_empty() {
-                self.finished = true;
+                self.mark_done();
                 return Some(Err(self.invalid_payload()));
             }
             self.saw_sse_frame = true;
@@ -813,9 +919,10 @@ impl Iterator for ChatStream {
             {
                 self.model_checked = true;
                 if !super::stream_contract::model_matches(expected, Some(got.as_str())) {
-                    self.finished = true;
+                    let expected = expected.to_string();
+                    self.mark_done();
                     return Some(Err(ProviderError::ModelMismatch {
-                        expected: expected.to_string(),
+                        expected,
                         got,
                     }));
                 }
@@ -827,7 +934,7 @@ impl Iterator for ChatStream {
                     if payload == "[DONE]" {
                         // [DONE] = 协议终止符（§6.3 缺口实施期补齐：判有效）。
                         self.mark_valid();
-                        self.finished = true;
+                        self.mark_done();
                         return Some(Ok(StreamEvent::Done {
                             finish_reason: None,
                         }));
@@ -867,21 +974,21 @@ impl Iterator for ChatStream {
                                     self.mark_neutral();
                                 }
                                 crate::provider::stream_contract::StreamVerdict::Invalid(_) => {
-                                    self.finished = true;
+                                    self.mark_done();
                                     return Some(Err(self.invalid_payload()));
                                 }
                             }
                             self.pending.extend(evs);
                             if let Some(ev) = self.pending.pop_front() {
                                 if matches!(ev, StreamEvent::Done { .. }) {
-                                    self.finished = true;
+                                    self.mark_done();
                                 }
                                 return Some(Ok(ev));
                             }
                             continue;
                         }
                         Err(e) => {
-                            self.finished = true; // 错误后终止（不继续拉流）
+                            self.mark_done(); // 错误后终止（不继续拉流）
                             return Some(Err(e));
                         }
                     }
@@ -915,21 +1022,21 @@ impl Iterator for ChatStream {
                                 self.mark_neutral();
                             }
                             crate::provider::stream_contract::StreamVerdict::Invalid(_) => {
-                                self.finished = true;
+                                self.mark_done();
                                 return Some(Err(self.invalid_payload()));
                             }
                         }
                         self.pending.extend(evs);
                         if let Some(ev) = self.pending.pop_front() {
                             if matches!(ev, StreamEvent::Done { .. }) {
-                                self.finished = true;
+                                self.mark_done();
                             }
                             return Some(Ok(ev));
                         }
                         continue; // 无关事件类型（usage 提取后无余事件等）
                     }
                     Err(e) => {
-                        self.finished = true;
+                        self.mark_done();
                         return Some(Err(e));
                     }
                 },
@@ -940,21 +1047,21 @@ impl Iterator for ChatStream {
                             crate::provider::stream_contract::StreamVerdict::Valid => self.mark_valid(),
                             crate::provider::stream_contract::StreamVerdict::Neutral => self.mark_neutral(),
                             crate::provider::stream_contract::StreamVerdict::Invalid(_) => {
-                                self.finished = true;
+                                self.mark_done();
                                 return Some(Err(self.invalid_payload()));
                             }
                         }
                         self.pending.extend(evs);
                         if let Some(ev) = self.pending.pop_front() {
                             if matches!(ev, StreamEvent::Done { .. }) {
-                                self.finished = true;
+                                self.mark_done();
                             }
                             return Some(Ok(ev));
                         }
                         continue;
                     }
                     Err(e) => {
-                        self.finished = true;
+                        self.mark_done();
                         return Some(Err(e));
                     }
                 },
@@ -965,28 +1072,28 @@ impl Iterator for ChatStream {
                             crate::provider::stream_contract::StreamVerdict::Valid => self.mark_valid(),
                             crate::provider::stream_contract::StreamVerdict::Neutral => self.mark_neutral(),
                             crate::provider::stream_contract::StreamVerdict::Invalid(_) => {
-                                self.finished = true;
+                                self.mark_done();
                                 return Some(Err(self.invalid_payload()));
                             }
                         }
                         self.pending.extend(evs);
                         if let Some(ev) = self.pending.pop_front() {
                             if matches!(ev, StreamEvent::Done { .. }) {
-                                self.finished = true;
+                                self.mark_done();
                             }
                             return Some(Ok(ev));
                         }
                         continue;
                     }
                     Err(e) => {
-                        self.finished = true;
+                        self.mark_done();
                         return Some(Err(e));
                     }
                 },
                 Api::Bedrock | Api::Vertex => {
                     // #176 T3 分批裁定：签名链未实现 ⇒ models.json 加载期已 fail-loud，
                     // 此臂为穷举防御（不可达）。
-                    self.finished = true;
+                    self.mark_done();
                     return Some(Err(self.invalid_payload()));
                 }
             }
@@ -1178,12 +1285,13 @@ struct OpenAiBody<'a> {
 }
 
 impl ChatTransport for OpenAiCompletions {
-    fn stream(
+    fn stream<'a>(
         &self,
         sel: &SelectedModel,
         request: &ChatRequest,
         use_tools: bool,
-    ) -> Result<ChatStream, ProviderError> {
+        cancel: &'a std::sync::atomic::AtomicBool,
+    ) -> Result<ChatStream<'a>, ProviderError> {
         let url = format!("{}/v1/chat/completions", sel.base_url.trim_end_matches('/'));
         let body = openai_body(sel, request, use_tools);
         let mut req = self.agent.post(&url);
@@ -1197,6 +1305,7 @@ impl ChatTransport for OpenAiCompletions {
             &url,
             self.budget.unwrap_or_default(),
             Some(&sel.model),
+            cancel,
         )?;
         Ok(stream)
     }
@@ -1289,12 +1398,13 @@ impl AzureOpenai {
 }
 
 impl ChatTransport for AzureOpenai {
-    fn stream(
+    fn stream<'a>(
         &self,
         sel: &SelectedModel,
         request: &ChatRequest,
         use_tools: bool,
-    ) -> Result<ChatStream, ProviderError> {
+        cancel: &'a std::sync::atomic::AtomicBool,
+    ) -> Result<ChatStream<'a>, ProviderError> {
         // 版本取值优先级：SelectedModel.api_version（models.json provider 级声明）
         // > transport 构造值。恒非空（models.json 加载期 fail-loud 保证）。
         let version = sel
@@ -1324,6 +1434,7 @@ impl ChatTransport for AzureOpenai {
             &url,
             self.inner.budget.unwrap_or_default(),
             None,
+            cancel,
         )?;
         Ok(stream)
     }
@@ -1541,12 +1652,13 @@ fn anthropic_content(m: &ChatMessage) -> AnthropicContent<'_> {
 }
 
 impl ChatTransport for AnthropicMessages {
-    fn stream(
+    fn stream<'a>(
         &self,
         sel: &SelectedModel,
         request: &ChatRequest,
         use_tools: bool,
-    ) -> Result<ChatStream, ProviderError> {
+        cancel: &'a std::sync::atomic::AtomicBool,
+    ) -> Result<ChatStream<'a>, ProviderError> {
         let url = format!("{}/v1/messages", sel.base_url.trim_end_matches('/'));
         // anthropic：system 角色必须走 system 参数，不走 messages。
         let (system, msgs): (Option<std::borrow::Cow<'_, str>>, Vec<&ChatMessage>) = {
@@ -1641,6 +1753,7 @@ impl ChatTransport for AnthropicMessages {
             &url,
             self.budget.unwrap_or_default(),
             Some(&sel.model),
+            cancel,
         )?;
         Ok(stream)
     }
@@ -1665,14 +1778,15 @@ fn anthropic_role(r: Role) -> WireRole {
 }
 
 /// 发送并进入流（两种 api 共用：非 2xx ⇒ Api 错误；2xx ⇒ SSE 迭代器）。
-fn send_and_stream<T: Serialize>(
+fn send_and_stream<'a, T: Serialize>(
     req: ureq::RequestBuilder<ureq::typestate::WithBody>,
     body: &T,
     api: Api,
     url: &str,
     budget: TimeoutBudget,
     expected_model: Option<&str>,
-) -> Result<ChatStream, ProviderError> {
+    cancel: &'a std::sync::atomic::AtomicBool,
+) -> Result<ChatStream<'a>, ProviderError> {
     let started = std::time::Instant::now();
     let resp = match req.send_json(body) {
         Ok(r) => r,
@@ -1720,8 +1834,57 @@ fn send_and_stream<T: Serialize>(
             retry_after,
         });
     }
+    // #228：读取线程逐行转发到通道（`next()` 20ms 轮询取消位 ⇒ Esc ≤100ms
+    // 生效，不等 socket 空闲超时）。线程持有 body reader；取消后至多再等一个
+    // socket 超时（FixedIdle 层）即自行退出，发送失败即断开通道。
+    let (line_tx, line_rx) = std::sync::mpsc::channel::<std::io::Result<String>>();
+    let reader_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_flag = std::sync::Arc::clone(&reader_done);
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(resp.into_body().into_reader());
+        loop {
+            // 消费侧终结（[DONE]/错误/取消）⇒ 退出并 drop body，释放连接池。
+            if done_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = line_tx.send(Ok(String::new())); // EOF 哨兵
+                    break;
+                }
+                Ok(_) => {
+                    if line_tx.send(Ok(line.clone())).is_err() {
+                        break;
+                    }
+                    // 终结标记行（openai `[DONE]` / anthropic `message_stop`）：
+                    // 消费侧处理该行即 mark_done——短暂轮询旗标，置位则立即
+                    // drop body 释放连接（keep-alive mock / 无 Content-Length
+                    // 的上游上，连接池复用依赖这一点；见 #228 attach_watch 回归）。
+                    if line.contains("[DONE]") || line.contains("message_stop") {
+                        for _ in 0..20 {
+                            if done_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        if done_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = line_tx.send(Err(e));
+                    break;
+                }
+            }
+        }
+    });
     Ok(ChatStream {
-        inner: Box::new(BufReader::new(resp.into_body().into_reader())),
+        inner: Box::new(std::io::Cursor::new(Vec::new())),
+        line_rx: Some(line_rx),
+        reader_done: Some(reader_done),
+        cancel: Some(cancel),
         api,
         finished: false,
         pending: std::collections::VecDeque::new(),
@@ -2287,12 +2450,13 @@ impl Default for OpenAiResponses {
 }
 
 impl ChatTransport for OpenAiResponses {
-    fn stream(
+    fn stream<'a>(
         &self,
         sel: &SelectedModel,
         request: &ChatRequest,
         use_tools: bool,
-    ) -> Result<ChatStream, ProviderError> {
+        cancel: &'a std::sync::atomic::AtomicBool,
+    ) -> Result<ChatStream<'a>, ProviderError> {
         let url = format!("{}/responses", sel.base_url.trim_end_matches('/'));
         let body = responses_body(sel, request, use_tools);
         let mut req = self.agent.post(&url).header("Accept", "text/event-stream");
@@ -2313,6 +2477,7 @@ impl ChatTransport for OpenAiResponses {
             &url,
             self.budget.unwrap_or_default(),
             Some(&sel.model),
+            cancel,
         )
     }
 }
@@ -2488,12 +2653,13 @@ impl Default for GeminiCodeAssist {
 }
 
 impl ChatTransport for GeminiCodeAssist {
-    fn stream(
+    fn stream<'a>(
         &self,
         sel: &SelectedModel,
         request: &ChatRequest,
         use_tools: bool,
-    ) -> Result<ChatStream, ProviderError> {
+        cancel: &'a std::sync::atomic::AtomicBool,
+    ) -> Result<ChatStream<'a>, ProviderError> {
         let url = format!(
             "{}/v1internal:streamGenerateContent?alt=sse",
             sel.base_url.trim_end_matches('/')
@@ -2510,6 +2676,7 @@ impl ChatTransport for GeminiCodeAssist {
             &url,
             self.budget.unwrap_or_default(),
             Some(&sel.model),
+            cancel,
         )
     }
 }
@@ -2631,6 +2798,12 @@ fn parse_anthropic_payload(payload: &str) -> Result<Vec<StreamEvent>, ProviderEr
 
 #[cfg(test)]
 mod tests {
+    /// 永不取消的静态取消位（测试用）：`ChatStream<'static>` 借用它。
+    fn never_cancel() -> &'static std::sync::atomic::AtomicBool {
+        static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        &NEVER
+    }
+
     /// #108-T8 波16c：多条 system ⇒ 合并为单 system（Box::leak 拼接臂·Mock 500 收流失败不影响构建期覆盖）。
     #[test]
     fn t8_anthropic_system_merge() {
@@ -2644,7 +2817,7 @@ mod tests {
             .insert(1, ChatMessage::new(Role::System, "sys-b"));
         let s = sel(Api::AnthropicMessages, mock.port, Some("sk-test"));
         // 请求体构建（system 合并）先于 HTTP——500 ⇒ Err 亦可覆盖构建臂。
-        assert!(transport.stream(&s, &r, false).is_err(), "500 应 Err");
+        assert!(transport.stream(&s, &r, false, never_cancel()).is_err(), "500 应 Err");
         // S7-F5 断言实义化：合并体真实上发（system 参数含转义换行的两段拼接）。
         let bytes = mock.requests();
         let raw = String::from_utf8_lossy(&bytes);
@@ -2813,7 +2986,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\
         });
         let transport = OpenAiResponses::new();
         let evs: Vec<_> = transport
-            .stream(&s, &req(), false)
+            .stream(&s, &req(), false, never_cancel())
             .expect("stream")
             .collect::<Result<Vec<_>, _>>()
             .expect("events");
@@ -2923,7 +3096,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\
         let _: OpenAiResponses = Default::default();
         let t = OpenAiResponses::new();
         let evs: Vec<_> = t
-            .stream(&s, &req(), false)
+            .stream(&s, &req(), false, never_cancel())
             .expect("stream")
             .collect::<Result<Vec<_>, _>>()
             .expect("events");
@@ -2990,7 +3163,7 @@ data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]
         let _: GeminiCodeAssist = Default::default();
         let t = GeminiCodeAssist::new();
         let evs: Vec<_> = t
-            .stream(&s, &req(), false)
+            .stream(&s, &req(), false, never_cancel())
             .expect("stream")
             .collect::<Result<Vec<_>, _>>()
             .expect("events");
@@ -3068,7 +3241,7 @@ data: not-json\n\n";
         let mock = Mock::start(BAD_R);
         let s = sel(Api::OpenAiResponses, mock.port, Some("k"));
         let errs: Result<Vec<_>, _> = OpenAiResponses::new()
-            .stream(&s, &req(), false)
+            .stream(&s, &req(), false, never_cancel())
             .expect("stream")
             .collect();
         assert!(errs.is_err(), "坏 JSON 必须报错（fail-loud）");
@@ -3079,7 +3252,7 @@ data: not-json\n\n";
         let mock2 = Mock::start(BAD_G);
         let s2 = sel(Api::GeminiCodeAssist, mock2.port, Some("k"));
         let errs2: Result<Vec<_>, _> = GeminiCodeAssist::new()
-            .stream(&s2, &req(), false)
+            .stream(&s2, &req(), false, never_cancel())
             .expect("stream")
             .collect();
         assert!(errs2.is_err(), "坏 JSON 必须报错（fail-loud）");
@@ -3092,7 +3265,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\
         let mock3 = Mock::start(NEUTRAL_R);
         let s3 = sel(Api::OpenAiResponses, mock3.port, Some("k"));
         let evs: Vec<_> = OpenAiResponses::new()
-            .stream(&s3, &req(), false)
+            .stream(&s3, &req(), false, never_cancel())
             .expect("stream")
             .collect::<Result<Vec<_>, _>>()
             .expect("events");
@@ -3105,7 +3278,7 @@ data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"y\"}]}
         let mock4 = Mock::start(NEUTRAL_G);
         let s4 = sel(Api::GeminiCodeAssist, mock4.port, Some("k"));
         let evs4: Vec<_> = GeminiCodeAssist::new()
-            .stream(&s4, &req(), false)
+            .stream(&s4, &req(), false, never_cancel())
             .expect("stream")
             .collect::<Result<Vec<_>, _>>()
             .expect("events");
@@ -3137,7 +3310,7 @@ data: [DONE]\n\n";
         let mock = Mock::start(BODY);
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
-        let stream = transport.stream(&s, &req(), false).expect("应建立流");
+        let stream = transport.stream(&s, &req(), false, never_cancel()).expect("应建立流");
         let mut got = false;
         for ev in stream {
             match ev {
@@ -3706,7 +3879,7 @@ data: [DONE]\n\n";
         // OpenAI：mock 500（请求体构建先于 HTTP ⇒ Err 但 body 已发出）。
         let mock_o = Mock::start("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
         let s_o = sel(Api::OpenAiCompletions, mock_o.port, Some("sk-test"));
-        let _ = OpenAiCompletions::new().stream(&s_o, &r, false);
+        let _ = OpenAiCompletions::new().stream(&s_o, &r, false, never_cancel());
         let body_o = mock_o.requests();
         let raw_o = String::from_utf8_lossy(&body_o);
         assert!(
@@ -3723,7 +3896,7 @@ data: [DONE]\n\n";
         // Anthropic：同法。
         let mock_a = Mock::start("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
         let s_a = sel(Api::AnthropicMessages, mock_a.port, Some("sk-test"));
-        let _ = AnthropicMessages::new().stream(&s_a, &r, false);
+        let _ = AnthropicMessages::new().stream(&s_a, &r, false, never_cancel());
         let body_a = mock_a.requests();
         let raw_a = String::from_utf8_lossy(&body_a);
         assert!(
@@ -3957,7 +4130,7 @@ data: [DONE]\n\n";
             }],
             is_tool_output: false,
         });
-        let stream = transport.stream(&s, &r, true).expect("应建立流");
+        let stream = transport.stream(&s, &r, true, never_cancel()).expect("应建立流");
         // Debug 契约（手实现不 derive——至少形状与字段名可见）。
         let dbg = format!("{stream:?}");
         assert!(
@@ -3994,7 +4167,7 @@ data: [DONE]\n\n";
         let mut s = sel(Api::AzureOpenai, mock.port, Some("az-key"));
         s.model = "gpt-4o".into(); // 部署名
         s.api_version = Some("2025-01-01-preview".into()); // SelectedModel 级优先
-        let stream = transport.stream(&s, &req(), true).expect("应建立流");
+        let stream = transport.stream(&s, &req(), true, never_cancel()).expect("应建立流");
         let events: Vec<_> = stream.map(|e| e.expect("事件应成功")).collect();
         assert!(
             events
@@ -4032,7 +4205,7 @@ data: [DONE]\n\n";
         let mut s2 = sel(Api::AzureOpenai, mock2.port, Some("k"));
         s2.model = "d2".into();
         s2.api_version = None;
-        let st2 = t2.stream(&s2, &req(), false).expect("应建立流");
+        let st2 = t2.stream(&s2, &req(), false, never_cancel()).expect("应建立流");
         for ev in st2 {
             let _ = ev.expect("事件应成功");
         }
@@ -4055,7 +4228,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"部分\"}}]}\n\n";
         let mock = Mock::start(TRUNCATED);
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
-        let stream = transport.stream(&s, &req(), false).expect("应建立流");
+        let stream = transport.stream(&s, &req(), false, never_cancel()).expect("应建立流");
         let mut saw_network_err = false;
         for ev in stream {
             if let Err(e) = ev {
@@ -4077,7 +4250,7 @@ data: [DONE]\n\n";
         let mock = Mock::start(BROKEN);
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
-        let stream = transport.stream(&s, &req(), false).expect("应建立流");
+        let stream = transport.stream(&s, &req(), false, never_cancel()).expect("应建立流");
         let mut n_err = 0;
         let mut n_after_err = 0;
         for ev in stream {
@@ -4138,7 +4311,7 @@ data: {\"choices\":[{\"delta\":{\"reasoning\":\" answer\"}}]}\n\n";
         let mock = Mock::start(OPENAI_SSE);
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
-        let stream = transport.stream(&s, &req(), true).expect("应建立流");
+        let stream = transport.stream(&s, &req(), true, never_cancel()).expect("应建立流");
         let mut text = String::new();
         let mut reasoning = String::new();
         let mut args = String::new();
@@ -4203,7 +4376,7 @@ data: [DONE]\n\n";
         let mock = Mock::start(SSE);
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
-        let stream = transport.stream(&s, &req(), true).expect("应建立流");
+        let stream = transport.stream(&s, &req(), true, never_cancel()).expect("应建立流");
         let mut order: Vec<String> = Vec::new();
         let mut done_reason = None;
         for ev in stream {
@@ -4254,7 +4427,7 @@ data: [DONE]\n\n";
         let mock = Mock::start(SSE);
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, Some("sk-test"));
-        let stream = transport.stream(&s, &req(), true).expect("应建立流");
+        let stream = transport.stream(&s, &req(), true, never_cancel()).expect("应建立流");
         let mut text = String::new();
         let mut done_count = 0usize;
         let mut done_reason = None;
@@ -4295,7 +4468,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let mut r = req();
         r.messages
             .insert(0, ChatMessage::new(Role::System, "你是测试"));
-        let stream = transport.stream(&s, &r, true).expect("应建立流");
+        let stream = transport.stream(&s, &r, true, never_cancel()).expect("应建立流");
         let mut text = String::new();
         let mut thinking = String::new();
         let mut args = String::new();
@@ -4339,7 +4512,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let mock = Mock::start("HTTP/1.1 200 OK\r\n\r\ndata: [DONE]\n\n");
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, None);
-        let stream = transport.stream(&s, &req(), false).expect("流");
+        let stream = transport.stream(&s, &req(), false, never_cancel()).expect("流");
         for ev in stream {
             ev.expect("事件");
         }
@@ -4366,7 +4539,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, None);
         let err = transport
-            .stream(&s, &req(), true)
+            .stream(&s, &req(), true, never_cancel())
             .expect_err("503 必须报错");
         match err {
             ProviderError::Api {
@@ -4391,7 +4564,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, None);
         let err = transport
-            .stream(&s, &req(), true)
+            .stream(&s, &req(), true, never_cancel())
             .expect_err("429 必须报错");
         match err {
             ProviderError::Api {
@@ -4416,7 +4589,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, None);
         let err = transport
-            .stream(&s, &req(), true)
+            .stream(&s, &req(), true, never_cancel())
             .expect_err("503 必须报错");
         match err {
             ProviderError::Api { retry_after, .. } => {
@@ -4434,7 +4607,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         // 65534 端口几乎必然未监听；若偶发被占，错误仍会是 Network/Api 之一——断言宽松。
         let s = sel(Api::OpenAiCompletions, 65534, None);
         let transport = OpenAiCompletions::new();
-        let err = transport.stream(&s, &req(), true).expect_err("必须报错");
+        let err = transport.stream(&s, &req(), true, never_cancel()).expect_err("必须报错");
         assert!(matches!(err, ProviderError::Network { .. }), "{err:?}");
         assert!(err.to_string().contains("确认 server 已启动"), "{err}");
     }
@@ -4446,7 +4619,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let mock = Mock::start("HTTP/1.1 200 OK\r\n\r\ndata: {broken\n\n");
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, None);
-        let mut stream = transport.stream(&s, &req(), true).expect("流");
+        let mut stream = transport.stream(&s, &req(), true, never_cancel()).expect("流");
         let err = stream
             .next()
             .expect("首个事件")
@@ -4463,7 +4636,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, None);
         let events: Vec<StreamEvent> = transport
-            .stream(&s, &req(), true)
+            .stream(&s, &req(), true, never_cancel())
             .expect("流")
             .map(|e| e.expect("事件"))
             .collect();
@@ -4485,7 +4658,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let mock = Mock::start("HTTP/1.1 200 OK\r\n\r\ndata: {bad1\n\ndata: {bad2\n\n");
         let transport = OpenAiCompletions::new();
         let s = sel(Api::OpenAiCompletions, mock.port, None);
-        let stream = transport.stream(&s, &req(), true).expect("流");
+        let stream = transport.stream(&s, &req(), true, never_cancel()).expect("流");
         let results: Vec<_> = stream.map(|r| r.is_err()).collect();
         assert_eq!(results, vec![true], "错误后必须终止：{results:?}");
         drop(s);
@@ -4704,7 +4877,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             let mut r = req();
             r.thinking = level;
             let stream = OpenAiCompletions::new()
-                .stream(&s, &r, false)
+                .stream(&s, &r, false, never_cancel())
                 .expect("应建立流");
             for ev in stream {
                 let _ = ev.expect("事件应成功");
@@ -4722,7 +4895,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let mut r = req();
         r.thinking = ThinkingLevel::High;
         let stream = OpenAiCompletions::new()
-            .stream(&s, &r, false)
+            .stream(&s, &r, false, never_cancel())
             .expect("应建立流");
         for ev in stream {
             let _ = ev.expect("事件应成功");
@@ -4751,7 +4924,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             r.max_output_tokens = 200_000; // 预算装得下（否则 fail-loud，另测）
             r.thinking = level;
             let stream = AnthropicMessages::new()
-                .stream(&s, &r, false)
+                .stream(&s, &r, false, never_cancel())
                 .expect("应建立流");
             for ev in stream {
                 let _ = ev.expect("事件应成功");
@@ -4788,7 +4961,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             r.max_output_tokens = 1_024; // 预算模式下此值会 fail-loud；adaptive 不走护栏
             r.thinking = level;
             let stream = AnthropicMessages::new()
-                .stream(&s, &r, false)
+                .stream(&s, &r, false, never_cancel())
                 .expect("adaptive 不应因预算失败");
             for ev in stream {
                 let _ = ev.expect("事件应成功");
@@ -4828,7 +5001,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         r.max_output_tokens = 200_000;
         r.thinking = ThinkingLevel::High;
         let stream = AnthropicMessages::new()
-            .stream(&s, &r, false)
+            .stream(&s, &r, false, never_cancel())
             .expect("应建立流");
         for ev in stream {
             let _ = ev.expect("事件应成功");
@@ -4847,7 +5020,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let mut r = req(); // max_output_tokens=1024 ⇒ 连最小预算（1024）+ 留白（1024）都装不下
         r.thinking = ThinkingLevel::High;
         let err = AnthropicMessages::new()
-            .stream(&s, &r, false)
+            .stream(&s, &r, false, never_cancel())
             .expect_err("必须 fail-loud");
         assert!(matches!(err, ProviderError::Capability { .. }), "{err:?}");
         let msg = err.to_string();
@@ -4875,7 +5048,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         // 静默网关在 send 阶段（响应头等待）即到点——S1 层把 RecvResponse 的
         // after 同样覆写为固定值，首字节超时在 `stream()` 直接返回。
         let err = transport
-            .stream(&s, &req(), false)
+            .stream(&s, &req(), false, never_cancel())
             .expect_err("T_first_byte 应到点");
         let took = t0.elapsed();
         match err {
@@ -4902,7 +5075,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"丙\"}}]}\n\n";
         let mock = Mock::start_then_hang(HEAD, FRAMES);
         let transport = OpenAiCompletions::with_budget(TINY_BUDGET);
         let s = sel(Api::OpenAiCompletions, mock.port, None);
-        let stream = transport.stream(&s, &req(), false).expect("连接应建立");
+        let stream = transport.stream(&s, &req(), false, never_cancel()).expect("连接应建立");
         let mut text = String::new();
         let mut idle_err = false;
         for ev in stream {
@@ -4937,7 +5110,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"丙\"}}]}\n\n";
         let mock = Mock::start(BANNER);
         let transport = OpenAiCompletions::with_budget(TimeoutBudget::default());
         let s = sel(Api::OpenAiCompletions, mock.port, None);
-        let mut stream = transport.stream(&s, &req(), false).expect("连接应建立");
+        let mut stream = transport.stream(&s, &req(), false, never_cancel()).expect("连接应建立");
         let mut saw_done = false;
         let err = loop {
             match stream.next() {
@@ -4983,6 +5156,42 @@ data: {\"choices\":[{\"delta\":{\"content\":\"丙\"}}]}\n\n";
             }
             other => panic!("期望 InvalidPayload，得到 {other:?}"),
         }
+    }
+
+    /// #228：取消位置位 ⇒ `next()` 立即返 `ProviderError::Cancelled`（不读下一行）。
+    #[test]
+    fn cancel_flag_interrupts_next_immediately() {
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let mut stream = ChatStream::from_sse_text(
+            Api::OpenAiCompletions,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n",
+        )
+        .with_cancel(&cancel);
+        assert!(matches!(
+            stream.next(),
+            Some(Err(ProviderError::Cancelled))
+        ));
+    }
+
+    /// #228：通道路径——生产者不发行时，`next()` 在 ≤20ms 轮询内看见取消位
+    /// （不被 `read_line` 的 socket 阻塞绑架，AC-5 ≤100ms）。
+    #[test]
+    fn cancel_flag_interrupts_channel_path() {
+        let (tx, rx) = std::sync::mpsc::channel::<std::io::Result<String>>();
+        std::mem::forget(tx); // 生产者「沉默」：通道保持打开但永不发行
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut stream = ChatStream::from_sse_text(Api::OpenAiCompletions, "")
+            .with_cancel(&cancel);
+        stream.line_rx = Some(rx);
+        let c = std::sync::Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            c.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let t0 = std::time::Instant::now();
+        let got = stream.next();
+        assert!(t0.elapsed() < std::time::Duration::from_millis(500));
+        assert!(matches!(got, Some(Err(ProviderError::Cancelled))));
     }
 
     /// R1 精确判定：首部已有非 SSE 行 + 首个 data: 帧到达 ⇒ 立即 InvalidPayload（R1）。
@@ -5063,7 +5272,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"丙\"}}]}\n\n";
         let transport = OpenAiCompletions::with_budget(budget);
         let s = sel(Api::OpenAiCompletions, port, None);
         let t0 = Instant::now();
-        let mut stream = transport.stream(&s, &req(), false).expect("连接应建立");
+        let mut stream = transport.stream(&s, &req(), false, never_cancel()).expect("连接应建立");
         let mut got_valid = 0usize;
         let err = loop {
             match stream.next() {
@@ -5199,7 +5408,7 @@ data: {\"choices\":[{\"delta\":{\"content\":\"丙\"}}]}\n\n";
         });
         let s = sel(Api::OpenAiCompletions, srv.port, None);
         let mut stream = transport
-            .stream(&s, &req(), false)
+            .stream(&s, &req(), false, never_cancel())
             .expect("连接应建立")
             // 宽限窗缩短到 100ms：测试只需等这一小段。
             .with_neutral_window(Duration::from_millis(100));

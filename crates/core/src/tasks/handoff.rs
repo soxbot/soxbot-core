@@ -217,7 +217,7 @@ pub fn generate(
     cancel: &AtomicBool,
 ) -> Result<String, HandoffError> {
     let stream = transport
-        .stream(sel, &request(prompt), false)
+        .stream(sel, &request(prompt), false, cancel)
         .map_err(|e| HandoffError::Provider(e.to_string()))?;
     let mut text = String::new();
     let mut usage: Option<StreamUsage> = None;
@@ -400,12 +400,13 @@ mod tests {
         }
     }
     impl ChatTransport for ScriptedTransport {
-        fn stream(
+        fn stream<'a>(
             &self,
             _sel: &SelectedModel,
             _request: &ChatRequest,
             _use_tools: bool,
-        ) -> Result<ChatStream, ProviderError> {
+            _cancel: &'a std::sync::atomic::AtomicBool,
+        ) -> Result<ChatStream<'a>, ProviderError> {
             Ok(ChatStream::from_sse_text(
                 Api::OpenAiCompletions,
                 &self.body,

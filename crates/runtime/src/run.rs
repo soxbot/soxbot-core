@@ -8244,9 +8244,11 @@ mod tests {
             max_output_tokens: 1024,
             thinking: soxbot_core::provider::thinking::ThinkingLevel::Off,
         };
+        static NEVER_CANCEL: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
         let r =
             OpenAiCompletions::with_budget(soxbot_core::provider::client::TimeoutBudget::default())
-                .stream(&sel, &req, false);
+                .stream(&sel, &req, false, &NEVER_CANCEL);
         match &r {
             Ok(_) => println!("probe: transport ok"),
             Err(e) => println!("probe: transport err={e}"),
@@ -12917,12 +12919,13 @@ data: [DONE]\n\n";
     }
 
     impl ChatTransport for Scripted {
-        fn stream(
+        fn stream<'a>(
             &self,
             _sel: &SelectedModel,
             _request: &soxbot_core::provider::client::ChatRequest,
             _use_tools: bool,
-        ) -> Result<ChatStream, soxbot_core::provider::error::ProviderError> {
+            _cancel: &'a std::sync::atomic::AtomicBool,
+        ) -> Result<ChatStream<'a>, soxbot_core::provider::error::ProviderError> {
             let idx = self
                 .served
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -13095,12 +13098,13 @@ data: [DONE]\n\n";
     }
 
     impl ChatTransport for Recording {
-        fn stream(
+        fn stream<'a>(
             &self,
             _sel: &SelectedModel,
             request: &soxbot_core::provider::client::ChatRequest,
             _use_tools: bool,
-        ) -> Result<ChatStream, soxbot_core::provider::error::ProviderError> {
+            _cancel: &'a std::sync::atomic::AtomicBool,
+        ) -> Result<ChatStream<'a>, soxbot_core::provider::error::ProviderError> {
             use std::sync::atomic::Ordering;
             let idx = self.served.fetch_add(1, Ordering::SeqCst);
             let last_user = request

@@ -216,6 +216,7 @@ impl RetryPolicy {
             //   决策表，而它当时落进 `_ => Retry` 兜底 ⇒ 两处对同一事实给了不同答案。
             //   接缝测试 `seam_is_retryable_agrees_with_decide` 钉住这两处必须一致。
             ProviderError::Sse { .. }
+            | ProviderError::Cancelled
             | ProviderError::Config { .. }
             | ProviderError::ModelMismatch { .. }
             | ProviderError::CredentialRefused { .. }

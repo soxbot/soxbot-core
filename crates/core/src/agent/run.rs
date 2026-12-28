@@ -260,7 +260,7 @@ fn advisor_consult_round(
     let mut attempt = 0u32;
     let (text, usage, final_err) = loop {
         // ① send 阶段重试子环
-        let stream = match transport.stream(advisor, &request, false) {
+        let stream = match transport.stream(advisor, &request, false, cancel) {
             Ok(s) => s,
             Err(e) => {
                 match policy.decide(&e, attempt, false) {
@@ -1107,7 +1107,7 @@ impl<'a> AgentLoop<'a> {
             // 退避序列 10 档（60s 封顶）；上限 = min(retryMaxAttempts, 序列长度)；
             // 每次重试必发 `Retrying`（禁止静默，AC-6）。
             let stream_res = loop {
-                match self.transport.stream(self.model, &request, plan.use_tools) {
+                match self.transport.stream(self.model, &request, plan.use_tools, cancel) {
                     Ok(s) => break Ok(s),
                     Err(e) => {
                         match self.retry_policy().decide(&e, attempt, false) {
@@ -1241,6 +1241,13 @@ impl<'a> AgentLoop<'a> {
             }
             if let Some(e) = stream_error {
                 self.note_model_mismatch(&e, on_event);
+                // #228：流中取消 ⇒ Cancelled 终态（不重试、不算失败；已收正文
+                // 保留在 final_text，终局按取消交付——同轮界取消口径）。
+                if matches!(e, crate::provider::error::ProviderError::Cancelled) {
+                    outcome = RunOutcome::Cancelled;
+                    stop = crate::agent::report::StopReason::Aborted;
+                    break;
+                }
                 // 流中途错误（每个事件单独判错——T5 设计）：循环级故障。
                 // #166 放宽 AC-7b：已收**纯文本**载荷（零工具执行）+ 可重试错误 ⇒
                 // 可安全重试。理由：工具执行发生在流成功后（line 489+），流中断 ⇒
@@ -2535,12 +2542,13 @@ mod tests {
     }
 
     impl ChatTransport for ScriptedTransport {
-        fn stream(
+        fn stream<'a>(
             &self,
             _sel: &SelectedModel,
             request: &ChatRequest,
             _use_tools: bool,
-        ) -> Result<ChatStream, ProviderError> {
+            _cancel: &'a std::sync::atomic::AtomicBool,
+        ) -> Result<ChatStream<'a>, ProviderError> {
             self.seen.lock().expect("seen").push(request.clone());
             let idx = self.served.fetch_add(1, Ordering::SeqCst);
             let body = self
@@ -3947,12 +3955,13 @@ mod tests {
         /// 回显了别的模型的假 transport（走真实解析 + 真实比对路径）。
         struct WrongModelTransport;
         impl ChatTransport for WrongModelTransport {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 sel: &SelectedModel,
                 _req: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 let body = format!(
                     "data: {}\n\n{}",
                     serde_json::json!({"model": "totally-different-model", "choices":[{"delta":{"content":"hi"}}]}),
@@ -4776,12 +4785,13 @@ mod tests {
     }
 
     impl ChatTransport for DualTransport {
-        fn stream(
+        fn stream<'a>(
             &self,
             sel: &SelectedModel,
             request: &ChatRequest,
             _use_tools: bool,
-        ) -> Result<ChatStream, ProviderError> {
+            _cancel: &'a std::sync::atomic::AtomicBool,
+        ) -> Result<ChatStream<'a>, ProviderError> {
             self.seen.lock().expect("seen").push(request.clone());
             if sel.model == "advisor-model" {
                 if self.adv_err {
@@ -5994,12 +6004,13 @@ mod tests {
     }
 
     impl ChatTransport for FlakyTransport {
-        fn stream(
+        fn stream<'a>(
             &self,
             _sel: &SelectedModel,
             _request: &ChatRequest,
             _use_tools: bool,
-        ) -> Result<ChatStream, ProviderError> {
+            _cancel: &'a std::sync::atomic::AtomicBool,
+        ) -> Result<ChatStream<'a>, ProviderError> {
             let n = self.served.fetch_add(1, Ordering::SeqCst);
             if n < self.fail_times {
                 return Err(ProviderError::Network {
@@ -6102,12 +6113,13 @@ mod tests {
             served: AtomicUsize,
         }
         impl ChatTransport for MidFailTransport {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 _sel: &SelectedModel,
                 _request: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 let n = self.served.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(n, 0, "有载荷 ⇒ 不得重试（第二次请求即门控失效）");
                 let body = sse_content("已上屏的正文");
@@ -6190,12 +6202,13 @@ mod tests {
             served: AtomicUsize,
         }
         impl ChatTransport for MidFailThenOk {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 _sel: &SelectedModel,
                 _request: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 let n = self.served.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     // 半截正文 + IO 错误。
@@ -6312,12 +6325,13 @@ mod tests {
             served: AtomicUsize,
         }
         impl ChatTransport for AlwaysMidFail {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 _sel: &SelectedModel,
                 _request: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 self.served.fetch_add(1, Ordering::SeqCst);
                 let body = sse_content("中断的半截");
                 Ok(ChatStream::from_buf_reader(
@@ -6404,12 +6418,13 @@ mod tests {
             served: AtomicUsize,
         }
         impl ChatTransport for AlwaysMidFail {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 _sel: &SelectedModel,
                 _request: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 self.served.fetch_add(1, Ordering::SeqCst);
                 let body = sse_content("中断的半截");
                 Ok(ChatStream::from_buf_reader(
@@ -6484,12 +6499,13 @@ mod tests {
             served: AtomicUsize,
         }
         impl ChatTransport for MidFailWithTool {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 _sel: &SelectedModel,
                 _request: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 let n = self.served.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(n, 0, "有 ToolCallDelta ⇒ 不得重试（第二次请求即门控失效）");
                 // 正文 + 工具调用增量（has_pending = true）⇒ 非纯文本 ⇒ 不可重试。
@@ -6596,12 +6612,13 @@ mod tests {
     /// ADR-041 Amended：恒定返回指定错误的 transport（行为测试用）。
     struct AlwaysFail(ProviderError, AtomicUsize);
     impl ChatTransport for AlwaysFail {
-        fn stream(
+        fn stream<'a>(
             &self,
             _sel: &SelectedModel,
             _request: &ChatRequest,
             _use_tools: bool,
-        ) -> Result<ChatStream, ProviderError> {
+            _cancel: &'a std::sync::atomic::AtomicBool,
+        ) -> Result<ChatStream<'a>, ProviderError> {
             self.1.fetch_add(1, Ordering::SeqCst);
             Err(self.0.clone())
         }
@@ -7040,12 +7057,13 @@ mod tests {
             seen: std::sync::Mutex<Vec<ChatRequest>>,
         }
         impl ChatTransport for MultiRoundTransport {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 _sel: &SelectedModel,
                 request: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 self.seen_push(request);
                 let n = self.served.fetch_add(1, Ordering::SeqCst);
                 match n {
@@ -7413,12 +7431,13 @@ mod tests {
     fn t5_total_budget_note_reaches_contract() {
         struct TotalBudgetTransport;
         impl ChatTransport for TotalBudgetTransport {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 _sel: &SelectedModel,
                 _request: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 Err(ProviderError::Timeout {
                     phase: crate::provider::error::TimeoutPhase::Total,
                     elapsed: std::time::Duration::from_secs(300),
@@ -7457,12 +7476,13 @@ mod tests {
             served: AtomicUsize,
         }
         impl ChatTransport for BannerTransport {
-            fn stream(
+            fn stream<'a>(
                 &self,
                 _sel: &SelectedModel,
                 _request: &ChatRequest,
                 _use_tools: bool,
-            ) -> Result<ChatStream, ProviderError> {
+                _cancel: &'a std::sync::atomic::AtomicBool,
+            ) -> Result<ChatStream<'a>, ProviderError> {
                 self.served.fetch_add(1, Ordering::SeqCst);
                 Ok(ChatStream::from_sse_text(
                     crate::provider::config::Api::OpenAiCompletions,
