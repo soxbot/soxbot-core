@@ -324,6 +324,36 @@ mod policy_tests {
 /// journal 事件汇（#106-T0/T2）：RunEvent → journal 事件映射（写失败计数，不静默）。
 /// **store 级 append**（每次调用重开 journal ⇒ seq 恒真——双句柄独立计数会断裂，教训）。
 /// 映射边界：TextDelta/ReasoningDelta/Usage 不落盘（流式体量；批 C 流式 usage 面再议）。
+/// `run.started` 起点留痕（`run_once` / `run_once_in_session` 共用——与
+/// `run.finished` / `run.failed` / `run.cancelled` 配对，此前只有终态、无起点）。
+/// 存结构（model 键名 + goal 截断）不存渲染句（#169 T4-C 判例）；写失败走
+/// `warn_line`（同 `intent-route` 口径——诊断面非正确性面，不中断 run）。
+fn append_run_started(
+    store: &soxbot_core::session::SessionStore,
+    session_id: &str,
+    model: &str,
+    goal: &str,
+    lang: soxbot_core::i18n::Lang,
+) {
+    if store
+        .append_event(
+            session_id,
+            "run.started",
+            serde_json::json!({
+                "model": model,
+                "goal": goal.chars().take(120).collect::<String>(),
+            }),
+        )
+        .is_err()
+    {
+        warn_line(
+            soxbot_core::i18n::Key::RtRunJournalWriteFailed,
+            lang,
+            &["1", session_id],
+        );
+    }
+}
+
 fn make_journal_sink(
     store: std::sync::Arc<soxbot_core::session::SessionStore>,
     session_id: String,
@@ -4097,6 +4127,13 @@ pub fn run_once(
                 &["1", &meta.id],
             );
         }
+        append_run_started(
+            &store,
+            &meta.id,
+            &format!("{sel_provider}/{sel_model}"),
+            goal,
+            lang,
+        );
         let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut sink = make_journal_sink(store.clone(), meta.id.clone(), dropped.clone());
         let mut on_event_journal = |ev: &soxbot_core::agent::RunEvent| {
@@ -4571,6 +4608,14 @@ pub fn run_once_in_session(
             &["1", session_id],
         );
     }
+    // run.started：续跑轮同款起点留痕（与 run_once 一致；终态臂配对）。
+    append_run_started(
+        &store,
+        session_id,
+        &format!("{sel_provider}/{sel_model}"),
+        goal,
+        lang,
+    );
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut sink = make_journal_sink(store.clone(), session_id.to_string(), dropped.clone());
     let mut on_event_journal = |ev: &soxbot_core::agent::RunEvent| {
@@ -7974,6 +8019,36 @@ mod tests {
         .expect("写 config.json 2");
         let cfg2 = Config::load(&crate::config_ops::config_path(&paths2)).expect("重载缺省");
         assert_eq!(cfg2.retry_max_attempts, None);
+    }
+
+    /// `run.started` 起点留痕：`append_run_started` 落盘且回放可读
+    /// （与终态臂 `run.finished`/`run.failed`/`run.cancelled` 配对；此前 journal
+    /// 只有终态、无起点）。
+    #[test]
+    fn run_started_lands_on_disk_and_replays() {
+        let root = tempfile::tempdir().expect("tmpdir");
+        let store = soxbot_core::session::SessionStore::open(root.path().join("sessions"), None)
+            .expect("开库");
+        let meta = store.create_session("run-started").expect("建会话");
+        append_run_started(
+            &store,
+            &meta.id,
+            "probe/model-x",
+            "检查门禁状态并汇报",
+            soxbot_core::i18n::Lang::Zh,
+        );
+        let events = soxbot_core::session::journal::SessionJournal::open(store.journal_path(&meta.id))
+            .expect("开 journal")
+            .events();
+        let hit = events
+            .iter()
+            .find(|e| e.kind == "run.started")
+            .expect("run.started 必须落盘");
+        assert_eq!(hit.payload["model"], "probe/model-x", "{}", hit.payload);
+        assert_eq!(hit.payload["goal"], "检查门禁状态并汇报", "{}", hit.payload);
+        // 回放侧：白名单内 kind ⇒ `replay` 不 panic、不 fail-closed。
+        let state = soxbot_core::session::resume::replay(&events).expect("run.started 回放可读");
+        assert_eq!(state.last_run_state, None, "起点不重建终态记账");
     }
 
     /// #152 T3：Retrying ⇒ journal `run.retrying` 落盘（回放可见；AC-6）。
