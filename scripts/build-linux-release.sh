@@ -186,12 +186,12 @@ if [ -n "${DEPLOY_HOST}" ]; then
     x86_64-*)  [ "${REMOTE_ARCH}" = "x86_64" ]  || fail "远端架构 ${REMOTE_ARCH} 与产物 x86_64 不符" ;;
     aarch64-*) [ "${REMOTE_ARCH}" = "aarch64" ] || fail "远端架构 ${REMOTE_ARCH} 与产物 aarch64 不符" ;;
   esac
-  STAGED="~/.local/bin/.soxbot-new-${HASH}"
+  STAGED=".local/bin/.soxbot-new-${HASH}"
   scp -q "${OUT}" "${DEPLOY_HOST}:${STAGED}" || fail "scp 上传失败（远端未改动）"
   # 远端：备份现役 → 原子 mv 换 inode（运行中的旧进程不受影响）→ sha 比对 + 冒烟
   ssh -o BatchMode=yes "${DEPLOY_HOST}" "
     set -eu
-    STAGED='${STAGED}'
+    STAGED=\"$HOME/.local/bin/.soxbot-new-${HASH}\"
     DEST=\"\$HOME/.local/bin/soxbot\"
     chmod 755 \"\$STAGED\"
     if [ -f \"\$DEST\" ]; then
@@ -209,8 +209,12 @@ if [ -n "${DEPLOY_HOST}" ]; then
     echo \"help-exit=\$?\"
     RUNNING=\$(pgrep -x soxbot 2>/dev/null | wc -l | tr -d ' ')
     echo \"running-soxbot-processes=\$RUNNING\"
-  " | tee /dev/stderr | grep -q "remote_sha256=${LOCAL_SHA}" \
-    || fail "远端 sha256 与本地不一致或冒烟失败——已原子替换但请人工核对远端状态"
+  " > /tmp/soxbot-deploy-${HASH}.out 2>&1 || fail "远端部署命令失败（见 /tmp/soxbot-deploy-${HASH}.out）"
+  DEPLOY_OUT="$(cat /tmp/soxbot-deploy-${HASH}.out)"
+  case "${DEPLOY_OUT}" in
+    *"remote_sha256=${LOCAL_SHA}"*) ;;
+    *) cat /tmp/soxbot-deploy-${HASH}.out >&2; fail "远端 sha256 与本地不一致或冒烟失败——请人工核对远端状态" ;;
+  esac
   ok "部署完成：${DEPLOY_HOST}:~/.local/bin/soxbot（hash=${HASH}，旧进程不受影响）"
 else
   say "[build-linux] 未部署（无 --deploy）。手动部署示例：bash scripts/build-linux-release.sh --deploy home-dev-host-1"
