@@ -117,11 +117,13 @@ if [ "${DO_BUILD}" -eq 1 ]; then
   fi
   BUILD_START="$(date +%s)"
   say "[build-linux] 构建 ${TRIPLE} release（SOXBOT_BUILD_HASH=${HASH}，CC/LINKER=shim）…"
-  CARGO_TARGET_${TRIPLE_UPPER}_CC="${SHIM}" \
-  CARGO_TARGET_${TRIPLE_UPPER}_AR="zig ar" \
-  CARGO_TARGET_${TRIPLE_UPPER}_LINKER="${SHIM}" \
-  SOXBOT_BUILD_HASH="${HASH}" \
-    cargo build --release --target "${TRIPLE}" -p soxbot-cli \
+  # 环境变量名含 ${TRIPLE_UPPER}，bash 不支持 CARGO_TARGET_${VAR}_CC=... 这种
+  # 动态前缀赋值（会把整串当文件名）；必须用 export "NAME=value" 形式。
+  export "CARGO_TARGET_${TRIPLE_UPPER}_CC=${SHIM}"
+  export "CARGO_TARGET_${TRIPLE_UPPER}_AR=zig ar"
+  export "CARGO_TARGET_${TRIPLE_UPPER}_LINKER=${SHIM}"
+  export SOXBOT_BUILD_HASH="${HASH}"
+  cargo build --release --target "${TRIPLE}" -p soxbot-cli \
     || fail "cargo build 失败（未部署任何文件）"
   # 构建成功但产物未更新 = 旧二进制冒充新产物，拒绝继续
   if [ ! -f "${OUT}" ] || [ "$(stat -f %m "${OUT}" 2>/dev/null || stat -c %Y "${OUT}")" -le "${BUILD_START}" ]; then
