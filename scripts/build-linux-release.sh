@@ -146,8 +146,11 @@ case "${FILE_OUT}" in
   *) fail "产物不是 64 位 ELF：${FILE_OUT}" ;;
 esac
 STRINGS_OUT="$(strings "${OUT}" 2>/dev/null)"
-printf '%s\n' "${STRINGS_OUT}" | grep -qF ".soxbot/panics/panics.log" \
-  || fail "产物未包含 panic 落盘路径（疑似旧构建产物）"
+# panic 落盘路径是 PathBuf::join 动态拼出的，strings 里不会出现完整字串；
+# 校验两个片段（"panics" 目录 + "panics.log" 文件名）同时存在即可。
+{ printf '%s\n' "${STRINGS_OUT}" | grep -qF "panics.log" \
+  && printf '%s\n' "${STRINGS_OUT}" | grep -qxF "panics"; } \
+  || fail "产物未包含 panic 落盘标记（panics.log / panics，疑似旧构建产物）"
 printf '%s\n' "${STRINGS_OUT}" | grep -qxF "${HASH}" \
   || fail "产物未包含注入的构建 hash ${HASH}（疑似旧构建产物）"
 printf '%s\n' "${STRINGS_OUT}" | grep -qF "soxbot" || fail "产物 strings 异常（未见 soxbot 标记）"
