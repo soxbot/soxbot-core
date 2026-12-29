@@ -2,12 +2,16 @@
 //!
 //! ADR-103 定边界与状态机；本模块按任务顺序落地契约：
 //! - `model`（T3）：原意引用、派发、回读、结果回传、失败恢复、Relay、Thread 状态。
-//! - 后续：T4 Turn 终止状态机、T5 Wake/Event、T8 Project Memory、T9 持久化与迁移。
+//! - `turn`（T4）：Turn 六终态、等待守卫、Session↔Thread 状态隔离。
+//! - `wake`（T5）：Wake 去重/预算、事件订阅投递、Relay 唤醒、等待巡检。
+//! - `notify`（T6）：通知三分类、在场三态、quiet/time-limit/catch-up 汇报策略。
+//! - 后续：T8 Project Memory、T9 持久化与迁移。
 
 /// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
 pub const NAME: &str = "project";
 
 pub mod model;
+pub mod notify;
 pub mod turn;
 pub mod wake;
 
@@ -18,6 +22,13 @@ pub use model::{
     ThreadRecord, ThreadResult, ThreadStatus, WakeKind, accept_result, plan_recovery,
     resolve_intent, sha256_hex, MAX_RECOVERY_ATTEMPTS,
 };
+pub use notify::{
+    classify, classify_presence, completed_for_no_reply, decide, hold_earliest_due, hold_wake_for,
+    no_reply_disposition, HoldCause, NoReplyDisposition, NotificationKind, NotificationThresholds,
+    NotifyError, Presence, Report, ReportContext, ReportDecision, ReportLedger, SilentReason,
+    ThreadReport, ACTIVE_CONVERSATION_WINDOW_MS, AWAY_AFTER_MS, MIN_TIME_LIMIT_WAKE_MS,
+};
+
 pub use turn::{
     SessionEventEffect, ThreadWait, TurnError, TurnOutcome, TurnRecord, WaitAssessment,
     WaitCondition, assess_wait, session_event_thread_effect,

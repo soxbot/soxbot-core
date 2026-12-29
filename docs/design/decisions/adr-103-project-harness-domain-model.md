@@ -148,7 +148,10 @@ Thread `waiting` 不把 Session 标 `Archived`。
 - Project Memory 文档粒度与大小上限（文章记录值：主题唯一、≤4 KB、description <80 字符）
   在 T8 按本 ADR §3 的字段集重新裁定数值，不得直接照搬逆向材料记录值。
 - 通知分类（Needs you / Finished / Failed）、在场三态（Active Conversation / Present /
-  Away）与时间阈值（文章记录值：1 分钟 / 30 分钟）在 T6 重新裁定。
+  Away）与时间阈值（文章记录值：1 分钟 / 30 分钟）在 T6 重新裁定 —— 已裁定，见
+  [adr-108](adr-108-notification-classification-and-presence.md)：三类封闭集、三态判据、
+  阈值收进可注入的 `NotificationThresholds`（默认仍为文章记录值 1 分钟 / 30 分钟）、
+  `decide` 的 Silent/Report/Hold 决策与理由码。
 
 ## 后果
 
@@ -158,5 +161,6 @@ Thread `waiting` 不把 Session 标 `Archived`。
   （文章 Glossary 的 Channel 即本 ADR 的 Project；Workspace 是文章未单列的资源边界层）。
 - 明确不做：Claude 服务端兼容、云端同步、团队/组织共享、完整 GUI Project 管理器、
   Coordinator 常驻、Hearthbot MCP 服务、ConstraintStore 改名、Lane C 提升。
-- 已闭环（T6）：`no_reply_needed` 四个原因值的原文取证；尚未裁定：通知阈值与 Memory
-  大小上限的重新裁定。
+- 已闭环（T6）：`no_reply_needed` 四个原因值的原文取证（ADR-107）；通知阈值已裁定
+  （ADR-108，默认采纳 1 分钟 / 30 分钟并收进可注入结构体）；尚未裁定：Memory 大小上限
+  与 description 限制（T8）。

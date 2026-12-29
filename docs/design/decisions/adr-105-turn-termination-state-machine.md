@@ -56,8 +56,9 @@ ADR-103 §4 定了 Turn 六终态与 Thread 状态机，但三个实现层问题
 
 `Completed { requires_followup: false }` 即 `no_reply_needed` 语义：结果已记录为终态，
 不再唤醒 Coordinator 开启新 Turn；`requires_followup: true` 时 Coordinator 汇总通知
-（`Finished`）。原因值已由 T6 取证并落进 `NoReplyReason`（ADR-107），`requires_followup`
-可按原因值进一步细分（T6 通知分类时接）。
+（`Finished`）。原因值已由 T6 取证并落进 `NoReplyReason`（ADR-107）；`requires_followup`
+的按原因细分已由 T6 接上：`completed_for_no_reply` 使 `requires_followup == true` **当且仅当**
+`holding_updates`（「暂存待汇报」），见 [adr-108](adr-108-notification-classification-and-presence.md) §6。
 
 ## 后果
 

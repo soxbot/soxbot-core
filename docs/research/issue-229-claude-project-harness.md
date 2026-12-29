@@ -24,11 +24,11 @@
 | F5 | Turn 结束 ≠ 任务结束；Thread 独立判断跨 Turn 任务何时结束 | 「Turn 结束了不等于任务结束了」 | `TaskStatus`（`tasks/model.rs:60`：Backlog/Todo/Doing/Blocked/Review/Done）与 `RunState` 是两套独立状态，**没有任何代码把两者关联**；无跨 Turn 任务状态机 | 🔴 |
 | F6 | 事件驱动订阅：`subscribe_pr_activity` / `watch_url` 等让任务生命周期跨 Turn | 「Turn 结束了不等于任务结束了」 | 无事件订阅工具；`crates/core/src/agent/bg_registry.rs` 是后台 bash 任务注册表（进程级，非事件订阅） | 🔴 |
 | F7 | `no_reply_needed` 四个原因值（`holding_updates` 有副作用：后续重新唤醒） | 「和 Coordinator 对话时不能被打扰」+ `atomic` 占位块（block `key=148`）；**取值在 `article.content.entityMap` 的 `MARKDOWN` 实体 `key=0`**（见下引文） | 无 `no_reply_needed`；T6 已把四个取值落进 `NoReplyReason`（`crates/core/src/project/model.rs`），wire 名逐字对齐原文字面量 | 🔴 |
-| F8 | 三种 Wake：Time Limit（≥10 分钟）/ Quiet（用户停止发言后）/ Catch-up（离开期间集中汇报） | 「和 Coordinator 对话时不能被打扰」 | 无 Wake 概念；`crates/core/src/agent/timeout_budget.rs` 是单 Run 超时预算（T_idle/T_total），不是调度唤醒 | 🔴 |
-| F9 | 通知默认静默；仅三类主动汇报：Needs you / Finished / Failed | 「什么信息值得向人汇报」§1–§2 | TUI 默认渲染全部输出与 subagent 进度；无通知分类、无静默策略 | 🔴 |
-| F10 | 阻塞定义：只有缺少用户介入无法继续才算 Needs you；先自行解决再汇报 | §3–§4（两条 blockquote） | `guardian.rs` / `supervisor.rs` 有停滞守卫与超时，但无「阻塞判定」与「Coordinator 自行恢复」语义 | 🔴 |
-| F11 | 汇报过滤：进展沉默 / 已开始跳过 / 混合消息只报必做部分 / 用户在目标 Thread 中不重复 / 已交付直接给结果 / 附件走 `attached_outputs` / 无法恢复且用户也无解则告知无需行动 / 不重复已报 | §5 | 无任何过滤逻辑 | 🔴 |
-| F12 | 用户在场三态：Active Conversation（最近 1 分钟发言）/ Present（单任务及时、多任务 Batch）/ Away（>30 分钟无发言，暂缓全部更新） | §6 | 无在场判定；消息时间戳存在（`JournalLine::Message.ts_ms`）但无人消费 | 🔴 |
+| F8 | 三种 Wake：Time Limit（≥10 分钟）/ Quiet（用户停止发言后）/ Catch-up（离开期间集中汇报） | 「和 Coordinator 对话时不能被打扰」 | T5 已落 `crates/core/src/project/wake.rs`（`WakeRecord` 去重/预算、Quiet 基线、`WakeKind` 三值）；T6 落三态→三 Wake 的判据 `hold_wake_for` 与 Time Limit 的 10 分钟下限 `hold_earliest_due`（`project/notify.rs`）；`agent/timeout_budget.rs` 仍是单 Run 超时预算，不是调度唤醒 | 🟡（判定层已落，调度器未接） |
+| F9 | 通知默认静默；仅三类主动汇报：Needs you / Finished / Failed | 「什么信息值得向人汇报」§1–§2 | **T6 已落判定层**：`NotificationKind` 三类封闭集 + `classify`（`crates/core/src/project/notify.rs`，纯函数），`ThreadReport::Progress` 等五类输入 ⇒ 静默；**TUI 仍默认渲染全部输出**（呈现面归 T10） | 🟡（判定层已落，UI 未接） |
+| F10 | 阻塞定义：只有缺少用户介入无法继续才算 Needs you；先自行解决再汇报 | §3–§4（两条 blockquote） | **T6 已落判定层**：`Waiting{User}` ⇒ Needs you，`Waiting{Wake}`/`Waiting{Relay}` ⇒ 静默（Coordinator 自己让它重新运转），`Outcome{Failed}` 复用 T3 `plan_recovery`（还能重试 ⇒ 静默）；`guardian.rs`/`supervisor.rs` 的停滞守卫不受影响 | 🟡（判定层已落） |
+| F11 | 汇报过滤：进展沉默 / 已开始跳过 / 混合消息只报必做部分 / 用户在目标 Thread 中不重复 / 已交付直接给结果 / 附件走 `attached_outputs` / 无法恢复且用户也无解则告知无需行动 / 不重复已报 | §5 | **T6 已落判定层**：八条规则全部落进 `classify` + `decide` + `ReportLedger`（`project/notify.rs`）；`Report.artifacts` 承载「附件走 `attached_outputs`」；无 UI 呈现 | 🟡（判定层已落） |
+| F12 | 用户在场三态：Active Conversation（最近 1 分钟发言）/ Present（单任务及时、多任务 Batch）/ Away（>30 分钟无发言，暂缓全部更新） | §6 | **T6 已落判定层**：`Presence` 三态 + `classify_presence` + `NotificationThresholds`（默认 1 分钟 / 30 分钟，可注入）+ `decide` 的 `Hold` 分支（`project/notify.rs`）；阈值消费仍待 T9 接 `JournalLine::Message.ts_ms` | 🟡（判定层已落） |
 | F13 | Project Memory 记「换全新 Agent 还需重新询问用户」的事实 | §1 | 无 Project Memory；`LearnedConstraint`（`agent/learning_edge.rs:49`）是失败结算蒸馏出的行为约束，`text` ≤ `CONSTRAINT_MAX`，存于 `<soxbot_home>/constraints.json`，与「项目事实」不是一回事 | 🔴（近似能力语义不同） |
 | F14 | 工作开始前先 `memory_list`（path_prefix `/channel_private/`，include_preview）再读相关文档 | §2 | 无记忆目录/索引；`prompt/assembly.rs` 做提示装配但不读任何记忆库 | 🔴 |
 | F15 | 一个主题一份文档；≤4 KB；description <80 字符；优先更新同主题；超大拆分；索引维护 | §3 | 无主题文档模型 | 🔴 |
@@ -41,7 +41,7 @@
 
 ### 对照表小结
 
-- 文章 21 条主张中 **0 条已有等价实现**，F13/F5 有部分相邻能力但语义不同——「有基础」不能读作「能复用」，须按 ADR-103 的边界裁定逐项判断。
+- 文章 21 条主张中 **0 条已有等价实现**（T6 之后 F8–F12 五条已落「纯判定层」= 🟡，UI/持久化面仍未接，见各行），F13/F5 有部分相邻能力但语义不同——「有基础」不能读作「能复用」，须按 ADR-103 的边界裁定逐项判断。
 - **F7 取证已闭环**（2026-12-29 · T6）：上轮把 `atomic` 块误判为图片（`media_entities` 确为空），
   实际取值在 `entityMap` 里，逐字如下：
 
