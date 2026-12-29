@@ -159,12 +159,16 @@ fn meta_from_parts(t: MetaRow) -> Result<SessionMeta, SessionError> {
     })
 }
 
-/// 生产迁移注册表：`v1 → v2`（#149 P1：`sessions` 增 `cwd` 列）与
-/// `v2 → v3`（**会话模型隔离**：`sessions` 增 `model_provider` / `model_name`）。
+/// 生产迁移注册表：`v1 → v2`（#149 P1：`sessions` 增 `cwd` 列）、
+/// `v2 → v3`（**会话模型隔离**：`sessions` 增 `model_provider` / `model_name`）、
+/// `v3 → v4`（**#230 Project Harness 落盘面**：新建 `project_memory` 与 `session_bindings`）。
 ///
-/// 纯加列 ⇒ **不触碰既有行**（旧会话两列 = NULL = 未选模型，跟随全局 config，
-/// 语义与旧版一致；`cwd = NULL` = 位置未知，由调用面如实标注）；
+/// 前三步都是纯加列/加表 ⇒ **不触碰既有行**（旧会话两列 = NULL = 未选模型，跟随全局
+/// config，语义与旧版一致；`cwd = NULL` = 位置未知，由调用面如实标注）；
 /// 备份/回滚由 [`super::migrate::migrate_schema`] 的既有机制保证。
+///
+/// ⚠️ 每步的 `to` 必须写**字面量**（`= from + 1`），不得写 `CURRENT_DB_SCHEMA_VERSION`：
+/// 版本常量一升，旧步骤的 `to` 会跟着漂 ⇒ 链断（`MissingMigration`）。
 #[must_use]
 pub fn default_migrations() -> Vec<MigrationStep> {
     vec![
@@ -181,7 +185,7 @@ pub fn default_migrations() -> Vec<MigrationStep> {
         },
         MigrationStep {
             from: 2,
-            to: CURRENT_DB_SCHEMA_VERSION,
+            to: 3,
             name: crate::i18n::Key::SesMgV2toV3
                 .get(crate::i18n::Lang::Zh)
                 .into(),
@@ -193,7 +197,82 @@ pub fn default_migrations() -> Vec<MigrationStep> {
                 .map_err(|e| e.to_string())
             },
         },
+        MigrationStep {
+            from: 3,
+            to: 4,
+            name: crate::i18n::Key::SesMgV3toV4
+                .get(crate::i18n::Lang::Zh)
+                .into(),
+            apply: |conn| conn.execute_batch(PROJECT_TABLES_DDL).map_err(|e| e.to_string()),
+        },
     ]
+}
+
+/// #230 Project Harness 落盘面：两张表的 DDL（**纯加表**，不触碰 `sessions` / `runs`）。
+///
+/// 建库（全新库）与 `v3 → v4` 迁移**共用这一段**——两处各写一份 DDL 会漂
+/// （同一事实两处算）。
+///
+/// - `project_memory`：`(project_id, topic)` 主键 = T8 判定层的唯一键（更新不新增条目）；
+/// - `session_bindings`：`session_id` 主键；`project_id = NULL` = 未归属（v1–v3 旧会话）；
+///   部分唯一索引 `(thread_id) WHERE role='primary' AND thread_id IS NOT NULL` 把
+///   「一个 Thread 至多一个 active Primary」落成**库级约束**（判定层之外的第二道）。
+pub(crate) const PROJECT_TABLES_DDL: &str = "
+CREATE TABLE IF NOT EXISTS project_memory(
+  project_id TEXT NOT NULL,
+  topic TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  content TEXT NOT NULL,
+  source_refs TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  trust TEXT NOT NULL,
+  status TEXT NOT NULL,
+  version TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  updated_by TEXT NOT NULL,
+  PRIMARY KEY (project_id, topic)
+);
+CREATE TABLE IF NOT EXISTS session_bindings(
+  session_id TEXT PRIMARY KEY,
+  project_id TEXT,
+  thread_id TEXT,
+  role TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_session_bindings_primary
+  ON session_bindings(thread_id) WHERE role = 'primary' AND thread_id IS NOT NULL;
+";
+
+/// 打开索引库连接：建目录 → 首开互斥 → `Connection::open` → WAL 配置 → ensure_schema（含迁移）。
+///
+/// 抽成模块级函数是为了让 Project 落盘面（`project::store`）**复用同一套**打开/迁移/回滚
+/// 机制——两边各写一份「怎么打开 index.db」= 同一事实两个计算点（迁移链断一处、备份语义
+/// 差一处都不易发现）。调用方负责加锁与 recover（两者的 recover 语义不同）。
+pub(crate) fn open_index_connection(
+    sessions_dir: &Path,
+    logs_dir: Option<&Path>,
+    migrations: &[MigrationStep],
+) -> Result<Connection, SessionError> {
+    std::fs::create_dir_all(sessions_dir).map_err(|e| {
+        SessionError::io(
+            SessionIoOp::Store(&crate::i18n::Key::SesOpCreateDir),
+            sessions_dir,
+            e,
+        )
+    })?;
+    let db_path = SessionStore::db_path(sessions_dir);
+    // 首开建库串行化：库文件尚不存在 ⇒ 拿进程间互斥，避免两个进程同时抢
+    // WAL/journal_mode（SQLite 不为该 PRAGMA 走 busy_timeout 重试）。
+    let _first_open_lock = if db_path.exists() {
+        None
+    } else {
+        SessionStore::lock_first_open(&db_path)
+    };
+    let conn = Connection::open(&db_path)
+        .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpOpenDb), e))?;
+    SessionStore::configure(&conn, &db_path)?;
+    SessionStore::ensure_schema(conn, &db_path, logs_dir, migrations)
 }
 
 /// 会话存储门面（`Connection` 非 `Sync` ⇒ `Mutex` 包裹；M1a 单守护进程低并发）。
@@ -250,25 +329,7 @@ impl SessionStore {
         recover: bool,
     ) -> Result<Self, SessionError> {
         let sessions_dir = sessions_dir.into();
-        std::fs::create_dir_all(&sessions_dir).map_err(|e| {
-            SessionError::io(
-                SessionIoOp::Store(&crate::i18n::Key::SesOpCreateDir),
-                &sessions_dir,
-                e,
-            )
-        })?;
-        let db_path = Self::db_path(&sessions_dir);
-        // 首开建库串行化：库文件尚不存在 ⇒ 拿进程间互斥，避免两个进程同时抢
-        // WAL/journal_mode（SQLite 不为该 PRAGMA 走 busy_timeout 重试）。
-        let _first_open_lock = if db_path.exists() {
-            None
-        } else {
-            Self::lock_first_open(&db_path)
-        };
-        let conn = Connection::open(&db_path)
-            .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpOpenDb), e))?;
-        Self::configure(&conn, &db_path)?;
-        let conn = Self::ensure_schema(conn, &db_path, logs_dir, &migrations)?;
+        let conn = open_index_connection(&sessions_dir, logs_dir, &migrations)?;
         let store = Self {
             conn: Mutex::new(conn),
             sessions_dir,
@@ -379,7 +440,7 @@ impl SessionStore {
             // 端口用 `IF NOT EXISTS` 消掉；`INSERT OR IGNORE` 让后来的那次不覆盖已有版本行
             // （先建者已写入 schema_version，后来者读到的是既成事实）。整段仍在同一事务里，
             // 因此不会出现「表建了、版本没写」的中间态可见给别的连接。
-            conn.execute_batch(
+            conn.execute_batch(&format!(
                 "BEGIN;
                  CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS sessions(
@@ -402,9 +463,10 @@ impl SessionStore {
                    updated_at_ms INTEGER NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id);
-                 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', 3);
-                 COMMIT;",
-            )
+                 {PROJECT_TABLES_DDL}
+                 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', 4);
+                 COMMIT;"
+            ))
             .map_err(|e| {
                 SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpInitSchemaV2), e)
             })?;
@@ -1998,6 +2060,18 @@ mod tests {
         }
     }
 
+    fn step_v3_to_v4() -> MigrationStep {
+        MigrationStep {
+            from: 3,
+            to: 4,
+            name: "test:v3→v4 加标记表".into(),
+            apply: |conn| {
+                conn.execute_batch("CREATE TABLE IF NOT EXISTS migrated_marker_v4(x INTEGER);")
+                    .map_err(|e| e.to_string())
+            },
+        }
+    }
+
     fn step_v0_to_v1() -> MigrationStep {
         MigrationStep {
             from: 0,
@@ -2038,7 +2112,7 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("读版本");
-        assert_eq!(v, "3", "全新库直接建当前版本（含 cwd 与模型隔离列）");
+        assert_eq!(v, "4", "全新库直接建当前版本（含 cwd / 模型隔离列 / Project 落盘两表）");
         drop(store);
     }
 
@@ -2290,7 +2364,12 @@ mod tests {
         let store = SessionStore::open_with_migrations(
             &dir,
             Some(&logs),
-            vec![step_v0_to_v1(), step_v1_to_v2(), step_v2_to_v3()],
+            vec![
+                step_v0_to_v1(),
+                step_v1_to_v2(),
+                step_v2_to_v3(),
+                step_v3_to_v4(),
+            ],
         )
         .expect("带注册表重开");
         // 迁移体生效（两步都跑了）。
@@ -2314,7 +2393,7 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("读版本");
-        assert_eq!(v, "3", "版本必须写回 CURRENT");
+        assert_eq!(v, "4", "版本必须写回 CURRENT");
         // 备份存在。
         let backups: Vec<_> = std::fs::read_dir(&dir)
             .expect("列目录")
@@ -2356,13 +2435,13 @@ mod tests {
         let err = SessionStore::open_with_migrations(
             &dir,
             Some(&logs),
-            vec![bad, step_v1_to_v2(), step_v2_to_v3()],
+            vec![bad, step_v1_to_v2(), step_v2_to_v3(), step_v3_to_v4()],
         )
         .expect_err("必须失败");
         match &err {
             SessionError::MigrationFailed {
                 from: 0,
-                to: 3,
+                to: 4,
                 detail,
                 ..
             } => {
@@ -2407,7 +2486,12 @@ mod tests {
         let store = SessionStore::open_with_migrations(
             &dir,
             None,
-            vec![step_v0_to_v1(), step_v1_to_v2(), step_v2_to_v3()],
+            vec![
+                step_v0_to_v1(),
+                step_v1_to_v2(),
+                step_v2_to_v3(),
+                step_v3_to_v4(),
+            ],
         )
         .expect("带注册表重开成功");
         assert_eq!(store.list().expect("列表").len(), 1);
@@ -2461,7 +2545,7 @@ mod tests {
             )
             .expect("读版本")
         };
-        assert_eq!(v, "3", "生产注册表必须把 v1 库链式迁到当前版本（v3）");
+        assert_eq!(v, "4", "生产注册表必须把 v1 库链式迁到当前版本（v4）");
         // 旧行走迁后**原样保留**，`cwd` 为空（不回填、不猜）。
         let all = store.list().expect("全局列表");
         assert_eq!(all.len(), 1, "旧行不得丢失");
@@ -2569,9 +2653,9 @@ mod tests {
                 err,
                 SessionError::SchemaTooNew {
                     found: 9,
-                    current: 3,
+                    current,
                     ..
-                }
+                } if current == CURRENT_DB_SCHEMA_VERSION
             ),
             "{err:?}"
         );

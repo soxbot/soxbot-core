@@ -8,7 +8,9 @@
 //! - `context`（T7）：Project registry、显式知识边界、上下文优先级与 provenance。
 //! - `memory`（T8）：Project Memory 主题唯一文档、来源信任边界、OCC 与冲突解决。
 //! - `binding`（T9）：Session 归属、策略继承（只收紧不放宽）、兼容迁移判定。
-//! - 后续：T10 CLI/TUI 最小表面（接线）。
+//! - `store`（#230）：**落盘面**——Project Memory 与 Session 归属的 SQLite 存储（schema v4）、
+//!   OCC 落盘、旧会话登记为未归属。
+//! - 后续：T10 CLI/TUI 最小表面（接线，见 #231）。
 
 /// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
 pub const NAME: &str = "project";
@@ -18,6 +20,7 @@ pub mod context;
 pub mod memory;
 pub mod model;
 pub mod notify;
+pub mod store;
 pub mod turn;
 pub mod wake;
 
@@ -33,13 +36,13 @@ pub use context::{
 };
 pub use memory::{
     can_reach_terminal, confirm_policy, effective_status, injection_note, is_version_token,
-    listing_is_data_only, may_inject, parse_if_version, preview_of, render_listing,
+    judge_write, listing_is_data_only, may_inject, parse_if_version, preview_of, render_listing,
     requires_reverify, resolve_conflict, store_policy, stricter_policy, transition, trust_for,
-    version_token, ConflictResolution, ConfirmPolicy, IfVersion, MemoryAudience, MemoryEntry,
-    MemoryError, MemoryEvent, MemoryIndexItem, MemoryLimits, MemoryOrigin, MemoryRisk,
-    MemoryStatus, MemoryStore, MemoryTrust, MemoryWrite, MemoryWriteOutcome, StorePolicy,
-    LISTING_HEADER, MEMORY_DESCRIPTION_MAX_CHARS, MEMORY_DOC_MAX_BYTES, PREVIEW_MAX_CHARS,
-    VERSION_TOKEN_LEN,
+    version_token, ConflictResolution, ConfirmPolicy, IfVersion, JudgedWrite, MemoryAudience,
+    MemoryEntry, MemoryError, MemoryEvent, MemoryIndexItem, MemoryLimits, MemoryOrigin,
+    MemoryRisk, MemoryStatus, MemoryStore, MemoryTrust, MemoryWrite, MemoryWriteOutcome,
+    StorePolicy, LISTING_HEADER, MEMORY_DESCRIPTION_MAX_CHARS, MEMORY_DOC_MAX_BYTES,
+    PREVIEW_MAX_CHARS, VERSION_TOKEN_LEN,
 };
 pub use model::{
     ContractError, DispatchEnvelope, DispatchIssuer, DispatchLedger, DispatchReceipt,
@@ -55,6 +58,8 @@ pub use notify::{
     NotifyError, Presence, Report, ReportContext, ReportDecision, ReportLedger, SilentReason,
     ThreadReport, ACTIVE_CONVERSATION_WINDOW_MS, AWAY_AFTER_MS, MIN_TIME_LIMIT_WAKE_MS,
 };
+
+pub use store::{ProjectStore, StoreError};
 
 pub use turn::{
     SessionEventEffect, ThreadWait, TurnError, TurnOutcome, TurnRecord, WaitAssessment,

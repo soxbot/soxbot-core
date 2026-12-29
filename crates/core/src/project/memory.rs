@@ -19,7 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::project::model::sha256_hex;
+use crate::encoding::sha256_hex;
 
 // ── 阈值（ADR-103 §6 要求 T8 重新裁定）──────────────────────────────────────
 
@@ -70,13 +70,15 @@ impl MemoryLimits {
 
 /// 版本令牌：正文摘要的前 12 位十六进制字符（同文同令牌、异文异令牌）。
 ///
-/// ⚠️ **非密码学摘要**：底层是 [`sha256_hex`]（实为 **FNV-1a** 64 位，见
-/// `project::model::sha256_hex` 的文档），取前 12 hex = 48 bit。仅作 OCC 令牌
-/// 与一致性哨兵（同文同令牌 / 改正文即变令牌），**不作防篡改保证**：
-/// 碰撞可构造（1 字节差分即可做偏移量攻击）。落盘面若把令牌当安全断言，
-/// 须换成真 SHA-256（见 ADR-110 §3 与 ADR-114）。
+/// **#230 落盘面起改用真 SHA-256**（[`crate::encoding::sha256_hex`]，FIPS 180-4）——
+/// ADR-110 §3 / ADR-114 登记的那条「令牌在落盘面换成真摘要」在这里兑现：判定层原先用
+/// 的 `project::model::sha256_hex` 实为 FNV-1a（48 bit，1 字节差分即可构造碰撞），
+/// 只够当一致性哨兵；现在令牌要写进库、要跨进程比，换真摘要。
+///
+/// 取前 12 hex = 48 bit 仍是**截断**：它防的是「正文与令牌被改」与并发写覆盖，
+/// 不是抗碰撞承诺（需要抗碰撞时用全 64 位）。
 pub fn version_token(content: &str) -> String {
-    sha256_hex(content)[..VERSION_TOKEN_LEN].to_string()
+    sha256_hex(content.as_bytes())[..VERSION_TOKEN_LEN].to_string()
 }
 
 /// 12 位十六进制令牌的判据。
@@ -173,6 +175,17 @@ impl MemoryStatus {
     /// 终态：`superseded` / `rejected`（不再接受任何状态转移）。
     pub fn is_terminal(self) -> bool {
         matches!(self, MemoryStatus::Superseded | MemoryStatus::Rejected)
+    }
+
+    /// 从 wire 名解析（落盘面读回路径）；未知值 fail-closed，不猜。
+    pub fn parse(s: &str) -> Result<Self, MemoryError> {
+        MemoryStatus::ALL
+            .into_iter()
+            .find(|v| v.wire_name() == s)
+            .ok_or_else(|| MemoryError::CorruptColumn {
+                column: "status",
+                value: s.to_string(),
+            })
     }
 }
 
@@ -366,6 +379,28 @@ impl MemoryOrigin {
             MemoryOrigin::ToolOutput => "tool_output",
         }
     }
+
+    /// 七种来源全表（解析与遍历用）。
+    pub const ALL: [MemoryOrigin; 7] = [
+        MemoryOrigin::UserStatement,
+        MemoryOrigin::WorkspaceFile,
+        MemoryOrigin::SessionObservation,
+        MemoryOrigin::ExternalUrl,
+        MemoryOrigin::TicketId,
+        MemoryOrigin::McpConnectorPayload,
+        MemoryOrigin::ToolOutput,
+    ];
+
+    /// 从 label 解析（落盘面读回路径）；未知值 fail-closed。
+    pub fn parse(s: &str) -> Result<Self, MemoryError> {
+        MemoryOrigin::ALL
+            .into_iter()
+            .find(|v| v.label() == s)
+            .ok_or_else(|| MemoryError::CorruptColumn {
+                column: "origin",
+                value: s.to_string(),
+            })
+    }
 }
 
 /// 来源的存储策略（文章 §4 四条规则的机械映射）。
@@ -399,6 +434,24 @@ impl MemoryTrust {
             MemoryTrust::UserConfirmed => "user_confirmed",
             MemoryTrust::Authoritative => "authoritative",
         }
+    }
+
+    /// 三种信任分级全表。
+    pub const ALL: [MemoryTrust; 3] = [
+        MemoryTrust::WorkingNote,
+        MemoryTrust::UserConfirmed,
+        MemoryTrust::Authoritative,
+    ];
+
+    /// 从 label 解析（落盘面读回路径）；未知值 fail-closed。
+    pub fn parse(s: &str) -> Result<Self, MemoryError> {
+        MemoryTrust::ALL
+            .into_iter()
+            .find(|v| v.label() == s)
+            .ok_or_else(|| MemoryError::CorruptColumn {
+                column: "trust",
+                value: s.to_string(),
+            })
     }
 }
 
@@ -806,67 +859,30 @@ impl MemoryStore {
     ///
     /// 判定次序：阈值校验 → 字段校验 → 来源策略 → 风险收敛 → 版本条件 → 落盘。
     /// 任一环节失败都**不**改动已有条目（fail-closed）。
+    ///
+    /// 判定本身在 [`judge_write`] 里（与落盘面 **#230** 的 SQLite 实现**共用同一份**）——
+    /// 两处各写一遍判定 = 同一事实两个计算点。
     pub fn write(
         &mut self,
         write: &MemoryWrite,
         limits: &MemoryLimits,
     ) -> Result<MemoryWriteOutcome, MemoryError> {
-        limits.validate()?;
-        validate_write(write, limits)?;
-
-        let policy = store_policy(write.origin);
-        if policy == StorePolicy::Denied {
-            return Err(MemoryError::SourceNotStorable(write.origin));
-        }
-        let mut confirm = confirm_policy(write.risk);
-        if policy == StorePolicy::ReferenceOnly {
-            // URL / Ticket 只能作引用：不得据此断言事实 ⇒ 状态封顶 candidate。
-            confirm = stricter_policy(confirm, ConfirmPolicy::CandidateOnly);
-        }
-        let status = effective_status(write.status, confirm)?;
-
-        // 主题归一化（与 `validate_topic` 的 `trim()` 同口径）：校验用的是 trim 后的值，
-        // 存与查也必须是同一个值，否则 `" t "` 能写却永远查不到。
         let topic = write.topic.trim().to_string();
-        let existing = self
+        let existing_version = self
             .entries
             .iter()
-            .position(|e| e.project_id == write.project_id && e.topic == topic);
+            .find(|e| e.project_id == write.project_id && e.topic == topic)
+            .map(|e| e.version.clone());
+        let judged = judge_write(write, existing_version.as_deref(), limits)?;
 
-        let version = version_token(&write.content);
-        match (existing, &write.if_version) {
-            (None, IfVersion::New) => {
-                self.entries.push(MemoryEntry {
-                    project_id: write.project_id.clone(),
-                    topic: topic.clone(),
-                    name: write.name.clone(),
-                    description: write.description.clone(),
-                    content: write.content.clone(),
-                    source_refs: write.source_refs.clone(),
-                    origin: write.origin,
-                    trust: write.trust,
-                    status,
-                    version: version.clone(),
-                    created_at_ms: write.now_ms,
-                    updated_at_ms: write.now_ms,
-                    updated_by: write.writer.clone(),
-                });
-                Ok(MemoryWriteOutcome {
-                    version,
-                    status,
-                    created: true,
-                })
-            }
-            (None, IfVersion::Token(_)) => Err(MemoryError::NoSuchTopic(topic.clone())),
-            (Some(_), IfVersion::New) => Err(MemoryError::AlreadyExists(topic.clone())),
-            (Some(index), IfVersion::Token(token)) => {
-                let actual = self.entries[index].version.clone();
-                if *token != actual {
-                    return Err(MemoryError::VersionConflict {
-                        expected: token.clone(),
-                        actual,
-                    });
-                }
+        let created = existing_version.is_none();
+        match self
+            .entries
+            .iter()
+            .position(|e| e.project_id == write.project_id && e.topic == topic)
+        {
+            None => self.entries.push(judged.into_entry(write)),
+            Some(index) => {
                 let entry = &mut self.entries[index];
                 entry.name = write.name.clone();
                 entry.description = write.description.clone();
@@ -874,18 +890,107 @@ impl MemoryStore {
                 entry.source_refs = write.source_refs.clone();
                 entry.origin = write.origin;
                 entry.trust = write.trust;
-                entry.status = status;
-                entry.version = version.clone();
+                entry.status = judged.status;
+                entry.version = judged.version.clone();
                 entry.updated_at_ms = write.now_ms;
                 entry.updated_by = write.writer.clone();
-                Ok(MemoryWriteOutcome {
-                    version,
-                    status,
-                    created: false,
-                })
             }
         }
+        Ok(MemoryWriteOutcome {
+            version: judged.version,
+            status: judged.status,
+            created,
+        })
     }
+}
+
+/// 一次写入的**判定结果**（字段全部已校验/已收敛，只差落盘）。
+///
+/// 内存实现（[`MemoryStore::write`]）与落盘面（`project::store` 的 SQLite 实现）
+/// 都调 [`judge_write`] 拿它——**两个计算点共用一份判定**。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgedWrite {
+    /// 归一化（trim）后的主题。
+    pub topic: String,
+    /// 实际落盘状态（已按风险与来源策略收敛）。
+    pub status: MemoryStatus,
+    /// 新版本令牌。
+    pub version: String,
+    /// 是创建（`true`）还是更新（`false`）。
+    pub created: bool,
+}
+
+impl JudgedWrite {
+    /// 把判定结果与请求合成一条记录（内存实现用）。
+    pub fn into_entry(&self, write: &MemoryWrite) -> MemoryEntry {
+        MemoryEntry {
+            project_id: write.project_id.clone(),
+            topic: self.topic.clone(),
+            name: write.name.clone(),
+            description: write.description.clone(),
+            content: write.content.clone(),
+            source_refs: write.source_refs.clone(),
+            origin: write.origin,
+            trust: write.trust,
+            status: self.status,
+            version: self.version.clone(),
+            created_at_ms: write.now_ms,
+            updated_at_ms: write.now_ms,
+            updated_by: write.writer.clone(),
+        }
+    }
+}
+
+/// 写入判定（**纯函数**）：阈值 → 字段 → 来源策略 → 风险收敛 → 版本条件。
+///
+/// `existing_version` 是该 `(project_id, topic)` 当前已有的版本令牌（`None` = 没有这条）；
+/// 调用方负责按归一化后的主题查它（与 [`judge_write`] 里的归一化同口径）。
+///
+/// 判定次序与错误映射就是 ADR-110 §4 的那五步；两个存储实现都建在它上面。
+pub fn judge_write(
+    write: &MemoryWrite,
+    existing_version: Option<&str>,
+    limits: &MemoryLimits,
+) -> Result<JudgedWrite, MemoryError> {
+    limits.validate()?;
+    validate_write(write, limits)?;
+
+    let policy = store_policy(write.origin);
+    if policy == StorePolicy::Denied {
+        return Err(MemoryError::SourceNotStorable(write.origin));
+    }
+    let mut confirm = confirm_policy(write.risk);
+    if policy == StorePolicy::ReferenceOnly {
+        // URL / Ticket 只能作引用：不得据此断言事实 ⇒ 状态封顶 candidate。
+        confirm = stricter_policy(confirm, ConfirmPolicy::CandidateOnly);
+    }
+    let status = effective_status(write.status, confirm)?;
+
+    // 主题归一化（与 `validate_topic` 的 `trim()` 同口径）：校验用的是 trim 后的值，
+    // 存与查也必须是同一个值，否则 `" t "` 能写却永远查不到。
+    let topic = write.topic.trim().to_string();
+    let version = version_token(&write.content);
+
+    let created = match (existing_version, &write.if_version) {
+        (None, IfVersion::New) => true,
+        (None, IfVersion::Token(_)) => return Err(MemoryError::NoSuchTopic(topic)),
+        (Some(_), IfVersion::New) => return Err(MemoryError::AlreadyExists(topic)),
+        (Some(actual), IfVersion::Token(token)) => {
+            if token != actual {
+                return Err(MemoryError::VersionConflict {
+                    expected: token.clone(),
+                    actual: actual.to_string(),
+                });
+            }
+            false
+        }
+    };
+    Ok(JudgedWrite {
+        topic,
+        status,
+        version,
+        created,
+    })
 }
 
 // ── 冲突解决（OCC 之后的「模型负责合并」）───────────────────────────────────
@@ -1021,6 +1126,11 @@ pub enum MemoryError {
         origin: MemoryOrigin,
         trust: MemoryTrust,
     },
+    /// 落盘面读回时列值非法（枚举串不认识 / JSON 列损坏）——fail-closed，不猜。
+    CorruptColumn {
+        column: &'static str,
+        value: String,
+    },
 }
 
 impl std::fmt::Display for MemoryError {
@@ -1070,6 +1180,10 @@ impl std::fmt::Display for MemoryError {
                 "memory: trust `{}` does not match source `{}` (trust is derived, not chosen)",
                 trust.label(),
                 origin.label()
+            ),
+            MemoryError::CorruptColumn { column, value } => write!(
+                f,
+                "memory: stored column `{column}` has unknown value `{value}` (refusing to guess)"
             ),
         }
     }

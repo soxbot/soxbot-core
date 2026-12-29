@@ -5597,6 +5597,10 @@ catalog! { Key:
     SesMgV1toV2 = { zh: "v1→v2：sessions 增 cwd（会话所属工作区）", en: "v1→v2: sessions gains cwd (session workspace)", ja: "v1→v2：sessions に cwd を追加（セッションのワークスペース）" },
     /// 会话模型隔离迁移（e）。
     SesMgV2toV3 = { zh: "v2→v3：sessions 增 model_provider/model_name（会话自选模型，切换不再污染全局）", en: "v2→v3: sessions gains model_provider/model_name (per-session model, switching no longer touches global config)", ja: "v2→v3：sessions に model_provider/model_name を追加（セッションごとのモデル選択）" },
+    /// Project Harness 落盘迁移（e）。
+    SesMgV3toV4 = { zh: "v3→v4：新建 project_memory 与 session_bindings 两表（不触碰既有行）", en: "v3→v4: add project_memory and session_bindings tables (existing rows untouched)", ja: "v3→v4：project_memory と session_bindings テーブルを追加（既存行は不変）" },
+    /// session op：Project Harness 落盘读写。
+    SesOpProjectStore = { zh: "Project 落盘读写", en: "read/write project store", ja: "Project ストアの読み書き" },
     /// artifact（s）。
     SesArtBadScheme = { zh: "artifact 引用方案非法：{}（须 artifact://）", en: "invalid artifact reference scheme: {} (must be artifact://)", ja: "artifact 参照のスキーム不正：{}（artifact:// であること）" },
     /// artifact（s）。

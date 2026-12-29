@@ -172,5 +172,8 @@ Thread `waiting` 不把 Session 标 `Archived`。
   `MemoryLimits`，description 严格小于）。已闭环（T9）：Session 归属与策略继承的判定表
   （ADR-111：`SessionBinding` 未归属形态、同 Thread 至多一个 active Primary、四层×四类
   策略矩阵——model/role 最具体优先、tools 逐层收紧、approval 取最严；旧会话迁移不猜 Project）。
-- 尚未定：**落盘格式**（Project / Thread / Project Memory / Session 归属的存储载体与库表
-  改动）、以及 T10 的 CLI/TUI 接线面。
+- 已闭环（#230 落盘面）：**存储载体与库表改动已裁定**（ADR-115）——`index.db` schema
+  v3→v4 纯加 `project_memory` 与 `session_bindings` 两表（`sessions` 一字未改），判定仍只有
+  一处（落盘面调判定层函数），OCC 令牌换真 SHA-256，旧会话登记为未归属（幂等/不猜）。
+- 尚未定：T10 的 CLI/TUI 接线面（#231：`/view-prompt`、`/project` 斜杠、`WakeRecord` 生成、
+  `sweep_wait::Escalate` → `classify`）。

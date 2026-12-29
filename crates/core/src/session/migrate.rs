@@ -246,10 +246,10 @@ mod tests {
             matches!(
                 err,
                 SessionError::SchemaTooNew {
-                    found: 6,
-                    current: 3,
+                    found,
+                    current,
                     ..
-                }
+                } if found == CURRENT_DB_SCHEMA_VERSION + 3 && current == CURRENT_DB_SCHEMA_VERSION
             ),
             "{err:?}"
         );

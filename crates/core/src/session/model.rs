@@ -27,7 +27,10 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 /// 历史：`1` = 首发；`2` = #149 P1（`sessions` 增 `cwd`）；
 /// `3` = **会话模型隔离**（`sessions` 增 `model_provider` / `model_name`——
 /// 每会话自选模型，切换不再污染全局 config；纯加列，可读 N-1）。
-pub const CURRENT_DB_SCHEMA_VERSION: u32 = 3;
+/// `4` = **#230 Project Harness 落盘面**（新建 `project_memory` 与 `session_bindings`
+/// 两张表；**不触碰 `sessions` 行**——旧库打开即得两张空表 + 旧会话原样可读）。
+/// 纯加表（可读 N-1）：`sessions` / `runs` 的列与语义一字未改。
+pub const CURRENT_DB_SCHEMA_VERSION: u32 = 4;
 
 /// 消息角色（JSONL/DB 统一小写序列化）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
