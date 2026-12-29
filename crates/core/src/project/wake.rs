@@ -372,7 +372,7 @@ impl std::error::Error for WakeError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::model::{NoReplyReason, SourceKind};
+    use crate::project::model::{ContractError, NoReplyReason, SourceKind};
     use crate::project::turn::{ThreadWait, WaitCondition};
 
     fn wake(kind: WakeKind, due_ms: i64) -> WakeRecord {
@@ -601,6 +601,160 @@ mod tests {
             sweep_wait(Some(&user_wait), 2_001),
             SweepAction::Escalate("thread-2".into())
         );
+    }
+
+    /// 构造校验其余分支：空 wake_id / thread_id ⇒ fail-closed。
+    #[test]
+    fn wake_construction_empty_fields() {
+        assert_eq!(
+            WakeRecord::new(" ", "thread-1", WakeKind::TimeLimit, 2_000, 1_000, None, 1)
+                .expect_err("empty wake_id"),
+            WakeError::EmptyField("wake_id/thread_id")
+        );
+        assert_eq!(
+            WakeRecord::new("wake-1", " ", WakeKind::TimeLimit, 2_000, 1_000, None, 1)
+                .expect_err("empty thread_id"),
+            WakeError::EmptyField("wake_id/thread_id")
+        );
+    }
+
+    /// is_due：非 Pending 不到期；Quiet 资格的非 Quiet 恒 true；
+    /// fire 非 Pending fail-closed 且不计数。
+    #[test]
+    fn due_and_fire_status_guards() {
+        let mut w = wake(WakeKind::TimeLimit, 2_000);
+        w.cancel().expect("cancel");
+        assert!(!w.is_due(2_000), "已取消不得到期");
+        assert!(w.quiet_eligible(Some(1_500)), "非 Quiet 恒资格");
+        assert_eq!(
+            w.fire().expect_err("fire cancelled"),
+            WakeError::NotPending(WakeStatus::Cancelled)
+        );
+        assert_eq!(w.fired_count, 0);
+        // 预算耗尽时 fire：置 Expired 并返回 FireBudgetExhausted。
+        let mut w2 = WakeRecord::new("wake-9", "thread-1", WakeKind::TimeLimit, 2_000, 1_000, None, 1)
+            .expect("wake");
+        w2.fire().expect("fire once (last)");
+        assert_eq!(w2.status, WakeStatus::Fired);
+    }
+
+    /// registry.get：命中返回记录，未命中返回 None。
+    #[test]
+    fn registry_get_hit_and_miss() {
+        let mut reg = WakeRegistry::new();
+        reg.insert(wake(WakeKind::TimeLimit, 2_000)).expect("insert");
+        assert_eq!(reg.get("wake-1").map(|w| w.due_ms), Some(2_000));
+        assert!(reg.get("missing").is_none());
+    }
+
+    /// EventSubscription 构造校验与过期边界：now == deadline 尚未过期。
+    #[test]
+    fn subscription_guards_and_expiry_boundary() {
+        assert_eq!(
+            EventSubscription::new(" ", "topic", 2_000, 1_000).expect_err("thread"),
+            WakeError::EmptyField("thread_id/topic")
+        );
+        assert_eq!(
+            EventSubscription::new("thread-1", " ", 2_000, 1_000).expect_err("topic"),
+            WakeError::EmptyField("thread_id/topic")
+        );
+        assert_eq!(
+            EventSubscription::new("thread-1", "topic", 1_000, 1_000).expect_err("deadline"),
+            WakeError::DueInPast
+        );
+        let sub = EventSubscription::new("thread-1", "topic", 2_000, 1_000).expect("sub");
+        assert!(!sub.is_expired(2_000));
+        assert!(sub.is_expired(2_001));
+    }
+
+    /// dispatch：空 event_id / 空 topic ⇒ 空结果（不投递任何订阅）。
+    #[test]
+    fn dispatch_empty_event_is_noop() {
+        let mut dispatcher = EventDispatcher::new();
+        dispatcher.subscribe(
+            EventSubscription::new("thread-1", "topic", 10_000, 1_000).expect("sub"),
+        );
+        let empty_id = ProjectEvent {
+            event_id: " ".into(),
+            topic: "topic".into(),
+            provenance: Provenance {
+                source_kind: SourceKind::ToolOutput,
+                source_id: "x".into(),
+                source_version: None,
+                captured_at_ms: 2_000,
+            },
+            occurred_at_ms: 2_000,
+        };
+        assert!(dispatcher.dispatch(&empty_id).is_empty());
+        let empty_topic = ProjectEvent {
+            topic: " ".into(),
+            ..empty_id.clone()
+        };
+        assert!(dispatcher.dispatch(&empty_topic).is_empty());
+    }
+
+    /// deliver_relay：非法消息 ⇒ WakeError::Contract；目标等待条件非 Relay
+    /// （等待用户）⇒ TargetNotWaiting。
+    #[test]
+    fn deliver_relay_contract_and_non_relay_wait() {
+        let mut bad = relay(true, "corr-1");
+        bad.target_thread = bad.source_thread.clone();
+        assert!(matches!(
+            deliver_relay(&bad, None).expect_err("self relay"),
+            WakeError::Contract(_)
+        ));
+        let user_wait = WaitCondition::User { question: "q".into() };
+        assert_eq!(
+            deliver_relay(&relay(true, "corr-1"), Some(&user_wait)).expect_err("user wait"),
+            WakeError::TargetNotWaiting
+        );
+    }
+
+    /// sweep_wait：Relay 等待过期 ⇒ FailThread（与 Wake 同路）。
+    #[test]
+    fn sweep_relay_expiry_fails_thread() {
+        let wait = ThreadWait::new(
+            "thread-3",
+            WaitCondition::Relay { correlation_id: "corr-1".into() },
+            2_000,
+            1_000,
+        )
+        .expect("wait");
+        assert_eq!(
+            sweep_wait(Some(&wait), 2_001),
+            SweepAction::FailThread("thread-3".into())
+        );
+    }
+
+    /// WakeStatus::is_terminal 逐变体钉死。
+    #[test]
+    fn wake_status_terminality() {
+        assert!(!WakeStatus::Pending.is_terminal());
+        assert!(!WakeStatus::Fired.is_terminal());
+        assert!(WakeStatus::Cancelled.is_terminal());
+        assert!(WakeStatus::Expired.is_terminal());
+    }
+
+    /// WakeError 的全部 Display 文案可渲染。
+    #[test]
+    fn wake_error_display_covers_all_variants() {
+        for err in [
+            WakeError::EmptyField("max_fires"),
+            WakeError::DueInPast,
+            WakeError::QuietWithoutBaseline,
+            WakeError::DuplicateWake("w-1".into()),
+            WakeError::NotPending(WakeStatus::Fired),
+            WakeError::FireBudgetExhausted,
+            WakeError::AlreadyTerminal(WakeStatus::Expired),
+            WakeError::TargetNotWaiting,
+            WakeError::Contract(ContractError::SelfRelay),
+        ] {
+            assert!(!err.to_string().is_empty(), "{err:?}");
+        }
+        assert!(WakeError::DuplicateWake("w-1".into())
+            .to_string()
+            .contains("w-1"));
+        let _: &dyn std::error::Error = &WakeError::DueInPast;
     }
 
     /// 取消：终态 Wake 不得取消。

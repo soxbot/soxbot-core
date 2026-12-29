@@ -14737,6 +14737,41 @@ mod i165_tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// ADR-101：「中途叙述即停工」续跑事件落 journal 事件行
+    /// `run.continue_no_contract`（结构 `attempt`/`max`，不存渲染句）。
+    #[test]
+    fn continue_no_contract_writes_journal_event() {
+        let root = std::env::temp_dir().join(format!("soxbot-contnc-sink-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        let store = std::sync::Arc::new(
+            soxbot_core::session::SessionStore::open(root.join("sessions"), None).expect("开库"),
+        );
+        let meta = store.create_session("ContinueNoContractSink").expect("建会话");
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut sink = make_journal_sink(
+            std::sync::Arc::clone(&store),
+            meta.id.clone(),
+            std::sync::Arc::clone(&dropped),
+        );
+        sink(&RunEvent::ContinueNoContract { attempt: 1, max: 3 });
+        let raw = std::fs::read_to_string(root.join("sessions").join(format!("{}.jsonl", meta.id)))
+            .expect("journal 在盘");
+        assert!(
+            raw.contains("run.continue_no_contract"),
+            "事件行须落 run.continue_no_contract：{raw}"
+        );
+        assert!(
+            raw.contains("\"attempt\":1") && raw.contains("\"max\":3"),
+            "结构留痕 attempt/max：{raw}"
+        );
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "写入不应丢弃"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// **#224 §5.3 TC-BGT-1-2**：孤儿化事件落双行——journal 事件行（`bg.task.orphaned`）+ transcript 消息行（provenance）。
     ///
     /// 修「被终止的后台任务在 journal 中无痕」：修复前本 sink 无 `BackgroundTaskOrphaned` 臂 ⇒ 事件与消息都不落盘（红）。

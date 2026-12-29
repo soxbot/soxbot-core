@@ -421,4 +421,177 @@ mod tests {
             TurnError::EmptyField("result")
         );
     }
+
+    /// validate 其余分支：等待类空问题、失败空原因、Cancelled 恒合法。
+    #[test]
+    fn validate_remaining_branches() {
+        assert_eq!(
+            TurnOutcome::WaitForUser {
+                question: " ".into(),
+                deadline_ms: 2_000,
+            }
+            .validate(1_000)
+            .expect_err("empty question"),
+            TurnError::EmptyField("question")
+        );
+        assert_eq!(
+            TurnOutcome::Failed {
+                reason: " ".into(),
+                recoverable: false,
+            }
+            .validate(1_000)
+            .expect_err("empty reason"),
+            TurnError::EmptyField("reason")
+        );
+        TurnOutcome::Cancelled.validate(1_000).expect("cancelled ok");
+        TurnOutcome::Continue.validate(1_000).expect("continue ok");
+        // WaitForUser 过去 deadline 同样拒绝（与 WaitForWake 共用分支）。
+        assert_eq!(
+            TurnOutcome::WaitForUser {
+                question: "q".into(),
+                deadline_ms: 999,
+            }
+            .validate(1_000)
+            .expect_err("past user deadline"),
+            TurnError::WaitingDeadlineInPast
+        );
+    }
+
+    /// is_waiting / thread_status / thread_outcome 的剩余分支逐一钉死。
+    #[test]
+    fn outcome_classification_remaining_branches() {
+        assert!(TurnOutcome::WaitForWake {
+            kind: WakeKind::CatchUp,
+            deadline_ms: 2_000,
+        }
+        .is_waiting());
+        assert!(!TurnOutcome::Continue.is_waiting());
+        assert!(!TurnOutcome::Cancelled.is_waiting());
+        assert_eq!(
+            TurnOutcome::WaitForWake {
+                kind: WakeKind::CatchUp,
+                deadline_ms: 2_000,
+            }
+            .thread_status(),
+            ThreadStatus::Waiting
+        );
+        assert_eq!(
+            TurnOutcome::Failed {
+                reason: "boom".into(),
+                recoverable: true,
+            }
+            .thread_status(),
+            ThreadStatus::Failed
+        );
+        assert_eq!(TurnOutcome::Cancelled.thread_status(), ThreadStatus::Cancelled);
+        assert_eq!(
+            TurnOutcome::Failed {
+                reason: "boom".into(),
+                recoverable: false,
+            }
+            .thread_outcome(),
+            Some(ThreadOutcome::Failed {
+                reason: "boom".into(),
+                recoverable: false,
+            })
+        );
+        assert_eq!(TurnOutcome::Cancelled.thread_outcome(), Some(ThreadOutcome::Cancelled));
+        assert_eq!(TurnOutcome::Continue.thread_outcome(), None);
+        assert_eq!(
+            TurnOutcome::WaitForUser {
+                question: "q".into(),
+                deadline_ms: 2_000,
+            }
+            .thread_outcome(),
+            None
+        );
+    }
+
+    /// TurnRecord 构造校验：各字段空 ⇒ 对应 EmptyField；finish 校验失败不落终局。
+    #[test]
+    fn turn_record_construction_and_finish_validation() {
+        assert_eq!(
+            TurnRecord::new(" ", "thread-1", "sess-1", 1_000).expect_err("turn_id"),
+            TurnError::EmptyField("turn_id")
+        );
+        assert_eq!(
+            TurnRecord::new("turn-1", " ", "sess-1", 1_000).expect_err("thread_id"),
+            TurnError::EmptyField("thread_id")
+        );
+        assert_eq!(
+            TurnRecord::new("turn-1", "thread-1", " ", 1_000).expect_err("session_id"),
+            TurnError::EmptyField("session_id")
+        );
+        let mut t = turn();
+        assert_eq!(
+            t.finish(
+                TurnOutcome::Completed {
+                    result: " ".into(),
+                    artifacts: vec![],
+                    requires_followup: true,
+                },
+                1_100,
+            )
+            .expect_err("invalid outcome"),
+            TurnError::EmptyField("result")
+        );
+        assert_eq!(t.outcome, None, "校验失败不得落终局");
+    }
+
+    /// WaitCondition 校验：User 空问题 / Relay 空 correlation_id ⇒ 拒绝；
+    /// ThreadWait 空 thread_id ⇒ 拒绝。
+    #[test]
+    fn wait_condition_validation_branches() {
+        assert_eq!(
+            WaitCondition::User { question: " ".into() }.validate().expect_err("user"),
+            TurnError::EmptyField("question")
+        );
+        assert_eq!(
+            WaitCondition::Relay { correlation_id: " ".into() }
+                .validate()
+                .expect_err("relay"),
+            TurnError::EmptyField("correlation_id")
+        );
+        WaitCondition::Wake(WakeKind::TimeLimit)
+            .validate()
+            .expect("wake ok");
+        assert_eq!(
+            ThreadWait::new(
+                " ",
+                WaitCondition::Wake(WakeKind::TimeLimit),
+                2_000,
+                1_000,
+            )
+            .expect_err("empty thread"),
+            TurnError::EmptyField("thread_id")
+        );
+    }
+
+    /// assess_wait 边界：now == deadline 仍健康（过期定义为严格大于）。
+    #[test]
+    fn assess_wait_deadline_boundary_is_healthy() {
+        let wait = ThreadWait::new(
+            "thread-1",
+            WaitCondition::Wake(WakeKind::TimeLimit),
+            2_000,
+            1_000,
+        )
+        .expect("wait");
+        assert_eq!(assess_wait(Some(&wait), 2_000), WaitAssessment::Healthy);
+        assert_eq!(assess_wait(Some(&wait), 2_001), WaitAssessment::Expired);
+    }
+
+    /// TurnError 的全部 Display 文案可渲染。
+    #[test]
+    fn turn_error_display_covers_all_variants() {
+        for err in [
+            TurnError::EmptyField("question"),
+            TurnError::WaitingDeadlineInPast,
+            TurnError::AlreadyFinished,
+            TurnError::OrphanedWait,
+        ] {
+            assert!(err.to_string().starts_with("turn:"), "{err:?}");
+        }
+        let _: &dyn std::error::Error = &TurnError::OrphanedWait;
+    }
 }

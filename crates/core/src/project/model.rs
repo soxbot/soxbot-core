@@ -798,6 +798,229 @@ mod tests {
         assert_eq!(record.status, ThreadStatus::Completed);
     }
 
+    /// 校验错误分支逐一钉死：空 session_id、空快照、派发各必填字段与
+    /// 验收标准空、ledger 空 session、accept_result 全部错位与空终局正文。
+    #[test]
+    fn validation_error_branches() {
+        let mut bad = intent();
+        bad.reference.session_id.clear();
+        assert_eq!(
+            bad.validate().expect_err("empty session"),
+            ContractError::EmptyField("reference.session_id")
+        );
+        bad = intent();
+        bad.text = "   ".into();
+        assert_eq!(
+            bad.validate().expect_err("blank text"),
+            ContractError::EmptyField("text")
+        );
+
+        for field in ["dispatch_id", "project_id", "thread_id", "correlation_id", "goal"] {
+            let mut d = dispatch();
+            match field {
+                "dispatch_id" => d.dispatch_id.clear(),
+                "project_id" => d.project_id.clear(),
+                "thread_id" => d.thread_id.clear(),
+                "correlation_id" => d.correlation_id.clear(),
+                _ => d.goal = " ".into(),
+            }
+            assert_eq!(
+                d.validate().expect_err(field),
+                ContractError::EmptyField(field),
+                "field {field}"
+            );
+        }
+        let mut d = dispatch();
+        d.acceptance = vec![" ".into()];
+        assert_eq!(
+            d.validate().expect_err("blank acceptance"),
+            ContractError::EmptyField("acceptance")
+        );
+
+        let mut ledger = DispatchLedger::default();
+        assert_eq!(
+            ledger.record(&dispatch(), " ").expect_err("empty session"),
+            ContractError::EmptyField("session_id")
+        );
+        assert!(!ledger.contains("d-1"));
+
+        let mut result = completed_result();
+        result.thread_id = "thread-OTHER".into();
+        assert_eq!(
+            accept_result(&dispatch(), &result).expect_err("thread"),
+            ContractError::ThreadMismatch
+        );
+        let mut result = completed_result();
+        result.dispatch_id = "d-OTHER".into();
+        assert_eq!(
+            accept_result(&dispatch(), &result).expect_err("dispatch"),
+            ContractError::DispatchMismatch
+        );
+        let mut result = completed_result();
+        result.produced_by_session = " ".into();
+        assert_eq!(
+            accept_result(&dispatch(), &result).expect_err("session"),
+            ContractError::EmptyField("produced_by_session")
+        );
+        for (outcome, expected) in [
+            (
+                ThreadOutcome::Completed {
+                    result: " ".into(),
+                    artifacts: vec![],
+                },
+                ContractError::EmptyField("outcome.result"),
+            ),
+            (
+                ThreadOutcome::Blocked { reason: " ".into() },
+                ContractError::EmptyField("outcome.reason"),
+            ),
+            (
+                ThreadOutcome::Failed {
+                    reason: " ".into(),
+                    recoverable: true,
+                },
+                ContractError::EmptyField("outcome.reason"),
+            ),
+        ] {
+            let mut result = completed_result();
+            result.outcome = outcome;
+            assert_eq!(
+                accept_result(&dispatch(), &result).expect_err("outcome"),
+                expected
+            );
+        }
+        // Cancelled 无正文要求 ⇒ 接受。
+        let mut result = completed_result();
+        result.outcome = ThreadOutcome::Cancelled;
+        accept_result(&dispatch(), &result).expect("cancelled ok");
+    }
+
+    /// 回读：journal 有行但无 sha（`text_sha256 == None`）且正文与快照
+    /// 不符 ⇒ IntentMismatch（sha 校验被跳过后仍靠正文比对 fail-loud）。
+    #[test]
+    fn resolve_intent_text_mismatch_without_sha_fails() {
+        let mut journal = MemoryIntentSource::default();
+        journal.insert("sess-user-1", 7, "fix the OTHER test");
+        let mut no_sha = intent();
+        no_sha.reference.text_sha256 = None;
+        assert_eq!(
+            resolve_intent(&journal, &no_sha).expect_err("text mismatch"),
+            ContractError::IntentMismatch
+        );
+    }
+
+    /// 恢复规划其余分支：Cancelled ⇒ Terminal；可恢复失败恰在上限前
+    /// 一次仍可重试。
+    #[test]
+    fn plan_recovery_remaining_branches() {
+        assert_eq!(
+            plan_recovery(&ThreadOutcome::Cancelled, 0),
+            RecoveryPlan::Terminal
+        );
+        let recoverable = ThreadOutcome::Failed {
+            reason: "boom".into(),
+            recoverable: true,
+        };
+        assert_eq!(
+            plan_recovery(&recoverable, MAX_RECOVERY_ATTEMPTS - 1),
+            RecoveryPlan::RetryWithNewSession
+        );
+        assert_eq!(
+            plan_recovery(&recoverable, MAX_RECOVERY_ATTEMPTS),
+            RecoveryPlan::Terminal
+        );
+    }
+
+    /// ThreadRecord 构造校验：空 id ⇒ fail-closed；非法迁移记录不动。
+    #[test]
+    fn thread_record_construction_guards() {
+        assert_eq!(
+            ThreadRecord::new(" ", "proj-a", intent(), 1_000).expect_err("empty id"),
+            ContractError::EmptyField("thread_id/project_id")
+        );
+        let mut record = ThreadRecord::new("thread-1", "proj-a", intent(), 1_000).expect("new");
+        assert_eq!(
+            record
+                .transition_to(ThreadStatus::Completed, 1_100)
+                .expect_err("open -> completed"),
+            ContractError::IllegalTransition(ThreadStatus::Open, ThreadStatus::Completed)
+        );
+        assert_eq!(record.status, ThreadStatus::Open);
+        assert_eq!(record.updated_at_ms, 1_000);
+    }
+
+    /// Relay 校验其余分支：各必填字段空 ⇒ 对应 EmptyField。
+    #[test]
+    fn relay_empty_fields_rejected() {
+        fn relay() -> RelayMessage {
+            RelayMessage {
+                relay_id: "r-1".into(),
+                source_thread: "t-1".into(),
+                target_thread: "t-2".into(),
+                correlation_id: "c-1".into(),
+                message: "hi".into(),
+                provenance: Provenance {
+                    source_kind: SourceKind::Thread,
+                    source_id: "t-1".into(),
+                    source_version: None,
+                    captured_at_ms: 1_500,
+                },
+                requires_reply: true,
+                no_reply_reason: None,
+                created_at_ms: 1_500,
+            }
+        }
+        for name in [
+            "relay_id",
+            "source_thread",
+            "target_thread",
+            "correlation_id",
+            "message",
+            "provenance.source_id",
+        ] {
+            let mut m = relay();
+            match name {
+                "relay_id" => m.relay_id.clear(),
+                "source_thread" => m.source_thread.clear(),
+                "target_thread" => m.target_thread.clear(),
+                "correlation_id" => m.correlation_id.clear(),
+                "message" => m.message = " ".into(),
+                _ => m.provenance.source_id.clear(),
+            }
+            assert_eq!(
+                m.validate().expect_err(name),
+                ContractError::EmptyField(name),
+                "{name}"
+            );
+        }
+    }
+
+    /// ContractError 的全部 Display 文案可渲染（判据：不 panic、含关键标识）。
+    #[test]
+    fn contract_error_display_covers_all_variants() {
+        let errors = [
+            ContractError::EmptyField("x"),
+            ContractError::DuplicateDispatch("d-9".into()),
+            ContractError::IntentHashMismatch,
+            ContractError::IntentMismatch,
+            ContractError::ThreadMismatch,
+            ContractError::CorrelationMismatch,
+            ContractError::DispatchMismatch,
+            ContractError::SelfRelay,
+            ContractError::NoReplyReasonMissing,
+            ContractError::NoReplyReasonUnexpected,
+            ContractError::IllegalTransition(ThreadStatus::Open, ThreadStatus::Failed),
+        ];
+        for err in errors {
+            let rendered = err.to_string();
+            assert!(rendered.starts_with("contract:"), "{err:?} -> {rendered}");
+        }
+        assert!(ContractError::DuplicateDispatch("d-9".into())
+            .to_string()
+            .contains("d-9"));
+        let _: &dyn std::error::Error = &ContractError::SelfRelay;
+    }
+
     /// 契约结构可序列化往返（持久化层 T9 的前置：字段不丢）。
     #[test]
     fn contract_roundtrip_serde() {

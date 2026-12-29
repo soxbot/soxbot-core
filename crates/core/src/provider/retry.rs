@@ -384,6 +384,19 @@ mod tests {
         }
     }
 
+    /// StreamError::Unknown ⇒ Fail（词表外不猜；与 seam 对拍的另一侧）。
+    #[test]
+    fn stream_unknown_fails_without_retry() {
+        let p = policy();
+        let err = ProviderError::StreamError {
+            api: crate::provider::error::SseApi::OpenAi,
+            kind: crate::provider::error::StreamErrorKind::Unknown,
+            detail: "unrecognized stream error".into(),
+        };
+        assert!(!err.is_retryable());
+        assert_eq!(p.decide(&err, 0, false), RetryEffect::Fail);
+    }
+
     /// 400/413 ⇒ Fail（诊断交付，不重发）。
     #[test]
     fn bad_request_fails_with_diagnosis() {
