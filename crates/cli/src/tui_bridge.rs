@@ -347,6 +347,17 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
                 ))
             }
         }
+        // 「中途叙述即停工」续跑：模型做过工具调用后只给了叙述、没带交付契约，
+        // 主循环已注入提醒并续跑——Push 提示行（禁止静默，ADR-018）。与
+        // `GuardianRestart` 不同源：此处是轮内未交付续跑（无退避、上限来自事件
+        // 载荷 `max`），不得借用「错误续跑 n/3（0s 后重试）」文案。
+        RunEvent::ContinueNoContract { attempt, max } => {
+            let lang = crate::tui_style::lang();
+            UiAction::Push(Key::AgContinueNoContractNotice.render(
+                lang,
+                &[&attempt.to_string(), &max.to_string()],
+            ))
+        }
         // **S4（longrun-stability）**：看门狗判「本轮卡住」（两轴文案不同——
         // 无进展可以续跑，墙钟预算耗尽不续跑；不区分就会误导业主）。
         RunEvent::RunStallDetected { axis, secs } => {
@@ -632,6 +643,64 @@ mod tests {
             assert!(!line.is_empty(), "{lang}");
         }
         crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+    }
+
+    /// **「中途叙述即停工」续跑呈现**：`ContinueNoContract` 必须与
+    /// `GuardianRestart` 文案严格区分——前者是轮内未交付续跑（不含退避秒数、
+    /// 不含 `MAX_RESTARTS` 上限语义），后者是整轮错误后的续跑。共用文案会把
+    /// 未交付误报成「错误续跑 n/3（0s 后重试）」。
+    #[test]
+    fn continue_no_contract_pushes_distinct_notice_from_guardian_restart() {
+        let _g = crate::tui_style::test_lock_globals(); // 本测试 set_lang ⇒ 必须持锁
+        let st = TuiState::Tool;
+        let notice = translate_run_event(
+            &RunEvent::ContinueNoContract {
+                attempt: 1,
+                max: 3,
+            },
+            &st,
+        );
+        let restart = translate_run_event(
+            &RunEvent::GuardianRestart {
+                attempt: 1,
+                backoff_secs: 0,
+            },
+            &st,
+        );
+        let (UiAction::Push(a), UiAction::Push(b)) = (&notice, &restart) else {
+            panic!("期望 Push：{notice:?} / {restart:?}");
+        };
+        assert_ne!(a, b, "未交付续跑与错误续跑文案不得相同");
+        assert!(a.contains('1') && a.contains('3'), "含 attempt/max：{a}");
+        assert!(
+            !a.contains("0s") && !a.contains("(0s"),
+            "未交付续跑无退避，不得冒充错误续跑的 0s 形态：{a}"
+        );
+        // 三语渲染非空且互不相同（防半翻译 / 占位符残留）。
+        let mut seen = Vec::new();
+        for lang in [
+            soxbot_core::i18n::Lang::Zh,
+            soxbot_core::i18n::Lang::En,
+            soxbot_core::i18n::Lang::Ja,
+        ] {
+            crate::tui_style::set_lang(lang);
+            let UiAction::Push(line) = translate_run_event(
+                &RunEvent::ContinueNoContract {
+                    attempt: 2,
+                    max: 3,
+                },
+                &st,
+            ) else {
+                panic!("期望 Push");
+            };
+            assert!(!line.is_empty(), "{lang} 文案为空");
+            assert!(!line.contains("{}"), "占位符未替换：{line}");
+            seen.push(line);
+        }
+        crate::tui_style::set_lang(soxbot_core::i18n::Lang::Zh);
+        assert_eq!(seen.len(), 3);
+        assert_ne!(seen[0], seen[1]);
+        assert_ne!(seen[1], seen[2]);
     }
 
     /// **S4 验收②**：`RunStallDetected` 两轴文案不同（无进展可续跑 / 墙钟不续跑），

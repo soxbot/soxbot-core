@@ -382,6 +382,23 @@ pub enum RunEvent {
         attempt: u32,
         backoff_secs: u64,
     },
+    /// **「中途叙述即停工」续跑**（业主 2026-11）：模型做过工具调用后输出了一段
+    /// 纯文本叙述、却没有交付契约（四节编号报告），主循环判定为「未交付」，
+    /// 把叙述入史、注入提醒并续跑——不收尾。
+    ///
+    /// 与 [`RunEvent::GuardianRestart`] **不同源、不得复用**：后者是整轮以错误
+    /// 结束后的运行级续跑（上限 [`crate::agent::MAX_RESTARTS`]、带退避），
+    /// 前者是轮内未交付续跑（上限
+    /// [`crate::agent::MAX_CONTINUE_WITHOUT_CONTRACT`]、无退避）。共用同一事件
+    /// 会让呈现面把「未交付续跑」误报成「错误续跑 n/3（0s 后重试）」。
+    ///
+    /// * `attempt`：第几次续跑（1-based，上限
+    ///   [`crate::agent::MAX_CONTINUE_WITHOUT_CONTRACT`]）；
+    /// * `max`：本 run 的续跑上限（与 `attempt` 同源，呈现面不另查常量）。
+    ContinueNoContract {
+        attempt: u32,
+        max: u32,
+    },
     /// **S4（longrun-stability）**：看门狗判「本轮卡住」并已取消它。
     ///
     /// 与 [`RunEvent::GuardianRestart`] 配对出现：先告知判死（哪个轴、超了多少秒），

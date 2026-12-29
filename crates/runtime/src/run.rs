@@ -729,6 +729,12 @@ fn make_journal_sink(
                     "exhausted": exhausted,
                 }),
             )),
+            // 「中途叙述即停工」续跑：留痕可回放（存结构 `attempt`/`max`，不存
+            // 渲染句——#169 T4-C）。resume 时据此可见「上一轮被续跑过几次」。
+            E::ContinueNoContract { attempt, max } => Some((
+                "run.continue_no_contract",
+                serde_json::json!({ "attempt": attempt, "max": max }),
+            )),
             _ => None,
         };
         if let Some((kind, payload)) = rec
@@ -782,6 +788,10 @@ pub struct RunOverrides {
     /// 父进程活着时派生的，崩溃恢复语义不适用 ⇒ 派生链打开一律 `true`。
     /// CLI 主面恒 `false`（缺省 ⇒ 现状字节级不变）。
     pub skip_recover: bool,
+    /// ADR-101：本 run 是 delegate 派生的**子代理 run** ⇒ `AgentLoop.delivery_guard = false`
+    /// （子 run 的最终答复是给父 run 的结果，不是四节交付契约；守卫若启用会把每个子
+    /// 代理至少多烧 `MAX_CONTINUE_WITHOUT_CONTRACT` 次模型请求）。缺省 `false` = 顶层。
+    pub subagent: bool,
     /// **ADR-033 D2（B 批次）**：子 Run 的 steer 排水口（`/send <handle>` 插话的
     /// 投递终点）。`None` = 未接线（现状零变化）；`Some` ⇒ [`run_once_with_prompt`]
     /// 把它接到 [`soxbot_core::agent::run::AgentLoop`] 的 `steer_source` seam——
@@ -2589,6 +2599,8 @@ fn run_delegate_child(
     child_overrides.model_spec = preferred;
     // C4（ADR-033 M2）：派生链一律 skip_recover（并行 open 时 recover 会误杀兄弟 Run）。
     child_overrides.skip_recover = true;
+    // ADR-101：子代理 run 不受「中途叙述即停工」守卫（答复形态天然非四节契约）。
+    child_overrides.subagent = true;
     // **ADR-033 D2（B 批次）**：steer 排水口（调用方注入 ⇒ `/send` 插话在子 Run
     // 轮边界排水；None = 单发语义不变）。
     child_overrides.steer_inbox = steer_inbox.clone();
@@ -4037,6 +4049,7 @@ pub fn run_once(
                 overrides.bg_kill.as_ref(),
                 overrides.session_model.as_deref(),
                 overrides.lane_c_allowed.as_ref(),
+                !overrides.subagent,
             );
             return Ok((
                 RunOnceOutcome {
@@ -4181,6 +4194,7 @@ pub fn run_once(
             overrides.bg_kill.as_ref(),
             overrides.session_model.as_deref(),
             overrides.lane_c_allowed.as_ref(),
+            !overrides.subagent,
         );
         {
             let n = dropped.load(std::sync::atomic::Ordering::SeqCst);
@@ -4794,6 +4808,7 @@ pub fn run_once_in_session(
             overrides.bg_kill.as_ref(),
             overrides.session_model.as_deref(),
             overrides.lane_c_allowed.as_ref(),
+            !overrides.subagent,
         );
         Ok(outcome)
     }); // scope 至此已 join 全部后台 worker（P1：scope 结束 = 强制 join，裁决 A）
@@ -5797,6 +5812,10 @@ impl RpcProjector {
             // 运行级自动续跑（Q6A）：同组（进程内呈现 + journal 留痕）。
             | RunEvent::LoopGuard { .. }
             | RunEvent::GuardianRestart { .. }
+            // 「中途叙述即停工」续跑：同组（进程内呈现 + journal 留痕——
+            // `run.continue_no_contract`；终局 `RunOutcome::Succeeded` 已随
+            // `RunStateChanged.detail` 上 wire）。
+            | RunEvent::ContinueNoContract { .. }
             // **S4**：看门狗判死 / 诚实暂停——同组（进程内呈现 + journal 留痕；
             // 终局 `RunOutcome::Failed` 已随 `RunStateChanged.detail` 上 wire）。
             | RunEvent::RunStallDetected { .. }
@@ -5904,6 +5923,7 @@ pub fn run_once_with_selected(
         None, // 兼容入口无 kill 通道（现状零变化）
         None, // 兼容入口无会话语境 ⇒ 无 session_model（现状零变化）
         None, // 兼容入口无会话 ⇒ 无 Lane C 会话记忆（现状零变化）
+        true, // ADR-101：兼容入口 = 顶层交互 ⇒ 守卫启用
     )
 }
 
@@ -5993,6 +6013,8 @@ pub fn run_once_with_prompt(
     // **会话级 Lane C 记忆**：业主按 `a` 记住的难逆命令文本（会话持有、每轮同一 `Arc`）。
     // `None` = 每轮自建临时表（旧行为，仅本域内有效）。
     lane_c_allowed: Option<&std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>>,
+    // ADR-101：顶层交互 = `true`（守卫启用）；delegate 子代理 = `false`（见 `AgentLoop::delivery_guard`）。
+    delivery_guard: bool,
 ) -> RunOnceOutcome {
     let sandbox = if dangerously_bypass {
         match PathSandbox::new_relaxed(workspace) {
@@ -6261,6 +6283,8 @@ pub fn run_once_with_prompt(
         None
     };
     loop_.classifier = classifier.as_ref();
+    // ADR-101：子代理 run 关闭「中途叙述即停工」守卫。
+    loop_.delivery_guard = delivery_guard;
     // #173 M4（AC-5）：delegate seam → AgentLoop（执行核在 runtime 闭包；None = 未接线）。
     loop_.delegate_executor = delegate;
     // ADR-033 M2：批量 seam → AgentLoop（tasks 数组分派面；None ⇒ tasks 拒文本）。
@@ -8746,7 +8770,7 @@ data: [DONE]\n\n"
             }
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线完成\\n1. 已做：完成任务。\\n2. 改动：无。\\n3. 下一步：无。\\n4. 选项：A. 确认。\"}}}}]}}\n\n\
 data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
 data: [DONE]\n\n"
             )
@@ -8955,7 +8979,7 @@ data: [DONE]\n\n"
             }
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线完成\\n1. 已做：完成任务。\\n2. 改动：无。\\n3. 下一步：无。\\n4. 选项：A. 确认。\"}}}}]}}\n\n\
 data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
 data: [DONE]\n\n"
             )
@@ -9150,7 +9174,7 @@ data: [DONE]\n\n"
             }
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-data: {{\"choices\":[{{\"delta\":{{\"content\":\"续跑轮完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"续跑轮完成\\n1. 已做：完成任务。\\n2. 改动：无。\\n3. 下一步：无。\\n4. 选项：A. 确认。\"}}}}]}}\n\n\
 data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
 data: [DONE]\n\n"
             )
@@ -9360,7 +9384,7 @@ data: [DONE]\n\n"
                     .to_string();
             }
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-data: {\"choices\":[{\"delta\":{\"content\":\"轮次完成\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"轮次完成\\n1. 已做：完成任务。\\n2. 改动：无。\\n3. 下一步：无。\\n4. 选项：A. 确认。\"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n"
                 .to_string()
@@ -9559,7 +9583,7 @@ data: [DONE]\n\n"
             }
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线收尾\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线收尾\\n1. 已做：完成任务。\\n2. 改动：无。\\n3. 下一步：无。\\n4. 选项：A. 确认。\"}}}}]}}\n\n\
 data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
 data: [DONE]\n\n"
             )
@@ -9776,7 +9800,7 @@ data: [DONE]\n\n"
             }
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线完成\"}}}}]}}\n\n\
+data: {{\"choices\":[{{\"delta\":{{\"content\":\"主线完成\\n1. 已做：完成任务。\\n2. 改动：无。\\n3. 下一步：无。\\n4. 选项：A. 确认。\"}}}}]}}\n\n\
 data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
 data: [DONE]\n\n"
             )
@@ -9980,7 +10004,7 @@ data: [DONE]\n\n"
             // ★ 注意：本臂不经 format!（.to_string() 直返）⇒ 花括号写字面 `{`，
             //   不得沿用 format! 形态的 `{{`（会原样落线 = 坏 JSON，实测踩中）。
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
-data: {\"choices\":[{\"delta\":{\"content\":\"主线完成\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"主线完成\\n1. 已做：完成任务。\\n2. 改动：无。\\n3. 下一步：无。\\n4. 选项：A. 确认。\"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n"
                 .to_string()
@@ -11709,7 +11733,7 @@ data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_r2\",\"function\"
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
 data: [DONE]\n\n";
         let sse_final = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-data: {\"choices\":[{\"delta\":{\"content\":\"无角色续跑回复\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"无角色续跑回复\\n1. 已做：完成任务。\\n2. 改动：无。\\n3. 下一步：无。\\n4. 选项：A. 确认。\"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n";
         let server = std::thread::spawn(move || {
@@ -14516,7 +14540,7 @@ data: [DONE]\n\n"
                     .to_string();
             }
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-data: {\"choices\":[{\"delta\":{\"content\":\"主线完成\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"主线完成\\n1. 已做：完成任务。\\n2. 改动：无。\\n3. 下一步：无。\\n4. 选项：A. 确认。\"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n"
                 .to_string()
@@ -15113,7 +15137,7 @@ mod t197_intent_routing_tests {
 
     /// SSE 单应答（#106 判例）。
     const SSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
-data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"好\\n1. 已做：完成任务。\\n2. 改动：无。\\n3. 下一步：无。\\n4. 选项：A. 确认。\"}}]}\n\n\
 data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
 data: [DONE]\n\n";
 

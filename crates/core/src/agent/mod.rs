@@ -51,7 +51,9 @@ pub use guardian::{
     BASE_BACKOFF_SECS, GuardianDecision, GuardianLedger, MAX_RESTARTS, restart_backoff_secs,
 };
 pub use report::{RunReport, StopReason};
-pub use run::{AgentLoop, MAX_TOOL_ROUNDS, RETRY_BACKOFF, run_council};
+pub use run::{
+    AgentLoop, MAX_CONTINUE_WITHOUT_CONTRACT, MAX_TOOL_ROUNDS, RETRY_BACKOFF, run_council,
+};
 pub use supervisor::{IDLE_FAIL_SECS, IDLE_WARN_SECS, SupervisorVerdict, TaskSupervisor, TrackedKind};
 
 #[cfg(test)]

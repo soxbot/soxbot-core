@@ -139,6 +139,7 @@ const KNOWN_KINDS: &[&str] = &[
     "queued",
     "round.started",
     "run.cancelled",
+    "run.continue_no_contract",
     "run.failed",
     "run.finished",
     "run.started",
@@ -276,6 +277,7 @@ pub fn replay(events: &[EventRecord]) -> Result<ResumeState, ResumeError> {
             | "run.cancelled"
             | "run.failed"
             | "run.finished"
+            | "run.continue_no_contract"
             | "run.started"
             | "run.guardian_paused"
             | "run.notices"

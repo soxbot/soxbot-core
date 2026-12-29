@@ -5827,6 +5827,13 @@ catalog! { Key:
     AgToolCallUnparseable = { zh: "模型声明工具调用但未产出可解析的调用（协议错误）", en: "model declared a tool call but produced no parseable call (protocol error)", ja: "モデルがツール呼び出しを宣言したが解析可能な呼び出しがない（プロトコルエラー）" },
     /// agent（S2 终局零交付守卫）：上游以正常收尾信号结束却没交付任何正文/完整工具调用。
     AgEmptyDelivery = { zh: "本轮以正常收尾信号结束，但没有交付任何正文或完整的工具调用——已判失败（不谎报成功）", en: "the round ended with a normal finish signal but delivered no text and no complete tool call — judged as failed (no false success)", ja: "通常の終了信号で終わったが本文も完全なツール呼び出しも届きませんでした——失敗として判定（成功の偽装なし）" },
+    /// 纯文本回合「未交付即续跑」守卫：模型输出了一段正文但没带交付契约（四节编号报告），
+    /// 视为「中途叙述、任务未完成」⇒ 注入提醒并续跑（上限 {MAX} 次，第 {n} 次）。
+    AgContinueNoContract = { zh: "你刚才的回复只是一段中间叙述，不是交付：任务尚未完成就停工了。不要停下来等用户说「继续」——直接继续执行直到任务完成。若确有阻塞（需要业主决策 / 权限 / 缺信息），用交付契约（编号 1–4 四节）明确说明阻塞项；否则继续调用工具完成任务，最后再输出交付契约。（自动续跑 {}/{}）", en: "your last reply was an interim narrative, not a delivery: you stopped before the task was done. Do not stop and wait for the user to say \"continue\" — keep executing until the task is complete. If you are truly blocked (owner decision / permission / missing information), state the blocker explicitly using the delivery contract (numbered sections 1–4); otherwise keep calling tools to finish the task and emit the delivery contract only at the end. (auto-continue {}/{})", ja: "直前の返信は中間の説明であり成果物ではありません：タスクが完了していないのに停止しました。「続けて」と言われるのを待たず、完了まで実行を継続してください。本当にブロックされている場合（担当者の判断・権限・情報不足）だけ、成果物報告（番号 1〜4 の 4 項）でブロック要因を明示してください。それ以外はツール呼び出しを続けてタスクを完了し、最後に成果物報告を出力してください。（自動継続 {}/{}）" },
+    /// 「中途叙述即停工」续跑呈现：模型做过工具调用后只给了叙述、没有交付契约，
+    /// 主循环已注入提醒并续跑（第 {n}/{m} 次）。与 `AgGuardianRestart`（整轮错误
+    /// 后续跑 + 退避）不同源，文案不得混用。
+    AgContinueNoContractNotice = { zh: "⚠ 上一轮只是中间叙述、没有交付契约，已自动续跑（第 {}/{} 次）", en: "⚠ The last round was only an interim narrative, not a delivery — auto-continuing ({}/{})", ja: "⚠ 直前のターンが中間の説明のみで成果物報告がありません——自動継続中（{}/{} 回目）" },
     // 模型循环检测（业主 2026-11，Q7A）：先提醒、再中止。
     AgLoopRemind = { zh: "检测到循环：同一工具调用已连续重复 {} 次（{}）——换一个策略或换一个参数，不要重复同样的调用", en: "loop detected: the same tool call repeated {} times in a row ({}) — change your approach or its arguments, do not repeat the same call", ja: "ループ検出：同じツール呼び出しが {} 回連続で繰り返されています（{}）— 戦略または引数を変え、同じ呼び出しを繰り返さないこと" },
     AgLoopAbort = { zh: "模型陷入循环：同一工具调用连续重复 {} 次（{}）——已中止本轮", en: "model is looping: the same tool call repeated {} times in a row ({}) — run aborted", ja: "モデルがループに陥った：同じツール呼び出しが {} 回連続（{}）— 実行を中止" },

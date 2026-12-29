@@ -34,6 +34,56 @@ use super::verdict::{MAX_ATTEMPTS, UnitVerdict};
 /// 保留 10000 作为极端防失控兜底（死循环检测），实际不再阻断正常工作流。
 pub const MAX_TOOL_ROUNDS: usize = 10000;
 
+/// 「中途叙述即停工」自动续跑上限（**连续**纯叙述轮数，中间有工具轮即清零重算）。
+///
+/// 背景（业主 2026-11）：模型在任务未完成时输出一段进度叙述（无工具调用），主循环
+/// 按「纯文本回合 = 完成」收尾 ⇒ 用户每个 turn 都要手动说「继续」。本守卫把
+/// 「**做过工具调用之后**、有正文但无交付契约」的纯文本回合判为**未交付**，
+/// 注入提醒后续跑；**连续**叙述超过本上限仍无契约 ⇒ 接受为最终答复（防死循环）。
+/// 工具轮执行后计数清零：长任务里「做一段工具 → 进度叙述 → 再做一段工具」是常态，
+/// 按 run 内**累计**计数会让额度被进度叙述耗尽、任务中途被当作完成收尾。
+///
+/// 为什么要求 `executed > 0`：轻量问答（用户问一句、模型答一段，全程无工具调用）
+/// 本就不走交付契约，不得被强制续跑——否则每次普通提问都会白跑 3 次。
+pub const MAX_CONTINUE_WITHOUT_CONTRACT: usize = 3;
+
+/// 纯文本回合是否构成「交付」：以系统提示规定的交付契约为判据——
+/// 四节编号报告（1./2./3./4. 或 1)/2)/… 或 1、2、…）至少出现 **4 个**行首编号项。
+///
+/// 为什么用契约而不是「文本长度 / 语气」：契约是系统提示**明令**的收尾形态，
+/// 可机械判定、与语言无关；长度/语气判定会把一段长的中间叙述误判为交付。
+///
+/// 行首编号识别：可选列表符（`-`/`*`/`•`）、空白、数字 1–4、分隔符（`.`/`)`/`、`/`．`），
+/// 其后为非数字。四节齐 ⇒ 交付；否则 ⇒ 中途叙述。
+#[must_use]
+pub fn text_round_is_delivery(text: &str) -> bool {
+    let mut seen = [false; 4];
+    for raw in text.lines() {
+        let line = raw.trim_start_matches(['-', '*', '•', ' ']).trim_start();
+        let Some(d) = line.chars().next() else {
+            continue;
+        };
+        let Some(n) = d.to_digit(10) else {
+            continue;
+        };
+        if !(1..=4).contains(&n) {
+            continue;
+        }
+        let mut rest = line[d.len_utf8()..].chars();
+        match rest.next() {
+            Some(sep @ ('.' | ')' | '、' | '．')) => {
+                // `1.5` 之类的小数不是编号：分隔符后不得紧跟数字。
+                if sep == '.' && rest.next().is_some_and(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                seen[(n - 1) as usize] = true;
+            }
+            _ => {}
+        }
+    }
+    seen.iter().all(|s| *s)
+}
+
 /// agent 执行循环（各依赖由调用方注入——T9/T11 装配）。
 pub struct AgentLoop<'a> {
     /// 系统前缀（T4 六层装配的层 1–5 join）。
@@ -102,6 +152,11 @@ pub struct AgentLoop<'a> {
     /// 进入 run loop 后不可增删（类型层面无 mutation API）。缺省空 registry =
     /// 直通 = 零配置字节级不变（TC-2 判据）。
     pub pre_step: crate::agent::admission::PreStepRegistry,
+    /// ADR-101：「中途叙述即停工」续跑守卫开关。`true`（缺省）= 顶层交互语义——工具轮后
+    /// 无契约的纯文本轮入史 + 提醒 + 续跑；`false` = 子代理 run（delegate 派生的子 Run
+    /// 经 `runtime::run_once` 同一入口，其最终答复是给父 run 的结果而非四节契约，
+    /// 守卫若启用会把每个子代理至少多烧 `MAX_CONTINUE_WITHOUT_CONTRACT` 次模型请求）。
+    pub delivery_guard: bool,
     /// #169 T4-E（AC-7）：本轮**生效语言**——工具错误回传模型时按它取词。
     ///
     /// 缺省 [`crate::i18n::Lang::Zh`]（`new` 不传 ⇒ 与迁移前逐字节一致）；生产路径经
@@ -557,6 +612,7 @@ impl<'a> AgentLoop<'a> {
             skills: None,
             steer_source: None,
             pre_step: crate::agent::admission::PreStepRegistry::empty(),
+            delivery_guard: true,
             lang: crate::i18n::Lang::Zh,
             mode: crate::session::model::SessionMode::Normal,
             code_tool: None,
@@ -721,6 +777,9 @@ impl<'a> AgentLoop<'a> {
         let mut thinking_now = self.thinking;
         // B3 台账：降档重试次数（与 retry_total 分列——换参 ≠ 原样重发，ADR-041）。
         let mut degrade_total: u32 = 0;
+        // 「中途叙述即停工」续跑计数（**最近连续**无契约叙述轮数；工具轮后清零，
+        // 见 MAX_CONTINUE_WITHOUT_CONTRACT）。
+        let mut continue_total: u32 = 0;
         let limit = self.model.caps.context_window;
         // **#auto-compact-fix（2026-11）**：本 Run 内自动压缩累计成本（run 级局部——
         // 轮边界 seam 触发时累加；`finish` 经参数带出写进 RunReport。声明在 plan
@@ -1435,6 +1494,44 @@ impl<'a> AgentLoop<'a> {
                         if crate::provider::stream_contract::DeliveryGoal::Either
                             .is_met(!round_text.is_empty(), tool_call_complete)
                         {
+                            // **「中途叙述即停工」守卫**（业主 2026-11）：有正文但不是
+                            // 交付契约（四节编号报告）⇒ 模型把进度叙述当成了最终答复，
+                            // 任务并没做完。不在这里收尾：把叙述入史 + 注入提醒，续跑。
+                            // 上限 MAX_CONTINUE_WITHOUT_CONTRACT：**连续**无契约叙述
+                            // 达上限即接受为最终答复（防死循环；轻量对话不走契约也
+                            // 不该被无限续）。「连续」以工具轮为界：中间执行过工具
+                            // ⇒ 计数清零重算——长任务里模型每做完一段工具就叙述一次
+                            // 进度是常态，按**累计**计会让额度被进度叙述耗尽，之后
+                            // 任何一次中途叙述都被收尾成 `completed`（Linux 会话被迫
+                            // 手动「继续」的根因）。
+                            // 仅对**纯文本**回合生效（tool_call_complete 为真时它本就走了
+                            // 工具轮分支，到不了这里）。
+                            if self.delivery_guard
+                                && executed > 0
+                                && !round_text.is_empty()
+                                && !text_round_is_delivery(&round_text)
+                                && (continue_total as usize) < MAX_CONTINUE_WITHOUT_CONTRACT
+                            {
+                                continue_total += 1;
+                                // 不静默（ADR-018）：专用事件——呈现面据此显示
+                                // 「未交付续跑 n/m」，与错误续跑 `GuardianRestart`
+                                // 的语义（错误终局 + 退避）严格区分。
+                                on_event(&RunEvent::ContinueNoContract {
+                                    attempt: continue_total,
+                                    max: MAX_CONTINUE_WITHOUT_CONTRACT as u32,
+                                });
+                                let reminder = Key::AgContinueNoContract.render(
+                                    self.lang,
+                                    &[
+                                        &continue_total.to_string(),
+                                        &MAX_CONTINUE_WITHOUT_CONTRACT.to_string(),
+                                    ],
+                                );
+                                messages.push(ChatMessage::new(Role::Assistant, std::mem::take(&mut round_text)));
+                                messages.push(ChatMessage::new(Role::User, reminder));
+                                // 新逻辑请求（历史已变）⇒ 走完整轮次：rounds 递增、准入、轮首事件。
+                                continue;
+                            }
                             stop = crate::agent::report::StopReason::Completed;
                             RunOutcome::Succeeded
                         } else {
@@ -1944,6 +2041,9 @@ impl<'a> AgentLoop<'a> {
             if let Some(reminder) = loop_reminder {
                 messages.push(ChatMessage::new(Role::User, reminder));
             }
+            // 本轮执行过工具 ⇒ 无契约叙述计数清零（「连续」语义；守卫按**连续**
+            // 叙述轮数计，不被进度叙述耗尽额度——Linux 会话中途停下的根因）。
+            continue_total = 0;
         }
         self.finish(
             outcome,
@@ -2524,6 +2624,10 @@ mod tests {
     use crate::tools::approval::AllowAllGate;
     use std::sync::atomic::AtomicUsize;
 
+    /// 测试用四节交付契约正文（满足 `text_round_is_delivery`）。
+    /// 做过工具调用的 run，收尾文本必须长这样，否则触发「中途叙述即停工」续跑。
+    const CONTRACT_TEXT: &str = "\n1. 已做：写入文件。\n2. 改动：a.txt\n3. 下一步：无。\n4. 选项：A. 确认。";
+
     /// 脚本化 transport：按轮次回放 SSE 文本（走真实解析路径），记录请求。
     struct ScriptedTransport {
         rounds: Vec<String>,
@@ -2900,7 +3004,7 @@ mod tests {
                 sse_tool_call(0, Some("call_1"), Some("tool_search"), &search_args),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("已加载 fetch"), sse_done("stop")),
+            format!("{}{}{}", sse_content("已加载 fetch"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let exp = crate::exposure::ExposureConfig::from_json(&serde_json::json!({
             "fetch": "deferred"
@@ -3483,7 +3587,7 @@ mod tests {
                 ),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("完成。"), sse_done("stop")),
+            format!("{}{}{}", sse_content("完成。"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -3548,7 +3652,7 @@ mod tests {
                 sse_tool_call(0, Some("call-1"), Some("fs_write"), &args.to_string()),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("写好了。\n更多细节"), sse_done("stop")),
+            format!("{}{}", sse_content("写好了。\n更多细节\n1. 已做：写入 a.txt。\n2. 改动：a.txt\n3. 下一步：无。\n4. 选项：A. 确认。"), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -3569,8 +3673,9 @@ mod tests {
         assert_eq!(report.outcome, RunOutcome::Succeeded);
         assert_eq!(report.rounds, 2);
         assert_eq!(
-            report.final_answer, "写好了。\n更多细节",
-            "final_answer = 最后一段非空轮次"
+            report.final_answer,
+            "写好了。\n更多细节\n1. 已做：写入 a.txt。\n2. 改动：a.txt\n3. 下一步：无。\n4. 选项：A. 确认。",
+            "final_answer = 最后一段非空轮次（含交付契约，非工具轮前的前言）"
         );
         assert!(
             report.final_text.contains("我先写个文件。"),
@@ -3601,7 +3706,7 @@ mod tests {
                 sse_tool_call(0, Some("call-9"), Some("fs_write"), &args.to_string()),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("好了"), sse_done("stop")),
+            format!("{}{}{}", sse_content("好了"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -3750,7 +3855,8 @@ mod tests {
                 sse_tool_call(0, Some("call-1"), Some("fs_write"), &args.to_string()),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("已写入"), sse_done("stop")),
+            // 做过工具调用的 run，收尾文本必须带交付契约（「中途叙述即停工」守卫）。
+            format!("{}{}", sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -3842,7 +3948,7 @@ mod tests {
                 sse_tool_call(0, Some("c1"), Some("fs_write"), &args.to_string()),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("已换方案"), sse_done("stop")),
+            format!("{}{}{}", sse_content("已换方案"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -3894,7 +4000,7 @@ mod tests {
                 sse_tool_call(0, Some("c1"), Some("bash"), &args.to_string()),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("改用 fs 完成"), sse_done("stop")),
+            format!("{}{}{}", sse_content("改用 fs 完成"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -4025,7 +4131,7 @@ mod tests {
                 sse_tool_call(0, Some("c1"), Some("bash"), &args.to_string()),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("改用 fs 完成"), sse_done("stop")),
+            format!("{}{}{}", sse_content("改用 fs 完成"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -4404,7 +4510,7 @@ mod tests {
                 sse_tool_call(0, Some("c"), Some("fs_write"), &args.to_string()),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("ok"), sse_done("stop")),
+            format!("{}{}{}", sse_content("ok"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -4457,7 +4563,7 @@ mod tests {
                 sse_tool_call(1, Some("c1"), Some("fs_list"), &list_args.to_string()),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("完成"), sse_done("stop")),
+            format!("{}{}{}", sse_content("完成"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -4879,8 +4985,9 @@ mod tests {
                     sse_done("tool_calls")
                 ),
                 format!(
-                    "{}{}",
+                    "{}{}{}",
                     sse_content("综合 council 意见完成。"),
+                    sse_content(CONTRACT_TEXT),
                     sse_done("stop")
                 ),
             ],
@@ -4892,9 +4999,9 @@ mod tests {
                 ),
                 format!("{}{}", sse_content("DECLINED: 信息不足"), sse_done("stop")),
                 format!(
-                    "{}{}",
+                    "{}{}{}",
                     sse_content("成员三：简洁性视角意见。"),
-                    sse_done("stop")
+                    sse_content(CONTRACT_TEXT), sse_done("stop")
                 ),
             ],
         );
@@ -4988,7 +5095,7 @@ mod tests {
                     sse_tool_call(0, Some("call-1"), Some("council"), "{}"),
                     sse_done("tool_calls")
                 ),
-                format!("{}{}", sse_content("收到失败后完成。"), sse_done("stop")),
+                format!("{}{}{}", sse_content("收到失败后完成。"), sse_content(CONTRACT_TEXT), sse_done("stop")),
             ],
             vec![],
         );
@@ -5148,12 +5255,12 @@ mod tests {
                     sse_tool_call(0, Some("call-1"), Some("advisor"), "{}"),
                     sse_done("tool_calls")
                 ),
-                format!("{}{}", sse_content("综合意见后完成。"), sse_done("stop")),
+                format!("{}{}{}", sse_content("综合意见后完成。"), sse_content(CONTRACT_TEXT), sse_done("stop")),
             ],
             vec![format!(
-                "{}{}",
+                "{}{}{}",
                 sse_content("这是我的意见。"),
-                sse_done("stop")
+                sse_content(CONTRACT_TEXT), sse_done("stop")
             )],
         );
         let registry = Registry::build();
@@ -5284,7 +5391,7 @@ mod tests {
                 sse_tool_call(0, Some("call-1"), Some("advisor"), "{}"),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("继续完成。"), sse_done("stop")),
+            format!("{}{}{}", sse_content("继续完成。"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ];
         // Reviewed
         {
@@ -5329,9 +5436,9 @@ mod tests {
             let transport = DualTransport::new(
                 main.clone(),
                 vec![format!(
-                    "{}{}",
+                    "{}{}{}",
                     sse_content("DECLINED: 信息不足，无法判断"),
-                    sse_done("stop")
+                    sse_content(CONTRACT_TEXT), sse_done("stop")
                 )],
             );
             let mut loop_ = AgentLoop::new(
@@ -5438,12 +5545,12 @@ mod tests {
                 sse_tool_call(0, Some("call-1"), Some("advisor"), "{}"),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("继续完成。"), sse_done("stop")),
+            format!("{}{}{}", sse_content("继续完成。"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ];
         // advisor 前 2 次 send 失败（可重试），第 3 次成功。
         let transport = DualTransport::new(
             main,
-            vec![format!("{}{}", sse_content("这是建议。"), sse_done("stop"))],
+            vec![format!("{}{}{}", sse_content("这是建议。"), sse_content(CONTRACT_TEXT), sse_done("stop"))],
         )
         .with_adv_fail_first(2);
         let mut loop_ = AgentLoop::new(
@@ -5678,7 +5785,7 @@ mod tests {
                 sse_tool_call(0, Some("call-1"), Some("code"), &script),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("完成。"), sse_done("stop")),
+            format!("{}{}{}", sse_content("完成。"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -5774,7 +5881,7 @@ mod tests {
                 sse_tool_call(0, Some("call-1"), Some("code"), &script),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("完成。"), sse_done("stop")),
+            format!("{}{}{}", sse_content("完成。"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -5858,7 +5965,7 @@ mod tests {
                 sse_tool_call(0, Some("call-1"), Some("code"), &script),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("完成。"), sse_done("stop")),
+            format!("{}{}{}", sse_content("完成。"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -7092,7 +7199,7 @@ mod tests {
                     // round 2 重试：成功收尾
                     2 => Ok(ChatStream::from_sse_text(
                         crate::provider::config::Api::OpenAiCompletions,
-                        &format!("{}{}", sse_content("已写入"), sse_done("stop")),
+                        &format!("{}{}{}", sse_content("已写入"), sse_content(CONTRACT_TEXT), sse_done("stop")),
                     )),
                     _ => panic!("请求计数超脚本（重试门控失效？）"),
                 }
@@ -7549,7 +7656,7 @@ mod tests {
                 ),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("收尾"), sse_done("stop")),
+            format!("{}{}{}", sse_content("收尾"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -7930,7 +8037,7 @@ mod tests {
                 ),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("收尾"), sse_done("stop")),
+            format!("{}{}{}", sse_content("收尾"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -8041,7 +8148,7 @@ mod tests {
                 ),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("已后台启动"), sse_done("stop")),
+            format!("{}{}{}", sse_content("已后台启动"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -8129,7 +8236,7 @@ mod tests {
                 ),
                 sse_done("tool_calls")
             ),
-            format!("{}{}", sse_content("收到"), sse_done("stop")),
+            format!("{}{}{}", sse_content("收到"), sse_content(CONTRACT_TEXT), sse_done("stop")),
         ]);
         let registry = Registry::build();
         let cfg = BashConfig::default();
@@ -8322,7 +8429,11 @@ mod tests {
         );
     }
 
-    /// **S2 ②（防误伤·正文臂）**：正文非空 ⇒ 仍 Succeeded。
+    /// **S2 ②（防误伤·正文臂）**：正文非空 ⇒ 不判零交付失败。
+    ///
+    /// 「中途叙述即停工」守卫（业主 2026-11）只对**做过工具调用**的 run 生效
+    ///（`executed > 0`）：本测试全程无工具 ⇒ 轻量问答形态，非契约正文直接 Succeeded，
+    /// **不得**被强制续跑（否则每次普通提问都白跑 3 次）。
     #[test]
     fn s2_nonempty_text_still_succeeds() {
         let (_d, sandbox) = fixture();
@@ -8344,16 +8455,305 @@ mod tests {
             &cfg,
         );
         let cancel = AtomicBool::new(false);
-        let mut on_event = |_e: &RunEvent| {};
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
         let report = loop_.run("目标", &cancel, &mut on_event);
         assert_eq!(
             report.outcome,
             RunOutcome::Succeeded,
-            "有正文 ⇒ 交付成立，不得误伤"
+            "有正文 ⇒ 交付成立，不得误伤为失败"
         );
         assert_eq!(
             report.stop_reason,
             crate::agent::report::StopReason::Completed
+        );
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            1,
+            "无工具调用的纯问答不得触发续跑"
+        );
+        let ev = ev_iter(&collector);
+        assert!(
+            !ev.iter().any(|e| matches!(
+                e,
+                RunEvent::GuardianRestart { .. } | RunEvent::ContinueNoContract { .. }
+            )),
+            "轻量问答不得出现任何续跑事件：{ev:?}"
+        );
+    }
+
+    /// **「中途叙述即停工」守卫 ①（续跑后完成）**：第 1 轮调工具；第 2 轮模型只写了
+    /// 进度叙述、没带交付契约 ⇒ 不收尾：叙述入史 + 提醒入史 + 续跑；第 3 轮模型
+    /// 给出四节交付契约 ⇒ Completed。这是业主「每个 turn 都停、无法连续工作」问题的
+    /// 直接回归测试。删掉守卫本测试必红（第 2 轮就 Completed，请求只有 2 次）。
+    #[test]
+    fn narrative_without_contract_auto_continues_until_delivery() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "产物"});
+        let narrative = "我已经看完了相关代码，接下来准备动手修改。";
+        let contract = "本轮汇报：\n1. 已做：修复了主循环收尾判定。\n2. 改动：crates/core/src/agent/run.rs\n3. 下一步：跑门禁。\n4. 选项：A. 直接提交。";
+        assert!(!text_round_is_delivery(narrative), "前置：叙述不是契约");
+        assert!(text_round_is_delivery(contract), "前置：四节齐 = 契约");
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("call-1"), Some("fs_write"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}", sse_content(narrative), sse_done("stop")),
+            format!("{}{}", sse_content(contract), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("把任务做完", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.stop_reason, crate::agent::report::StopReason::Completed);
+        assert_eq!(transport.served.load(Ordering::SeqCst), 3, "叙述轮不得收尾，必须续跑");
+        // 事件面：恰 1 次 ContinueNoContract（专用事件，不静默）；错误续跑事件
+        // GuardianRestart 此时不得出现（语义不同——未交付 ≠ 轮终局错误）。
+        let ev = ev_iter(&collector);
+        let restarts = ev
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    RunEvent::ContinueNoContract {
+                        attempt: 1,
+                        max: 3
+                    }
+                )
+            })
+            .count();
+        assert_eq!(restarts, 1, "续跑事件恰一次：{ev:?}");
+        assert!(
+            !ev.iter().any(|e| matches!(e, RunEvent::GuardianRestart { .. })),
+            "未交付续跑不得冒充错误续跑：{ev:?}"
+        );
+        // 历史面：第 2 次请求必须携带「assistant 叙述 + user 提醒」，否则模型不知道要继续。
+        let seen = transport.seen.lock().expect("seen");
+        assert_eq!(seen.len(), 3);
+        let req2 = &seen[2].messages;
+        let pos_narr = req2
+            .iter()
+            .position(|m| m.role == Role::Assistant && m.text_ref() == narrative)
+            .expect("第 3 次请求应含叙述轮文本");
+        let pos_remind = req2
+            .iter()
+            .position(|m| m.role == Role::User && m.text_ref().contains("继续"))
+            .expect("第 3 次请求应含续跑提醒");
+        assert!(pos_narr < pos_remind, "提醒必须紧跟在叙述之后");
+    }
+
+    /// **「中途叙述即停工」守卫 ②（判据本体）**：契约判定与语言/编号风格无关，
+    /// 且不把小数、1–3 节、纯数字行误判为契约。
+    #[test]
+    fn text_round_is_delivery_recognizes_four_section_contract_only() {
+        // 四节齐：`.` / `)` / `、` / 中文括号 / 带列表符。
+        assert!(text_round_is_delivery("1. a\n2. b\n3. c\n4. d"));
+        assert!(text_round_is_delivery("1) a\n2) b\n3) c\n4) d"));
+        assert!(text_round_is_delivery("1、a\n2、b\n3、c\n4、d"));
+        assert!(text_round_is_delivery("- 1. a\n- 2. b\n* 3. c\n• 4. d"));
+        assert!(text_round_is_delivery("**交付契约**\n\n1. **本轮做了什么** …\n2. **改动了什么** …\n3. **下一步** …\n4. **选项** …"));
+        // 不齐 / 中途叙述 / 小数 / 编号后紧跟数字。
+        assert!(!text_round_is_delivery(""));
+        assert!(!text_round_is_delivery("我先看看代码，然后动手。"));
+        assert!(!text_round_is_delivery("1. a\n2. b\n3. c"), "三节不算");
+        assert!(!text_round_is_delivery("版本 1.5 和 2.0 以及 3.0 和 4.0"), "小数不是编号");
+        assert!(!text_round_is_delivery("1 a\n2 b\n3 c\n4 d"), "无分隔符不算");
+        assert!(!text_round_is_delivery("10. a\n20. b\n30. c\n40. d"), "两位数不是 1–4");
+        // 实际样本（journal seq 629 那类）：有编号但不到四节 ⇒ 中途叙述。
+        assert!(!text_round_is_delivery("所有守卫标准现已明确：\n1. 第一条\n2. 第二条\n接下来我会继续。"));
+    }
+
+    /// **「中途叙述即停工」守卫 ③（上限兜底）**：连续 4 轮叙述、无任何契约 ⇒
+    /// 恰续跑 3 次（`MAX_CONTINUE_WITHOUT_CONTRACT`）后接受最后一轮为最终答复，
+    /// ADR-101：子代理 run（`delivery_guard = false`）——工具轮后的无契约叙述**直接**
+    /// 接受为最终答复：零 `ContinueNoContract` 事件、零额外模型请求（1 工具 + 1 叙述 = 2 次）。
+    /// 钉住「守卫只管顶层交互」：子代理的答复形态天然非四节契约，守卫若启用会把每个
+    /// 子代理至少多烧 `MAX_CONTINUE_WITHOUT_CONTRACT` 次模型请求。
+    #[test]
+    fn subagent_delivery_guard_off_accepts_narrative_without_continuing() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "产物"});
+        let rounds: Vec<String> = vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("call-1"), Some("fs_write"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!(
+                "{}{}",
+                sse_content("子任务完成：已写入 a.txt。"),
+                sse_done("stop")
+            ),
+        ];
+        let transport = ScriptedTransport::new(rounds);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let mut loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        loop_.delivery_guard = false;
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("子任务", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            2,
+            "子代理守卫关闭：叙述直接放行，不得续跑"
+        );
+        assert!(
+            ev_iter(&collector)
+                .iter()
+                .all(|e| !matches!(e, RunEvent::ContinueNoContract { .. })),
+            "子代理守卫关闭：零 ContinueNoContract 事件"
+        );
+    }
+
+    /// 不死循环（第 4 次请求仍叙述 ⇒ 收尾 Completed，共 5 次请求：1 工具 + 4 叙述）。
+    #[test]
+    fn narrative_without_contract_stops_after_cap_and_accepts_final() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let args = serde_json::json!({"path": "a.txt", "content": "产物"});
+        let narrative = "我已经看完了相关代码，接下来准备动手修改。";
+        let mut rounds: Vec<String> = vec![format!(
+            "{}{}",
+            sse_tool_call(0, Some("call-1"), Some("fs_write"), &args.to_string()),
+            sse_done("tool_calls")
+        )];
+        for _ in 0..4 {
+            rounds.push(format!("{}{}", sse_content(narrative), sse_done("stop")));
+        }
+        let transport = ScriptedTransport::new(rounds);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("把任务做完", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.stop_reason, crate::agent::report::StopReason::Completed);
+        assert_eq!(
+            transport.served.load(Ordering::SeqCst),
+            5,
+            "1 工具轮 + 4 叙述轮（上限 3 次续跑后第 4 叙述接受为最终答复）"
+        );
+        let ev = ev_iter(&collector);
+        let attempts: Vec<u32> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ContinueNoContract { attempt, .. } => Some(*attempt),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            attempts,
+            vec![1, 2, 3],
+            "续跑恰 MAX_CONTINUE_WITHOUT_CONTRACT 次、attempt 递增：{attempts:?}"
+        );
+    }
+
+    /// **「中途叙述即停工」守卫 ④（交错形态·回归）**：叙述与工具轮交错
+    /// （叙述→工具→叙述→工具…）⇒ 工具轮清零计数 ⇒ **累计**续跑次数可超过上限，
+    /// 每次叙述都应续跑（attempt 恒为 1），任务不中途收尾。
+    /// 实测样本（Linux 会话 seq 10480 段）：每段 10–20 工具轮后一段进度叙述，
+    /// 累计计数下第 4 次叙述即被 `completed` 收尾 ⇒ 用户须手动「继续」。
+    #[test]
+    fn narrative_interleaved_with_tools_never_exhausts_continue_budget() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let narrative = "这一段工具做完了，接下来继续下一段。";
+        let mut rounds: Vec<String> = Vec::new();
+        let mut tool_round = |rounds: &mut Vec<String>, i: usize| {
+            let args = serde_json::json!({"path": format!("a{i}.txt"), "content": "产物"});
+            rounds.push(format!(
+                "{}{}",
+                sse_tool_call(0, Some(&format!("call-{i}")), Some("fs_write"), &args.to_string()),
+                sse_done("tool_calls")
+            ));
+        };
+        // 1 工具轮 + 4 个（叙述→工具轮）交错，最后以交付契约收尾。
+        tool_round(&mut rounds, 0);
+        for i in 1..=4 {
+            rounds.push(format!("{}{}", sse_content(narrative), sse_done("stop")));
+            tool_round(&mut rounds, i);
+        }
+        rounds.push(format!(
+            "{}{}",
+            sse_content("1. 做了什么\n2. 改动\n3. 下一步\n4. 选项"),
+            sse_done("stop")
+        ));
+        let transport = ScriptedTransport::new(rounds);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("把任务做完", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        assert_eq!(report.stop_reason, crate::agent::report::StopReason::Completed);
+        // 1 初始工具 + 4×(叙述+工具) + 1 契约 = 10 次请求。
+        assert_eq!(transport.served.load(Ordering::SeqCst), 10);
+        let ev = ev_iter(&collector);
+        let attempts: Vec<u32> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ContinueNoContract { attempt, .. } => Some(*attempt),
+                _ => None,
+            })
+            .collect();
+        // 每次叙述续跑 1 次，共 4 次（超过 MAX_CONTINUE_WITHOUT_CONTRACT=3），
+        // 且工具轮清零 ⇒ attempt 恒为 1（连续计数，而非累计）。
+        assert_eq!(
+            attempts,
+            vec![1, 1, 1, 1],
+            "交错形态：工具轮清零 ⇒ 每次叙述 attempt=1，累计 4 次续跑不耗尽：{attempts:?}"
         );
     }
 

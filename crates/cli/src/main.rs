@@ -1087,6 +1087,7 @@ fn cmd_run_print(
         session_model: None,
         // ADR-033 M2：CLI 主面恒 false（缺省 ⇒ 现状字节级不变；派生链经 clone 后置 true）。
         skip_recover: false,
+        subagent: false, // ADR-101：CLI 主面恒顶层（守卫启用）
         // **#esc-stop-all（2026-11）**：-p 面无 TUI 跨线程取消需求 ⇒ 不接 kill 通道。
         bg_kill: None,
         steer_inbox: None,  // CLI 主面：无 /send 排水口（TUI 派生链专属）
@@ -1982,6 +1983,7 @@ fn run_tui_round(
         session_model: None,
         // ADR-033 M2：TUI 主面恒 false（同 CLI 主面口径）。
         skip_recover: false,
+        subagent: false, // ADR-101：CLI 主面恒顶层（守卫启用）
         // **ADR-033 M3**：intercom 共享 steer 队列（远端 /tell ⇒ 主 Run 轮边界排水；
         // None = intercom 未启用 ⇒ 既有行为）。
         steer_inbox: steer,
