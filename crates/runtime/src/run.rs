@@ -7393,8 +7393,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 测试夹具：`retryMaxAttempts: 0` 关闭自动重试。脚本耗尽 ⇒ `Network` 错误走生产退避
-    /// （1+2+4s），不测重试的测试会白等 7s；测重试的测试自行注入 attempts/backoff。
+    /// 测试夹具：`retryMaxAttempts: 3`——保持生产默认语义（`tc_b7_1`/`tc_ac10_1`
+    /// 断言重试耗尽路径）。退避耗尽的测试会真实等待 1+2+4s，属可接受代价；
+    /// ADR-102 曾误改为 0 关重试，导致上述两个测试失效（回归，见 fastlane）。
     fn config() -> Config {
         Config::from_json_validated(
             r#"{
@@ -7406,7 +7407,7 @@ mod tests {
                 "approval": { "mode": "ask" },
                 "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
                 "logging": { "level": "info", "dir": "~/.soxbot/logs" },
-                "retryMaxAttempts": 0
+                "retryMaxAttempts": 3
             }"#,
         )
         .expect("黄金形状配置")
