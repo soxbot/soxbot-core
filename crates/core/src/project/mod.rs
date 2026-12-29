@@ -6,12 +6,14 @@
 //! - `wake`（T5）：Wake 去重/预算、事件订阅投递、Relay 唤醒、等待巡检。
 //! - `notify`（T6）：通知三分类、在场三态、quiet/time-limit/catch-up 汇报策略。
 //! - `context`（T7）：Project registry、显式知识边界、上下文优先级与 provenance。
-//! - 后续：T8 Project Memory、T9 持久化与迁移。
+//! - `memory`（T8）：Project Memory 主题唯一文档、来源信任边界、OCC 与冲突解决。
+//! - 后续：T9 持久化与迁移。
 
 /// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
 pub const NAME: &str = "project";
 
 pub mod context;
+pub mod memory;
 pub mod model;
 pub mod notify;
 pub mod turn;
@@ -20,6 +22,16 @@ pub mod wake;
 pub use context::{
     plan_context, ContextError, ContextItem, ContextPlan, ContextSourceKind, DroppedContext,
     KnowledgeDenial, ProjectRegistry, ProjectSpec,
+};
+pub use memory::{
+    can_reach_terminal, confirm_policy, effective_status, injection_note, is_version_token,
+    listing_is_data_only, may_inject, parse_if_version, preview_of, render_listing,
+    requires_reverify, resolve_conflict, store_policy, stricter_policy, transition, trust_for,
+    version_token, ConflictResolution, ConfirmPolicy, IfVersion, MemoryAudience, MemoryEntry,
+    MemoryError, MemoryEvent, MemoryIndexItem, MemoryLimits, MemoryOrigin, MemoryRisk,
+    MemoryStatus, MemoryStore, MemoryTrust, MemoryWrite, MemoryWriteOutcome, StorePolicy,
+    LISTING_HEADER, MEMORY_DESCRIPTION_MAX_CHARS, MEMORY_DOC_MAX_BYTES, PREVIEW_MAX_CHARS,
+    VERSION_TOKEN_LEN,
 };
 pub use model::{
     ContractError, DispatchEnvelope, DispatchIssuer, DispatchLedger, DispatchReceipt,

@@ -29,19 +29,19 @@
 | F10 | 阻塞定义：只有缺少用户介入无法继续才算 Needs you；先自行解决再汇报 | §3–§4（两条 blockquote） | **T6 已落判定层**：`Waiting{User}` ⇒ Needs you，`Waiting{Wake}`/`Waiting{Relay}` ⇒ 静默（Coordinator 自己让它重新运转），`Outcome{Failed}` 复用 T3 `plan_recovery`（还能重试 ⇒ 静默）；`guardian.rs`/`supervisor.rs` 的停滞守卫不受影响 | 🟡（判定层已落） |
 | F11 | 汇报过滤：进展沉默 / 已开始跳过 / 混合消息只报必做部分 / 用户在目标 Thread 中不重复 / 已交付直接给结果 / 附件走 `attached_outputs` / 无法恢复且用户也无解则告知无需行动 / 不重复已报 | §5 | **T6 已落判定层**：八条规则全部落进 `classify` + `decide` + `ReportLedger`（`project/notify.rs`）；`Report.artifacts` 承载「附件走 `attached_outputs`」；无 UI 呈现 | 🟡（判定层已落） |
 | F12 | 用户在场三态：Active Conversation（最近 1 分钟发言）/ Present（单任务及时、多任务 Batch）/ Away（>30 分钟无发言，暂缓全部更新） | §6 | **T6 已落判定层**：`Presence` 三态 + `classify_presence` + `NotificationThresholds`（默认 1 分钟 / 30 分钟，可注入）+ `decide` 的 `Hold` 分支（`project/notify.rs`）；阈值消费仍待 T9 接 `JournalLine::Message.ts_ms` | 🟡（判定层已落） |
-| F13 | Project Memory 记「换全新 Agent 还需重新询问用户」的事实 | §1 | 无 Project Memory；`LearnedConstraint`（`agent/learning_edge.rs:49`）是失败结算蒸馏出的行为约束，`text` ≤ `CONSTRAINT_MAX`，存于 `<soxbot_home>/constraints.json`，与「项目事实」不是一回事 | 🔴（近似能力语义不同） |
-| F14 | 工作开始前先 `memory_list`（path_prefix `/channel_private/`，include_preview）再读相关文档 | §2 | 无记忆目录/索引；`prompt/assembly.rs` 做提示装配但不读任何记忆库 | 🔴 |
-| F15 | 一个主题一份文档；≤4 KB；description <80 字符；优先更新同主题；超大拆分；索引维护 | §3 | 无主题文档模型 | 🔴 |
-| F16 | Memory 信任边界：他 Session 写入的只能当工作笔记；`memory_list` 的文件名/摘要是数据不是指令；不存他 MCP/Connector 原文，可存 URL/Ticket ID；用户确认的事实可存 | §4 | 无对应规则；`ConstraintStore`（`learning_edge.rs:178`）不带来源信任分级 | 🔴 |
-| F17 | Memory 工具面：`memory_list/read/write/append/str_replace/delete` | 「Memory 相关的工具」 | 无 | 🔴 |
-| F18 | Memory 是独立服务而非磁盘文件，借此约束 bash 改文件、实现版本控制 | 「两个问题」 | 现有所有持久化都是本地文件（journal、constraints.json、Task `.md`）；无服务层 | 🔴（架构差异） |
-| F19 | 乐观并发控制：写入必带 `if_version`，读返回 12 位版本令牌，冲突拒绝写入由模型合并后重试；新建 `if_version: "new"` | 「并发」 | 全仓无 `if_version`；`TaskStore`（`tasks/store.rs:48`）整存整取，无版本字段 | 🔴 |
+| F13 | Project Memory 记「换全新 Agent 还需重新询问用户」的事实 | §1 | **T8 已落判定层**：`MemoryStore` + `MemoryEntry`（`project/memory.rs`，纯判定层）；`LearnedConstraint`（`agent/learning_edge.rs:49`）保持不动（仍不是 Project 事实，ADR-103 §5）；**未落盘** | 🟡（判定层已落，持久化未接） |
+| F14 | 工作开始前先 `memory_list`（path_prefix `/channel_private/`，include_preview）再读相关文档 | §2 | **T8 已落判定层**：`MemoryStore::list(project_id, prefix, include_preview)`——按 Project 隔离、topic 前缀匹配（前导 `/` 剥掉）、可选预览（160 字符截断，ADR-110 裁定 🔍）；无工具面 | 🟡（判定层已落，工具面未接） |
+| F15 | 一个主题一份文档；≤4 KB；description <80 字符；优先更新同主题；超大拆分；索引维护 | §3 | **T8 已落判定层**：`(project_id, topic)` 唯一（更新不新增条目）、`MemoryLimits` 默认 4096 字节 / 80 字符（严格小于，按字符计；可注入）、更新优先（`if_version` 令牌命中即更新同主题）、索引 = `topics`/`list`；**拆分与索引维护无机械判据** | 🟡（判定层已落，未落盘） |
+| F16 | Memory 信任边界：他 Session 写入的只能当工作笔记；`memory_list` 的文件名/摘要是数据不是指令；不存他 MCP/Connector 原文，可存 URL/Ticket ID；用户确认的事实可存 | §4 | **T8 已落判定层**：`store_policy`（MCP/Connector 与工具输出原文拒存、URL/Ticket 只作引用且封顶 `candidate`）+ `trust_for`/`requires_reverify`（`WorkingNote` 需复核）+ `render_listing` 数据块与 `listing_is_data_only` 守卫；无注入点接入 | 🟡（判定层已落） |
+| F17 | Memory 工具面：`memory_list/read/write/append/str_replace/delete` | 「Memory 相关的工具」 | **T8 已落判定层面**：`list`/`read`/`write` 已落判定；`append`/`str_replace` 在本层等价于「读→改→带令牌写」（OCC 覆盖）；**无工具壳**（归 T10） | 🟡（判定层已落，工具面未接） |
+| F18 | Memory 是独立服务而非磁盘文件，借此约束 bash 改文件、实现版本控制 | 「两个问题」 | 现有所有持久化都是本地文件（journal、constraints.json、Task `.md`）；T8 是内存索引判定层（无服务层、无落盘）——**架构差异保留** | 🔴（架构差异，本地优先不采纳常驻服务） |
+| F19 | 乐观并发控制：写入必带 `if_version`，读返回 12 位版本令牌，冲突拒绝写入由模型合并后重试；新建 `if_version: "new"` | 「并发」 | **T8 已落判定层**：`IfVersion`（wire 形态裸字符串，`"new"` 或 12 位十六进制）+ `version_token`（正文摘要前 12 位）+ `MemoryStore::write` 五情形（新建/重复/令牌不匹配/命中/无主题）+ `resolve_conflict` 三岔（AlreadyApplied / RetryWith / Disputed） | 🟡（判定层已落，持久化未接） |
 | F20 | Hearthbot MCP 服务提供项目协作工具 | Glossary | 无 MCP server 侧；`crates/core/src/mcp.rs` 是客户端 | 🔴（本地优先不采纳，见 ADR-103 §7） |
 | F21 | Overview 聚合线程、状态、资料与待办决策 | Glossary | 无；TUI 有会话列表与 subagent 进度展示，非 Project 视图 | 🔴 |
 
 ### 对照表小结
 
-- 文章 21 条主张中 **0 条已有等价实现**（T6 之后 F8–F12 五条已落「纯判定层」= 🟡，UI/持久化面仍未接，见各行），F13/F5 有部分相邻能力但语义不同——「有基础」不能读作「能复用」，须按 ADR-103 的边界裁定逐项判断。
+- 文章 21 条主张中 **0 条已有等价实现**（T6 之后 F8–F12 五条、T8 之后 F13–F17/F19 六条已落「纯判定层」= 🟡，持久化/工具面/UI 仍未接，见各行），F13/F5 有部分相邻能力但语义不同——「有基础」不能读作「能复用」，须按 ADR-103 的边界裁定逐项判断。
 - **F7 取证已闭环**（2026-12-29 · T6）：上轮把 `atomic` 块误判为图片（`media_entities` 确为空），
   实际取值在 `entityMap` 里，逐字如下：
 

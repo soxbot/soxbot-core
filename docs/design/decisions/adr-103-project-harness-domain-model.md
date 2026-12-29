@@ -146,7 +146,11 @@ Thread `waiting` 不把 Session 标 `Archived`。
   迁移策略在 T8/T9 定案前不写代码；旧 session/config/journal 必须可读，迁移失败保留原数据
   并 fail-closed（AC-9）。
 - Project Memory 文档粒度与大小上限（文章记录值：主题唯一、≤4 KB、description <80 字符）
-  在 T8 按本 ADR §3 的字段集重新裁定数值，不得直接照搬逆向材料记录值。
+  在 T8 按本 ADR §3 的字段集重新裁定数值 —— 已裁定，见
+  [adr-110](adr-110-project-memory-judgment-layer.md)：主题唯一（`(project_id, topic)`
+  唯一键，更新不新增条目）、阈值收进可注入的 `MemoryLimits`（默认仍为文章记录值
+  4096 字节 / 80 字符，description 严格小于、按字符计）；版本令牌 12 位十六进制；
+  七态状态机 + 读取规则 + 信任边界 + 确认策略 + 冲突解决三岔。
 - 通知分类（Needs you / Finished / Failed）、在场三态（Active Conversation / Present /
   Away）与时间阈值（文章记录值：1 分钟 / 30 分钟）在 T6 重新裁定 —— 已裁定，见
   [adr-108](adr-108-notification-classification-and-presence.md)：三类封闭集、三态判据、
@@ -162,5 +166,6 @@ Thread `waiting` 不把 Session 标 `Archived`。
 - 明确不做：Claude 服务端兼容、云端同步、团队/组织共享、完整 GUI Project 管理器、
   Coordinator 常驻、Hearthbot MCP 服务、ConstraintStore 改名、Lane C 提升。
 - 已闭环（T6）：`no_reply_needed` 四个原因值的原文取证（ADR-107）；通知阈值已裁定
-  （ADR-108，默认采纳 1 分钟 / 30 分钟并收进可注入结构体）；尚未裁定：Memory 大小上限
-  与 description 限制（T8）。
+  （ADR-108，默认采纳 1 分钟 / 30 分钟并收进可注入结构体）。已闭环（T8）：Memory 大小上限
+  与 description 限制已裁定（ADR-110，默认采纳 4 KB / 80 字符并收进可注入的
+  `MemoryLimits`，description 严格小于）。
