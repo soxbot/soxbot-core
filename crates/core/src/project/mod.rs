@@ -9,6 +9,7 @@ pub const NAME: &str = "project";
 
 pub mod model;
 pub mod turn;
+pub mod wake;
 
 pub use model::{
     ContractError, DispatchEnvelope, DispatchIssuer, DispatchLedger, DispatchReceipt,
@@ -20,4 +21,8 @@ pub use model::{
 pub use turn::{
     SessionEventEffect, ThreadWait, TurnError, TurnOutcome, TurnRecord, WaitAssessment,
     WaitCondition, assess_wait, session_event_thread_effect,
+};
+pub use wake::{
+    EventDelivery, EventDispatcher, EventSubscription, ProjectEvent, RelayDelivery, SweepAction,
+    WakeError, WakeRecord, WakeRegistry, WakeStatus, deliver_relay, sweep_wait,
 };
