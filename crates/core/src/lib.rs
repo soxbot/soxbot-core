@@ -22,6 +22,8 @@ pub mod mcp;
 pub mod mcp_config;
 /// #198 T3：价格源客户端（footer token 成本的数据层）。
 pub mod price;
+/// #229：Project Harness 领域模型（原意传递 / 派发 / Relay / Thread 状态）。
+pub mod project;
 pub mod prompt;
 pub mod provider;
 pub mod session;
@@ -62,7 +64,7 @@ pub const MODULES: [&str; 5] = [
 /// 之后，本清单补登了其余 10 个模块（`capabilities`、`custom_commands`、`encoding`、
 /// `eval`、`exposure`、`hooks`、`mcp`、`mcp_config`、`tasks`、`templates`）——它们
 /// 从 #173 起就没有遵守该惯例，清单此前无消费者，故无人发现。
-pub const EXTRA_MODULES: [&str; 13] = [
+pub const EXTRA_MODULES: [&str; 14] = [
     capabilities::NAME,
     custom_commands::NAME,
     encoding::NAME,
@@ -74,6 +76,7 @@ pub const EXTRA_MODULES: [&str; 13] = [
     mcp::NAME,
     mcp_config::NAME,
     price::NAME,
+    project::NAME,
     tasks::NAME,
     templates::NAME,
 ];
