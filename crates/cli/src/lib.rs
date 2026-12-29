@@ -44,7 +44,7 @@ pub use args::{
 pub use bootstrap::{BootstrapAction, tui_bootstrap};
 pub use init::{InitFileOutcome, InitReport, run_init, run_init_with};
 pub use onboard::{OnboardIo, OnboardOutcome, run_onboard};
-pub use project_cmd::{parse_project_action, project_diagnostics};
+pub use project_cmd::{parse_project_action, project_diagnostics, project_diagnostics_at};
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

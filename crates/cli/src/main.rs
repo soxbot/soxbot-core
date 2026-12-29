@@ -2788,5 +2788,13 @@ mod tests {
 /// 只打印 T3–T9 判定层的现状（判据与默认阈值），**不落盘、不改状态、不创建任何东西**。
 /// 输出用稳定的机器可读英文键（诊断面，不做 i18n——与 `doctor` 的检查行同口径）。
 fn cmd_project(action: &soxbot_cli::ProjectAction) {
-    print!("{}", soxbot_cli::project_diagnostics(action));
+    // 落盘面快照（只读）：sessions_dir 取 `RuntimePaths::resolve()`（与其它诊断命令同源；
+    // 解析失败 ⇒ 只报判定层，不因「HOME 未设」把整条命令打掉）。
+    let sessions_dir = RuntimePaths::resolve()
+        .map(|p| p.root().join("sessions"))
+        .ok();
+    match sessions_dir {
+        Some(dir) => print!("{}", soxbot_cli::project_diagnostics_at(action, &dir)),
+        None => print!("{}", soxbot_cli::project_diagnostics(action)),
+    }
 }

@@ -59,7 +59,7 @@ pub use notify::{
     ThreadReport, ACTIVE_CONVERSATION_WINDOW_MS, AWAY_AFTER_MS, MIN_TIME_LIMIT_WAKE_MS,
 };
 
-pub use store::{ProjectStore, StoreError};
+pub use store::{ProjectStore, StoreError, StoreSnapshot};
 
 pub use turn::{
     SessionEventEffect, ThreadWait, TurnError, TurnOutcome, TurnRecord, WaitAssessment,

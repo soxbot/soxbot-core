@@ -9925,7 +9925,9 @@ pub fn run_tui(
                             // **#231 W4**：运行中也可查（只读，不影响 in-flight 状态）。
                             SA::Project => match crate::parse_project_action(args.as_str()) {
                                 Ok(action) => {
-                                    for line in crate::project_diagnostics(&action).lines() {
+                                    for line in
+                                        crate::project_diagnostics_at(&action, &sessions_dir).lines()
+                                    {
                                         sb.push(line);
                                     }
                                 }
@@ -11910,7 +11912,9 @@ pub fn run_tui(
                             // 一份渲染两处调，不各写一遍）。
                             SA::Project => match crate::parse_project_action(&args) {
                                 Ok(action) => {
-                                    for line in crate::project_diagnostics(&action).lines() {
+                                    for line in
+                                        crate::project_diagnostics_at(&action, &sessions_dir).lines()
+                                    {
                                         sb.push(line);
                                     }
                                 }
@@ -32972,5 +32976,84 @@ mod s5_approval_panel_tests {
             let msg = soxbot_core::i18n::Key::TuiProjectUsage.render(lang, &["bogus"]);
             assert!(msg.contains("bogus"), "{msg}");
         }
+    }
+
+    /// **#231 W4（AC-4）+ 诊断读库**：TUI `/project` 的**分派臂**走查（Mock 单屏）。
+    ///
+    /// 覆盖两处 `SA::Project` 臂：状态行（`[turn] …`）、`policy`（`policy provenance:`）
+    /// 与未知子动作的 `TuiProjectUsage`。补这一条是因为 lib 级只测了「文本同源」，
+    /// 分派臂那 70 行没人执行过（覆盖率新增区域 0.00% —— 看见了就补）。
+    #[test]
+    fn tc_ac4_1_tui_project_slash_dispatch_arms() {
+        use crate::tui_session::tests::{MockBackend, deps, text_keys};
+        let _g = crate::tui_style::test_lock_globals();
+        let keys: Vec<Key> = text_keys("/project")
+            .into_iter()
+            .chain([Key::Enter])
+            .chain(text_keys("/project policy"))
+            .chain([Key::Enter])
+            .chain(text_keys("/project bogus"))
+            .chain([Key::Enter])
+            .chain(text_keys("/quit"))
+            .chain([Key::Enter])
+            .collect();
+        let mut backend = MockBackend::new(keys, false);
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let runner: Arc<RunFn> = Arc::new(|_g, _at, _p, _c, _e, _a| {
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // status 臂：判定层诊断行 + 落盘面分节都在帧里。
+        assert!(
+            backend.frames_contain("[turn] six terminal outcomes:"),
+            "/project 应回显 status 诊断"
+        );
+        assert!(
+            backend.frames_contain("[store]"),
+            "/project 应回显落盘面分节（只读快照）"
+        );
+        // policy 臂：来源层可诊断。
+        assert!(
+            backend.frames_contain("policy provenance:"),
+            "/project policy 应回显策略来源"
+        );
+        // 未知子动作 ⇒ fail-loud（不静默当 status）。文案按当前语言渲染
+        // （zh 面「未知 /project 子动作」/ en 面 "unknown /project sub-action"）。
+        assert!(
+            backend.frames_contain("未知 /project 子动作")
+                || backend.frames_contain("unknown /project sub-action"),
+            "/project bogus 必须回用法（三语任一命中即可）"
+        );
     }
 }

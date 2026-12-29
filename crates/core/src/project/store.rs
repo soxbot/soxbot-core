@@ -109,7 +109,80 @@ impl std::fmt::Debug for ProjectStore {
     }
 }
 
+/// 只读落盘面快照（#231 后续：诊断面读库，**不创建、不迁移、不改状态**）。
+///
+/// 与 [`ProjectStore::open`] 的区别是**语义**而不是实现细节：`open` 会建目录、开库、
+/// 跑迁移——那是启动路径该干的事；诊断命令（`soxbot project status`）如果走它，
+/// 一次「看一眼」就会改磁盘状态。所以本入口按**只读**打开，库不存在 ⇒ `Ok(None)`
+/// （调用方报「未初始化」，不假装有数据）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StoreSnapshot {
+    /// 数据库文件是否存在（`false` ⇒ 从未初始化）。
+    pub has_db: bool,
+    /// `meta.schema_version`（库存在但读不到 ⇒ `None`）。
+    pub schema_version: Option<u32>,
+    /// `project_memory` 的行数（库未初始化 / 表缺失 ⇒ 0）。
+    pub memory_rows: usize,
+    /// 涉及的 Project 数（`project_memory` 的 distinct `project_id`）。
+    pub memory_projects: usize,
+    /// `session_bindings` 的行数。
+    pub binding_rows: usize,
+    /// 其中已归属 Project 的行数。
+    pub assigned_rows: usize,
+    /// 未归属（`project_id IS NULL`）的行数——旧会话迁移后的形态。
+    pub unassigned_rows: usize,
+}
+
 impl ProjectStore {
+    /// **只读**快照：不建目录、不建库、不迁移、不写任何东西。
+    ///
+    /// 库不存在 ⇒ `Ok(StoreSnapshot{has_db:false, ..})`，**不报错**（诊断命令不该因为
+    /// 「还没初始化」而 fail）；库存在但读不动（损坏 / 版本超前）⇒ `Err`，由调用方
+    /// 如实打印失败原因。
+    pub fn read_snapshot(sessions_dir: &Path) -> Result<StoreSnapshot, StoreError> {
+        let db_path = crate::session::store::SessionStore::db_path(sessions_dir);
+        if !db_path.is_file() {
+            return Ok(StoreSnapshot::default());
+        }
+        let conn = Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        // 版本（读不到 ⇒ None；表不存在 / 值非整数都算读不到）。
+        let schema_version: Option<u32> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|v| v.parse().ok());
+        // 表缺失（旧库还没迁到 v4）⇒ 计数 0，不报错（诊断要能看着旧库）。
+        let count = |sql: &str| -> usize {
+            conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+                .map(|n| usize::try_from(n).unwrap_or(0))
+                .unwrap_or(0)
+        };
+        let memory_rows = count("SELECT COUNT(*) FROM project_memory");
+        let memory_projects = count("SELECT COUNT(DISTINCT project_id) FROM project_memory");
+        let binding_rows = count("SELECT COUNT(*) FROM session_bindings");
+        let assigned_rows = count(
+            "SELECT COUNT(*) FROM session_bindings WHERE project_id IS NOT NULL",
+        );
+        let unassigned_rows = count(
+            "SELECT COUNT(*) FROM session_bindings WHERE project_id IS NULL",
+        );
+        Ok(StoreSnapshot {
+            has_db: true,
+            schema_version,
+            memory_rows,
+            memory_projects,
+            binding_rows,
+            assigned_rows,
+            unassigned_rows,
+        })
+    }
+
     /// 打开（建目录 → 开库 → 迁移到 v4 → 落盘面就绪）。
     ///
     /// `logs_dir` 与 `SessionStore::open` 同义：`Some` ⇒ 迁移写 `migrations.jsonl`。
@@ -1315,5 +1388,101 @@ mod tests {
         let conv: StoreError = rq.into();
         assert!(matches!(&conv, StoreError::Session(_)));
         assert!(!conv.to_string().is_empty());
+    }
+
+    /// **#231 后续（诊断面读库）**：`read_snapshot` 必须是**真只读**——库不存在时
+    /// 不建目录、不建库、不跑迁移；有数据时计数正确。
+    #[test]
+    fn read_snapshot_is_read_only_and_counts_rows() {
+        let d = tmp();
+        let dir = d.path().join("sessions");
+
+        // 1) 库不存在 ⇒ has_db=false，且**目录都没被创建**（诊断不该改磁盘）。
+        let snap = ProjectStore::read_snapshot(&dir).expect("snapshot on missing dir");
+        assert!(!snap.has_db, "库不存在 ⇒ has_db=false");
+        assert_eq!(snap.memory_rows, 0);
+        assert_eq!(snap.binding_rows, 0);
+        assert!(
+            !dir.exists(),
+            "只读快照不得创建 sessions 目录（诊断命令不落盘）"
+        );
+
+        // 2) 有数据 ⇒ 计数如实。
+        let store = ProjectStore::open(&dir, None).expect("open");
+        store
+            .memory_write(&write("proj-a", "system/retry.md", "body"), &limits())
+            .expect("w1");
+        store
+            .memory_write(&write("proj-a", "system/other.md", "body2"), &limits())
+            .expect("w2");
+        store
+            .memory_write(&write("proj-b", "docs/x.md", "body3"), &limits())
+            .expect("w3");
+        store
+            .bind(
+                SessionBinding::bound("s-1", "proj-a", Some("t1"), SessionRole::Primary)
+                    .expect("b"),
+            )
+            .expect("bind");
+        store
+            .bind(SessionBinding::unassigned("legacy-1", SessionRole::Primary).expect("u"))
+            .expect("bind unassigned");
+        drop(store);
+
+        let snap = ProjectStore::read_snapshot(&dir).expect("snapshot");
+        assert!(snap.has_db);
+        assert_eq!(snap.schema_version, Some(4), "schema v4");
+        assert_eq!(snap.memory_rows, 3);
+        assert_eq!(snap.memory_projects, 2, "两个 Project 各若干主题");
+        assert_eq!(snap.binding_rows, 2);
+        assert_eq!(snap.assigned_rows, 1);
+        assert_eq!(snap.unassigned_rows, 1, "旧会话登记 = 未归属");
+
+        // 3) 只读：快照前后文件清单逐字相同（没写日志、没留 .bak）。
+        let before: Vec<String> = std::fs::read_dir(&dir)
+            .expect("ls")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let _ = ProjectStore::read_snapshot(&dir).expect("snapshot again");
+        let after: Vec<String> = std::fs::read_dir(&dir)
+            .expect("ls")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(before, after, "只读快照不得改动目录内容");
+    }
+
+    /// v3 旧库（`project_memory` / `session_bindings` 两表还不存在）⇒ 快照读得出
+    /// 版本与 0 计数，**不报错、不迁移**（诊断要能看着旧库）。
+    #[test]
+    fn read_snapshot_tolerates_v3_database_without_tables() {
+        let d = tmp();
+        let dir = d.path().join("sessions");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        {
+            let conn = Connection::open(SessionStore::db_path(&dir)).expect("open");
+            conn.execute_batch(
+                "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '');
+                 INSERT INTO meta(key, value) VALUES ('schema_version', 3);",
+            )
+            .expect("v3");
+        }
+        let snap = ProjectStore::read_snapshot(&dir).expect("snapshot v3");
+        assert!(snap.has_db);
+        assert_eq!(snap.schema_version, Some(3), "版本如实报 3（不迁）");
+        assert_eq!(snap.memory_rows, 0, "表都不存在 ⇒ 0 计数，不报错");
+        assert_eq!(snap.binding_rows, 0);
+        // 只读 ⇒ 版本仍是 3（没被顺手迁到 4）。
+        let conn = Connection::open(SessionStore::db_path(&dir)).expect("raw");
+        let v: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("v");
+        assert_eq!(v, "3", "只读快照不得迁移");
     }
 }
