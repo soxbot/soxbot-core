@@ -8,6 +8,7 @@
 pub const NAME: &str = "project";
 
 pub mod model;
+pub mod turn;
 
 pub use model::{
     ContractError, DispatchEnvelope, DispatchIssuer, DispatchLedger, DispatchReceipt,
@@ -15,4 +16,8 @@ pub use model::{
     Provenance, RecoveryPlan, RelayMessage, ResolvedIntent, SourceKind, ThreadOutcome,
     ThreadRecord, ThreadResult, ThreadStatus, WakeKind, accept_result, plan_recovery,
     resolve_intent, sha256_hex, MAX_RECOVERY_ATTEMPTS,
+};
+pub use turn::{
+    SessionEventEffect, ThreadWait, TurnError, TurnOutcome, TurnRecord, WaitAssessment,
+    WaitCondition, assess_wait, session_event_thread_effect,
 };
