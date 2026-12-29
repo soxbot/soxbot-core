@@ -9922,6 +9922,20 @@ pub fn run_tui(
                                     frame_dirty = true;
                                 }
                             }
+                            // **#231 W4**：运行中也可查（只读，不影响 in-flight 状态）。
+                            SA::Project => match crate::parse_project_action(args.as_str()) {
+                                Ok(action) => {
+                                    for line in crate::project_diagnostics(&action).lines() {
+                                        sb.push(line);
+                                    }
+                                }
+                                Err(bad) => {
+                                    sb.push(&soxbot_core::i18n::Key::TuiProjectUsage.render(
+                                        crate::tui_style::lang(),
+                                        &[&bad],
+                                    ));
+                                }
+                            },
                             // **#150 T2**：技能调用在运行中**可排队**（与普通对话同权）——
                             // 原样入队，出队后的注入走 `Text` 臂同一条路。
                             SA::Skill { .. } => handled = false,
@@ -11891,6 +11905,22 @@ pub fn run_tui(
                                     frame_dirty = true;
                                 }
                             }
+                            // **#231 W4（AC-4）**：/project [status|policy]——只读诊断视图。
+                            // 与 `soxbot project status` **同一份**文本（`project_diagnostics`，
+                            // 一份渲染两处调，不各写一遍）。
+                            SA::Project => match crate::parse_project_action(&args) {
+                                Ok(action) => {
+                                    for line in crate::project_diagnostics(&action).lines() {
+                                        sb.push(line);
+                                    }
+                                }
+                                Err(bad) => {
+                                    sb.push(&soxbot_core::i18n::Key::TuiProjectUsage.render(
+                                        crate::tui_style::lang(),
+                                        &[&bad],
+                                    ));
+                                }
+                            },
                             SA::ViewPrompt => {
                                 // 与 runner 同源：角色即时装载（fail-loud 回显）+ 同一 MCP 池。
                                 let result = (|| -> Result<String, String> {
@@ -32901,6 +32931,46 @@ mod s5_approval_panel_tests {
             for j in (i + 1)..all.len() {
                 assert_ne!(all[i], all[j], "标题 {i} 与 {j} 重复");
             }
+        }
+    }
+
+    /// **#231 W4（AC-4）**：TUI `/project` 的文本与 `soxbot project status` **同一份**。
+    ///
+    /// 判据不是「两边都非空」而是「相等」——同一事实两个计算点必须同值。
+    #[test]
+    fn tc_ac4_1_tui_project_slash_uses_the_same_diagnostics() {
+        use soxbot_shell_tui::slash::{ParsedInput, SlashAction, parse};
+        // 斜杠解析：`/project` 落到 Project 动作（不是 Unknown / 技能候选）。
+        assert_eq!(
+            parse("/project").expect("parse"),
+            ParsedInput::Command(SlashAction::Project, String::new())
+        );
+        assert_eq!(
+            parse("/project policy").expect("parse"),
+            ParsedInput::Command(SlashAction::Project, "policy".into())
+        );
+        // TUI 的渲染入口与 CLI 子命令文本同源（同一函数）。
+        let status = crate::project_diagnostics(&crate::parse_project_action("").expect("status"));
+        let cli = crate::project_diagnostics(&crate::ProjectAction::Status);
+        assert_eq!(status, cli, "TUI 与 CLI 必须同文本");
+        assert!(status.contains("[turn] six terminal outcomes:"));
+        assert!(status.contains("[binding] policy layers:"));
+        let policy = crate::project_diagnostics(&crate::parse_project_action("policy").expect("policy"));
+        assert_eq!(policy, crate::project_diagnostics(&crate::ProjectAction::Policy));
+        assert!(policy.contains("policy provenance:"));
+        // 未知子动作 ⇒ fail-loud（不静默当 status）。
+        assert_eq!(
+            crate::parse_project_action("bogus").expect_err("unknown"),
+            "bogus".to_string()
+        );
+        // i18n 键三语齐（新增键不得只给一面）。
+        for lang in [
+            soxbot_core::i18n::Lang::Zh,
+            soxbot_core::i18n::Lang::En,
+            soxbot_core::i18n::Lang::Ja,
+        ] {
+            let msg = soxbot_core::i18n::Key::TuiProjectUsage.render(lang, &["bogus"]);
+            assert!(msg.contains("bogus"), "{msg}");
         }
     }
 }

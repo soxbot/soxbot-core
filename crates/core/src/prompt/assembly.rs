@@ -167,7 +167,6 @@ pub fn assemble(config: &AssemblyConfig<'_>) -> AssembledPrompt {
         discover_context_files(config.project_root, config.home, &mut notes)
     };
     let context = render_context_files(&files, config.context_limit, &mut notes);
-
     // CLI-5 / #124：`--system-prompt` 覆盖 base 段；`--append-system-prompt` 追加在**覆盖之后**。
     let (base_source, mut base_content) = match config.system_prompt {
         Some(text) => ("cli:--system-prompt".to_string(), text.to_string()),
@@ -475,83 +474,128 @@ pub fn tools_section_bytes(tools: &[ToolDef]) -> usize {
     tools_section(tools).len()
 }
 
-/// 上下文段渲染（含截断；规则表：超限截断并提示，不静默）。
+/// 上下文段渲染（**#231 W1：改由 `project::context::plan_context` 计算**）。
 ///
-/// 裁定 #3：按优先级**先丢最前**（用户级 → 最外层）整文件丢弃；
-/// 最高优先级单文件独超 ⇒ 就地截断 + 显式标记；摘要行进装配文本。
+/// 为什么换：预算与优先级原先在这里与 `project::context` **各算一遍**——同一事实两个
+/// 计算点。现在「选谁、丢谁、oversized 是谁」全由 [`crate::project::context::plan_context`]
+/// 裁定，本函数只把 `ContextPlan` 渲染成既有第 5 层形态（`### context file i: path`），
+/// 于是 `/view-prompt` 的视图与实发文本读的是**同一个** `ContextPlan`。
+///
+/// 呈现序仍是 discovery 的既有约定（用户级最前、其后由外向内），由 `ContextItem.level`
+/// 承载：外层 `level` 小、内层大；`render_injected` 按 `level` **升序**排（外层在前）。
 fn render_context_files(files: &[ContextFile], limit: usize, notes: &mut Vec<String>) -> String {
     if files.is_empty() {
         return "(no context files)".into();
     }
-    // 自最高优先级（最内层）向低整文件保留；装不下的低优先级文件按原顺序丢弃最前。
-    enum Piece<'a> {
-        Whole(&'a ContextFile),
-        Cut(&'a ContextFile, usize, usize), // (文件, 保留字节, 原字节)
-    }
-    let mut kept: Vec<Piece<'_>> = Vec::new();
-    let mut budget = limit;
-    let mut truncated = 0usize;
-    for f in files.iter().rev() {
-        let size = f.content.len();
-        if size <= budget {
-            budget -= size;
-            kept.push(Piece::Whole(f));
-        } else if kept.is_empty() {
-            // 最高优先级单文件独超 ⇒ 就地截断（提示）。
-            let mut cut = limit.min(size);
-            while cut > 0 && !f.content.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            kept.push(Piece::Cut(f, cut, size));
-            truncated = 1;
-            break;
-        } else {
-            break;
-        }
-    }
-    kept.reverse(); // 恢复原顺序：用户级最前、外→内
-    let skipped = files.len() - kept.len();
-
-    let mut out = String::new();
-    for (i, piece) in kept.iter().enumerate() {
-        match piece {
-            Piece::Whole(f) => {
-                let _ = write!(out, "### context file {}: {}", i + 1, f.path.display());
-                if let Some(note) = &f.note {
-                    let _ = write!(out, "（{note}）");
+    // 把 discovery 结果转成上下文项：用户级 = level 0（最外层），其后由外向内递增。
+    // `ContextItem::new` 对空正文 fail-closed（发现侧已只收非空文件）——空正文项
+    // 无法带版本（摘要相同 ⇒ 与「没这项」不可区分），故跳过并留注记（不静默）。
+    let mut items = Vec::new();
+    // 用户级 = level 0（最低优先级、呈现最前）；项目级从 1 起，由外向内递增，
+    // 最内层 `level` 最大（预算最先装、呈现最后）。★ 不能与用户级同为 0：
+    // 那会让「用户级 vs 最外层」退化成按 `source_id` 排（路径含临时目录名 ⇒ 不稳定）。
+    let mut level = 1u8;
+    for f in files {
+        match crate::project::context::ContextItem::new(
+            crate::project::context::ContextSourceKind::ProjectInstructions,
+            &f.path.display().to_string(),
+            &f.content,
+            0,
+        ) {
+            Ok(item) => {
+                let lvl = if f.user_level { 0 } else { level };
+                items.push(
+                    item.at_level(lvl)
+                        .with_note(f.note.as_deref()),
+                );
+                if !f.user_level {
+                    level = level.saturating_add(1);
                 }
-                out.push('\n');
-                out.push_str(&f.content);
             }
-            Piece::Cut(f, cut, orig) => {
-                let _ = writeln!(
-                    out,
-                    "### context file {}: {} (truncated)",
-                    i + 1,
-                    f.path.display()
-                );
-                out.push_str(&f.content[..*cut]);
-                let _ = writeln!(
-                    out,
-                    "\n…[soxbot] truncated (original {orig} bytes, limit {limit} bytes)"
-                );
-            }
+            Err(_) => notes.push(format!(
+                "context file skipped (empty content): {}",
+                f.path.display()
+            )),
         }
     }
-    if skipped > 0 || truncated > 0 {
+    if items.is_empty() {
+        return "(no context files)".into();
+    }
+    let plan = match crate::project::context::plan_context(items, limit) {
+        Ok(p) => p,
+        // 重复来源在发现侧不可能出现（同一路径只读一次）；fail-closed 到占位 + 注记，
+        // 不 panic（装配是热路径，且 `/view-prompt` 要能看到原因）。
+        Err(e) => {
+            notes.push(format!("context planning failed: {e}"));
+            return "(context files unavailable)".into();
+        }
+    };
+    if !plan.dropped.is_empty() || plan.oversized.is_some() {
+        notes.push(format!(
+            "context files over limit: skipped {}, truncated {} (limit {limit} bytes)",
+            plan.dropped.len(),
+            usize::from(plan.oversized.is_some())
+        ));
+    }
+    // 既有第 5 层形态：每条一段 `### context file i: <path>` + 正文；无 provenance 行
+    // （层 5 的字节形状由黄金前缀快照钉住，加行会破坏它——provenance 在 `/view-prompt`
+    // 的诊断视图里，见 `ContextPlan::view`）。
+    let mut out = String::new();
+    let mut shown = 0usize;
+    let mut order: Vec<&crate::project::context::ContextItem> = plan.items.iter().collect();
+    order.sort_by(|a, b| {
+        a.level
+            .cmp(&b.level)
+            .then_with(|| a.source_id.cmp(&b.source_id))
+    });
+    for item in order {
+        shown += 1;
+        if plan.oversized.as_deref() == Some(item.source_id.as_str()) {
+            let cut = clip_bytes(&item.content, limit);
+            let _ = writeln!(
+                out,
+                "### context file {}: {} (truncated)",
+                shown, item.source_id
+            );
+            out.push_str(cut);
+            let _ = writeln!(
+                out,
+                "\n…[soxbot] truncated (original {} bytes, limit {limit} bytes)",
+                item.bytes()
+            );
+            continue;
+        }
+        let _ = write!(out, "### context file {}: {}", shown, item.source_id);
+        if let Some(note) = &item.note {
+            let _ = write!(out, "（{note}）");
+        }
+        out.push('\n');
+        out.push_str(&item.content);
+    }
+    if !plan.dropped.is_empty() || plan.oversized.is_some() {
         let _ = write!(
             out,
-            "\n> [soxbot] context over limit ({limit} bytes): skipped {skipped} file(s)"
+            "\n> [soxbot] context over limit ({limit} bytes): skipped {} file(s)",
+            plan.dropped.len()
         );
-        if truncated > 0 {
+        if plan.oversized.is_some() {
             out.push_str("; truncated 1 in place");
         }
         out.push('\n');
-        notes.push(format!(
-            "context files over limit: skipped {skipped}, truncated {truncated} (limit {limit} bytes)"
-        ));
     }
     out
+}
+
+/// 把正文截到 `limit` 字节（按 char 边界回退，不切碎多字节字符）。
+fn clip_bytes(content: &str, limit: usize) -> &str {
+    if content.len() <= limit {
+        return content;
+    }
+    let mut cut = limit;
+    while cut > 0 && !content.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &content[..cut]
 }
 
 #[cfg(test)]
@@ -1427,5 +1471,98 @@ The following capabilities are the actions available in this session. Each state
                 "properties": { "path": { "type": "string" } }
             }),
         }
+    }
+
+    /// **#231 W1（AC-1）**：层 5 由 `plan_context` 计算 ⇒ `/view-prompt` 视图与实发同源。
+    ///
+    /// 判据用 `ContextPlan::view_matches_assembly(实发文本)`——不是再算一遍：
+    /// 用**装配层真的产出的那段字节**（`segments[4].content`）喂给判据。
+    #[test]
+    fn tc_ac1_1_context_plan_drives_assembly_and_view_matches() {
+        use crate::project::context::{
+            ContextItem, ContextSourceKind, plan_context,
+        };
+        let (_d, root) = fixture(&[("AGENTS.md", "外层规则\n"), ("sub/AGENTS.md", "内层规则\n")]);
+        let caps = Capabilities::default();
+        let sub = root.join("sub");
+        let cfg = config(&sub, &caps, &[], None);
+        let p = assemble(&cfg);
+        let injected = p
+            .segments
+            .iter()
+            .find(|s| s.kind == SegmentKind::ContextFiles)
+            .expect("层 5 段")
+            .content
+            .clone();
+        assert!(injected.contains("外层规则"), "{injected}");
+        assert!(injected.contains("内层规则"), "{injected}");
+        // 外层在前（呈现序 = discovery 既有约定，不得被 rank 序翻转）。
+        let outer = injected.find("外层规则").expect("外层");
+        let inner = injected.find("内层规则").expect("内层");
+        assert!(outer < inner, "外层必须在前（呈现序）：{injected}");
+
+        // 同一批项 → 计划 → 诊断视图 + 实发文本配对：三条判据全过。
+        let plan = plan_context(
+            vec![
+                ContextItem::new(
+                    ContextSourceKind::ProjectInstructions,
+                    &root.join("sub/AGENTS.md").display().to_string(),
+                    "内层规则\n",
+                    0,
+                )
+                .expect("inner")
+                .at_level(1),
+                ContextItem::new(
+                    ContextSourceKind::ProjectInstructions,
+                    &root.join("AGENTS.md").display().to_string(),
+                    "外层规则\n",
+                    0,
+                )
+                .expect("outer"),
+            ],
+            AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
+        )
+        .expect("plan");
+        // 实发文本带 provenance（`render_injected`）⇒ 判据对象齐了。
+        let render = plan.render_injected();
+        assert!(
+            plan.view_matches_assembly(&render),
+            "视图与实发必须同源：\n{}",
+            plan.view()
+        );
+        // 反例：把 provenance 从实发文本里去掉 ⇒ 判据必须假（不是恒真）。
+        let stripped: String = render
+            .lines()
+            .filter(|l| !l.starts_with('['))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !plan.view_matches_assembly(&stripped),
+            "实发不带 provenance ⇒ 判据必须假"
+        );
+    }
+
+    /// **#231 W1（AC-1 续）**：超预算时层 5 的裁定仍由 `plan_context` 决定
+    ///（先前由本文件自算）；`oversized` 就地截断 + 显式标记不丢。
+    #[test]
+    fn tc_ac1_1_context_plan_oversized_still_truncates_in_place() {
+        let (_d, root) = fixture(&[("AGENTS.md", "甲乙丙丁戊己庚辛")]);
+        let caps = Capabilities::default();
+        let mut cfg = config(&root, &caps, &[], None);
+        cfg.context_limit = 9;
+        let p = assemble(&cfg);
+        let ctx = &p.segments[4].content;
+        assert!(ctx.contains("甲乙丙"), "截断点前内容保留：{ctx}");
+        assert!(!ctx.contains("己庚辛"), "截断点后内容丢弃：{ctx}");
+        assert!(
+            ctx.contains("truncated (original 24 bytes, limit 9 bytes)"),
+            "显式标记：{ctx}"
+        );
+        assert!(ctx.contains("truncated 1 in place"), "{ctx}");
+        assert!(
+            p.notes.iter().any(|n| n.contains("over limit")),
+            "注记：{:?}",
+            p.notes
+        );
     }
 }

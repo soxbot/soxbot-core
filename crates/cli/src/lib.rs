@@ -18,6 +18,7 @@ pub mod keybindings;
 pub mod okhsl;
 pub mod onboard;
 pub mod panic_log;
+pub mod project_cmd;
 pub mod pi_theme;
 pub mod render_gallery;
 pub mod spawn_daemon;
@@ -43,6 +44,7 @@ pub use args::{
 pub use bootstrap::{BootstrapAction, tui_bootstrap};
 pub use init::{InitFileOutcome, InitReport, run_init, run_init_with};
 pub use onboard::{OnboardIo, OnboardOutcome, run_onboard};
+pub use project_cmd::{parse_project_action, project_diagnostics};
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

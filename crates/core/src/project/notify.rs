@@ -481,6 +481,58 @@ pub fn hold_earliest_due(
     }
 }
 
+/// **#231 W2（AC-2）**：把 `ReportDecision::Hold` 落成可直接入库的 `WakeRecord`。
+///
+/// 这是「判定 → 真行为」的接缝：`decide` 返回 `Hold{wake, quiet_since_ms}` 只是**打算**
+/// 暂存汇报；没有人把它变成 `WakeRecord` 之前，等待就悬在半空（T5 的
+/// `WakeRegistry` 里没有这一条 ⇒ 到期不会有人被唤醒）。
+///
+/// 三条语义（都收在这里，调用方不重算）：
+///
+/// 1. **Quiet 需要基线**：`hold_wake_params` 决定「给 Quiet + 基线」还是「回退 TimeLimit」；
+/// 2. **到期时刻**：TimeLimit 有原文下限（`MIN_TIME_LIMIT_WAKE_MS`），取
+///    `now_ms + 下限`；Quiet / CatchUp 是事件驱动 ⇒ 用一个最短可观测到期（`now_ms + 1`），
+///    否则 `WakeRecord::new` 会以 `DueInPast` 拒掉（`due <= created` 即拒）；
+/// 3. **`max_fires` 恒为 1**：这三类 Wake 都是「一次性提醒」（T5 的预算语义：超出即过期，
+///    不得无限唤醒）。
+///
+/// 返回 `Err(decision)` 的情形：`decision` 不是 `Hold`（调用方传错了）——用 `Result`
+/// 而不是 panic，因为这是跨模块接缝（判错代价是可恢复的调用错误）。
+pub fn hold_wake_record(
+    decision: &ReportDecision,
+    wake_id: &str,
+    thread_id: &str,
+    now_ms: i64,
+    thresholds: &NotificationThresholds,
+) -> Result<crate::project::wake::WakeRecord, NotifyError> {
+    let ReportDecision::Hold {
+        wake,
+        quiet_since_ms,
+        ..
+    } = decision
+    else {
+        return Err(NotifyError::EmptyField("Hold decision"));
+    };
+    let (kind, since) = hold_wake_params(*wake, *quiet_since_ms);
+    let due_ms = match kind {
+        crate::project::model::WakeKind::TimeLimit => {
+            now_ms.saturating_add(thresholds.min_time_limit_wake_ms)
+        }
+        // 事件驱动：没有原文时间下限，但 WakeRecord 要求 due > created ⇒ 取 +1ms。
+        _ => now_ms.saturating_add(1),
+    };
+    crate::project::wake::WakeRecord::new(
+        wake_id,
+        thread_id,
+        kind,
+        due_ms,
+        now_ms,
+        since,
+        1,
+    )
+    .map_err(|_| NotifyError::InvalidThresholds)
+}
+
 // ── `no_reply_needed` 的细分：暂存待汇报 ────────────────────────────────────
 
 /// `no_reply_needed` 之后干什么。
@@ -1189,5 +1241,81 @@ mod tests {
             assert!(err.to_string().starts_with("notify:"), "{err:?}");
         }
         let _: &dyn std::error::Error = &NotifyError::InvalidThresholds;
+    }
+
+    /// **#231 W2（AC-2）**：`decide` 的 Hold 经 [`hold_wake_record`] 落成 `WakeRecord`，
+    /// 三种在场态各一条（含 Quiet 基线回退），且能进 `WakeRegistry` 等调度。
+    #[test]
+    fn tc_ac2_1_hold_becomes_a_real_wake_record_for_each_presence() {
+        use crate::project::wake::WakeRegistry;
+
+        let thresholds = NotificationThresholds::default();
+        let now = 100_000;
+
+        // 1) ActiveConversation + 有基线 ⇒ Quiet + 基线。
+        let mut c = ctx(Presence::ActiveConversation);
+        c.quiet_since_ms = Some(99_000);
+        let d = decide(&completed(), &c, &ReportLedger::new()).expect("decide");
+        let rec = hold_wake_record(&d, "w-1", "thread-1", now, &thresholds).expect("Quiet Wake");
+        assert_eq!(rec.kind, WakeKind::Quiet);
+        assert_eq!(rec.quiet_since_ms, Some(99_000));
+        assert_eq!(rec.max_fires, 1);
+        assert!(rec.due_ms > rec.created_at_ms);
+        assert_eq!(rec.wake_id, "w-1");
+
+        // 2) ActiveConversation 但**无基线** ⇒ 回退 TimeLimit，仍能构造（不撞
+        //    QuietWithoutBaseline），到期 = now + 10 分钟下限。
+        let c = ctx(Presence::ActiveConversation);
+        let d = decide(&completed(), &c, &ReportLedger::new()).expect("decide");
+        let rec = hold_wake_record(&d, "w-2", "thread-1", now, &thresholds).expect("回退 TimeLimit");
+        assert_eq!(rec.kind, WakeKind::TimeLimit);
+        assert_eq!(rec.quiet_since_ms, None);
+        assert_eq!(rec.due_ms, now + MIN_TIME_LIMIT_WAKE_MS);
+
+        // 3) Away ⇒ CatchUp（一次性；事件驱动，到期 > created）。
+        let c = ctx(Presence::Away);
+        let d = decide(&completed(), &c, &ReportLedger::new()).expect("decide");
+        let rec = hold_wake_record(&d, "w-3", "thread-1", now, &thresholds).expect("CatchUp");
+        assert_eq!(rec.kind, WakeKind::CatchUp);
+        assert!(rec.due_ms > rec.created_at_ms);
+
+        // 4) Present + 已有待汇报（多任务）⇒ TimeLimit + 下限。
+        let mut c = ctx(Presence::Present);
+        c.pending = 1;
+        let d = decide(&completed(), &c, &ReportLedger::new()).expect("decide");
+        let rec = hold_wake_record(&d, "w-4", "thread-1", now, &thresholds).expect("TimeLimit");
+        assert_eq!(rec.kind, WakeKind::TimeLimit);
+        assert_eq!(rec.due_ms, now + MIN_TIME_LIMIT_WAKE_MS);
+
+        // 五条 Wake 都能进注册表（等调度真的会到期）。
+        let mut reg = WakeRegistry::new();
+        for id in ["w-1", "w-2", "w-3", "w-4"] {
+            let c = match id {
+                "w-1" => {
+                    let mut c = ctx(Presence::ActiveConversation);
+                    c.quiet_since_ms = Some(99_000);
+                    c
+                }
+                "w-2" => ctx(Presence::ActiveConversation),
+                "w-3" => ctx(Presence::Away),
+                _ => {
+                    let mut c = ctx(Presence::Present);
+                    c.pending = 1;
+                    c
+                }
+            };
+            let d = decide(&completed(), &c, &ReportLedger::new()).expect("decide");
+            reg.insert(hold_wake_record(&d, id, "thread-1", now, &thresholds).expect("record"))
+                .expect("insert");
+        }
+        for id in ["w-1", "w-2", "w-3", "w-4"] {
+            assert!(reg.get(id).is_some(), "{id} 应在注册表里");
+        }
+
+        // 传错决策（不是 Hold）⇒ Err，不 panic。
+        let c = ctx(Presence::Present);
+        let report = decide(&completed(), &c, &ReportLedger::new()).expect("decide");
+        assert!(!matches!(report, ReportDecision::Hold { .. }));
+        assert!(hold_wake_record(&report, "w-x", "thread-1", now, &thresholds).is_err());
     }
 }

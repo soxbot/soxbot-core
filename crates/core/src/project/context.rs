@@ -291,6 +291,10 @@ pub struct ContextItem {
     /// `prompt::discovery` 的规则表同口径）。默认 0。
     #[serde(default)]
     pub level: u8,
+    /// 来源注记（如 discovery 的「替代同目录 AGENTS.md」）：只进渲染行，不进诊断
+    /// provenance 行（后者是 AC-8 判据 ③ 的判据对象，格式固定）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl ContextItem {
@@ -314,7 +318,15 @@ impl ContextItem {
             content: content.to_string(),
             captured_at_ms,
             level: 0,
+            note: None,
         })
+    }
+
+    /// 设定来源注记（只进渲染行）。
+    #[must_use]
+    pub fn with_note(mut self, note: Option<&str>) -> Self {
+        self.note = note.map(str::to_string);
+        self
     }
 
     /// 设定同类内的优先级层级（大者优先）。
@@ -510,6 +522,103 @@ impl ContextPlan {
     pub fn versions_verified(&self) -> bool {
         self.items.iter().all(ContextItem::version_matches_content)
     }
+
+    /// **实发文本（#231 W1 的接线口）**：把计划渲染成真正进 prompt 的字节。
+    ///
+    /// 为什么要有它：`/view-prompt` 的「展示即实发」要求视图与实发**同一个来源**。
+    /// 在接线之前，装配层（`prompt::assembly::render_context_files`）与诊断视图
+    /// （[`Self::view`]）**各自**算一遍预算/优先级——同一事实两个计算点。现在
+    /// 装配层从本函数取字节、视图从 [`Self::view`] 取诊断行，两者都读同一个
+    /// [`ContextPlan`]，[`Self::view_matches_assembly`] 于是有了真实判据对象。
+    ///
+    /// ## 两种次序（不得混为一谈）
+    ///
+    /// - **选择序 = 优先级序**（`items` 的排列）：rank ↑ / level ↓ / source_id ↑——
+    ///   预算从高优先级往低装，装不下即停（[`plan_context`] 的裁定）。
+    /// - **呈现序**（本函数输出）：kind.rank ↑ / level **↑** / source_id ↑——
+    ///   即「外层在前、最内层最后」。这是 `prompt::discovery` 的既有约定（越靠近
+    ///   模型上下文的越具体，后写的读作更具体的指令），接线不得把它翻转掉。
+    ///
+    /// 渲染规则（与既有第 5 层格式兼容，只**新增** provenance 行）：
+    ///
+    /// ```text
+    /// [project-instructions] AGENTS.md @ <version> (<N> bytes)
+    /// ### context file 1: <source_id>
+    /// <content>
+    /// ```
+    ///
+    /// - provenance 行是 **AC-8 判据 ③ 的判据对象**（实发文本必须带来源），ADR-109 §5 已定；
+    /// - 无项 ⇒ 空串（占位文案由调用方给，因为呼叫方还管「禁用」等别的情形）；
+    /// - oversized ⇒ 就地截断到 `budget_bytes`（按字符边界回退）+ 显式标记；
+    /// - 有丢弃 / oversized ⇒ 尾部摘要行（不静默，与既有 `> [soxbot] context over limit` 同形）。
+    #[must_use]
+    pub fn render_injected(&self) -> String {
+        let mut order: Vec<&ContextItem> = self.items.iter().collect();
+        order.sort_by(|a, b| {
+            a.kind
+                .rank()
+                .cmp(&b.kind.rank())
+                .then_with(|| a.level.cmp(&b.level))
+                .then_with(|| a.source_id.cmp(&b.source_id))
+        });
+        let mut out = String::new();
+        for (i, item) in order.iter().enumerate() {
+            out.push_str(&format!(
+                "[{}] {} @ {} ({} bytes)\n",
+                item.kind.label(),
+                item.source_id,
+                item.source_version,
+                item.bytes()
+            ));
+            out.push_str(&format!(
+                "### context file {}: {}{}\n",
+                i + 1,
+                item.source_id,
+                match &item.note {
+                    Some(n) => format!("（{n}）"),
+                    None => String::new(),
+                }
+            ));
+            if self.oversized.as_deref() == Some(item.source_id.as_str()) {
+                // 裁定 #3：最高优先级单条独超预算 ⇒ 整条保留但就地截断并标记。
+                out.push_str(clip_to_budget(&item.content, self.budget_bytes));
+                out.push_str(&format!(
+                    "\n…[soxbot] truncated (original {} bytes, limit {} bytes)\n",
+                    item.bytes(),
+                    self.budget_bytes
+                ));
+                continue;
+            }
+            out.push_str(&item.content);
+            if !item.content.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        if !self.dropped.is_empty() || self.oversized.is_some() {
+            out.push_str(&format!(
+                "\n> [soxbot] context over limit ({} bytes): skipped {} item(s)",
+                self.budget_bytes,
+                self.dropped.len()
+            ));
+            if self.oversized.is_some() {
+                out.push_str("; truncated 1 in place");
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// 把正文截到 `limit` 字节（按 char 边界回退，不切碎多字节字符）。
+fn clip_to_budget(content: &str, limit: usize) -> &str {
+    if content.len() <= limit {
+        return content;
+    }
+    let mut cut = limit;
+    while cut > 0 && !content.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &content[..cut]
 }
 
 // ── 错误 ────────────────────────────────────────────────────────────────────

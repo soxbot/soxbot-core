@@ -328,6 +328,50 @@ pub fn sweep_wait(
     }
 }
 
+/// **#231 W3（AC-3）**：把等待巡检的结果转成**通知分类输入**，再过 `notify::classify`。
+///
+/// 为什么不能直接「裸发」：`Escalate` 只说明「等用户等超时了，该升级」——**要不要报、
+/// 报哪一类**是 `notify::classify` 的判据（§4 只有「等用户」算 Needs you；等 Wake /
+/// Relay 是自愈，Silent）。接线前 `sweep_wait` 的 `Escalate` 没人消费，等于这条通知
+/// 永远发不出去；接上之后分类只有一处算。
+///
+/// 映射（逐条对应 `SweepAction`）：
+///
+/// | `SweepAction` | 分类输入 | 结果 |
+/// | --- | --- | --- |
+/// | `Escalate` | `ThreadReport::Waiting { condition: User{..} }` | `NeedsYou`（action_required = true） |
+/// | `FailThread` | `ThreadReport::Outcome { Failed{recoverable:false}, .. }` | `Failed` |
+/// | `Orphaned` | `ThreadReport::Unrecoverable { reason }` | `Failed`（action_required = false） |
+/// | `Healthy` | `ThreadReport::Progress` | `None`（静默） |
+///
+/// 返回 `None` = 不值得汇报（静默，附的理由由调用方从 `sweep_wait` 自身可得）。
+pub fn escalate_report(action: &SweepAction) -> Result<
+    Option<crate::project::notify::Report>,
+    crate::project::notify::NotifyError,
+> {
+    use crate::project::notify::{ThreadReport, classify};
+    use crate::project::turn::WaitCondition;
+    let report = match action {
+        SweepAction::Escalate(thread_id) => ThreadReport::Waiting {
+            condition: WaitCondition::User {
+                question: format!("thread {thread_id} has been waiting for the user past its deadline"),
+            },
+        },
+        SweepAction::FailThread(thread_id) => ThreadReport::Outcome {
+            outcome: crate::project::model::ThreadOutcome::Failed {
+                reason: format!("thread {thread_id} wait expired"),
+                recoverable: false,
+            },
+            attempts: crate::project::model::MAX_RECOVERY_ATTEMPTS,
+        },
+        SweepAction::Orphaned(thread_id) => ThreadReport::Unrecoverable {
+            reason: format!("thread {thread_id} is waiting without a wait record"),
+        },
+        SweepAction::Healthy => ThreadReport::Progress,
+    };
+    classify(&report)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WakeError {
     EmptyField(&'static str),
@@ -765,6 +809,75 @@ mod tests {
         assert_eq!(
             w.cancel().expect_err("again"),
             WakeError::AlreadyTerminal(WakeStatus::Cancelled)
+        );
+    }
+
+    /// **#231 W3（AC-3）**：`SweepAction::Escalate` 走 `notify::classify`（不是裸发）。
+    ///
+    /// 四条 `SweepAction` 各一条断言：等用户超时 ⇒ NeedsYou；Wake 超时 / 孤儿 ⇒ Failed；
+    /// Healthy ⇒ 静默（`None`）。
+    #[test]
+    fn tc_ac3_1_escalate_goes_through_notify_classify() {
+        use crate::project::notify::NotificationKind;
+        use crate::project::turn::WaitCondition;
+
+        // 等用户超时 ⇒ Escalate ⇒ 分类为 NeedsYou（action_required = true）。
+        let user_wait = crate::project::turn::ThreadWait {
+            thread_id: "t-user".into(),
+            condition: WaitCondition::User {
+                question: "merge or squash?".into(),
+            },
+            deadline_ms: 2_000,
+            entered_at_ms: 1_000,
+        };
+        let action = sweep_wait(Some(&user_wait), 2_001);
+        assert_eq!(action, SweepAction::Escalate("t-user".into()));
+        let report = escalate_report(&action)
+            .expect("classify ok")
+            .expect("Escalate 必须产出一条汇报");
+        assert_eq!(report.kind, NotificationKind::NeedsYou);
+        assert!(report.action_required);
+
+        // Wake 超时 ⇒ FailThread ⇒ 分类为 Failed。
+        let wake_wait = crate::project::turn::ThreadWait {
+            thread_id: "t-wake".into(),
+            condition: WaitCondition::Wake(WakeKind::TimeLimit),
+            deadline_ms: 2_000,
+            entered_at_ms: 1_000,
+        };
+        let action = sweep_wait(Some(&wake_wait), 2_001);
+        assert_eq!(action, SweepAction::FailThread("t-wake".into()));
+        let report = escalate_report(&action)
+            .expect("classify ok")
+            .expect("FailThread 必须产出一条汇报");
+        assert_eq!(report.kind, NotificationKind::Failed);
+        // `Failed` 从 `ThreadOutcome::Failed` 来 ⇒ `action_required = true`
+        // （T6 ADR-108 §3 已定；「无需行动」是 `Unrecoverable` 那一路）。
+        assert!(report.action_required);
+
+        // 孤儿（没有等待记录）⇒ Orphaned ⇒ Failed。
+        let action = sweep_wait(None, 1_000);
+        assert!(matches!(action, SweepAction::Orphaned(_)));
+        let report = escalate_report(&action)
+            .expect("classify ok")
+            .expect("Orphaned 必须产出一条汇报");
+        assert_eq!(report.kind, NotificationKind::Failed);
+        assert!(!report.action_required, "孤儿无人可解 ⇒ 只告知，不要求行动");
+
+        // Healthy ⇒ 静默（不是「发一条空通知」）。
+        let healthy = crate::project::turn::ThreadWait {
+            thread_id: "t-ok".into(),
+            condition: WaitCondition::User {
+                question: "q".into(),
+            },
+            deadline_ms: 9_000,
+            entered_at_ms: 1_000,
+        };
+        let action = sweep_wait(Some(&healthy), 2_001);
+        assert_eq!(action, SweepAction::Healthy);
+        assert!(
+            escalate_report(&action).expect("classify ok").is_none(),
+            "Healthy 不得产出通知"
         );
     }
 }

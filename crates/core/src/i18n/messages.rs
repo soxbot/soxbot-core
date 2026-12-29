@@ -6234,6 +6234,8 @@ catalog! { Key:
     TuiPolicySet = { zh: "✔ 审批档位已切换：{}\n{}", en: "✔ Approval policy switched: {}\n{}", ja: "✔ 承認ポリシー切替: {}\n{}" },
     /// #196 M2：/policy 非法值拒绝。
     TuiPolicyReject = { zh: "未知审批档位：{}（可用：auto-mode strict bypass）\n", en: "unknown approval policy: {} (available: auto-mode strict bypass)\n", ja: "不明な承認ポリシー: {}（利用可能: auto-mode strict bypass）\n" },
+    /// TUI `/project` 子动作非法（#231 W4）。
+    TuiProjectUsage = { zh: "未知 /project 子动作：{}（可用：status | policy）\n", en: "unknown /project sub-action: {} (available: status | policy)\n", ja: "不明な /project サブコマンド: {}（利用可能: status | policy）\n" },
     /// #203：/cap 表头（{} = 能力数）。
     TuiCapHeader = { zh: "双面能力注册表（{} 项；唯一真相源 = core::capabilities）\n", en: "capability registry ({} entries; single source of truth = core::capabilities)\n", ja: "ケイパビリティ登録簿（{} 件；唯一の真実源 = core::capabilities）\n" },
     /// #203：/cap 表尾（{} = 验证命令提示）。

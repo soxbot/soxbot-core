@@ -733,6 +733,11 @@ pub fn command_desc(name: &str, lang: Lang) -> &'static str {
             en: "View background task output (scroll/search)",
             ja: "バックグラウンドタスクの出力を表示（スクロール/検索）",
         },
+        "/project" => Str {
+            zh: "Project Harness 诊断（status 六终态与阈值 / policy 策略层序）",
+            en: "Project Harness diagnostics (status: outcomes and thresholds; policy: policy layers)",
+            ja: "Project Harness の診断（status：6 終状態と閾値／policy：ポリシー層序）",
+        },
         "/update" => Str {
             zh: "更新官方技能（与 soxbot update skills 同路径）",
             en: "Update official skills (same as soxbot update skills)",

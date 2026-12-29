@@ -98,6 +98,15 @@ pub struct AgentLoop<'a> {
     pub net_config: crate::tools::net_tools::NetConfig,
     /// 角色工具策略（#115 接缝；#118 从 sidecar 装载后注入）。None = 全允许。
     pub role_policy: Option<crate::tools::registry::RolePolicy>,
+    /// **#231 W5（AC-5）**：四层策略栈（Global<Project<Thread<Session）。
+    ///
+    /// 为什么加它：`project::binding::resolve_policy` 落了「model/role 最具体优先、
+    /// tools 逐层收紧、approval 取最严」的判定层，但**零调用点**——判定是死的。
+    /// 接上之后：本环的生效策略由 `EffectivePolicy` 给出（[`Self::effective_policy`]），
+    /// 工具可用集再据此裁减（turn 只读它，**不改审批闸门**——闸门仍是既有唯一安全闸）。
+    ///
+    /// 缺省空栈 ⇒ `EffectivePolicy` 全 unset ⇒ **行为逐字节不变**（零行为变化）。
+    pub policy_stack: crate::project::binding::PolicyStack,
     /// 是否允许自动降采样（#131 T3.3；来源 = `images.autoResize`，每模型可覆盖）。
     pub image_auto_resize: bool,
     /// 工具轮次上限（默认 [`MAX_TOOL_ROUNDS`]；测试可调小）。
@@ -591,6 +600,7 @@ impl<'a> AgentLoop<'a> {
             bash_config,
             net_config: crate::tools::net_tools::NetConfig::default(),
             role_policy: None,
+            policy_stack: crate::project::binding::PolicyStack::default(),
             image_auto_resize: true,
             max_tool_rounds: MAX_TOOL_ROUNDS,
             thinking: ThinkingLevel::Off,
@@ -666,6 +676,34 @@ impl<'a> AgentLoop<'a> {
         self
     }
 
+    /// **#231 W5（AC-5）**：注入四层策略栈（Global<Project<Thread<Session）。
+    ///
+    /// 生效策略只在 [`Self::effective_policy`] 一处算（`resolve_policy`），
+    /// 本环不再各处理一遍「哪层更具体 / 谁更严」。
+    #[must_use]
+    pub fn with_policy_stack(mut self, stack: crate::project::binding::PolicyStack) -> Self {
+        self.policy_stack = stack;
+        self
+    }
+
+    /// **#231 W5（AC-5）**：本环的生效策略（来源层可诊断）。
+    ///
+    /// 单一计算点：环内与诊断面（`/view-prompt` 同款）都从这里取，不各自 resolve。
+    #[must_use]
+    pub fn effective_policy(&self) -> crate::project::binding::EffectivePolicy {
+        crate::project::binding::resolve_policy(&self.policy_stack)
+    }
+
+    /// **#231 W5（AC-5）**：生效策略里的工具策略是否允许该工具（`deny` 优先、
+    /// `allow: None` = 不额外限制）。
+    ///
+    /// 与 `RolePolicy::allows` 是**两层**：前者是 Project 层的策略栈裁定，后者是
+    /// 角色/CLI 旗标裁定——两者是「都放行才放行」（交集语义），故调用方两处都要看。
+    #[must_use]
+    pub fn effective_allows_tool(&self, tool: &str) -> bool {
+        self.effective_policy().tools.is_allowed(tool)
+    }
+
     /// Issue #201 S4（4.3，D9）：构建期注入 pre-step 准入钩子（一次性；
     /// run loop 内冻结——无增删 API，准入规则轮中途变化是难调试来源）。
     /// 注入即按 `order` 排序冻结；空 vec = 保持直通缺省。
@@ -720,12 +758,22 @@ impl<'a> AgentLoop<'a> {
         if self.code_tool.is_some() {
             defs.push(crate::tools::codemode::code_tool_def());
         }
-        crate::tools::registry::active_tool_defs(
+        let defs = crate::tools::registry::active_tool_defs(
             defs,
             &self.net_config,
             self.role_policy.as_ref(),
             Some(&self.session_mode()),
-        )
+        );
+        // **#231 W5（AC-5）**：再按 Project 策略栈的生效工具策略裁减（`deny` 优先、
+        // `allow: Some(空)` = 全禁）。空栈 ⇒ `tools.allow = None, deny = []` ⇒ 全放行
+        // ⇒ 与接线前逐字节一致（零行为变化）。
+        let eff = self.effective_policy();
+        if eff.tools_from.is_empty() {
+            return defs;
+        }
+        defs.into_iter()
+            .filter(|d| eff.tools.is_allowed(d.name.as_str()))
+            .collect()
     }
 
     /// 执行一次 Run（含失败/取消——返回 RunReport，不返回 Result）。
@@ -8988,5 +9036,78 @@ mod tests {
         // 与 `RunReport` 取的是同一份数据——不是第二份拷贝。
         report.released_ops.clear();
         assert!(stack.released().len() == 1, "清空报告副本不得影响台账本身");
+    }
+
+    /// **#231 W5（AC-5）**：`agent::run` 真的读 `EffectivePolicy`（策略栈接进环）。
+    ///
+    /// 判据：空栈零行为变化；Project 层 `allow` + Thread 层 `deny` 交集收紧生效
+    /// （deny 优先）；来源层记全（宽→窄）；与 `RolePolicy`（角色/CLI 层）是两层。
+    #[test]
+    fn tc_ac5_1_agent_loop_reads_effective_policy() {
+        use crate::project::binding::{
+            PolicyLayer, PolicyOverride, PolicyStack, ToolPolicy, resolve_policy,
+        };
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let t = ScriptedTransport::new(Vec::new());
+
+        let base = AgentLoop::new(
+            "系统",
+            &model,
+            &t,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        // 空栈 ⇒ 生效策略全 unset ⇒ 工具集不受影响（零行为变化）。
+        assert!(base.effective_policy().tools_from.is_empty());
+        let plain = base.effective_toolset();
+        assert!(!plain.is_empty(), "空栈不得裁掉工具");
+
+        // 策略栈：Project 层 allow=[fs]，Thread 层 deny=[fs] ⇒ 交集收紧到空。
+        let stack = PolicyStack {
+            global: PolicyOverride::default(),
+            project: PolicyOverride {
+                tools: Some(ToolPolicy::new(vec!["fs".into()], vec![])),
+                ..Default::default()
+            },
+            thread: PolicyOverride {
+                tools: Some(ToolPolicy::new(vec![], vec!["fs".into()])),
+                ..Default::default()
+            },
+            session: PolicyOverride::default(),
+        };
+        let eff = resolve_policy(&stack);
+        assert_eq!(
+            eff.tools_from,
+            vec![PolicyLayer::Project, PolicyLayer::Thread],
+            "来源层必须记全（宽→窄）"
+        );
+        let with_stack = AgentLoop::new(
+            "系统",
+            &model,
+            &t,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        )
+        .with_policy_stack(stack);
+        let tightened = with_stack.effective_toolset();
+        assert!(
+            tightened.iter().all(|d| !d.name.starts_with("fs_")),
+            "deny 优先：{:?}",
+            tightened.iter().map(|d| &d.name).collect::<Vec<_>>()
+        );
+        assert!(
+            tightened.len() < plain.len(),
+            "收紧后必须比空栈更少（不是恒真）"
+        );
+        assert!(!with_stack.effective_allows_tool("fs_read"));
+        // 与 RolePolicy（角色/CLI 层）是两层：缺省 RolePolicy 不拦 ⇒ 是 Project 层在拦。
+        assert!(crate::tools::registry::RolePolicy::default().allows("fs_read"));
     }
 }
