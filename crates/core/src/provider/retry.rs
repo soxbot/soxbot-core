@@ -150,10 +150,7 @@ impl RetryPolicy {
         if got_payload {
             return RetryEffect::Fail;
         }
-        // 预算耗尽（含 0 = 关闭重试）。
-        if attempts_used >= self.effective_max_attempts() {
-            return RetryEffect::Fail;
-        }
+        // 预算检查不在此处前置——见下方两个 Retry 出口处的说明。
         match err {
             // ── 暂停类（用户可行动；重试无意义）──
             // 余额/配额耗尽：429 body 命中余额词，或显式 402。
@@ -198,6 +195,9 @@ impl RetryPolicy {
                 }
                 crate::provider::error::StreamErrorKind::Transient
                 | crate::provider::error::StreamErrorKind::RateLimit => {
+                    if attempts_used >= self.effective_max_attempts() {
+                        return RetryEffect::Fail;
+                    }
                     let idx = attempts_used as usize;
                     let delay = self
                         .backoff
@@ -225,7 +225,16 @@ impl RetryPolicy {
             | ProviderError::Capability { .. } => RetryEffect::Fail,
             // ── 瞬时类：退避重发 ──
             // Network / 首字·空闲超时 / 坏载荷 / 空响应 / 5xx。
+            //
+            // ★ 预算耗尽（含 0 = 关闭重试）**只在真正的 Retry 出口检查**（本分支、
+            //   StreamError 瞬时分支、`decide_429` 限流分支）。判定顺序为「先定性、
+            //   后看预算」：401/403/402/余额 429 是终局判定而非重试，若预算检查前置，
+            //   `retryMaxAttempts=0` 会把「凭据暂停」降级为确定性 Fail，用户拿不到
+            //   API key 行动指引（ADR-041 §5 修订，见 ADR-102）。
             _ => {
+                if attempts_used >= self.effective_max_attempts() {
+                    return RetryEffect::Fail;
+                }
                 let idx = attempts_used as usize;
                 let delay = self
                     .backoff
@@ -254,6 +263,9 @@ impl RetryPolicy {
             };
         }
         let _ = RATE_LIMIT_BODY_KEYS; // 限流词仅作文档锚点；未命中余额 ⇒ 默认限流
+        if attempts_used >= self.effective_max_attempts() {
+            return RetryEffect::Fail;
+        }
         let delay = match retry_after {
             Some(secs) => Duration::from_secs(secs.min(RETRY_AFTER_CAP_SECS)),
             None => self
@@ -485,5 +497,32 @@ mod tests {
         };
         assert_eq!(short.effective_max_attempts(), 3);
         assert_eq!(policy().effective_max_attempts(), 10);
+    }
+
+    /// **ADR-102**：预算只约束 Retry 类；401/403/402/余额 429 是终局判定，
+    /// 不受 `max_attempts=0` 或预算耗尽影响——否则用户拿不到凭据/余额的行动指引。
+    #[test]
+    fn budget_never_masks_pause() {
+        let off = RetryPolicy {
+            max_attempts: 0,
+            ..policy()
+        };
+        let used = policy().effective_max_attempts();
+        for (err, kind) in [
+            (api(401, "", None), PauseKind::Credential),
+            (api(403, "", None), PauseKind::Credential),
+            (api(402, "", None), PauseKind::InsufficientBalance),
+            (
+                api(429, "insufficient_quota", None),
+                PauseKind::InsufficientBalance,
+            ),
+        ] {
+            assert_eq!(off.decide(&err, 0, false), RetryEffect::Pause { kind });
+            assert_eq!(policy().decide(&err, used, false), RetryEffect::Pause { kind });
+        }
+        // 对照：同为 429 的限流类仍受预算约束。
+        assert_eq!(off.decide(&api(429, "rate limit", None), 0, false), RetryEffect::Fail);
+        // 已收载荷的防御兜底优先级不变。
+        assert_eq!(off.decide(&api(401, "", None), 0, true), RetryEffect::Fail);
     }
 }

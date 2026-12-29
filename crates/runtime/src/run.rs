@@ -7393,6 +7393,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 测试夹具：`retryMaxAttempts: 0` 关闭自动重试。脚本耗尽 ⇒ `Network` 错误走生产退避
+    /// （1+2+4s），不测重试的测试会白等 7s；测重试的测试自行注入 attempts/backoff。
     fn config() -> Config {
         Config::from_json_validated(
             r#"{
@@ -7404,7 +7406,7 @@ mod tests {
                 "approval": { "mode": "ask" },
                 "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
                 "logging": { "level": "info", "dir": "~/.soxbot/logs" },
-                "retryMaxAttempts": 3
+                "retryMaxAttempts": 0
             }"#,
         )
         .expect("黄金形状配置")
@@ -16900,7 +16902,7 @@ mod seam_tests {
                 "approval": { "mode": "ask" },
                 "concurrency": { "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" },
                 "logging": { "level": "info", "dir": "~/.soxbot/logs" },
-                "retryMaxAttempts": 3
+                "retryMaxAttempts": 0
             }"#,
         )
         .expect("黄金形状配置");

@@ -581,7 +581,7 @@ impl<'a> AgentLoop<'a> {
         gate: &'a dyn ApprovalGate,
         bash_config: &'a BashConfig,
     ) -> Self {
-        Self {
+        let mut loop_ = Self {
             system,
             model,
             transport,
@@ -616,7 +616,17 @@ impl<'a> AgentLoop<'a> {
             lang: crate::i18n::Lang::Zh,
             mode: crate::session::model::SessionMode::Normal,
             code_tool: None,
+        };
+        // 测试夹具缺省关闭自动重试（仅本 crate 单测；runtime 作为依赖编译时 cfg!(test) 为 false）。
+        // 理由：`ScriptedTransport` 脚本耗尽返回 `Network` 错误走生产退避 1+2+…+60s（合计 303s）；
+        // 不测重试的测试一旦无意多请求一轮（如守卫续跑）就会白等 5 分钟。
+        // 测重试语义的测试用 `retry_on()` 显式打开（见 tests 模块）。
+        // ★ 用 `cfg!()` 而非属性形式的条件编译：tests 里有 `include_str!` 静态扫描以**首个**
+        //   test-cfg 属性字面量切分生产/测试区间，这里出现会把生产代码误截掉。
+        if cfg!(test) {
+            loop_ = loop_.with_retry_max_attempts(0);
         }
+        loop_
     }
 
     /// ADR-043：本轮会话模式访问器（请求面同源裁减取用）。
@@ -6146,7 +6156,7 @@ mod tests {
         };
         let registry = Registry::build();
         let cfg = BashConfig::default();
-        let loop_ = AgentLoop::new(
+        let mut loop_ = AgentLoop::new(
             "系统",
             &model,
             &transport,
@@ -6155,6 +6165,7 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
+        retry_on(&mut loop_);
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
         let sink = collector.clone();
@@ -6185,7 +6196,7 @@ mod tests {
         };
         let registry = Registry::build();
         let cfg = BashConfig::default();
-        let loop_ = AgentLoop::new(
+        let mut loop_ = AgentLoop::new(
             "系统",
             &model,
             &transport,
@@ -6194,6 +6205,7 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
+        retry_on(&mut loop_);
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
         let sink = collector.clone();
@@ -6350,7 +6362,7 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
-        zero_backoff(&mut loop_);
+        retry_on(&mut loop_);
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
         let sink = collector.clone();
@@ -6463,7 +6475,7 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
-        zero_backoff(&mut loop_);
+        retry_on(&mut loop_);
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
         let sink = collector.clone();
@@ -6556,6 +6568,7 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
+        retry_on(&mut loop_);
         // 1ms × 3：真实退避路径（非零）但测试可承受。
         const MS: [std::time::Duration; 3] = [
             std::time::Duration::from_millis(1),
@@ -6700,6 +6713,8 @@ mod tests {
             std::time::Duration::ZERO,
         ];
         loop_.retry_backoff = &Z3;
+        // 本测试**测重试**：显式打开（`new()` 在 cfg!(test) 下缺省 0 = 关闭自动重试）。
+        loop_.retry_max_attempts = crate::provider::retry::DEFAULT_MAX_ATTEMPTS;
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
         let sink = collector.clone();
@@ -6796,7 +6811,7 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
-        zero_backoff(&mut loop_);
+        retry_on(&mut loop_);
         let report = loop_.run("问", &cancel, &mut |_ev| {});
         assert_eq!(transport.1.load(Ordering::SeqCst), 1, "余额类 429 不得重发");
         assert!(
@@ -6826,7 +6841,7 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
-        zero_backoff(&mut loop2);
+        retry_on(&mut loop2);
         let report2 = loop2.run("问", &cancel, &mut |_ev| {});
         assert_eq!(
             transport2.1.load(Ordering::SeqCst),
@@ -6861,6 +6876,11 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
+        // 401 ⇒ Pause(Credential) 的判定在 `decide()` 里位于「预算耗尽 ⇒ Fail」之后，
+        // 因此 attempts=0 时会先被判 Fail（见下方「已知边界」注记）；本测试要看到 Pause，
+        // 须打开重试预算——虽然断言本身仍是「不得重发」。
+        let mut loop_ = loop_;
+        retry_on(&mut loop_);
         let cancel = AtomicBool::new(false);
         let report = loop_.run("问", &cancel, &mut |_ev| {});
         assert_eq!(transport.1.load(Ordering::SeqCst), 1, "401 不得重发");
@@ -7130,6 +7150,13 @@ mod tests {
         loop_.retry_backoff = &Z;
     }
 
+    /// 重试测试接缝：显式打开自动重试（`AgentLoop::new` 在 cfg(test) 下缺省关闭）+ 零退避。
+    /// 只有**断言重试行为**的测试才调用；其它测试若需要它才能过，说明脚本被无意耗尽。
+    fn retry_on(loop_: &mut AgentLoop<'_>) {
+        zero_backoff(loop_);
+        loop_.retry_max_attempts = crate::provider::retry::DEFAULT_MAX_ATTEMPTS;
+    }
+
     /// F1 裁定 (a)（业主 2026-10-11，随 #152 S6 验收）：多轮循环 —— round 1 完整收尾
     /// （工具已执行），round 2 中途断流**零载荷** ⇒ 按 §6.5 边界表（修后）**可重试**，
     /// 重试成功 ⇒ 终态 Succeeded。
@@ -7227,7 +7254,7 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
-        zero_backoff(&mut loop_);
+        retry_on(&mut loop_);
         let cancel = AtomicBool::new(false);
         let collector = EventCollector::new();
         let sink = collector.clone();
@@ -7613,7 +7640,7 @@ mod tests {
             &AllowAllGate,
             &cfg,
         );
-        zero_backoff(&mut loop_);
+        retry_on(&mut loop_);
         let cancel = AtomicBool::new(false);
         let report = loop_.run("问", &cancel, &mut |_| {});
         assert_eq!(
