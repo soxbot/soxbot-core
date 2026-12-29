@@ -37,8 +37,8 @@ pub mod verbose;
 mod test_support;
 
 pub use args::{
-    ArgsError, AuthSub, Command, ConfigAction, McpFlags, ModelsSub, RunMode, RuntimeSub,
-    SkillFlags, UpdateTarget, parse_args,
+    ArgsError, AuthSub, Command, ConfigAction, McpFlags, ModelsSub, ProjectAction, RunMode,
+    RuntimeSub, SkillFlags, UpdateTarget, parse_args,
 };
 pub use bootstrap::{BootstrapAction, tui_bootstrap};
 pub use init::{InitFileOutcome, InitReport, run_init, run_init_with};

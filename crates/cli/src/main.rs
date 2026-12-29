@@ -40,6 +40,7 @@ fn main() {
         Command::Init { force } => cmd_init(force),
         Command::Onboard => cmd_onboard(),
         Command::Doctor { export } => cmd_doctor(export),
+        Command::Project(action) => cmd_project(&action),
         Command::PrintConfigSchema => cmd_print_config_schema(),
         Command::RunPrint {
             goal,
@@ -2779,5 +2780,63 @@ mod tests {
             !round.contains("apply_model_auto_or_exit("),
             "run_tui_round 不得重放 --model auto（D12：否则 TUI 里选具体模型关路由会被旗标抢回）"
         );
+    }
+}
+
+/// `project [status|policy]`（#229 T10）：Project Harness **只读**诊断面。
+///
+/// 只打印 T3–T9 判定层的现状（判据与默认阈值），**不落盘、不改状态、不创建任何东西**。
+/// 输出用稳定的机器可读英文键（诊断面，不做 i18n——与 `doctor` 的检查行同口径）。
+fn cmd_project(action: &soxbot_cli::ProjectAction) {
+    use soxbot_core::project as p;
+    match action {
+        soxbot_cli::ProjectAction::Status => {
+            println!("project harness diagnostics (read-only)");
+            println!();
+            println!("[turn] six terminal outcomes: continue | wait_wake | wait_user | completed | failed | cancelled");
+            println!("[wake] kinds: time_limit | quiet | catch_up; min time-limit wake {} ms", p::MIN_TIME_LIMIT_WAKE_MS);
+            println!(
+                "[notify] kinds: needs_you | finished | failed; thresholds: active <= {} ms, away > {} ms (defaults)",
+                p::ACTIVE_CONVERSATION_WINDOW_MS,
+                p::AWAY_AFTER_MS
+            );
+            println!("[context] source kinds (injection order):");
+            for kind in p::ContextSourceKind::ALL {
+                println!("  {}. {}", kind.rank(), kind.label());
+            }
+            println!(
+                "[memory] limits: doc <= {} bytes, description < {} chars (defaults, injectable)",
+                p::MEMORY_DOC_MAX_BYTES,
+                p::MEMORY_DESCRIPTION_MAX_CHARS
+            );
+            println!(
+                "[memory] statuses: {}",
+                p::MemoryStatus::ALL
+                    .iter()
+                    .map(|s| s.wire_name())
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            );
+            println!("[binding] roles: primary | child (only primary may mutate thread state)");
+            println!("[binding] policy layers: global < project < thread < session");
+        }
+        soxbot_cli::ProjectAction::Policy => {
+            // 默认空栈的生效策略（每项来源层可诊断 —— AC-8）。
+            let stack = p::PolicyStack::default();
+            let eff = p::resolve_policy(&stack);
+            print!("{}", eff.view());
+            println!();
+            println!("approval strictness order (high = stricter):");
+            for a in [
+                p::ApprovalPolicy::Interactive,
+                p::ApprovalPolicy::AutoApprove,
+                p::ApprovalPolicy::Auto,
+                p::ApprovalPolicy::Strict,
+                p::ApprovalPolicy::DenyReadonly,
+                p::ApprovalPolicy::DenyBash,
+            ] {
+                println!("  {} ({})", a.label(), a.strictness());
+            }
+        }
     }
 }

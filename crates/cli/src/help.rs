@@ -135,6 +135,11 @@ pub const SUBCOMMANDS: &[SubcommandHelp] = &[
         desc: Text::key(Key::HelpSubInstallDesc),
     },
     SubcommandHelp {
+        name: "project",
+        usage: "project [status|policy]",
+        desc: Text::key(Key::HelpSubProjectDesc),
+    },
+    SubcommandHelp {
         name: "models",
         usage: "models sync [--url <u>] [--out <file>]",
         desc: Text::key(Key::HelpSubModelsDesc),

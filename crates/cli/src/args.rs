@@ -191,7 +191,18 @@ pub enum Command {
     /// `--color` = 测试模式豁免：强制置位样式开关出 ANSI 档（默认输出零 ANSI，降级红线）。
     RenderGallery { color: bool },
     /// `-h` / `--help`（`topic=None` 为总览；`Some(name)` 为子命令帮助）。
+    /// `project [status|policy]`：Project Harness 只读诊断（#229 T10）。
+    Project(ProjectAction),
     Help { topic: Option<String> },
+}
+
+/// `project` 子命令动作（#229 T10：**只读**诊断面，不落盘、不改状态）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectAction {
+    /// 默认：Project Harness 判定层现状总览（T3–T9 的判据与默认阈值）。
+    Status,
+    /// 策略继承矩阵：四层 × 四类，默认栈的生效结果与来源（AC-8 provenance）。
+    Policy,
 }
 
 /// `config` 子命令动作（#107-T1 S4 定稿：get/set/list/path/edit）。
@@ -1361,6 +1372,7 @@ where
         let topic = match argv.first().map(String::as_str) {
             Some("runtime") => Some("runtime"),
             Some("doctor") => Some("doctor"),
+            Some("project") => Some("project"),
             Some("config") => Some("config"),
             Some("install") => Some("install"),
             Some("update") => Some("update"),
@@ -1499,6 +1511,18 @@ where
                 return Err(ArgsError::UnknownFlag(extra.clone()));
             }
             Ok(Command::Onboard)
+        }
+        "project" => {
+            // #229 T10：只读诊断子命令（默认 status；policy 看策略继承矩阵）。
+            let action = match it.next().map(String::as_str) {
+                None | Some("status") => ProjectAction::Status,
+                Some("policy") => ProjectAction::Policy,
+                Some(other) => return Err(ArgsError::UnknownFlag(other.to_string())),
+            };
+            if let Some(extra) = it.next() {
+                return Err(ArgsError::UnknownFlag(extra.clone()));
+            }
+            Ok(Command::Project(action))
         }
         "doctor" => {
             let mut export = false;
@@ -2160,6 +2184,34 @@ mod tests {
         assert_eq!(
             parse_args(["doctor"]),
             Ok(Command::Doctor { export: false })
+        );
+        // #229 T10：`project [status|policy]` 只读诊断子命令。
+        assert_eq!(
+            parse_args(["project"]),
+            Ok(Command::Project(ProjectAction::Status))
+        );
+        assert_eq!(
+            parse_args(["project", "status"]),
+            Ok(Command::Project(ProjectAction::Status))
+        );
+        assert_eq!(
+            parse_args(["project", "policy"]),
+            Ok(Command::Project(ProjectAction::Policy))
+        );
+        assert_eq!(
+            parse_args(["project", "bogus"]),
+            Err(ArgsError::UnknownFlag("bogus".into()))
+        );
+        assert_eq!(
+            parse_args(["project", "status", "extra"]),
+            Err(ArgsError::UnknownFlag("extra".into()))
+        );
+        // `--help` 主题映射到 project（子命令帮助）。
+        assert_eq!(
+            parse_args(["project", "--help"]),
+            Ok(Command::Help {
+                topic: Some("project".into())
+            })
         );
         assert_eq!(parse_args(["onboard"]), Ok(Command::Onboard));
         assert_eq!(

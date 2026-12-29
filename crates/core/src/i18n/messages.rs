@@ -360,6 +360,12 @@ catalog! { Key:
         en: "Environment self-check; any failed check ⇒ exit code 1",
         ja: "環境セルフチェック；いずれかの検査失敗 ⇒ 終了コード 1"
     },
+    /// 子命令 `project`：说明（#229 T10，只读诊断）。
+    HelpSubProjectDesc = {
+        zh: "Project Harness 诊断（只读）：上下文 provenance、通知策略、策略继承、迁移判定",
+        en: "Project Harness diagnostics (read-only): context provenance, notification policy, policy inheritance, migration judgement",
+        ja: "Project Harness 診断（読み取り専用）：コンテキスト来歴・通知方針・ポリシー継承・移行判定"
+    },
     /// 子命令 `models sync`：说明（S5/Q15）。
     HelpSubModelsDesc = {
         zh: "从聚合平台拉模型目录，生成 models.json 候选片段（人工审阅合并；无网络 fail-closed）",
