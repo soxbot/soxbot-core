@@ -58,5 +58,6 @@ Thread 状态迁移仍由 Turn 终局 / 结果回传驱动。
 
 - 不持久化 Wake / 订阅 / 投递台账（T9）。
 - 不实际唤醒 Session / 开新 Turn（T10）。
-- 不新增 `no_reply_needed` 原因值（仍只保留 `Unspecified`，待取证）。
+- 不新增 `no_reply_needed` 原因值（T6 已取证并补全，见 ADR-107）；`holding_updates`
+  的「之后重新唤醒」副作用尚未接线，T6/T9 裁定。
 - 不接 T6 通知分类：`Escalate` 只是巡检信号，通知决策归 T6。

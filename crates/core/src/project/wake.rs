@@ -534,7 +534,7 @@ mod tests {
             no_reply_reason: if requires_reply {
                 None
             } else {
-                Some(NoReplyReason::Unspecified)
+                Some(NoReplyReason::NothingToAdd)
             },
             created_at_ms: 1_000,
         }

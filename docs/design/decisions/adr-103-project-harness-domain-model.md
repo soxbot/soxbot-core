@@ -68,8 +68,10 @@ Workspace
 
 **裁定（不采纳）**：Coordinator V1 不常驻；不引入 Hearthbot MCP 服务（文章 F20）。本地优先
 实现：Coordinator 职责由运行时在 Project 内按需唤醒 Coordinator Session 执行；项目协作工具
-走本地工具面，不走 MCP server。`no_reply_needed` 的四个原因值（文章 F7）以图片形式存在于
-原文、API 数据无文字，实现 T4/T6 前必须另行取证或由业主裁定定义，本 ADR 不凭常识补全。
+走本地工具面，不走 MCP server。`no_reply_needed` 的四个原因值（文章 F7）已于 T6 取证：
+正文块只放了 `atomic` 占位符，取值实际在 `article.content.entityMap` 的 `MARKDOWN` 实体里，
+即 `nothing_to_add` / `not_for_me` / `asked_to_be_quiet` / `holding_updates`
+（仅 `holding_updates` 有「之后重新唤醒」副作用，且文中明述）。
 
 ### 3. 并行 Session 与三层 Memory（采纳评论推断 3、4）
 
@@ -156,5 +158,5 @@ Thread `waiting` 不把 Session 标 `Archived`。
   （文章 Glossary 的 Channel 即本 ADR 的 Project；Workspace 是文章未单列的资源边界层）。
 - 明确不做：Claude 服务端兼容、云端同步、团队/组织共享、完整 GUI Project 管理器、
   Coordinator 常驻、Hearthbot MCP 服务、ConstraintStore 改名、Lane C 提升。
-- 未决（T4/T6 实现前须补）：`no_reply_needed` 四个原因值的原文取证；通知阈值与 Memory
+- 已闭环（T6）：`no_reply_needed` 四个原因值的原文取证；尚未裁定：通知阈值与 Memory
   大小上限的重新裁定。

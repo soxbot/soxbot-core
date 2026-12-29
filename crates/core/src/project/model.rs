@@ -360,13 +360,41 @@ pub struct Provenance {
     pub captured_at_ms: i64,
 }
 
-/// `no_reply_needed` 的原因值。**文章 F7 的四个原因值以图片形式存在于原文、
-/// API 数据无文字，未取证**（ADR-103 §2 裁定）：本枚举只保留 `Unspecified`
-/// 占位，T4/T6 取证或业主裁定后补全，禁止凭常识编造原因值。
+/// `no_reply_needed` 的原因值——T6 已取证（文章 `article.content.entityMap` 的
+/// `MARKDOWN` 实体 `key=0`）：
+///
+/// ```text
+/// mcp__hearthbot__no_reply_needed({
+///   reason:
+///     | "nothing_to_add"
+///     | "not_for_me"
+///     | "asked_to_be_quiet"
+///     | "holding_updates"
+/// })
+/// ```
+///
+/// 原文正文块只放了 `atomic` 占位符（文字不在 `blocks` 里），上一轮据此误判为
+/// 「图片、无法复核」；实际内容在 `entityMap` 中。**四个取值名逐字有据，但文章
+/// 只解释了 `holding_updates` 的副作用**，其余三个的含义按名推断（注释里标 🔍）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NoReplyReason {
-    /// 原因待取证（T4/T6 前不得新增变体）。
-    Unspecified,
+    /// 没有需要补充的内容（含义按名推断 🔍）。
+    NothingToAdd,
+    /// 与己无关 / 不是发给自己的（含义按名推断 🔍）。
+    NotForMe,
+    /// 用户要求保持安静（含义按名推断 🔍）。
+    AskedToBeQuiet,
+    /// 暂存待汇报的更新。**文章明述的副作用**：Harness 会在之后重新唤醒
+    /// Coordinator（TimeLimit / Quiet / CatchUp 三种 Wake 之一）。
+    HoldingUpdates,
+}
+
+impl NoReplyReason {
+    /// 是否带「之后重新唤醒 Coordinator」的副作用（文章只对 `holding_updates` 明述）。
+    pub fn schedules_followup_wake(self) -> bool {
+        matches!(self, NoReplyReason::HoldingUpdates)
+    }
 }
 
 /// Thread 之间的 Relay 消息（目标是 Thread，不是具体 Session）。
@@ -719,7 +747,7 @@ mod tests {
             ContractError::NoReplyReasonMissing
         );
         let mut with_reason = base.clone();
-        with_reason.no_reply_reason = Some(NoReplyReason::Unspecified);
+        with_reason.no_reply_reason = Some(NoReplyReason::NothingToAdd);
         with_reason.validate().expect("with reason");
         let mut reply_with_reason = with_reason.clone();
         reply_with_reason.requires_reply = true;
@@ -730,6 +758,32 @@ mod tests {
         let mut self_relay = with_reason;
         self_relay.target_thread = "thread-1".into();
         assert_eq!(self_relay.validate().expect_err("self"), ContractError::SelfRelay);
+    }
+
+    /// no_reply_needed 原因值取证（文章 entityMap 的 MARKDOWN 实体 key=0）：
+    /// 四个取值名与原文逐字一致，且只有 holding_updates 带后续唤醒副作用。
+    #[test]
+    fn no_reply_reason_values_match_article_and_side_effect() {
+        let all = [
+            (NoReplyReason::NothingToAdd, "nothing_to_add"),
+            (NoReplyReason::NotForMe, "not_for_me"),
+            (NoReplyReason::AskedToBeQuiet, "asked_to_be_quiet"),
+            (NoReplyReason::HoldingUpdates, "holding_updates"),
+        ];
+        for (variant, wire) in all {
+            let json = serde_json::to_string(&variant).expect("encode reason");
+            assert_eq!(json, format!("\"{wire}\""), "serde 名必须与原文取值名一致");
+            let back: NoReplyReason = serde_json::from_str(&json).expect("decode reason");
+            assert_eq!(back, variant);
+        }
+        assert!(NoReplyReason::HoldingUpdates.schedules_followup_wake());
+        for quiet in [
+            NoReplyReason::NothingToAdd,
+            NoReplyReason::NotForMe,
+            NoReplyReason::AskedToBeQuiet,
+        ] {
+            assert!(!quiet.schedules_followup_wake(), "{quiet:?} 不应带后续唤醒");
+        }
     }
 
     /// Thread 状态机：每个非终态都有可达终态路径（AGENTS.md §7 出口判例）。

@@ -23,7 +23,7 @@
 | F4 | Turn 结束靠 `post_message(last_message)` 或 `no_reply_needed` 显式声明；沉默也需原因 | 「如何防止一个任务『死掉』」 | Run 终态由 `RunState`（`session/model.rs:73`：Queued/Running/Completed/Cancelled/Failed/Interrupted）判定，无 Turn 终止语义、无 `no_reply_needed` 及其原因枚举 | 🔴 |
 | F5 | Turn 结束 ≠ 任务结束；Thread 独立判断跨 Turn 任务何时结束 | 「Turn 结束了不等于任务结束了」 | `TaskStatus`（`tasks/model.rs:60`：Backlog/Todo/Doing/Blocked/Review/Done）与 `RunState` 是两套独立状态，**没有任何代码把两者关联**；无跨 Turn 任务状态机 | 🔴 |
 | F6 | 事件驱动订阅：`subscribe_pr_activity` / `watch_url` 等让任务生命周期跨 Turn | 「Turn 结束了不等于任务结束了」 | 无事件订阅工具；`crates/core/src/agent/bg_registry.rs` 是后台 bash 任务注册表（进程级，非事件订阅） | 🔴 |
-| F7 | `no_reply_needed` 四个原因值（`holding_updates` 有副作用：后续重新唤醒） | 「和 Coordinator 对话时不能被打扰」+ atomic 段（图片，文字未进 blocks） | 无 `no_reply_needed`；原因值列表在 blocks 中缺失（原文以图片呈现），**无法从 API 数据复核**，实现前须另行取证或自行定义 | 🔴（证据不全） |
+| F7 | `no_reply_needed` 四个原因值（`holding_updates` 有副作用：后续重新唤醒） | 「和 Coordinator 对话时不能被打扰」+ `atomic` 占位块（block `key=148`）；**取值在 `article.content.entityMap` 的 `MARKDOWN` 实体 `key=0`**（见下引文） | 无 `no_reply_needed`；T6 已把四个取值落进 `NoReplyReason`（`crates/core/src/project/model.rs`），wire 名逐字对齐原文字面量 | 🔴 |
 | F8 | 三种 Wake：Time Limit（≥10 分钟）/ Quiet（用户停止发言后）/ Catch-up（离开期间集中汇报） | 「和 Coordinator 对话时不能被打扰」 | 无 Wake 概念；`crates/core/src/agent/timeout_budget.rs` 是单 Run 超时预算（T_idle/T_total），不是调度唤醒 | 🔴 |
 | F9 | 通知默认静默；仅三类主动汇报：Needs you / Finished / Failed | 「什么信息值得向人汇报」§1–§2 | TUI 默认渲染全部输出与 subagent 进度；无通知分类、无静默策略 | 🔴 |
 | F10 | 阻塞定义：只有缺少用户介入无法继续才算 Needs you；先自行解决再汇报 | §3–§4（两条 blockquote） | `guardian.rs` / `supervisor.rs` 有停滞守卫与超时，但无「阻塞判定」与「Coordinator 自行恢复」语义 | 🔴 |
@@ -42,7 +42,21 @@
 ### 对照表小结
 
 - 文章 21 条主张中 **0 条已有等价实现**，F13/F5 有部分相邻能力但语义不同——「有基础」不能读作「能复用」，须按 ADR-103 的边界裁定逐项判断。
-- **证据缺口（须在实现前补取）**：F7 的 `no_reply_needed` 四个原因值以图片形式存在于原文，blocks 数据中无文字；实现 T4/T6 前必须另行取证（截图 OCR 或业主裁定定义），不得凭常识补全。
+- **F7 取证已闭环**（2026-12-29 · T6）：上轮把 `atomic` 块误判为图片（`media_entities` 确为空），
+  实际取值在 `entityMap` 里，逐字如下：
+
+  ```text
+  mcp__hearthbot__no_reply_needed({
+    reason:
+      | "nothing_to_add"
+      | "not_for_me"
+      | "asked_to_be_quiet"
+      | "holding_updates"
+  })
+  ```
+
+  文章**只解释了 `holding_updates` 的语义**（Harness 之后重新唤醒 Coordinator，见 F8 三种 Wake）；
+  其余三个取值名有据，但含义是按名推断（代码注释里标 🔍，不冒充原文）。
 
 ## 2. 代码现状 × 目标概念映射（实测）
 

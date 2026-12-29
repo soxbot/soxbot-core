@@ -53,13 +53,13 @@ ADR-103 §1 要求 Thread 保存原始意图、§2 要求 Relay 带 `provenance`
 （不 resume 旧 Session，保留审计）；不可恢复或超限 ⇒ Terminal。未完成副作用的调用
 不标记为可恢复（ADR-103 §3）。
 
-### 5. Relay：provenance 必填，`no_reply_needed` 原因待取证
+### 5. Relay：provenance 必填，`no_reply_needed` 原因四值已取证
 
 `RelayMessage` 字段与 ADR-103 §2 一致，增 `provenance: { source_kind, source_id,
 source_version?, captured_at_ms }`。校验：`requires_reply == false` 当且仅当带
-`no_reply_reason`；同 Thread 互发非法。**`no_reply_reason` 目前只有 `Unspecified`
-占位**——文章 F7 的四个原因值以图片形式存在于原文、API 数据无文字，T4/T6 取证
-或业主裁定前禁止新增变体（不凭常识编造）。
+`no_reply_reason`；同 Thread 互发非法。**`no_reply_reason` 四个取值已由 T6 取证**（文章正文块
+是 `atomic` 占位符，取值在 `entityMap` 的 `MARKDOWN` 实体）：`nothing_to_add` / `not_for_me` /
+`asked_to_be_quiet` / `holding_updates`，见 ADR-107。
 
 ### 6. Thread 状态机：出口判据
 
@@ -73,8 +73,8 @@ source_version?, captured_at_ms }`。校验：`requires_reply == false` 当且�
 - T5（Wake/Event/Relay 纵切片）与 T9（持久化）直接消费本模块类型；`DispatchLedger` /
   `MemoryIntentSource` 是内存占位，T9 以存储层唯一约束 / journal 读取替换，校验语义不变。
 - 明确不做：`delegate` 工具改造（T5/T10 结合 Coordinator Session 落地）、`SessionMeta`
-  加 `project_id`（T9）、`no_reply_reason` 原因值补全（取证后另批）。
-- 未决：`no_reply_needed` 四个原因值原文取证；快照摘要是否换真 sha256（T9 裁定）。
+  加 `project_id`（T9）；`no_reply_reason` 原因值补全（T6 已完成，见 ADR-107）。
+- 未决：快照摘要是否换真 sha256（T9 裁定）。
 
 ## 替代方案（不采纳）
 
