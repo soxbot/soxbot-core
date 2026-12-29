@@ -144,7 +144,8 @@ Thread `waiting` 不把 Session 标 `Archived`。
 
 - Project / Thread / Thread Memory / Project Memory / Wake / Relay 是新持久化面，存储格式与
   迁移策略在 T8/T9 定案前不写代码；旧 session/config/journal 必须可读，迁移失败保留原数据
-  并 fail-closed（AC-9）。
+  并 fail-closed（AC-9）。—— 判定层已定（见下），**磁盘格式与库表改动仍未定**：
+  T8（ADR-110）与 T9（ADR-111）均只落纯判定层，不建库、不改 `SessionMeta` / DB schema v3。
 - Project Memory 文档粒度与大小上限（文章记录值：主题唯一、≤4 KB、description <80 字符）
   在 T8 按本 ADR §3 的字段集重新裁定数值 —— 已裁定，见
   [adr-110](adr-110-project-memory-judgment-layer.md)：主题唯一（`(project_id, topic)`
@@ -168,4 +169,8 @@ Thread `waiting` 不把 Session 标 `Archived`。
 - 已闭环（T6）：`no_reply_needed` 四个原因值的原文取证（ADR-107）；通知阈值已裁定
   （ADR-108，默认采纳 1 分钟 / 30 分钟并收进可注入结构体）。已闭环（T8）：Memory 大小上限
   与 description 限制已裁定（ADR-110，默认采纳 4 KB / 80 字符并收进可注入的
-  `MemoryLimits`，description 严格小于）。
+  `MemoryLimits`，description 严格小于）。已闭环（T9）：Session 归属与策略继承的判定表
+  （ADR-111：`SessionBinding` 未归属形态、同 Thread 至多一个 active Primary、四层×四类
+  策略矩阵——model/role 最具体优先、tools 逐层收紧、approval 取最严；旧会话迁移不猜 Project）。
+- 尚未定：**落盘格式**（Project / Thread / Project Memory / Session 归属的存储载体与库表
+  改动）、以及 T10 的 CLI/TUI 接线面。

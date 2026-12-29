@@ -7,11 +7,13 @@
 //! - `notify`（T6）：通知三分类、在场三态、quiet/time-limit/catch-up 汇报策略。
 //! - `context`（T7）：Project registry、显式知识边界、上下文优先级与 provenance。
 //! - `memory`（T8）：Project Memory 主题唯一文档、来源信任边界、OCC 与冲突解决。
-//! - 后续：T9 持久化与迁移。
+//! - `binding`（T9）：Session 归属、策略继承（只收紧不放宽）、兼容迁移判定。
+//! - 后续：T10 CLI/TUI 最小表面（接线）。
 
 /// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
 pub const NAME: &str = "project";
 
+pub mod binding;
 pub mod context;
 pub mod memory;
 pub mod model;
@@ -19,6 +21,12 @@ pub mod notify;
 pub mod turn;
 pub mod wake;
 
+pub use binding::{
+    migrate_legacy_batch, migrate_legacy_session, resolve_policy, AgentRole, ApprovalPolicy,
+    BindingError, BindingRegistry, EffectivePolicy, LegacySession, MigratedSession,
+    MigrationBatch, ModelPolicy, PolicyLayer, PolicyOverride, PolicyStack, SessionBinding,
+    SessionRole, ToolPolicy,
+};
 pub use context::{
     plan_context, ContextError, ContextItem, ContextPlan, ContextSourceKind, DroppedContext,
     KnowledgeDenial, ProjectRegistry, ProjectSpec,

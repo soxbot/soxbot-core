@@ -65,7 +65,7 @@
 | Workspace | `SessionMeta.cwd`（`session/model.rs:202`） | 会话所属工作区（`canonicalize(cwd)`）；无权限/资源边界概念 |
 | Project | 无 | — |
 | Thread | `Task`（`tasks/model.rs:183`） | 文件型任务（`T-0001` + frontmatter + body）；`anchored_by` 一任务一会话锚定，与文章 Thread（跨 Session 持续）语义不符 |
-| Session | `SessionMeta` / `JournalLine` / `SessionStatus`（`session/model.rs:122`：Active/Archived） | 会话持久化、resume/fork/compact 基础 |
+| Session | `SessionMeta` / `JournalLine` / `SessionStatus`（`session/model.rs:122`：Active/Archived）；**T9 判定层**：`SessionBinding` + `SessionRole` + `BindingRegistry`（`project/binding.rs`） | 会话持久化、resume/fork/compact 基础；T9 落 Project 归属与 Primary/Child 角色判定（**未落盘**，`SessionMeta` 未改） |
 | Run（单次执行） | `RunRecord` + `RunState` | 单次 Run 生命周期；`is_unfinished()` 只用于崩溃恢复标记 |
 | Turn | 无 | — |
 | Coordinator | `AgentLoop` + `delegate.rs`（`DelegateTask`/`DelegateSpawn`） | 主 Agent + 子代理派生；无协调职责分层 |
