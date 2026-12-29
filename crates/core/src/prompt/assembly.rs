@@ -474,26 +474,26 @@ pub fn tools_section_bytes(tools: &[ToolDef]) -> usize {
     tools_section(tools).len()
 }
 
-/// 上下文段渲染（**#231 W1：改由 `project::context::plan_context` 计算**）。
+/// 上下文段渲染：**唯一渲染器**是 [`ContextPlan::render_injected`]（#231 W1 + AC-8 收口）。
 ///
-/// 为什么换：预算与优先级原先在这里与 `project::context` **各算一遍**——同一事实两个
-/// 计算点。现在「选谁、丢谁、oversized 是谁」全由 [`crate::project::context::plan_context`]
-/// 裁定，本函数只把 `ContextPlan` 渲染成既有第 5 层形态（`### context file i: path`），
-/// 于是 `/view-prompt` 的视图与实发文本读的是**同一个** `ContextPlan`。
+/// 为什么只留一个：「`/view-prompt` 与实际装配一致」（AC-8）的判据是
+/// `ContextPlan::view_matches_assembly(实发文本)`。判据要能生效，**视图和实发必须来自
+/// 同一个 `ContextPlan`**——本函数若另写一份渲染，实发文本就不含 provenance 行，
+/// 判据恒假（或只能拿手拼文本当判据对象，等于没判）。
 ///
-/// 呈现序仍是 discovery 的既有约定（用户级最前、其后由外向内），由 `ContextItem.level`
-/// 承载：外层 `level` 小、内层大；`render_injected` 按 `level` **升序**排（外层在前）。
+/// 所以本函数只做三件事：discovery 结果 → 上下文项（带 `level`）→ `plan_context` →
+/// `render_injected()`。**不再自己排版**（原先那份 `### context file i: path` 排版逻辑
+/// 已删——它和 `render_injected` 是同一件事的两个实现）。
+///
+/// 呈现序：用户级 `level = 0`（最前），项目级从 `1` 起由外向内递增（`render_injected`
+/// 按 `level` 升序排 ⇒ 外层在前、最内层最后，与 `prompt::discovery` 的既有约定一致）。
 fn render_context_files(files: &[ContextFile], limit: usize, notes: &mut Vec<String>) -> String {
     if files.is_empty() {
         return "(no context files)".into();
     }
-    // 把 discovery 结果转成上下文项：用户级 = level 0（最外层），其后由外向内递增。
-    // `ContextItem::new` 对空正文 fail-closed（发现侧已只收非空文件）——空正文项
-    // 无法带版本（摘要相同 ⇒ 与「没这项」不可区分），故跳过并留注记（不静默）。
+    // ★ 用户级 = level 0、项目级从 1 起：不能与用户级同为 0——那会让「用户级 vs 最外层」
+    //   退化成按 `source_id` 排（路径含临时目录名 ⇒ 顺序不稳定，全量并发跑时实测红过）。
     let mut items = Vec::new();
-    // 用户级 = level 0（最低优先级、呈现最前）；项目级从 1 起，由外向内递增，
-    // 最内层 `level` 最大（预算最先装、呈现最后）。★ 不能与用户级同为 0：
-    // 那会让「用户级 vs 最外层」退化成按 `source_id` 排（路径含临时目录名 ⇒ 不稳定）。
     let mut level = 1u8;
     for f in files {
         match crate::project::context::ContextItem::new(
@@ -504,14 +504,12 @@ fn render_context_files(files: &[ContextFile], limit: usize, notes: &mut Vec<Str
         ) {
             Ok(item) => {
                 let lvl = if f.user_level { 0 } else { level };
-                items.push(
-                    item.at_level(lvl)
-                        .with_note(f.note.as_deref()),
-                );
+                items.push(item.at_level(lvl).with_note(f.note.as_deref()));
                 if !f.user_level {
                     level = level.saturating_add(1);
                 }
             }
+            // 空正文项无法带版本（摘要相同 ⇒ 与「没这项」不可区分）⇒ 跳过并留注记（不静默）。
             Err(_) => notes.push(format!(
                 "context file skipped (empty content): {}",
                 f.path.display()
@@ -537,65 +535,8 @@ fn render_context_files(files: &[ContextFile], limit: usize, notes: &mut Vec<Str
             usize::from(plan.oversized.is_some())
         ));
     }
-    // 既有第 5 层形态：每条一段 `### context file i: <path>` + 正文；无 provenance 行
-    // （层 5 的字节形状由黄金前缀快照钉住，加行会破坏它——provenance 在 `/view-prompt`
-    // 的诊断视图里，见 `ContextPlan::view`）。
-    let mut out = String::new();
-    let mut shown = 0usize;
-    let mut order: Vec<&crate::project::context::ContextItem> = plan.items.iter().collect();
-    order.sort_by(|a, b| {
-        a.level
-            .cmp(&b.level)
-            .then_with(|| a.source_id.cmp(&b.source_id))
-    });
-    for item in order {
-        shown += 1;
-        if plan.oversized.as_deref() == Some(item.source_id.as_str()) {
-            let cut = clip_bytes(&item.content, limit);
-            let _ = writeln!(
-                out,
-                "### context file {}: {} (truncated)",
-                shown, item.source_id
-            );
-            out.push_str(cut);
-            let _ = writeln!(
-                out,
-                "\n…[soxbot] truncated (original {} bytes, limit {limit} bytes)",
-                item.bytes()
-            );
-            continue;
-        }
-        let _ = write!(out, "### context file {}: {}", shown, item.source_id);
-        if let Some(note) = &item.note {
-            let _ = write!(out, "（{note}）");
-        }
-        out.push('\n');
-        out.push_str(&item.content);
-    }
-    if !plan.dropped.is_empty() || plan.oversized.is_some() {
-        let _ = write!(
-            out,
-            "\n> [soxbot] context over limit ({limit} bytes): skipped {} file(s)",
-            plan.dropped.len()
-        );
-        if plan.oversized.is_some() {
-            out.push_str("; truncated 1 in place");
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// 把正文截到 `limit` 字节（按 char 边界回退，不切碎多字节字符）。
-fn clip_bytes(content: &str, limit: usize) -> &str {
-    if content.len() <= limit {
-        return content;
-    }
-    let mut cut = limit;
-    while cut > 0 && !content.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    &content[..cut]
+    // **实发 = `render_injected()`**：带 provenance 行（AC-8 判据 ③ 的判据对象）。
+    plan.render_injected()
 }
 
 #[cfg(test)]
@@ -1501,7 +1442,8 @@ The following capabilities are the actions available in this session. Each state
         let inner = injected.find("内层规则").expect("内层");
         assert!(outer < inner, "外层必须在前（呈现序）：{injected}");
 
-        // 同一批项 → 计划 → 诊断视图 + 实发文本配对：三条判据全过。
+        // ★ AC-8 的判据对象 = **装配层真实产出的层 5 字节**（不是手拼文本）。
+        // 判据要能生效，实发必须带 provenance 行 ⇒ 层 5 已改为 `render_injected()` 的出口。
         let plan = plan_context(
             vec![
                 ContextItem::new(
@@ -1523,15 +1465,13 @@ The following capabilities are the actions available in this session. Each state
             AssemblyConfig::DEFAULT_CONTEXT_LIMIT,
         )
         .expect("plan");
-        // 实发文本带 provenance（`render_injected`）⇒ 判据对象齐了。
-        let render = plan.render_injected();
         assert!(
-            plan.view_matches_assembly(&render),
-            "视图与实发必须同源：\n{}",
+            plan.view_matches_assembly(&injected),
+            "**装配层真实产出的字节**必须通过同源判据（AC-8）：\n视图：{}\n实发：{injected}",
             plan.view()
         );
         // 反例：把 provenance 从实发文本里去掉 ⇒ 判据必须假（不是恒真）。
-        let stripped: String = render
+        let stripped: String = injected
             .lines()
             .filter(|l| !l.starts_with('['))
             .collect::<Vec<_>>()
@@ -1539,6 +1479,11 @@ The following capabilities are the actions available in this session. Each state
         assert!(
             !plan.view_matches_assembly(&stripped),
             "实发不带 provenance ⇒ 判据必须假"
+        );
+        // 反例 2：装配层的字节里 provenance 行**确实存在**（不是恰好空集通过）。
+        assert!(
+            injected.starts_with("[project-instructions] "),
+            "层 5 必须带 provenance 行：{injected}"
         );
     }
 
@@ -1562,6 +1507,109 @@ The following capabilities are the actions available in this session. Each state
         assert!(
             p.notes.iter().any(|n| n.contains("over limit")),
             "注记：{:?}",
+            p.notes
+        );
+    }
+
+    /// **AC-8 收口**：`/view-prompt` 视图里**看得见**层 5 的来源与版本。
+    ///
+    /// 判据：视图含 `[project-instructions] <path> @ <version> (N bytes)` 行
+    /// （与 `ContextPlan::view` 的 provenance 行同形），且它与实发字节里的那一行
+    /// **逐字相同**——「来源和版本可诊断」+「视图与实发一致」两件事同时成立。
+    #[test]
+    fn tc_ac1_1_view_prompt_shows_context_provenance() {
+        use crate::project::context::{
+            ContextItem, ContextSourceKind, plan_context,
+        };
+        let (_d, root) = fixture(&[("AGENTS.md", "规则\n")]);
+        let caps = Capabilities::default();
+        let p = assemble(&config(&root, &caps, &[], None));
+        let injected = p
+            .segments
+            .iter()
+            .find(|s| s.kind == SegmentKind::ContextFiles)
+            .expect("层 5 段")
+            .content
+            .clone();
+        let view = p.view();
+        // 视图与实发都含同一条 provenance 行（来源 + 版本 + 字节数）。
+        let item = ContextItem::new(
+            ContextSourceKind::ProjectInstructions,
+            &root.join("AGENTS.md").display().to_string(),
+            "规则\n",
+            0,
+        )
+        .expect("item");
+        let provenance = format!(
+            "[project-instructions] {} @ {} ({} bytes)",
+            item.source_id,
+            item.source_version,
+            item.bytes()
+        );
+        assert!(
+            injected.contains(&provenance),
+            "实发必须带 provenance：{injected}"
+        );
+        assert!(
+            view.contains(&provenance),
+            "/view-prompt 视图必须看得见 provenance：{view}"
+        );
+        // 视图与实发同源（用同一个 ContextPlan 判）。
+        let plan = plan_context(vec![item], AssemblyConfig::DEFAULT_CONTEXT_LIMIT).expect("plan");
+        assert!(
+            plan.view_matches_assembly(&injected),
+            "视图与实发同源：\n{}",
+            plan.view()
+        );
+    }
+
+    /// **#231 后续（ADR-117）**：层 5 由 `render_injected` 独家渲染后的三条退化路径。
+    ///
+    /// 1) 空正文的上下文文件 ⇒ 跳过 + 注记（不静默、不 panic、不产出无版本项）；
+    /// 2) 全部项都被跳过 ⇒ 层 5 回到 `(no context files)` 占位（不加 provenance）；
+    /// 3) 发现侧不可能造出重复来源 ⇒ `plan_context` 的 Err 分支无法从生产路径触发
+    ///    （这条由 `context.rs` 的 `duplicate_source_is_rejected` 直接覆盖）。
+    #[test]
+    fn tc_ac1_1_empty_context_file_is_skipped_with_note() {
+        let (_d, root) = fixture(&[("AGENTS.md", ""), ("sub/AGENTS.md", "内层\n")]);
+        let caps = Capabilities::default();
+        let sub = root.join("sub");
+        let p = assemble(&config(&sub, &caps, &[], None));
+        let ctx = p
+            .segments
+            .iter()
+            .find(|s| s.kind == SegmentKind::ContextFiles)
+            .expect("层 5 段")
+            .content
+            .clone();
+        // 空正文那一条不进层 5（无版本可带），但**留注记**（不静默）。
+        assert!(
+            p.notes.iter().any(|n| n.contains("empty content")),
+            "空文件必须留注记：{:?}",
+            p.notes
+        );
+        assert!(!ctx.contains("(no context files)"), "还有一项在：{ctx}");
+        assert!(ctx.contains("内层"), "非空项照常进层 5：{ctx}");
+        assert!(ctx.starts_with("[project-instructions] "), "带 provenance：{ctx}");
+    }
+
+    /// 全部上下文项都不可用（空正文）⇒ 层 5 回到占位（不产出空 provenance 段）。
+    #[test]
+    fn tc_ac1_1_all_empty_context_files_fall_back_to_placeholder() {
+        let (_d, root) = fixture(&[("AGENTS.md", "")]);
+        let caps = Capabilities::default();
+        let p = assemble(&config(&root, &caps, &[], None));
+        let ctx = p
+            .segments
+            .iter()
+            .find(|s| s.kind == SegmentKind::ContextFiles)
+            .expect("层 5 段")
+            .content
+            .clone();
+        assert_eq!(ctx, "(no context files)", "无可用项 ⇒ 占位");
+        assert!(
+            p.notes.iter().any(|n| n.contains("empty content")),
+            "必须留注记：{:?}",
             p.notes
         );
     }

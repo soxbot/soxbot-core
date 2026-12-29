@@ -596,7 +596,7 @@ impl ContextPlan {
         }
         if !self.dropped.is_empty() || self.oversized.is_some() {
             out.push_str(&format!(
-                "\n> [soxbot] context over limit ({} bytes): skipped {} item(s)",
+                "\n> [soxbot] context over limit ({} bytes): skipped {} file(s)",
                 self.budget_bytes,
                 self.dropped.len()
             ));

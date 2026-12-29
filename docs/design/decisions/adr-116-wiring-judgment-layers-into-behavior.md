@@ -39,10 +39,20 @@ Epic #229 的 T3–T11 落了纯判定层（`crates/core/src/project/` 9 个模�
 `with_note()`；`render_injected()` 把 provenance + `### context file i: <path>`（含 `（note）`）
 + 正文拼出来，`oversized` 就地截断到预算字节（按字符边界回退）。
 
-**诚实边界**：层 5 的字节仍**不含** provenance 行（裁定 3），所以「条数/字节/截断」由
-`plan_context` 决定（这一份是接线了的），而 provenance 的实发形态只有 `render_injected`
-（`/view-prompt` 侧）走。两者不是同一串字节——ADR-109 §5 的判据对象是
-`render_injected()` 的输出，不是层 5 的输出。
+**裁定 3 已在上一次提交后收口（2026-12-30，ADR-117）**：层 5 现在**就是**
+`ContextPlan::render_injected()` 的输出（`render_context_files` 只做
+discovery → 项 → `plan_context`，**不再自己排版**）。因此：
+
+- **唯一渲染器**：`render_injected`；
+- **层 5 的字节带 provenance 行**（`[kind] source @ version (N bytes)`），
+  `/view-prompt` 视图里同样看得见（同一份 `ContextPlan`）；
+- AC-8 的判据对象 = **装配层真实产出的那段字节**（`segments[4].content`），
+  不再是手拼文本——`tc_ac1_1_context_plan_drives_assembly_and_view_matches` 钉住。
+
+原先「层 5 不含 provenance（保黄金前缀快照）」的裁定**已被推翻**：黄金前缀快照
+（`golden_prefix_literal_snapshot`）的 fixture 是**空上下文文件**（`fixture(&[])`），
+层 5 在那条快照里是占位 `(no context files)`，加 provenance 行**不会**破它——
+之前的顾虑基于「层 5 有文件时形状被钉死」，实际并无此钟。
 
 ### W2 `Hold` → 真 `WakeRecord`（AC-2）
 
