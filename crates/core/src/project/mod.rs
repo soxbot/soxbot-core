@@ -5,16 +5,22 @@
 //! - `turn`（T4）：Turn 六终态、等待守卫、Session↔Thread 状态隔离。
 //! - `wake`（T5）：Wake 去重/预算、事件订阅投递、Relay 唤醒、等待巡检。
 //! - `notify`（T6）：通知三分类、在场三态、quiet/time-limit/catch-up 汇报策略。
+//! - `context`（T7）：Project registry、显式知识边界、上下文优先级与 provenance。
 //! - 后续：T8 Project Memory、T9 持久化与迁移。
 
 /// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
 pub const NAME: &str = "project";
 
+pub mod context;
 pub mod model;
 pub mod notify;
 pub mod turn;
 pub mod wake;
 
+pub use context::{
+    plan_context, ContextError, ContextItem, ContextPlan, ContextSourceKind, DroppedContext,
+    KnowledgeDenial, ProjectRegistry, ProjectSpec,
+};
 pub use model::{
     ContractError, DispatchEnvelope, DispatchIssuer, DispatchLedger, DispatchReceipt,
     IntentSource, IntentSourceKind, MemoryIntentSource, MessageRef, NoReplyReason, OriginalIntent,
