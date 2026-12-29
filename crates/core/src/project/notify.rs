@@ -248,6 +248,10 @@ pub enum Presence {
 ///
 /// 裁定（文章未提）：**没有发言记录**（`None`）⇒ `Present`。「Away」表示「离开」，
 /// 不等于「从没说过话」；把无记录判成 Away 会让首个会话的通知全部被暂缓。
+///
+/// 裁定（文章未提）：**未来时间戳**（`last > now`，时钟回拨 / 跨机时钟差）
+/// ⇒ `elapsed` 为负 ⇒ 落在 `<= active_conversation_ms` ⇒ `ActiveConversation`
+/// （最保守的一档：宁可当用户正在对话、少打断）。不 panic、不报错。
 pub fn classify_presence(
     last_user_message_ms: Option<i64>,
     now_ms: i64,
@@ -291,6 +295,11 @@ pub enum ReportDecision {
         report: Report,
         wake: WakeKind,
         cause: HoldCause,
+        /// Quiet Wake 的基线（用户最后一次发言的时刻）。
+        ///
+        /// `WakeKind::Quiet` 必须带它（`WakeRecord::new` 的 `QuietWithoutBaseline`
+        /// 守卫）；`None` ⇒ 调用方用 [`hold_wake_params`] 回退到 TimeLimit。
+        quiet_since_ms: Option<i64>,
     },
 }
 
@@ -343,6 +352,12 @@ pub struct ReportContext {
     pub user_active_thread: Option<String>,
     /// 除本条之外已排队待汇报的条数（`>= 1` ⇒ 多任务场景）。
     pub pending: u32,
+    /// 用户最后一次发言的时刻（Quiet Wake 的基线）。
+    ///
+    /// `WakeRecord::new` 要求 `WakeKind::Quiet` 必须带 `quiet_since_ms`
+    /// （`wake.rs` 的 `QuietWithoutBaseline`）；这个值就是它。
+    /// `None` = 没有发言记录 ⇒ 无法构造 Quiet Wake（调用方应回退到 TimeLimit）。
+    pub quiet_since_ms: Option<i64>,
 }
 
 /// 已汇报台账：防「多项结果已经汇报过 ⇒ 不重复汇报」（§5 规则 8）。
@@ -409,6 +424,9 @@ pub fn decide(
             report: payload,
             wake: hold_wake_for(ctx.presence),
             cause,
+            // Quiet Wake 的基线（`WakeRecord::new` 要 `quiet_since_ms`）；
+            // 无发言记录 ⇒ `None`（调用方用 `hold_wake_params` 回退到 TimeLimit）。
+            quiet_since_ms: ctx.quiet_since_ms,
         },
         None => ReportDecision::Report(payload),
     })
@@ -423,6 +441,27 @@ pub fn hold_wake_for(presence: Presence) -> WakeKind {
         Presence::ActiveConversation => WakeKind::Quiet,
         // 至少等待 10 分钟，避免因等待其他 Thread 而无限推迟汇报。
         Presence::Present => WakeKind::TimeLimit,
+    }
+}
+
+/// 暂存待汇报的 Wake 参数（可直接交给 `WakeRecord::new`）。
+///
+/// **为什么要这个函数**：`WakeRecord::new` 要求 `WakeKind::Quiet` 必须带
+/// `quiet_since_ms`（否则 `QuietWithoutBaseline`）。若调用方自己再算一次「用户最后
+/// 发言时刻」，就是同一事实两处计算。本函数把「Hold → Wake 参数」的映射收在一处：
+///
+/// - `WakeKind::Quiet` 且 `quiet_since_ms` 有值 ⇒ 原样给 Quiet + 基线；
+/// - `WakeKind::Quiet` 但**没有**基线（无发言记录）⇒ 回退到 `WakeKind::TimeLimit`
+///   （时间下限是 TimeLimit 的性质，由 [`hold_earliest_due`] 给）。
+pub fn hold_wake_params(
+    wake: WakeKind,
+    quiet_since_ms: Option<i64>,
+) -> (WakeKind, Option<i64>) {
+    match (wake, quiet_since_ms) {
+        (WakeKind::Quiet, Some(since)) => (WakeKind::Quiet, Some(since)),
+        // 没有基线就不能造 Quiet Wake（WakeRecord::new 会拒）⇒ 回退 TimeLimit。
+        (WakeKind::Quiet, None) => (WakeKind::TimeLimit, None),
+        (other, since) => (other, since),
     }
 }
 
@@ -527,6 +566,7 @@ mod tests {
             thread_id: "thread-1".into(),
             user_active_thread: None,
             pending: 0,
+            quiet_since_ms: None,
         }
     }
 
@@ -723,7 +763,8 @@ mod tests {
             classify_presence(Some(now - th.away_after_ms - 1), now, &th),
             Presence::Away
         );
-        // 时钟回拨（last 在未来）不得 panic，按 0 距今处理 ⇒ ActiveConversation。
+        // 裁定：未来时间戳（时钟回拨）⇒ 负 elapsed ⇒ ActiveConversation（最保守）。
+        // 注：这条断言是语义裁定，不是覆盖（任何负值都落 Active，不具区分力）。
         assert_eq!(
             classify_presence(Some(now + 5_000), now, &th),
             Presence::ActiveConversation
@@ -790,7 +831,9 @@ mod tests {
         .expect("decide");
         let code = decision.reason_code();
         match decision {
-            ReportDecision::Hold { report, wake, cause } => {
+            ReportDecision::Hold {
+                report, wake, cause, ..
+            } => {
                 assert_eq!(report.kind, NotificationKind::NeedsYou);
                 assert_eq!(wake, WakeKind::CatchUp);
                 assert_eq!(cause, HoldCause::UserAway);
@@ -807,12 +850,71 @@ mod tests {
         let decision = decide(&completed(), &ctx(Presence::ActiveConversation), &ledger)
             .expect("decide");
         match decision {
-            ReportDecision::Hold { wake, cause, .. } => {
+            ReportDecision::Hold {
+                wake,
+                cause,
+                quiet_since_ms,
+                ..
+            } => {
                 assert_eq!(wake, WakeKind::Quiet);
                 assert_eq!(cause, HoldCause::ConversationActive);
+                assert_eq!(quiet_since_ms, None, "ctx 没带基线 ⇒ None");
             }
             other => panic!("expected Hold, got {other:?}"),
         }
+    }
+
+    /// 交叉接缝：Hold 产出的 Wake 参数必须能被 `WakeRecord::new` 接受。
+    ///
+    /// 没有这层，`ActiveConversation` 的 `WakeKind::Quiet` 会 100% 被
+    /// `WakeRecord::new` 的 `QuietWithoutBaseline` 拒——判定层与调度层的缝隙
+    /// 只有相等断言能看见。
+    #[test]
+    fn hold_wake_params_feed_wake_record() {
+        use crate::project::wake::{WakeRecord, WakeRegistry};
+
+        // 有基线：Quiet Wake 可以构造。
+        let mut with_base = ctx(Presence::ActiveConversation);
+        with_base.quiet_since_ms = Some(5_000);
+        let decision = decide(&completed(), &with_base, &ReportLedger::new()).expect("decide");
+        let ReportDecision::Hold {
+            wake, quiet_since_ms, ..
+        } = decision
+        else {
+            panic!("expected Hold");
+        };
+        let (kind, since) = hold_wake_params(wake, quiet_since_ms);
+        assert_eq!(kind, WakeKind::Quiet);
+        assert_eq!(since, Some(5_000));
+        let record = WakeRecord::new(
+            "w-quiet",
+            "thread-1",
+            kind,
+            60_000,
+            6_000,
+            since,
+            3,
+        )
+        .expect("Quiet Wake 有基线 ⇒ 构造成功");
+        let mut registry = WakeRegistry::new();
+        registry.insert(record).expect("insert");
+
+        // 无基线：回退到 TimeLimit（不会撞 QuietWithoutBaseline）。
+        let (kind, since) = hold_wake_params(WakeKind::Quiet, None);
+        assert_eq!(kind, WakeKind::TimeLimit);
+        assert_eq!(since, None);
+        WakeRecord::new("w-tl", "thread-1", kind, 60_000, 6_000, since, 3)
+            .expect("TimeLimit 不需要基线");
+
+        // 非 Quiet 的 Wake 原样透传。
+        assert_eq!(
+            hold_wake_params(WakeKind::CatchUp, None),
+            (WakeKind::CatchUp, None)
+        );
+        assert_eq!(
+            hold_wake_params(WakeKind::TimeLimit, Some(1)),
+            (WakeKind::TimeLimit, Some(1))
+        );
     }
 
     /// Present：单任务立即汇报；已有待汇报项（多任务）⇒ 攒批，挂 Time Limit Wake。

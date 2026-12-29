@@ -40,6 +40,10 @@ AC-7 要求「Project Memory 安全：Project 隔离、主题唯一文档、大�
 
 - `version_token(content)` = `sha256_hex(content)[..12]`——同文同令牌、异文异令牌；
   `MemoryEntry::version_matches_content()` 重算摘要可复核（正文与令牌被改即判假）。
+  ⚠️ **非密码学摘要**：`sha256_hex` 实为 **FNV-1a** 64 位（见 `project::model::sha256_hex`
+  文档），取前 12 hex = 48 bit。仅作 OCC 令牌与一致性哨兵，**不作防篡改保证**
+  （碰撞可构造，1 字节差分即可做偏移量攻击）。落盘面若把令牌当安全断言，
+  须换真 SHA-256（ADR-114 登记为后续面）。
 - `IfVersion = New | Token(String)`，**wire 形态是裸字符串**：`"new"` 或 12 位十六进制；
   手写 `Serialize`/`Deserialize` 对齐文章字面量（`if_version: "new"`），不包成对象。
 - `parse_if_version(raw)` 只接受 `"new"`（大小写敏感）与 12 位十六进制，其余
@@ -88,6 +92,12 @@ disputed → 状态不变）、`supersede` / `reject`（任意非终态 → 终�
 **信任分级**（`trust_for`）：`UserStatement` ⇒ `UserConfirmed`；`WorkspaceFile` ⇒
 `Authoritative`；其余 ⇒ `WorkingNote`。`requires_reverify` 只对 `WorkingNote` 为真
 （文章「verify anything that might have changed」）。
+
+**`trust` 是派生值，不是调用方可选项**：`MemoryWrite` 带 `trust` 字段仅为构造便利，
+`write` 在 `validate_write` 里校验 `write.trust == trust_for(write.origin)`，
+不一致 ⇒ `TrustMismatch { origin, trust }` fail-closed。否则把
+`SessionObservation` 的 `trust` 写成 `Authoritative` 就能绕开 `requires_reverify`
+（可信度升级）。
 
 **风险分级 ⇒ 确认策略**（`confirm_policy`，ADR-103 §3）：`Low` ⇒ `AutoConfirm`；
 `Medium` ⇒ `CandidateOnly`（先写 `candidate` 等 Coordinator）；`High` ⇒ `RequireUser`

@@ -190,9 +190,9 @@ pub enum Command {
     /// 段落用内置 mock 数据真实渲染一遍，供人眼逐节验证 + e2e 机械断言（业主 2026-10-28）。
     /// `--color` = 测试模式豁免：强制置位样式开关出 ANSI 档（默认输出零 ANSI，降级红线）。
     RenderGallery { color: bool },
-    /// `-h` / `--help`（`topic=None` 为总览；`Some(name)` 为子命令帮助）。
     /// `project [status|policy]`：Project Harness 只读诊断（#229 T10）。
     Project(ProjectAction),
+    /// `-h` / `--help`（`topic=None` 为总览；`Some(name)` 为子命令帮助）。
     Help { topic: Option<String> },
 }
 

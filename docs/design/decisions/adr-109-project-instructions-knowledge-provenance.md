@@ -83,7 +83,10 @@ project-instructions (0) > project-knowledge (1) > project-memory (2)
 
 `view_matches_assembly(&self, injected_text: &str) -> bool` 收**实发文本**作参数，三条全过才真：
 ① 视图行数 == 注入项数（不多不少）；② 每条注入项的正文出现在实发文本里；
-③ 每条 `- [label] source @ version (N bytes)` 在视图里逐字命中。
+③ 每条 `[label] source @ version (N bytes)` **同时**出现在视图与**实发文本**里。
+
+（③ 原本只查「在视图里逐字命中」——但视图是 `view()` 现场算的，自比恒真；
+现改为**在实发文本里**逐字命中，才有判别力：装配没带来源就红。）
 测试给三条反例：实发文本为空 ⇒ 假、正文被截断 ⇒ 假、注入项追加但视图没重算 ⇒ 假。
 
 `view()` 格式（诊断面）：

@@ -51,15 +51,22 @@ AC-8（provenance）与 AC-9（兼容回滚）要求「Project→Session 绑定�
 | `resume` 同 Thread 的 Primary | 返回 | — |
 | `resume` 跨 Thread | — | `NotInThread { session_id, thread_id }` |
 | `resume` 一个 Child | — | `RoleNotAllowed` |
-| `fork` 从 Primary 派生 Child / Primary | 归属**继承**（同 Project 同 Thread） | — |
+| `fork` 从 Primary 派生 Child | 归属**继承**（同 Project 同 Thread） | — |
+| `fork` 从 Primary 派生 **Primary** | — | `PrimaryAlreadyActive`（源自己就是该 Thread 的 active Primary；见下注） |
 | `fork` 新 id 已占用 | — | `AlreadyBound(new_id)` |
 | `fork` 从 Child 派生 Primary | — | `RoleNotAllowed`（只有 Primary 能开启新世代） |
 | `fork` 从未归属的源派生 | — | `UnassignedSession`（**不猜 Project**） |
 | `assert_can_mutate_thread` 非 Primary | — | `ChildCannotMutate(what)` |
 
 `fork` 的归属**继承**（新 Session 与源同 Project 同 Thread），角色由调用方指定——
-这对应「换一个全新 Primary Session 重试」（T3 `RecoveryPlan::RetryWithNewSession`：
-旧 Session 留审计、不 resume）与「Child 做调查分支」两种用法。
+这对应「Child 做调查分支」的用法。
+
+**关于「换一个全新 Primary Session 重试」**（T3 `RecoveryPlan::RetryWithNewSession`）：
+不在 `fork` 里做。因为源 Session 本身还是该 Thread 的 active Primary，`fork` 出 Primary
+会撑 `PrimaryAlreadyActive`（ADR-103 §3：同 Thread 至多一个 active Primary）。换世代的
+正确路径是：先把旧 Primary 置为不再 active（或在 `BindingRegistry` 之外由 Thread 状态机
+释放），再绑定新的 Primary。`fork` 只管「派生」不管「换世代」——这是 ADR 裁定的边界，
+不是实现缺省。
 
 `resume` 只判「能不能 resume」——它**不改**归属（归属不变），也不触碰 journal 重放
 （那是 `session::resume::replay` 的事）。
@@ -89,11 +96,16 @@ Interactive (0) < AutoApprove (1) < Auto (2) < Strict (3) < DenyReadonly (4) < D
 
 与 `tools::approval::ApprovalMode` 六档同口径的**策略面镜像**（本层是纯判定层，
 不依赖 `tools`；映射由接线方负责）。`stricter()` 取更严；`resolve_policy` 用
-`>=` 比较，**已更严则保持原档与原来源层**（放宽被拒，来源仍指向设下最严的那一层）。
+`>` 比较：**已更严则保持原档与原来源层**（放宽被拒，来源仍指向设下最严的那一层）；
+**等严时取更具体的那一层作来源**（`model`/`role` 的「最具体优先」同口径）——
+两层都设了同一档时说「来自最早那层」是任意的（取决于遍历顺序），不可作诊断信据。
 
-`tools` 的 `is_allowed`：**deny 优先**（在 deny 里 ⇒ 拒）；`allow` 为空 = 不额外限制；
-否则必须在 allow 里。`ToolPolicy::tighten` 的边界：两层都空 ⇒ 空（无限制）；
-一层空 allow ⇒ 取另一层（空不是「什么都不允许」，是「不额外限制」）。
+`tools` 的 `is_allowed`：**deny 优先**（在 deny 里 ⇒ 拒）。`allow` 是
+`Option<Vec<String>>`：**`None` = 该层不设允许名单（不额外限制）；`Some(vec![])`
+= 该层要求「什么都不允许」**。这个区分是必需的——两层 allow 交集为空时（例：
+Global `[bash]` ∩ Thread `[fs_read]`）若退回 `None`，会从「只有 bash」锠变成
+「全部允许」（**提权**）；交集为空必须产出 `Some([])`（`allow_nothing` 构造器）。
+两层都 `None` ⇒ `None`（无限制）；一层 `None` ⇒ 取另一层。
 
 ### 3.2 provenance（AC-8）
 

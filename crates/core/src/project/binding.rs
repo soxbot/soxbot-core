@@ -226,8 +226,8 @@ impl ModelPolicy {
 
 /// 审批档位（与 `tools::approval::ApprovalMode` 同口径的**策略面**镜像）。
 ///
-/// 只列可继承的四档：`DenyBash` / `DenyReadonly` 是最严，`Interactive` 最宽。
-/// 排序即**严格程度**：`DenyBash > DenyReadonly > Strict > Auto > AutoApprove > Interactive`。
+/// 六档（全序见 [`ApprovalPolicy::strictness`]）：
+/// `DenyBash > DenyReadonly > Strict > Auto > AutoApprove > Interactive`。
 /// 覆盖时取**更严**的一档（不得放宽）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -282,36 +282,53 @@ impl ApprovalPolicy {
 }
 
 /// 工具策略：允许 / 拒绝的显式工具名单（**只能收紧**：拒绝项并集，允许项交集）。
+///
+/// `allow: None` = **该层不设允许名单**（无额外限制）；
+/// `allow: Some(vec![])` = **该层要求「什么都不允许」**（交集为空时的正确形态）。
+/// 这个区分是必需的：若用空 `Vec` 同时表示两件事，两层 allow 交集为空时
+/// 会从「只有 A」锕变成「全部允许」——那是**提权**而不是收紧。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolPolicy {
-    /// 显式允许（空 = 不额外限制）。
-    #[serde(default)]
-    pub allow: Vec<String>,
+    /// 显式允许（`None` = 不额外限制；`Some([])` = 什么都不允许）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow: Option<Vec<String>>,
     /// 显式拒绝（只增不减：任何一层的拒绝都生效）。
     #[serde(default)]
     pub deny: Vec<String>,
 }
 
 impl ToolPolicy {
+    /// 构造：`allow` 为空 ⇒ 不设允许名单（无额外限制）；非空 ⇒ 设为允许集。
     pub fn new(allow: Vec<String>, deny: Vec<String>) -> Self {
-        ToolPolicy { allow, deny }
+        ToolPolicy {
+            allow: if allow.is_empty() { None } else { Some(allow) },
+            deny,
+        }
+    }
+
+    /// 显式「什么都不允许」：交集为空时产出这个形态（**不是**无限制）。
+    pub fn allow_nothing(deny: Vec<String>) -> Self {
+        ToolPolicy {
+            allow: Some(Vec::new()),
+            deny,
+        }
     }
 
     /// 合并两层：**拒绝取并集**（任一层拒绝 ⇒ 拒），**允许取交集**（两层都允许 ⇒ 允许）。
     ///
-    /// 空 allow 视为「无限制」，因此与另一层合并时取另一层；两层都空 ⇒ 空（无限制）。
-    /// 若最终 allow 与 deny 有交集 ⇒ 拒绝优先（`is_allowed` 里 deny 先判）。
+    /// `None` = 该层不设限制，因此与另一层合并时取另一层；
+    /// `Some([])` = 该层要求全禁，交集必然为空 ⇒ 结果仍是 `Some([])`（不得退回 `None`）。
     pub fn tighten(&self, more_specific: &ToolPolicy) -> ToolPolicy {
-        let allow = match (self.allow.is_empty(), more_specific.allow.is_empty()) {
-            (true, true) => Vec::new(),
-            (true, false) => more_specific.allow.clone(),
-            (false, true) => self.allow.clone(),
-            (false, false) => self
-                .allow
-                .iter()
-                .filter(|t| more_specific.allow.contains(t))
-                .cloned()
-                .collect(),
+        let allow = match (&self.allow, &more_specific.allow) {
+            (None, None) => None,
+            (None, Some(other)) => Some(other.clone()),
+            (Some(mine), None) => Some(mine.clone()),
+            (Some(mine), Some(other)) => Some(
+                mine.iter()
+                    .filter(|t| other.contains(t))
+                    .cloned()
+                    .collect(),
+            ),
         };
         let mut deny = self.deny.clone();
         for t in &more_specific.deny {
@@ -322,12 +339,15 @@ impl ToolPolicy {
         ToolPolicy { allow, deny }
     }
 
-    /// 某个工具在当前策略下是否允许：deny 优先；allow 为空 = 不额外限制。
+    /// 某个工具在当前策略下是否允许：deny 优先；`allow: None` = 不额外限制。
     pub fn is_allowed(&self, tool: &str) -> bool {
         if self.deny.iter().any(|t| t == tool) {
             return false;
         }
-        self.allow.is_empty() || self.allow.iter().any(|t| t == tool)
+        match &self.allow {
+            None => true,
+            Some(allow) => allow.iter().any(|t| t == tool),
+        }
     }
 }
 
@@ -414,9 +434,13 @@ impl EffectivePolicy {
             out.push_str("- tools: unrestricted\n");
         } else {
             let layers: Vec<&str> = self.tools_from.iter().map(|l| l.label()).collect();
+            let allow = match &self.tools.allow {
+                None => "unset".to_string(),
+                Some(list) => format!("{list:?}"),
+            };
             out.push_str(&format!(
-                "- tools: allow={:?} deny={:?} (tightened by {})\n",
-                self.tools.allow,
+                "- tools: allow={} deny={:?} (tightened by {})\n",
+                allow,
                 self.tools.deny,
                 layers.join(" > ")
             ));
@@ -470,10 +494,12 @@ pub fn resolve_policy(stack: &PolicyStack) -> EffectivePolicy {
         }
         if let Some(a) = o.approval {
             approval = match approval {
-                Some((current, cur_layer)) if current.strictness() >= a.strictness() => {
-                    // 已有更严的 ⇒ 保持原档与来源（收紧不得被放宽）。
+                Some((current, cur_layer)) if current.strictness() > a.strictness() => {
+                    // 已有**更严**的 ⇒ 保持原档与来源（收紧不得被放宽）。
                     Some((current, cur_layer))
                 }
+                // 相等或更严 ⇒ 取更具体的一层作来源（与 model/role 的「最具体优先」一致）：
+                // 等严时两层都设了同一档，说「来自最早那层」是任意的（取决于遍历顺序）。
                 _ => Some((a, layer)),
             };
         }
@@ -512,15 +538,31 @@ impl BindingRegistry {
     /// 绑定一个 Session（同一 session_id 重复绑定 ⇒ 拒绝；跨 Project 改绑 ⇒ 拒绝）。
     pub fn bind(&mut self, binding: SessionBinding) -> Result<(), BindingError> {
         if let Some(existing) = self.bindings.iter().find(|b| b.session_id == binding.session_id) {
-            if existing.project_id != binding.project_id {
-                return Err(BindingError::CrossProject {
-                    owner: existing
-                        .project_id
-                        .clone()
-                        .unwrap_or_else(|| "<unassigned>".to_string()),
-                });
+            match (&existing.project_id, &binding.project_id) {
+                // 已有归属，且与本次不同 ⇒ 跨 Project 改绑被拒（指名归属）。
+                (Some(owner), other) if Some(owner) != other.as_ref() => {
+                    return Err(BindingError::CrossProject {
+                        owner: owner.clone(),
+                    });
+                }
+                // 既有条目**未归属**（旧会话迁移后的形态）⇒ 这是「显式绑定进 Project」
+                // 的唯一入口，不是跨 Project：允许改绑到有归属的形态。
+                (None, Some(_)) => {}
+                // 两边都未归属，或同 Project 重复绑定 ⇒ 已绑定。
+                _ => return Err(BindingError::AlreadyBound(binding.session_id.clone())),
             }
-            return Err(BindingError::AlreadyBound(binding.session_id.clone()));
+            if existing.project_id.is_none() && binding.project_id.is_some() {
+                // 未归属 → 有归属：只改归属，不新增条目（旧会话的迁移形态）。
+                let slot = self
+                    .bindings
+                    .iter_mut()
+                    .find(|b| b.session_id == binding.session_id)
+                    .expect("existing entry");
+                slot.project_id = binding.project_id.clone();
+                slot.thread_id = binding.thread_id.clone();
+                slot.role = binding.role;
+                return Ok(());
+            }
         }
         // 同一 Thread 至多一个 active Primary（ADR-103 §3）。
         if binding.role == SessionRole::Primary {
@@ -836,6 +878,27 @@ mod tests {
         assert_eq!(approval, ApprovalPolicy::Strict, "放宽被拒，保持最严");
         assert_eq!(layer, PolicyLayer::Global, "来源仍是设下最严那一层的");
 
+        // ★ 等严：两层都设了同一档 ⇒ 来源取**更具体**的那层（与 model/role 一致）；
+        // 取「最早那层」是任意的（取决于层遍历顺序），不可作诊断信据。
+        let equal = PolicyStack {
+            global: PolicyOverride {
+                approval: Some(ApprovalPolicy::Strict),
+                ..Default::default()
+            },
+            session: PolicyOverride {
+                approval: Some(ApprovalPolicy::Strict),
+                ..Default::default()
+            },
+            ..PolicyStack::default()
+        };
+        let eff_equal = resolve_policy(&equal);
+        let (a, l) = eff_equal.approval.expect("approval");
+        assert_eq!(a, ApprovalPolicy::Strict);
+        assert_eq!(l, PolicyLayer::Session, "等严 ⇒ 来源取最具体的层");
+        assert!(eff_equal
+            .view()
+            .contains("approval: strict (from session, strictness 3)"));
+
         // 具体层更严 ⇒ 生效，来源记具体层。
         let mut stack2 = stack.clone();
         stack2.session.approval = Some(ApprovalPolicy::DenyBash);
@@ -883,7 +946,7 @@ mod tests {
         assert!(!merged2.is_allowed("fs_write"), "交集里没有");
         assert!(!merged2.is_allowed("bash"), "deny 仍然优先");
 
-        // 空 allow = 无额外限制：与另一层合并取另一层。
+        // 空 allow（None）= 无额外限制：与另一层合并取另一层。
         let empty = ToolPolicy::default();
         let with_empty = global.tighten(&empty);
         assert_eq!(with_empty.allow, global.allow);
@@ -892,10 +955,23 @@ mod tests {
         assert!(from_empty.is_allowed("fs_read"));
         assert!(!from_empty.is_allowed("fs_write"));
 
-        // 两层都空 ⇒ 空（无限制，一切允许）。
+        // 两层都不设 allow（None）⇒ 无限制（一切允许）。
         let both_empty = ToolPolicy::default().tighten(&ToolPolicy::default());
-        assert!(both_empty.allow.is_empty() && both_empty.deny.is_empty());
+        assert!(both_empty.allow.is_none() && both_empty.deny.is_empty());
         assert!(both_empty.is_allowed("anything"));
+
+        // ★ 交集为空不得退化成「无限制」（提权）：
+        // global allow=[bash] + thread allow=[fs_read] ⇒ 交集空 ⇒ Some([])，两个都不允许。
+        let a = ToolPolicy::new(vec!["bash".into()], vec![]);
+        let b = ToolPolicy::new(vec!["fs_read".into()], vec![]);
+        let disjoint = a.tighten(&b);
+        assert_eq!(disjoint.allow, Some(Vec::new()), "交集空 ⇒ Some([]) 不是 None");
+        assert!(!disjoint.is_allowed("bash"), "不能从「只有 bash」变成全允许");
+        assert!(!disjoint.is_allowed("fs_read"));
+        assert!(!disjoint.is_allowed("anything"));
+        // 显式「什么都不允许」的构造器同形。
+        assert_eq!(ToolPolicy::allow_nothing(vec![]).allow, Some(Vec::new()));
+        assert!(!ToolPolicy::allow_nothing(vec![]).is_allowed("bash"));
 
         // 同一 deny 重复不产生重复项。
         let dup = project.tighten(&project);
@@ -1222,12 +1298,31 @@ mod tests {
         assert_eq!(reg.unassigned(), vec!["sess-old"]);
         assert!(reg.sessions_of("proj-a").is_empty(), "未归属不参与作用域过滤");
 
-        // 显式绑定（新记录）⇒ 进入该 Project。
-        let mut reg2 = BindingRegistry::new();
-        reg2.bind(binding("sess-old", "proj-a", None, SessionRole::Primary))
-            .expect("explicit bind");
-        assert_eq!(reg2.sessions_of("proj-a"), vec!["sess-old"]);
-        assert!(reg2.unassigned().is_empty());
+        // 显式绑定：**同一个**注册表上从「未归属」改成有归属（唯一入口）。
+        // 这不是跨 Project（旧条目的 project_id 本来就是 None），因此允许；
+        // 且不新增条目（仍是 1 条，只改归属）。
+        reg.bind(binding("sess-old", "proj-a", Some("t1"), SessionRole::Primary))
+            .expect("explicit bind from unassigned");
+        assert_eq!(reg.len(), 1, "改绑不新增条目");
+        assert_eq!(reg.sessions_of("proj-a"), vec!["sess-old"]);
+        assert!(reg.unassigned().is_empty());
+        assert_eq!(reg.get("sess-old").expect("get").thread_id.as_deref(), Some("t1"));
+
+        // 已经归属的条目再改绑到别的 Project ⇒ CrossProject（不静默改归属）。
+        assert_eq!(
+            reg.bind(binding("sess-old", "proj-b", None, SessionRole::Primary)),
+            Err(BindingError::CrossProject {
+                owner: "proj-a".into()
+            })
+        );
+        // 未归属条目绑一个仍无归属的绑定 ⇒ AlreadyBound（没有变化）。
+        let mut reg3 = BindingRegistry::new();
+        reg3.bind(SessionBinding::unassigned("s-2", SessionRole::Primary).expect("u"))
+            .expect("bind u");
+        assert_eq!(
+            reg3.bind(SessionBinding::unassigned("s-2", SessionRole::Primary).expect("u")),
+            Err(BindingError::AlreadyBound("s-2".into()))
+        );
     }
 
     /// 空字段校验与全部错误的可读诊断。

@@ -2793,7 +2793,32 @@ fn cmd_project(action: &soxbot_cli::ProjectAction) {
         soxbot_cli::ProjectAction::Status => {
             println!("project harness diagnostics (read-only)");
             println!();
-            println!("[turn] six terminal outcomes: continue | wait_wake | wait_user | completed | failed | cancelled");
+            // 六终态从枚举派生（不手写副本：改 `TurnOutcome` 时这里跟着变）。
+            let outcomes: Vec<&str> = [
+                p::TurnOutcome::Continue,
+                p::TurnOutcome::WaitForWake {
+                    kind: p::WakeKind::TimeLimit,
+                    deadline_ms: 0,
+                },
+                p::TurnOutcome::WaitForUser {
+                    question: String::new(),
+                    deadline_ms: 0,
+                },
+                p::TurnOutcome::Completed {
+                    result: String::new(),
+                    artifacts: Vec::new(),
+                    requires_followup: false,
+                },
+                p::TurnOutcome::Failed {
+                    reason: String::new(),
+                    recoverable: false,
+                },
+                p::TurnOutcome::Cancelled,
+            ]
+            .iter()
+            .map(|o| o.wire_name())
+            .collect();
+            println!("[turn] six terminal outcomes: {}", outcomes.join(" | "));
             println!("[wake] kinds: time_limit | quiet | catch_up; min time-limit wake {} ms", p::MIN_TIME_LIMIT_WAKE_MS);
             println!(
                 "[notify] kinds: needs_you | finished | failed; thresholds: active <= {} ms, away > {} ms (defaults)",
@@ -2818,7 +2843,9 @@ fn cmd_project(action: &soxbot_cli::ProjectAction) {
                     .join(" | ")
             );
             println!("[binding] roles: primary | child (only primary may mutate thread state)");
-            println!("[binding] policy layers: global < project < thread < session");
+            // 策略层序从枚举派生。
+            let layers: Vec<&str> = p::PolicyLayer::ALL.iter().map(|l| l.label()).collect();
+            println!("[binding] policy layers: {}", layers.join(" < "));
         }
         soxbot_cli::ProjectAction::Policy => {
             // 默认空栈的生效策略（每项来源层可诊断 —— AC-8）。

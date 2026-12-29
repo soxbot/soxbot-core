@@ -52,26 +52,41 @@ fn tc_ac9_cross_project_knowledge_leak_is_denied() {
 fn tc_ac9_cross_project_memory_leak_is_denied() {
     let limits = MemoryLimits::default();
     let mut store = MemoryStore::new();
-    let mut w = MemoryWrite::new(
-        "proj-a",
-        "system/secret.md",
-        "Secret",
-        "read when auditing",
-        "secret body",
-        MemoryOrigin::UserStatement,
-    );
-    w.if_version = IfVersion::New;
-    store.write(&w, &limits).expect("write a");
+    // 两个 Project 各有自己的主题（两边都存在 ⇒ 「看不到别家」不是恒真断言）。
+    for (project, topic, body) in [
+        ("proj-a", "system/secret.md", "secret body"),
+        ("proj-b", "system/own.md", "own body"),
+    ] {
+        let mut w = MemoryWrite::new(
+            project,
+            topic,
+            "Note",
+            "read when auditing",
+            body,
+            MemoryOrigin::UserStatement,
+        );
+        w.if_version = IfVersion::New;
+        store.write(&w, &limits).expect("write");
+    }
 
+    // b 读只有 a 有的主题 ⇒ CrossProject 指名 a。
     assert_eq!(
         store.read("proj-b", "system/secret.md"),
         Err(MemoryError::CrossProject {
             owner: "proj-a".into()
         })
     );
-    // 别家列目录看不到（空列表，不泄漏主题名）。
-    assert!(store.list("proj-b", None, true).is_empty());
-    assert!(store.topics("proj-b").is_empty());
+    // b 读自己的 ⇒ 正常返回（隔离不是「谁都读不到」）。
+    assert_eq!(
+        store.read("proj-b", "system/own.md").expect("own").content,
+        "own body"
+    );
+    // 列目录：b 只看到自己的（`topics` 里没有 a 的主题）。
+    assert_eq!(store.topics("proj-b"), vec!["system/own.md"]);
+    let b_items = store.list("proj-b", None, true);
+    assert_eq!(b_items.len(), 1, "只列本 Project");
+    assert_eq!(b_items[0].topic, "system/own.md");
+    assert!(!store.topics("proj-b").contains(&"system/secret.md"), "看不到别家");
 }
 
 /// 归属边界：读别家 Session ⇒ CrossProject；未归属 Session 不属于任何 Project。
@@ -82,6 +97,11 @@ fn tc_ac9_cross_project_session_binding_leak_is_denied() {
         SessionBinding::bound("s-a", "proj-a", Some("t1"), SessionRole::Primary).expect("bind a"),
     )
     .expect("bind");
+    // 别家也有一条（否则「看不到别家」是恒真断言）。
+    reg.bind(
+        SessionBinding::bound("s-b", "proj-b", Some("t2"), SessionRole::Primary).expect("bind b"),
+    )
+    .expect("bind b");
     reg.bind(
         SessionBinding::unassigned("legacy-1", SessionRole::Primary).expect("unassigned"),
     )
@@ -97,7 +117,11 @@ fn tc_ac9_cross_project_session_binding_leak_is_denied() {
         reg.read_for_project("legacy-1", "proj-a"),
         Err(BindingError::UnassignedSession("legacy-1".into()))
     );
-    assert!(reg.sessions_of("proj-b").is_empty());
+    // 作用域：各看各的（两边都有条目 ⇒ 非恒真）。
+    assert_eq!(reg.sessions_of("proj-a"), vec!["s-a"]);
+    assert_eq!(reg.sessions_of("proj-b"), vec!["s-b"]);
+    assert!(!reg.sessions_of("proj-a").contains(&"s-b"), "看不到别家");
+    assert_eq!(reg.unassigned(), vec!["legacy-1"]);
     // 跨 Project 改绑被拒（不静默改归属）。
     assert_eq!(
         reg.bind(
@@ -393,5 +417,47 @@ fn tc_ac7_memory_occ_never_silently_overwrites() {
     assert_eq!(
         resolve_conflict("base", "mine", &latest),
         ConflictResolution::Disputed
+    );
+}
+
+/// 信任分级不得手工抬高：来源为别的、trust 被改写成 Authoritative ⇒ fail-closed。
+#[test]
+fn tc_ac7_memory_trust_cannot_be_forged() {
+    let limits = MemoryLimits::default();
+    let mut store = MemoryStore::new();
+
+    // 正常路径：Session 观察 ⇒ WorkingNote（需复核），可写。
+    let honest = MemoryWrite::new(
+        "proj-a",
+        "obs.md",
+        "Obs",
+        "read when checking notes",
+        "body",
+        MemoryOrigin::SessionObservation,
+    );
+    assert_eq!(honest.trust, MemoryTrust::WorkingNote);
+    assert!(requires_reverify(honest.trust));
+    store.write(&honest, &limits).expect("honest write");
+
+    // 伪造：同一个来源，手工改成 Authoritative（应被拒）。
+    let mut forged = MemoryWrite::new(
+        "proj-a",
+        "forged.md",
+        "Forged",
+        "read when trusting",
+        "body",
+        MemoryOrigin::SessionObservation,
+    );
+    forged.trust = MemoryTrust::Authoritative;
+    assert_eq!(
+        store.write(&forged, &limits),
+        Err(MemoryError::TrustMismatch {
+            origin: MemoryOrigin::SessionObservation,
+            trust: MemoryTrust::Authoritative
+        })
+    );
+    assert!(
+        store.read("proj-a", "forged.md").is_err(),
+        "被拒的写入不得留下条目"
     );
 }

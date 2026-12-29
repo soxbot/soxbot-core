@@ -57,8 +57,11 @@ T11 的产出是「安全负例、全量门禁与 Epic 收口：跨 Project 泄�
 
 ## 4. 独立评审与未决项（诚实边界）
 
-**未做独立评审**（T11 的「独立评审」要求）：轻轨没有评审子代理的强制挂载，
-本轮由主 Agent 自检；如需独立评审，应另起 `pr-review` / `code-review` 子代理。
+**独立评审已闭环**（2026-12-29 补）：起 `reviewer` 子代理对 `d0b49056..d51fadc9` 做了
+只读独立评审，产出 2 blocker / 7 major / 8 minor / 7 条一致性项；**14 条已修**
+（含 2 条安全类：`ToolPolicy` 交集空提权、`MemoryWrite.trust` 可伪造；1 条交叉接缝：
+`Quiet` Wake 缺基线），1 条（`sha256_hex` 改名）登记为预存问题。
+详见 [adr-114](adr-114-independent-review-fixes.md)。
 
 **未关 Epic**（R6）：Epic #229 还有未落盘的判定层与未接线面（见 ADR-109 §7、
 ADR-110 §10、ADR-111 §6、ADR-112 §4 各自登记的「未接」清单）。Epic 收口需要的

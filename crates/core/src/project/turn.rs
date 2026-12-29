@@ -35,6 +35,22 @@ pub enum TurnOutcome {
 }
 
 impl TurnOutcome {
+    /// 稳定 wire 名（诊断面与序列化同一份名单，不得手写副本）。
+    ///
+    /// 与 `NotificationKind::wire_name` / `MemoryStatus::wire_name` 同口径：
+    /// 诊断输出（`soxbot project status` 的 `[turn]` 行）消费本方法，
+    /// 改枚举时必须同步改这里，否则标签表断言会红。
+    pub fn wire_name(&self) -> &'static str {
+        match self {
+            TurnOutcome::Continue => "continue",
+            TurnOutcome::WaitForWake { .. } => "wait_for_wake",
+            TurnOutcome::WaitForUser { .. } => "wait_for_user",
+            TurnOutcome::Completed { .. } => "completed",
+            TurnOutcome::Failed { .. } => "failed",
+            TurnOutcome::Cancelled => "cancelled",
+        }
+    }
+
     /// 是否终态（`Continue` / `WaitFor*` 仍在 Thread 生命周期内继续）。
     pub fn is_terminal(self: &TurnOutcome) -> bool {
         matches!(
@@ -296,6 +312,51 @@ mod tests {
         }
         .is_terminal());
         assert!(TurnOutcome::Cancelled.is_terminal());
+    }
+
+    /// 六个 wire 名逐一定住（诊断面消费 `wire_name()`，不得手写副本）。
+    #[test]
+    fn six_outcomes_have_stable_wire_names() {
+        let cases = [
+            (TurnOutcome::Continue, "continue"),
+            (
+                TurnOutcome::WaitForWake {
+                    kind: WakeKind::Quiet,
+                    deadline_ms: 2_000,
+                },
+                "wait_for_wake",
+            ),
+            (
+                TurnOutcome::WaitForUser {
+                    question: "q".into(),
+                    deadline_ms: 2_000,
+                },
+                "wait_for_user",
+            ),
+            (
+                TurnOutcome::Completed {
+                    result: "r".into(),
+                    artifacts: vec![],
+                    requires_followup: false,
+                },
+                "completed",
+            ),
+            (
+                TurnOutcome::Failed {
+                    reason: "x".into(),
+                    recoverable: false,
+                },
+                "failed",
+            ),
+            (TurnOutcome::Cancelled, "cancelled"),
+        ];
+        let mut names: Vec<&str> = cases.iter().map(|(_, n)| *n).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 6, "六个 wire 名必须互不相同");
+        for (outcome, expected) in cases {
+            assert_eq!(outcome.wire_name(), expected);
+        }
     }
 
     /// Turn 终局推导 Thread 状态：等待类 ⇒ waiting；继续 ⇒ active（不迁移）。

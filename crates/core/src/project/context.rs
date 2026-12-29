@@ -109,6 +109,10 @@ impl ProjectSpec {
         for path in instructions.iter().chain(knowledge.iter()) {
             validate_relative_path(path)?;
         }
+        // 归一化后再存：校验用的是 `trim()` 后的值，存的必须是同一个值。
+        // 否则 `" AGENTS.md "` 能过校验却永远 `resolve` 不到（同一事实两处算）。
+        let instructions: Vec<String> = instructions.iter().map(|p| p.trim().to_string()).collect();
+        let knowledge: Vec<String> = knowledge.iter().map(|p| p.trim().to_string()).collect();
         let spec = ProjectSpec {
             project_id: project_id.to_string(),
             workspace_root: workspace_root.to_string(),
@@ -372,9 +376,13 @@ pub fn plan_context(
             .then_with(|| b.level.cmp(&a.level))
             .then_with(|| a.source_id.cmp(&b.source_id))
     });
-    for pair in sorted.windows(2) {
-        if pair[0].kind == pair[1].kind && pair[0].source_id == pair[1].source_id {
-            return Err(ContextError::DuplicateSource(pair[0].source_id.clone()));
+    // 重复来源（同 kind 同 source_id）⇒ fail-closed。
+    // 不用 `windows(2)`：排序键含 `level`，同 kind 同 source_id 但 level 不同的项
+    // **不相邻**（level 是二级键），相邻对会漏判。用集合全量查。
+    let mut seen: std::collections::HashSet<(u8, &str)> = std::collections::HashSet::new();
+    for item in &sorted {
+        if !seen.insert((item.kind.rank(), item.source_id.as_str())) {
+            return Err(ContextError::DuplicateSource(item.source_id.clone()));
         }
     }
     let mut kept = Vec::new();
@@ -468,9 +476,11 @@ impl ContextPlan {
     /// 输入是**实际注入的上下文文本**（装配层交给模型的字节）：
     /// 1. 视图行数 == 注入项数（不多不少，逐项一行）；
     /// 2. 每条注入项的正文出现在实发文本里（视图列了却没发 ⇒ 假）；
-    /// 3. 视图里的 `source_id @ version` 对每条项都逐字命中（版本可复核）。
+    /// 3. 每条项的 provenance 行（`[kind] source @ version (N bytes)`）**出现在实发文本里**
+    ///    ——不是「出现在视图里」（视图是 `view()` 现场算的，自比恒真）。
     ///
-    /// 三条全过才为真——判据不是恒真：注入文本缺一条就会红（测试钉住）。
+    /// 三条全过才为真——判据不是恒真：注入文本缺一条、或 provenance 行被篡改就会红
+    /// （测试钉住，含三条反例）。
     pub fn view_matches_assembly(&self, injected_text: &str) -> bool {
         let view = self.view();
         let rows: Vec<&str> = view
@@ -481,14 +491,18 @@ impl ContextPlan {
             return false;
         }
         self.items.iter().all(|item| {
-            let needle = format!(
-                "- [{}] {} @ {} ({} bytes)",
+            let provenance = format!(
+                "[{}] {} @ {} ({} bytes)",
                 item.kind.label(),
                 item.source_id,
                 item.source_version,
                 item.bytes()
             );
-            view.contains(&needle) && injected_text.contains(&item.content)
+            // 视图必须列出这一行（诊断面完整）。
+            view.contains(&provenance)
+                // 实发文本必须同时含正文与该条的 provenance（装配真的带了来源）。
+                && injected_text.contains(&item.content)
+                && injected_text.contains(&provenance)
         })
     }
 
@@ -652,6 +666,20 @@ mod tests {
             .expect("declared instruction");
         reg.resolve("proj-a", ContextSourceKind::ProjectKnowledge, "docs/arch.md")
             .expect("declared knowledge");
+    }
+
+    /// 声明路径带首尾空白 ⇒ 归一化后存（校验与保存同一份值，不是两处算）。
+    #[test]
+    fn declared_paths_are_trimmed_before_storage() {
+        let mut reg = ProjectRegistry::new();
+        reg.register(spec("proj-a", "/w/a", &["  AGENTS.md  "], &[" docs/arch.md "]))
+            .expect("register");
+        // 校验用 trim 后的值 ⇒ 存的也是 trim 后的值 ⇒ resolve 命中。
+        reg.resolve("proj-a", ContextSourceKind::ProjectInstructions, "AGENTS.md")
+            .expect("trimmed instruction resolves");
+        reg.resolve("proj-a", ContextSourceKind::ProjectKnowledge, "docs/arch.md")
+            .expect("trimmed knowledge resolves");
+        assert_eq!(reg.get("proj-a").expect("spec").instructions, vec!["AGENTS.md"]);
     }
 
     /// ADR-103 §1 ③：文件存在于 Workspace 中**不自动**成为 knowledge ⇒ 未声明即拒绝。
@@ -917,6 +945,19 @@ mod tests {
             item(ContextSourceKind::ProjectInstructions, "x.md", "two"),
         ];
         plan_context(items, 1_000).expect("不同类别同 id 合法");
+
+        // ★ 同 kind 同 source_id 但**不同 level** ⇒ 仍重复（level 是二级排序键，
+        // 两者在排序后**不相邻**；相邻对判重会漏判）。
+        let items = vec![
+            item(ContextSourceKind::ProjectKnowledge, "docs/a.md", "one").at_level(1),
+            item(ContextSourceKind::ProjectKnowledge, "docs/b.md", "other").at_level(1),
+            item(ContextSourceKind::ProjectKnowledge, "docs/a.md", "two").at_level(0),
+        ];
+        assert_eq!(
+            plan_context(items, 1_000).expect_err("不同 level 的重复也必须拒"),
+            ContextError::DuplicateSource("docs/a.md".into()),
+            "排序后两项不相邻，相邻对判重会漏"
+        );
     }
 
     /// AC-8 的 `/view-prompt` 一致性：视图逐行对应注入项，不多不少；丢弃项可见。
@@ -929,11 +970,22 @@ mod tests {
             item(ContextSourceKind::ThreadRelay, "relay:r1", "1234567890"),
         ];
         let plan = plan_context(items, 1_000_000).expect("plan");
-        // 实发文本（装配层拼给模型的那份）：逐项拼正文。
+        // 实发文本（装配层拼给模型的那份）：逐项拼 provenance 行 + 正文。
+        // 判据 ③ 要求实发文本**带 provenance**（不是只带正文）。
         let injected: String = plan
             .items
             .iter()
-            .map(|i| format!("### {}\n{}\n", i.source_id, i.content))
+            .map(|i| {
+                format!(
+                    "[{ }] {} @ {} ({} bytes)\n### {}\n{}\n",
+                    i.kind.label(),
+                    i.source_id,
+                    i.source_version,
+                    i.bytes(),
+                    i.source_id,
+                    i.content
+                )
+            })
             .collect();
         assert!(plan.view_matches_assembly(&injected), "{}", plan.view());
         let v = plan.view();
@@ -953,7 +1005,13 @@ mod tests {
             6,
         )
         .expect("plan");
-        let injected = "### AGENTS.md\n12345\n".to_string();
+        // 实发文本带 provenance 行（与上面第一条同形）。
+        let injected = format!(
+            "[{}] AGENTS.md @ {} ({} bytes)\n### AGENTS.md\n12345\n",
+            plan.items[0].kind.label(),
+            plan.items[0].source_version,
+            plan.items[0].bytes()
+        );
         assert!(plan.view_matches_assembly(&injected), "{}", plan.view());
         assert!(plan.view().contains("dropped by budget: 1 item(s)"));
         assert!(plan.view().contains("- [thread-relay] relay:r1 (5 bytes)"));
@@ -1028,7 +1086,17 @@ mod tests {
         let injected: String = plan
             .items
             .iter()
-            .map(|i| format!("### {}\n{}\n", i.source_id, i.content))
+            .map(|i| {
+                format!(
+                    "[{}] {} @ {} ({} bytes)\n### {}\n{}\n",
+                    i.kind.label(),
+                    i.source_id,
+                    i.source_version,
+                    i.bytes(),
+                    i.source_id,
+                    i.content
+                )
+            })
             .collect();
         assert!(plan.view_matches_assembly(&injected), "{}", plan.view());
         assert!(plan.versions_verified());

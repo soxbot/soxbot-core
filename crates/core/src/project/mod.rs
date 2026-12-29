@@ -49,7 +49,8 @@ pub use model::{
     resolve_intent, sha256_hex, MAX_RECOVERY_ATTEMPTS,
 };
 pub use notify::{
-    classify, classify_presence, completed_for_no_reply, decide, hold_earliest_due, hold_wake_for,
+    classify, classify_presence, completed_for_no_reply, decide, hold_earliest_due,
+    hold_wake_for, hold_wake_params,
     no_reply_disposition, HoldCause, NoReplyDisposition, NotificationKind, NotificationThresholds,
     NotifyError, Presence, Report, ReportContext, ReportDecision, ReportLedger, SilentReason,
     ThreadReport, ACTIVE_CONVERSATION_WINDOW_MS, AWAY_AFTER_MS, MIN_TIME_LIMIT_WAKE_MS,
