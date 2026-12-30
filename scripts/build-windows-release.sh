@@ -66,8 +66,32 @@ if [ -f "${INSTALLER}" ] && ! grep -q 'pc-windows-msvc\.zip' "${INSTALLER}"; the
 fi
 
 if [ "${DO_BUILD}" -eq 1 ]; then
-  printf '[build-win] cargo build --release --workspace（离线）…\n'
-  CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-true}" cargo build --release --workspace || {
+  # 版本号完整版 `x.y.z-{short-hash}`（AGENTS.md §5）：发布产物必须注入构建 hash，
+  # 否则版本行回落 `x.y.z`，且 `version_check_is_enabled()` 恒假（只有正式构建才查更新）。
+  # 与 scripts/build-linux-release.sh 同口径。
+  #
+  # 取 hash 的两条来源（先显式、后 git）：
+  #   ① `SOXBOT_BUILD_HASH` 环境变量已给（无 .git 的源码副本主机走这条，业主/发布流程指定）；
+  #   ② 否则从本仓库 git 取 `--short HEAD`，并要求工作区干净（防 WIP 混进产物；
+  #      `SOXBOT_ALLOW_DIRTY=1` 可放行）。
+  # 两条都没有 ⇒ rc=2 fail-closed（**不伪造** hash）。
+  HASH="${SOXBOT_BUILD_HASH:-}"
+  if [ -z "${HASH}" ]; then
+    HASH="$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || true)"
+    if [ -z "${HASH}" ]; then
+      printf '[build-win] 无法确定构建 hash：无 git 仓库且未给 SOXBOT_BUILD_HASH\n' >&2
+      printf '[build-win] 显式指定：SOXBOT_BUILD_HASH=<short-hash> bash %s\n' "$0" >&2
+      exit 2
+    fi
+    if [ -n "$(git -C "${ROOT_DIR}" status --porcelain 2>/dev/null || true)" ] &&
+      [ "${SOXBOT_ALLOW_DIRTY:-0}" != "1" ]; then
+      printf '[build-win] 工作区不干净，拒绝构建（SOXBOT_ALLOW_DIRTY=1 可放行）\n' >&2
+      exit 2
+    fi
+  fi
+  printf '[build-win] cargo build --release --workspace（离线，SOXBOT_BUILD_HASH=%s）…\n' "${HASH}"
+  CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-true}" SOXBOT_BUILD_HASH="${HASH}" \
+    cargo build --release --workspace || {
     printf '[build-win] 构建失败\n' >&2
     exit 1
   }
