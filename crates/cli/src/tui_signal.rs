@@ -110,11 +110,41 @@ pub fn install() -> bool {
     ok
 }
 
-/// 非 Unix 目标的桩（评审 F5）：本模块只处理 UNIX 信号，非 Unix 不装信号线程
-/// ⇒ 返回 `false`（调用方不阻塞 TUI；socket 由下次启动清扫兜底）。
+/// 非 Unix（Windows）：只监听 **Ctrl-C**（`tokio::signal::ctrl_c` 跨平台）。
+///
+/// **为什么**（#223 M3 收尾，ADR-128）：原先是返回 `false` 的桩 ⇒ Windows 上 TUI 被
+/// Ctrl-C / 关窗口时 `Drop` 不跑 ⇒ `tui-<pid>.sock` 与 `sessions/active/<id>.json`
+/// 永久残留（与 Unix 上 SIGTERM 那条同一个问题）。Windows 没有 SIGHUP/SIGTERM 语义，
+/// 但 Ctrl-C 有 ⇒ 至少这条路径能正常收尾（走与 `/quit` 相同的收尾路径）。
 #[cfg(not(unix))]
 pub fn install() -> bool {
-    false
+    if INSTALLED.load(Ordering::SeqCst) {
+        return true;
+    }
+    let ok = install_with(|| {
+        std::thread::Builder::new()
+            .name("tui-signal".into())
+            .spawn(signal_thread_windows)
+            .map(|_| ())
+    });
+    if ok {
+        INSTALLED.store(true, Ordering::SeqCst);
+    }
+    ok
+}
+
+/// Windows 的信号线程：等 Ctrl-C ⇒ 给 [`GLOBAL`] 置位（与 Unix 同一旗标、同一条收尾路径）。
+#[cfg(not(unix))]
+fn signal_thread_windows() {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    rt.block_on(async {
+        mark_on_signal(&GLOBAL, tokio::signal::ctrl_c()).await;
+    });
 }
 
 /// [`install`] 的可注入内核（线程创建成功与否由 `spawn` 决定——单测可注入失败）。
@@ -168,6 +198,9 @@ fn register_signals() -> Option<(
 /// 抽成泛型函数的原因：`tokio::signal::unix::Signal` 只能在真实进程里注册、真信号
 /// 在单测里发不得（`kill -TERM` 会把测试进程本身带走）⇒ 三臂的 `select!` 在
 /// `signal_thread` 里永远覆盖不到。这里只依赖 `Future`，单测用现成 future 即可覆盖。
+///
+/// 仅 Unix：Windows 只监听 Ctrl-C（`signal_thread_windows`），不用这个三臂函数。
+#[cfg(unix)]
 async fn await_exit_signal<A, B, C>(term: A, hup: B, ctrl_c: C)
 where
     A: std::future::Future,
