@@ -56,6 +56,20 @@ pub struct RunDriver {
     pub approval_timeout_ms: Option<u64>,
     /// steer 排水口（daemon 级两臂队列——#171 T1 面经此进入 run 侧每轮排水）。
     pub steer_inbox: Option<std::sync::Arc<std::sync::Mutex<crate::steer::SteerQueue>>>,
+    /// **#232 M1**：默认角色名（`config.role`，可被 `--role` 覆盖）。
+    ///
+    /// `None` = 无角色（与 #232 之前逐字节一致）。`Some(name)` ⇒ 执行前经
+    /// [`crate::assembly::assemble_role`] 取出提示词 / 工具策略 / 名字三个通道——
+    /// 与 TUI 走**同一个**装配函数（此前 daemon 三项恒 `None` 是能力不同源的根）。
+    pub role: Option<String>,
+    /// **#232 M1**：MCP 旗标（`--no-mcp` / `--mcp name=path`）。
+    ///
+    /// daemon 侧没有 CLI 旗标面 ⇒ 默认「读 `mcp.json` 基线」（与 TUI 无旗标时同源）。
+    /// 规格装配走 [`crate::assembly::mcp_specs`]，池构造走
+    /// [`crate::assembly::build_mcp_pool`]——同样是 TUI 调的那两个函数。
+    pub mcp_no_mcp: bool,
+    /// **#232 M1**：`--mcp name=path` 覆写清单（形态同 CLI 旗标）。
+    pub mcp_servers: Vec<String>,
 }
 
 impl RunDriver {
@@ -71,6 +85,8 @@ impl RunDriver {
         let policy = config.approval.mode.to_policy();
         // 单一键直透（`None` = 不超时）——不再在 daemon 侧另设 120s 缺省。
         let approval_timeout_ms = config.approval.answer_timeout_ms.map(u64::from);
+        // **#232 M1**：角色名取 config 的 `role` 键（缺省 None ⇒ 与 #232 之前逐字节一致）。
+        let config_role = config.role.clone();
         Self {
             config,
             paths,
@@ -79,6 +95,11 @@ impl RunDriver {
             policy,
             approval_timeout_ms,
             steer_inbox: None,
+            // **#232 M1**：角色名从 config 取（`config.role`，缺省 = 无角色 ⇒ 行为不变）；
+            // MCP 缺省「读 mcp.json 基线、无旗标覆盖」——与 TUI 无旗标时口径一致。
+            role: config_role,
+            mcp_no_mcp: false,
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -369,6 +390,64 @@ pub fn start_run_task(
         None
     };
 
+    // ── 共享装配（**#232 M1**）──
+    //
+    // 这一段此前**不存在**：daemon 直调 `run_once_in_session` 时四个装配参数恒 `None`
+    // ⇒ 与 TUI 能力不同源（ADR-002 第 3 条在代码里落不了地）。
+    // 现在走与 TUI **同一个**装配函数（`crate::assembly`）：
+    //   `assemble_role`   → role_prompt / role_policy / role_name 三通道
+    //   `mcp_specs`       → 规格（file 基线 + 旗标覆盖）
+    //   `build_mcp_pool`  → 真起进程（有副作用，与规格分开是为了可断言）
+    //
+    // **装配失败 ⇒ 直接判该 Run 失败（fail-closed）**：不静默降级成「无角色/无 MCP」——
+    // 那会让业主以为角色策略生效了，实际工具全开。错误走既有 `RunStateChanged(Failed)`
+    // 回流（`detail` 带原因），不 panic。
+    let lang = soxbot_core::i18n::resolve_lang(driver.config.lang.as_deref()).lang;
+    let tool_sel = soxbot_core::tools::registry::CliToolSelection::default();
+    let assembled = crate::assembly::assemble_role(
+        driver.paths.root(),
+        driver.role.as_deref(),
+        &tool_sel,
+        lang,
+    );
+    let mcp_assembled = crate::assembly::mcp_specs(
+        driver.paths.root(),
+        driver.mcp_no_mcp,
+        &driver.mcp_servers,
+        lang,
+    );
+    let (role, mcp_pool) = match (assembled, mcp_assembled) {
+        (Ok(role), Ok(specs)) => {
+            for w in &specs.warnings {
+                eprintln!("{w}");
+            }
+            match crate::assembly::build_mcp_pool(&specs.specs, lang) {
+                Ok(pool) => (role, pool),
+                Err(e) => {
+                    // MCP 握手失败 ⇒ fail-closed（不静默降级成「没有 MCP」）。
+                    let _ = bus.publish_body(Body::RunStateChanged(RunStateChanged {
+                        run_id: run_id.clone(),
+                        status: RunStatus::Failed.into(),
+                        detail: e,
+                    }));
+                    let _ = active.take();
+                    pending.deny_all();
+                    return;
+                }
+            }
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            let _ = bus.publish_body(Body::RunStateChanged(RunStateChanged {
+                run_id: run_id.clone(),
+                status: RunStatus::Failed.into(),
+                detail: e,
+            }));
+            let _ = active.take();
+            pending.deny_all();
+            return;
+        }
+    };
+
     // ── 阻塞执行核线程 ──
     let run_id_ev = run_id.clone();
     let session_ev = session_id.clone();
@@ -409,10 +488,11 @@ pub fn start_run_task(
                     &session_ev,
                     on_event,
                     hook.clone(),
-                    None, // 角色提示（daemon 首版无 role 面——诚实降级，role RPC 属后续）
-                    None, // 角色策略
+                    // **#232 M1**：走共享装配函数的结果（此前三个恒 None ⇒ 与 TUI 不同源）。
+                    role.prompt.as_deref(),
+                    role.policy.as_ref(),
                     &driver.skills,
-                    None, // MCP 池（daemon 首版不挂——诚实降级，#108 面后续）
+                    mcp_pool.as_ref(),
                     &crate::run::RunOverrides {
                         // steer 排水口：daemon 级两臂队列（#171 T1）——run 侧每轮开始排水。
                         steer_inbox: driver.steer_inbox.clone(),
@@ -422,7 +502,7 @@ pub fn start_run_task(
                         session_model: session_model_for(&driver, &session_ev),
                         ..crate::run::RunOverrides::default()
                     },
-                    None, // role_name：daemon 首版无 role 面（同 role_prompt 诚实降级）
+                    role.name.as_deref(), // **#232 M1**：can_delegate 门控与派生链（同共享装配）
                 )
             },
             &mut on_event,
@@ -660,5 +740,102 @@ mod s4_tests {
             flat.contains("resolved_idle_timeout_secs()"),
             "看门狗阈值必须从配置折算（单一真源）"
         );
+    }
+}
+
+#[cfg(test)]
+mod m1_assembly_tests {
+    /// 生产段（截掉 `#[cfg(test)]` 之后）——结构断言的取景口径（同 S2/S3/S4 判例）。
+    fn prod(src: &str) -> String {
+        let cut = src.find("\n#[cfg(test)]").unwrap_or(src.len());
+        src[..cut].chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// **TC-AC1-2（daemon 侧）**：`run_once_in_session` 的四个装配参数不再是 `None`。
+    ///
+    /// 这是 #232 M1 的核心判据：此前 `role_prompt` / `role_policy` / `mcp` / `role_name`
+    /// 四个位置写的都是 `None` 加一句「daemon 首版无 role 面——诚实降级」，于是同一条 goal
+    /// 在 daemon 与 TUI 拿到不同能力。现在它们必须来自 `assembly::assemble_role` 与
+    /// `assembly::build_mcp_pool` 的产出。
+    #[test]
+    fn tc_ac1_2_daemon_assembly_params_are_no_longer_none() {
+        let flat = prod(include_str!("run_driver.rs"));
+        assert!(
+            flat.contains("assembly::assemble_role("),
+            "daemon 必须走共享装配函数 assemble_role"
+        );
+        assert!(
+            flat.contains("assembly::mcp_specs(") && flat.contains("assembly::build_mcp_pool("),
+            "daemon 的 MCP 装配必须走共享函数（mcp_specs + build_mcp_pool）"
+        );
+        // 四个实参必须是装配结果，而不是字面 None。
+        for needle in [
+            "role.prompt.as_deref()",
+            "role.policy.as_ref()",
+            "role.name.as_deref()",
+            "mcp_pool.as_ref()",
+        ] {
+            assert!(
+                flat.contains(needle),
+                "run_once_in_session 的装配实参必须是 {needle}（不再恒 None）"
+            );
+        }
+        // 反向对照：旧的「诚实降级」注释/字面 None 不得残留。
+        assert!(
+            !flat.contains("None,//角色提示"),
+            "旧的 `None, // 角色提示` 守卫必须已移除"
+        );
+        assert!(
+            !flat.contains("daemon首版无role面"),
+            "旧的「daemon 首版无 role 面」降级注释必须已移除"
+        );
+    }
+
+    /// **TC-AC1-2（TUI 侧）**：TUI 的两个装配点同样走共享函数。
+    ///
+    /// 判据取的是 `crates/cli/src/main.rs` 的生产段——若有人把共享调用改回
+    /// `load_role(...)` 直调，本断言立刻红（否则「两处各写一份」的债会悄悄回来）。
+    #[test]
+    fn tc_ac1_2_tui_assembly_goes_through_the_same_function() {
+        let flat = prod(include_str!("../../cli/src/main.rs"));
+        assert!(
+            flat.contains("soxbot_runtime::assembly::assemble_role("),
+            "TUI 必须走共享装配函数 assemble_role"
+        );
+        assert!(
+            flat.contains("soxbot_runtime::assembly::mcp_specs("),
+            "TUI 的 MCP 规格装配必须走共享函数"
+        );
+        // `-p` 面与 TUI 每轮面：两处都要走（≥2 个调用点）。
+        assert!(
+            flat.matches("soxbot_runtime::assembly::assemble_role(")
+                .count()
+                >= 2,
+            "TUI 的两个装配点（-p 面 + 每轮面）都必须走共享函数"
+        );
+    }
+
+    /// `config.role` 键存在且进 `known_keys`（否则 daemon 永远读不到角色 ⇒ M1 白做）。
+    #[test]
+    fn tc_ac1_2_config_role_key_is_registered() {
+        assert!(
+            crate::config::Config::known_keys().contains_key("role"),
+            "config.role 必须在 known_keys（否则 `config set role` 会被点路径校验拒）"
+        );
+    }
+
+    /// **相等断言的可达性**：`RunDriver` 的 `role` 字段默认 None（零行为变化），
+    /// 但可从 config 取到 —— 两处答案相等的**前提**是两边都能拿到同一个值。
+    #[test]
+    fn tc_ac1_2_config_role_defaults_to_none() {
+        let cfg = crate::config::Config::from_json_validated(
+            r#"{"schema_version":1,"defaultProvider":"p","defaultModel":"m",
+                "defaultThinkingLevel":"off","sessionDir":"~/.soxbot/sessions",
+                "approval":{"mode":"auto"},
+                "concurrency":{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"},
+                "logging":{"level":"info","dir":"~/.soxbot/logs"}}"#,
+        )
+        .expect("最小合法配置");
+        assert_eq!(cfg.role, None, "缺省无角色（零行为变化）");
     }
 }

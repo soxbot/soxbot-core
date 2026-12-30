@@ -131,6 +131,19 @@ pub struct Config {
     /// ★ 非法值在写入时就 fail-closed（同 `lang` 判例）——不静默写成脏值。
     #[serde(default)]
     pub price_source: Option<String>,
+    /// **#232 M1**：默认角色名（`<home>/roles/<name>.md` + 同名 sidecar）。
+    ///
+    /// 为什么需要这个键：daemon 侧（[`crate::run_driver`]）从来没有角色来源 ——
+    /// TUI 的 `/role` 只改进程内 cell、`--role` 只作用当次进程，所以 daemon 装配时
+    /// `role_prompt`/`role_policy`/`role_name` 长期是 `None`（与 TUI 能力不同源）。
+    /// 本键把「默认角色」落成**跨入口可见的事实**：daemon 与 TUI 都能读到同一个值，
+    /// 于是两边都走 [`crate::assembly::assemble_role`] 这一个装配点。
+    ///
+    /// `None`（缺省）= 无角色（**零行为变化**：与 #232 之前逐字节一致）。
+    /// CLI 的 `--role` / TUI 的 `/role` 仍可覆盖本键（会话级覆盖，优先级更高）。
+    /// 非法角色名在装配期 fail-loud（未知角色 ⇒ 报错并列可用清单，不静默降级）。
+    #[serde(default)]
+    pub role: Option<String>,
     /// **#198 T1**：footer 成本显示币种（8 选 1；缺省跟随平台 locale，未识别回落 USD）。
     ///
     /// ★ 与 `lang` **解耦**（业主裁定 A）：`locale→Currency` 用平台探测的原始串映射
@@ -1309,6 +1322,7 @@ impl Config {
             "defaultModel": {"type":"string"}, "defaultThinkingLevel": {"type":"string"},
             "sessionDir": {"type":"string"}, "useKeychain": {"type":"boolean"},
             "theme": {"type":"string"}, "advisorModel": {"type":"string"},
+            "role": {"type":"string"},
             "lang": {"type":"string"},
             "priceSource": {"type":"string"},
             "currency": {"type":"string"},
@@ -1398,6 +1412,7 @@ impl Config {
                 "tuiMode": {"enum": ["regular", "fullscreen"], "default": "fullscreen", "description": sdoc(Key::SchemaDocTuiMode)},
                 "fullscreenScrollbar": {"enum": ["auto", "always", "hidden"], "default": "auto", "description": sdoc(Key::SchemaDocFullscreenScrollbar)},
                 "advisorModel": {"type": "string", "description": sdoc(Key::SchemaDocAdvisorModel)},
+                "role": {"type": "string", "description": sdoc(Key::SchemaDocRole)},
                 "classifierModel": {"type": "string", "description": sdoc(Key::SchemaDocClassifierModel)},
                 "lang": {"enum": ["zh", "en", "ja"], "description": sdoc(Key::SchemaDocLang)},
                 "priceSource": {"enum": ["pricemon", "models-dev"], "default": "pricemon", "description": sdoc(Key::SchemaDocPriceSource)},

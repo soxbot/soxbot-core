@@ -9,6 +9,8 @@
 // `config::json_schema` 的 `json!` 面很大（#178 补键后越限）。
 #![recursion_limit = "256"]
 
+/// **#232 M1**：TUI 与 daemon 共用的装配函数（role / skills / MCP）。
+pub mod assembly;
 pub mod cancel;
 pub mod config;
 pub mod config_ops;

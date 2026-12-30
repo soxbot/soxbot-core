@@ -4450,6 +4450,11 @@ catalog! { Key:
         en: "#151: advisor model (provider/model or short name; default = no advisor = status quo)",
         ja: "#151：アドバイザーモデル（provider/model または短縮名；既定 = アドバイザーなし = 現状）"
     },
+    SchemaDocRole = {
+        zh: "#232：默认角色名（roles/<name>.md + 同名 sidecar）；缺省 = 无角色；--role / /role 可覆盖",
+        en: "#232: default role name (roles/<name>.md plus its sidecar); default = no role; --role / /role override it",
+        ja: "#232：既定ロール名（roles/<name>.md と同名サイドカー）；既定 = ロールなし；--role / /role で上書き可"
+    },
     SchemaDocClassifierModel = {
         zh: "#176 T4：分类器模型（provider/model 或短名；内部结构化判定用，缺省=不挂载）",
         en: "#176 T4: classifier model (provider/model or short name; for internal structured decisions, default = not mounted)",

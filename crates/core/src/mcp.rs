@@ -563,7 +563,10 @@ impl Drop for McpServerConn {
 }
 
 /// server 规格（`--mcp <name=path>` 解析产物；args 预留——S4 范围仅裸路径）。
-#[derive(Debug, Clone)]
+///
+/// `PartialEq/Eq`（#232 M1）：装配相等断言（「同一输入下 TUI 与 daemon 的装配参数逐字段
+/// 相等」）需要规格本身可比——否则判据只能退化成「看起来一样」。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpServerSpec {
     pub name: String,
     pub path: String,

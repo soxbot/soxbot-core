@@ -658,67 +658,14 @@ fn build_mcp_pool(
     lang: soxbot_core::i18n::Lang,
     root: &std::path::Path,
 ) -> Result<Option<std::sync::Arc<soxbot_core::mcp::McpPool>>, String> {
-    if flags.no_mcp {
-        return Ok(None);
+    // **#232 M1**：规格装配 + 池构造都走共享函数（与 daemon 同一个）——
+    // 「mcp.json 基线 + 旗标同名覆盖 + 告警」的语义只在 `assembly::mcp_specs` 一处。
+    let got =
+        soxbot_runtime::assembly::mcp_specs(root, flags.no_mcp, &flags.servers, lang)?;
+    for w in &got.warnings {
+        eprintln!("{w}");
     }
-    // #173 M1（F-1）：mcp.json 文件基线（存在才读；解析 fail-closed 定位字段）。
-    let mcp_path = root.join("mcp.json");
-    let mut specs: Vec<soxbot_core::mcp::McpServerSpec> = Vec::new();
-    if mcp_path.exists() {
-        let raw = std::fs::read_to_string(&mcp_path).map_err(|e| {
-            soxbot_core::i18n::Key::ErrMcpConfigRead
-                .render(lang, &[&mcp_path.display().to_string(), &e.to_string()])
-        })?;
-        let file_specs =
-            soxbot_core::mcp_config::parse_mcp_json(&raw).map_err(|e| e.to_string())?;
-        for s in file_specs {
-            specs.push(s.into_pool_spec());
-        }
-    }
-    // 旗标解析（既有 `--mcp name=path`；S4 口径不变）。
-    let mut flag_specs = Vec::new();
-    for s in &flags.servers {
-        let Some((name, path)) = s.split_once('=') else {
-            return Err(soxbot_core::i18n::Key::ErrMcpNeedsNamePath.render(lang, &[s]));
-        };
-        flag_specs.push(soxbot_core::mcp_config::McpFileSpec {
-            name: name.to_string(),
-            path: path.to_string(),
-            args: Vec::new(),
-        });
-    }
-    // 合并语义（AC-2）：文件基线 + 旗标同名覆盖 + 告警。文件空且旗标空 ⇒ None（零变化）。
-    let (merged, merge_warnings) = soxbot_core::mcp_config::merge_specs(
-        specs
-            .into_iter()
-            .map(|s| soxbot_core::mcp_config::McpFileSpec {
-                name: s.name,
-                path: s.path,
-                args: s.args,
-            })
-            .collect(),
-        flag_specs,
-    );
-    if merged.is_empty() {
-        return Ok(None);
-    }
-    for w in &merge_warnings {
-        eprintln!("{}", soxbot_core::i18n::Key::McpWarnLine.render(lang, &[w]));
-    }
-    let pool_specs: Vec<soxbot_core::mcp::McpServerSpec> = merged
-        .into_iter()
-        .map(soxbot_core::mcp_config::McpFileSpec::into_pool_spec)
-        .collect();
-    let (pool, warnings) = soxbot_core::mcp::McpPool::spawn_all(&pool_specs).map_err(|e| {
-        soxbot_core::i18n::Key::ErrMcpConnectFailed.render(lang, &[&e.message(lang)])
-    })?;
-    for w in &warnings {
-        eprintln!(
-            "{}",
-            soxbot_core::i18n::Key::McpWarnLine.render(lang, &[&w.render(lang)])
-        );
-    }
-    Ok(Some(std::sync::Arc::new(pool)))
+    soxbot_runtime::assembly::build_mcp_pool(&got.specs, lang)
 }
 
 /// `-p`：真执行（进程内单次 Run，#83 裁定 #3）——流式透传 + 契约输出。
@@ -1231,34 +1178,24 @@ fn cmd_run_print(
             let _ = std::io::Write::flush(&mut std::io::stdout());
         }
     };
-    // #106-T6：--role fail-closed（未知角色 ⇒ 退出 2 + 可用清单）。
-    let role_prompt = match &role {
-        Some(name) => match soxbot_core::prompt::load_role(paths.root(), name) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(2);
-            }
-        },
-        None => None,
-    };
-    // #118：角色工具策略 sidecar（未知组/语法错 ⇒ 退出 2，fail-closed）。
-    let role_policy = match &role {
-        Some(name) => match soxbot_core::prompt::load_role_policy(paths.root(), name) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(2);
-            }
-        },
-        None => None,
-    };
-    // #124 CLI-6：CLI 工具面选择与角色策略**合流**（交集语义）——prompt 工具段 /
-    // request.tools / 执行层纵深拒绝三处因此共用一个判定点。
-    let role_policy = soxbot_core::tools::registry::merge_cli_selection(
-        role_policy.as_ref(),
+    // #106-T6 + #118 + #124 CLI-6：**#232 M1** 起走共享装配函数
+    // （`soxbot_runtime::assembly::assemble_role`）——与 daemon **同一个**调用点。
+    // 语义逐字保持：未知角色 / sidecar 非法 ⇒ 打印已本地化错误 + 退出 2（fail-closed）；
+    // CLI 选择与角色策略合流（不合流会被角色策略重载冲掉，见 CLI-6）。
+    let role_assembly = match soxbot_runtime::assembly::assemble_role(
+        paths.root(),
+        role.as_deref(),
         &tool_selection(&tools),
-    );
+        lang,
+    ) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    let role_prompt = role_assembly.prompt;
+    let role_policy = role_assembly.policy;
     // #124 CLI-7：`--offline` ⇒ 本进程强制关 net 组（口径 = 真的没有外发能力，不静默假装联网可用）。
     soxbot_cli::verbose::apply_offline(&mut config, ui.offline);
     // #124 CLI-7 ②(a)：`--theme` / `--use-theme` 同一槽——同给且不一致 ⇒ fail-loud（exit 2）。
@@ -1924,7 +1861,8 @@ fn run_tui_round(
         std::sync::Mutex<std::collections::HashSet<String>>,
     >,
 ) -> Result<soxbot_runtime::run::RunOnceOutcome, String> {
-    use soxbot_core::prompt::load_role;
+    // **#232 M1**：角色装配改走 `soxbot_runtime::assembly::assemble_role`
+    // （与 daemon 同一调用点），此处的 `load_role` 直调已移除。
     // #112-P1：配置热生效——每轮重读盘上 config.json（单一真源；与 role 每轮重载同构）。
     let reload_lang =
         soxbot_core::i18n::resolve_lang(soxbot_cli::args::peek_lang(paths_r.root()).as_deref())
@@ -2003,20 +1941,16 @@ fn run_tui_round(
     };
     let cur = cell_r.lock().expect("会话 cell").clone();
     // /role 运行时切换 = 每轮按 cell 里的名字重载（fail-loud：文件没了就报前置失败）。
+    // **#232 M1**：走共享装配函数（与 daemon 同一个调用点）；错误文本按生效语言渲染。
     let role_name = role_r.lock().expect("角色 cell").clone();
-    let role_prompt = match &role_name {
-        Some(name) => Some(load_role(paths_r.root(), name).map_err(|e| e.message(reload_lang))?),
-        None => None,
-    };
-    // #118：角色工具策略 sidecar（每轮重载；未知组/语法错 ⇒ 前置失败）。
-    let role_policy = match &role_name {
-        Some(name) => soxbot_core::prompt::load_role_policy(paths_r.root(), name)
-            .map_err(|e| e.message(reload_lang))?,
-        None => None,
-    };
-    // #124 CLI-6：每轮与 CLI 选择合流（否则角色策略重载会把 CLI 选择**冲掉**）。
-    let role_policy =
-        soxbot_core::tools::registry::merge_cli_selection(role_policy.as_ref(), tool_sel);
+    let role_assembly = soxbot_runtime::assembly::assemble_role(
+        paths_r.root(),
+        role_name.as_deref(),
+        tool_sel,
+        reload_lang,
+    )?;
+    let role_prompt = role_assembly.prompt;
+    let role_policy = role_assembly.policy;
     let out = match cur {
         Some(id) => soxbot_runtime::run::run_once_in_session(
             &config_r,

@@ -6517,11 +6517,13 @@ pub fn build_skill_roots(
     workspace: &std::path::Path,
     flags: &crate::args::SkillFlags,
 ) -> soxbot_core::prompt::SkillRoots {
-    if flags.no_skills {
-        return soxbot_core::prompt::SkillRoots::default();
-    }
-    soxbot_core::prompt::SkillRoots::from_layout(paths.root(), workspace)
-        .with_extra(flags.extra.iter().map(std::path::PathBuf::from).collect())
+    // **#232 M1**：走共享装配函数（与 daemon 同一个）——语义逐字不变。
+    soxbot_runtime::assembly::assemble_skill_roots(
+        paths.root(),
+        workspace,
+        flags.no_skills,
+        &flags.extra,
+    )
 }
 
 /// #136 TUI-3：输入框边框色（**逐档照抄** pi `theme.getThinkingBorderColor`）：

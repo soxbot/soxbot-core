@@ -1591,6 +1591,10 @@ mod tests {
                 policy: crate::ApprovalPolicy::Ask,
                 approval_timeout_ms: Some(5_000),
                 steer_inbox: None,
+                // **#232 M1**：测试夹具无角色、不挂 MCP（与缺省口径一致）。
+                role: None,
+                mcp_no_mcp: false,
+                mcp_servers: Vec::new(),
             },
             std::sync::Arc::new(RunGate::new(&ConcurrencyConfig {
                 max_concurrent_runs: 1,
