@@ -26,7 +26,7 @@
 > `-p "say hi"` → 端到端跑通 · shell 工具真跑（PowerShell）· 打包两次 SHA-256 一致。
 >
 > **仍未覆盖**（如实登记）：ARM64 资产未产出 ·
-> 回环 TCP 传输无鉴权（Unix socket 靠目录权限）· Windows 上有 12 个 cli 测试因平台语义差异被跳过。
+> 回环 TCP 传输**无 token 鉴权**（已把 `~/.soxbot` 收紧到 0700 ⇒ 同机其他用户进不去，ADR-129）· Windows 上有 12 个 cli 测试因平台语义差异被跳过。
 
 - 安装器**下载 GitHub Release 二进制**（`soxbot-<arch>-<os>.tar.gz`），
   按 `SHA256SUMS.txt` 校验后装入 PATH——不从源码构建、不要求 Rust 工具链。
