@@ -798,6 +798,18 @@ catalog! { Key:
         en: "daemon connection: auto = attach when the socket is reachable, local otherwise (default); spawn = start a daemon first then attach; attach = require attach (fail-loud when unreachable, no silent fallback)",
         ja: "デーモン接続：auto=ソケットが到達可能なら attach、不可達ならローカル（既定）；spawn=先にデーモンを起動してから attach；attach=attach を明示要求（到達不可なら fail-loud、黙ってフォールバックしない）"
     },
+    /// **#232 M4**：协议模式下 `RunOnceOutcome.contract` 的诚实占位。
+    ProtocolRunContractUnavailable = {
+        zh: "（协议模式：run 已在 daemon 内完成；交付契约正文不经 wire 回传）",
+        en: "(protocol mode: the run completed inside the daemon; the delivery contract body is not carried over the wire)",
+        ja: "（プロトコルモード：run はデーモン内で完了しました。交付契約の本文は wire では返りません）"
+    },
+    /// **#232 M4**：`--runtime-mode` 说明（TUI 执行核位置）。
+    HelpFlagRuntimeModeDesc = {
+        zh: "TUI 执行核位置：in-process=进程内直驱（缺省，与今天逐字节一致）；protocol=经协议走 daemon（执行核在 daemon 进程内，关掉 TUI 后 run 继续到终态）",
+        en: "where the TUI runs the turn: in-process = drive the core in this process (default, byte-identical to today); protocol = run through the daemon over the wire (the core lives in the daemon, so the run survives closing the TUI)",
+        ja: "TUI の実行核の位置：in-process=プロセス内で直接駆動（既定、現状とバイト単位で同一）；protocol=プロトコル経由でデーモンに委譲（実行核はデーモン内にあり、TUI を閉じても run は終局まで継続）"
+    },
     /// `--runtime-url`：说明（#194 CLI-8）。
     HelpFlagRuntimeUrlDesc = {
         zh: "attach 目标（unix socket 路径；缺省用缺省 socket）",

@@ -179,6 +179,8 @@ pub enum Command {
         tools: ToolFlags,
         /// 界面与进程态旗（#124 CLI-7）。
         ui: UiFlags,
+        /// **#232 M4**：执行核位置（缺省 in-process = 零行为变化）。
+        runtime_mode: TuiRuntimeMode,
         /// 解析期告警（#169 T3：**只收集、不渲染**——语种在 `Config::load` 之后才定）。
         warnings: Vec<ParseWarning>,
     },
@@ -1139,8 +1141,26 @@ pub struct TuiFlags {
     pub tools: ToolFlags,
     /// 界面与进程态旗（#124 CLI-7）。
     pub ui: UiFlags,
+    /// **#232 M4**：执行核位置（`in-process` 缺省 / `protocol` 走 daemon）。
+    ///
+    /// 缺省 `InProcess` ⇒ **零行为变化**（TUI 仍进程内直调 `run_once_in_session`）。
+    /// `Protocol` ⇒ TUI 作为协议客户端（执行核在 daemon 进程内）。
+    pub runtime_mode: TuiRuntimeMode,
     /// 解析期告警（#169 T3：**只收集、不渲染**）。
     pub warnings: Vec<ParseWarning>,
+}
+
+/// **#232 M4**：TUI 的执行核位置（Issue §4.6 的回退口）。
+///
+/// * `InProcess`（缺省）——今天的行为：TUI 进程内直调 `run_once_in_session`；
+/// * `Protocol`——执行核在 daemon 进程内，TUI 经协议发 `RunStart` 收事件流。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TuiRuntimeMode {
+    /// 缺省：进程内直驱（零行为变化 + 回退口）。
+    #[default]
+    InProcess,
+    /// 经协议（`--runtime-mode protocol`）。
+    Protocol,
 }
 
 fn parse_tui_flags(
@@ -1155,6 +1175,7 @@ fn parse_tui_flags(
     let mut prompt = PromptFlags::default();
     let mut tools = ToolFlags::default();
     let mut ui = UiFlags::default();
+    let mut runtime_mode = TuiRuntimeMode::InProcess;
     let mut warnings: Vec<ParseWarning> = Vec::new();
     let mut tokens: Vec<String> = vec![first.to_string()];
     tokens.extend(it.cloned());
@@ -1173,6 +1194,26 @@ fn parse_tui_flags(
                 role = Some(v.clone());
             }
             s if s.starts_with("--role=") => role = Some(s["--role=".len()..].to_string()),
+            // **#232 M4**：执行核位置（缺省 in-process = 零行为变化）。
+            "--runtime-mode" => {
+                i += 1;
+                let Some(v) = tokens.get(i) else {
+                    return Err(ArgsError::Invalid(
+                        Key::ErrFlagNeedsValue,
+                        vec!["--runtime-mode".to_string()],
+                    ));
+                };
+                runtime_mode = match v.as_str() {
+                    "in-process" => TuiRuntimeMode::InProcess,
+                    "protocol" => TuiRuntimeMode::Protocol,
+                    other => {
+                        return Err(ArgsError::Invalid(
+                            Key::ErrFlagNeedsValue,
+                            vec![format!("--runtime-mode {other}（in-process|protocol）")],
+                        ));
+                    }
+                };
+            }
             "--no-skills" => flags.no_skills = true,
             "--skill" => {
                 i += 1;
@@ -1272,6 +1313,19 @@ fn parse_tui_flags(
             s if s.starts_with("--tui-mode=") => {
                 tui_mode_set("--tui-mode", &s["--tui-mode=".len()..], &mut ui)?;
             }
+            // **#232 M4**：`--runtime-mode=<v>` 等号形（与空格形同语义）。
+            s if s.starts_with("--runtime-mode=") => {
+                runtime_mode = match &s["--runtime-mode=".len()..] {
+                    "in-process" => TuiRuntimeMode::InProcess,
+                    "protocol" => TuiRuntimeMode::Protocol,
+                    other => {
+                        return Err(ArgsError::Invalid(
+                            Key::ErrFlagNeedsValue,
+                            vec![format!("--runtime-mode {other}（in-process|protocol）")],
+                        ));
+                    }
+                };
+            }
             "--no-themes" => ui.no_themes = true,
             "--verbose" => ui.verbose = true,
             "--offline" => ui.offline = true,
@@ -1357,6 +1411,7 @@ fn parse_tui_flags(
         prompt,
         tools,
         ui,
+        runtime_mode,
         warnings,
     })
 }
@@ -1411,6 +1466,7 @@ where
             prompt: PromptFlags::default(),
             tools: ToolFlags::default(),
             ui: UiFlags::default(),
+            runtime_mode: TuiRuntimeMode::InProcess,
             warnings: Vec::new(),
         }); // 无参 = 默认 TUI
     };
@@ -1453,6 +1509,7 @@ where
             | "--offline"
             | "--tui-mode"
             | "--dangerously-bypass"
+            | "--runtime-mode"
     ) || MODEL_FLAG_NAMES.contains(&first.as_str())
         || first.starts_with("--role=")
         || first.starts_with("--skill=")
@@ -1465,6 +1522,7 @@ where
         || first.starts_with("--theme=")
         || first.starts_with("--use-theme=")
         || first.starts_with("--tui-mode=")
+        || first.starts_with("--runtime-mode=")
         || split_eq(first)
             .is_some_and(|(f, _)| MODEL_FLAG_NAMES.contains(&f) || SESSION_FLAG_NAMES.contains(&f))
     {
@@ -1478,6 +1536,7 @@ where
             prompt: f.prompt,
             tools: f.tools,
             ui: f.ui,
+            runtime_mode: f.runtime_mode,
             warnings: f.warnings,
         });
     }
@@ -2345,6 +2404,43 @@ mod tests {
         assert!(parse_args(["--theme"]).is_err());
     }
 
+    /// **#232 M4（TC-AC7-1）**：`--runtime-mode` 解析——缺省 `InProcess`（零行为变化），
+    /// `protocol` 显式开启；未知值 fail-loud（不静默回落）。
+    #[test]
+    fn tc_ac7_1_runtime_mode_parses_and_defaults_to_in_process() {
+        // 缺省：InProcess（**零行为变化**——TUI 仍进程内直驱）。
+        let Command::Tui { runtime_mode, .. } = parse_args(Vec::<String>::new()).expect("解析")
+        else {
+            panic!("应 TUI")
+        };
+        assert_eq!(runtime_mode, TuiRuntimeMode::InProcess);
+
+        // 显式 protocol（空格形 + 等号形都要认）。
+        let Command::Tui { runtime_mode, .. } =
+            parse_args(["--runtime-mode", "protocol"]).expect("解析")
+        else {
+            panic!("应 TUI")
+        };
+        assert_eq!(runtime_mode, TuiRuntimeMode::Protocol);
+        let Command::Tui { runtime_mode, .. } = parse_args(["--runtime-mode=protocol"]).expect("解析")
+        else {
+            panic!("应 TUI")
+        };
+        assert_eq!(runtime_mode, TuiRuntimeMode::Protocol);
+
+        // 显式 in-process（回退口）。
+        let Command::Tui { runtime_mode, .. } =
+            parse_args(["--runtime-mode", "in-process"]).expect("解析")
+        else {
+            panic!("应 TUI")
+        };
+        assert_eq!(runtime_mode, TuiRuntimeMode::InProcess);
+
+        // 未知值 / 缺值 ⇒ fail-loud（不静默回落 in-process）。
+        assert!(parse_args(["--runtime-mode", "bogus"]).is_err());
+        assert!(parse_args(["--runtime-mode"]).is_err());
+    }
+
     /// **#196 M3（Q3A）**：`--dangerously-bypass` 两面同源；缺省 `false`（零变化）。
     #[test]
     fn cli196_dangerously_bypass_parses_on_both_faces() {
@@ -2747,6 +2843,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime_mode: TuiRuntimeMode::InProcess,
                 warnings: Vec::new(),
             })
         );
@@ -2764,6 +2861,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime_mode: TuiRuntimeMode::InProcess,
                 warnings: Vec::new(),
             })
         );
@@ -2781,6 +2879,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime_mode: TuiRuntimeMode::InProcess,
                 warnings: Vec::new(),
             })
         );
@@ -2975,6 +3074,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime_mode: TuiRuntimeMode::InProcess,
                 warnings: Vec::new(),
             })
         );
@@ -2989,6 +3089,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime_mode: TuiRuntimeMode::InProcess,
                 warnings: Vec::new(),
             })
         );
@@ -3294,6 +3395,7 @@ mod tests {
                 prompt: PromptFlags::default(),
                 tools: ToolFlags::default(),
                 ui: UiFlags::default(),
+                runtime_mode: TuiRuntimeMode::InProcess,
                 warnings: Vec::new(),
             }),
             "无参 = 默认 TUI"

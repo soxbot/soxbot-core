@@ -76,9 +76,10 @@ fn main() {
             prompt,
             tools,
             ui,
+            runtime_mode,
             warnings,
         } => cmd_tui(
-            role, skills, mcp, models, session, prompt, tools, ui, warnings,
+            role, skills, mcp, models, session, prompt, tools, ui, runtime_mode, warnings,
         ),
         Command::ListModels { search } => cmd_list_models(search),
     }
@@ -2001,6 +2002,7 @@ fn cmd_tui(
     prompt: soxbot_cli::args::PromptFlags,
     tools: soxbot_cli::args::ToolFlags,
     ui: soxbot_cli::args::UiFlags,
+    runtime_mode: soxbot_cli::args::TuiRuntimeMode,
     warnings: Vec<soxbot_cli::args::ParseWarning>,
 ) {
     // #124 CLI-5：同 `-p` 面；TUI 下还要把它交给 `TuiInfo`，让 `/view-prompt` **展示即实发**。
@@ -2437,6 +2439,8 @@ fn cmd_tui(
         let lane_c_allowed = std::sync::Arc::clone(&lane_c_allowed);
         // **S4**：看门狗阈值每轮从配置读（`Arc<Config>` 便宜 clone）。
         let config_r = std::sync::Arc::clone(&config);
+        // **#232 M4**：协议模式的 socket 路径（InProcess 时不用）。
+        let socket_r = paths.socket();
         std::sync::Arc::new(
             move |goal,
                   attachments,
@@ -2444,6 +2448,30 @@ fn cmd_tui(
                   cancel,
                   on_event_raw: &mut dyn FnMut(&soxbot_core::agent::RunEvent),
                   on_ask| {
+                // **#232 M4**：执行核位置。
+                //   `Protocol` ⇒ 经协议（执行核在 daemon 进程内）——TUI 只是薄视图；
+                //   `InProcess`（缺省）⇒ 今天的路径，**逐字节不变**（回退口）。
+                if runtime_mode == soxbot_cli::args::TuiRuntimeMode::Protocol {
+                    let sid = cell_r
+                        .lock()
+                        .unwrap_or_else(|_| {
+                            panic!(
+                                "{}",
+                                soxbot_core::i18n::Key::TuiLockSessCell
+                                    .get(soxbot_cli::tui_style::lang())
+                            )
+                        })
+                        .clone()
+                        .unwrap_or_default();
+                    return soxbot_cli::protocol_runner::run_via_protocol(
+                        &socket_r,
+                        &sid,
+                        goal,
+                        cancel,
+                        on_event_raw,
+                        on_ask,
+                    );
+                }
                 let steer = intercom_steer.clone();
                 let bg_kill = bg_kill.clone();
                 // **运行级自动续跑（业主 2026-11，Q6A）**：整轮以错误结束时最多再跑 3 次

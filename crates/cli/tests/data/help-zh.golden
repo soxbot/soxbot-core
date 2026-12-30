@@ -78,6 +78,7 @@ soxbot 0.5.0 —— 常驻 Runtime + 多 Shell 的 AI agent
     --tui-mode <regular|fullscreen>        fullscreen=缺省，备用屏（自绘滚动 / ctrl+shift+f 屏内搜索；退出时 dump transcript 回主屏）；regular=inline 主屏（输出进终端原生 scrollback，终端原生搜索/复制/回滚）
     --runtime <auto|spawn|attach>          daemon 连接：auto=socket 可达即 attach、不可达走本地（缺省）；spawn=先起 daemon 再 attach；attach=显式要求 attach（不可达 fail-loud 不回落）
     --runtime-url <socket>                 attach 目标（unix socket 路径；缺省用缺省 socket）
+    --runtime-mode <in-process|protocol>   TUI 执行核位置：in-process=进程内直驱（缺省，与今天逐字节一致）；protocol=经协议走 daemon（执行核在 daemon 进程内，关掉 TUI 后 run 继续到终态）
 
   子命令选项
     --force                                --init：已存在的文件也覆盖

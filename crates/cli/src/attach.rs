@@ -156,6 +156,47 @@ impl AttachClient {
         }
     }
 
+    /// **#232 M4**：发 `RunStart`（异步受理——终态/事件经事件流回来，不走 `request`）。
+    ///
+    /// 与 [`AttachClient::run`] 的差别：`run` 是 `-p` 面的「发+泵+等终态」一体式；
+    /// 本方法只发，泵由调用方（[`crate::protocol_runner::run_via_protocol`]）掌管，
+    /// 因为它要把 `on_event` 喂给 TUI 而不是打印到 stdout。
+    ///
+    /// # Errors
+    /// 写失败（连接断）/ 服务端回 `Error`（空 goal / 空 session / 未知会话）。
+    pub fn send_run_start(&mut self, goal: &str, session_id: &str) -> Result<(), String> {
+        self.out_seq += 1;
+        let env = v1::Envelope {
+            seq: self.out_seq,
+            body: Some(Body::RunStart(RunStart {
+                goal: goal.to_string(),
+                session_id: session_id.to_string(),
+                orchestration: None,
+            })),
+        };
+        self.send_frame(&env)
+    }
+
+    /// **#232 M4**：上行 `ApprovalAnswer`（协议 runner 的审批闭环）。
+    ///
+    /// # Errors
+    /// 写失败。
+    pub fn send_approval_answer(
+        &mut self,
+        approval_id: &str,
+        answer: soxbot_core::tools::approval::PromptAnswer,
+    ) -> Result<(), String> {
+        self.out_seq += 1;
+        let env = v1::Envelope {
+            seq: self.out_seq,
+            body: Some(Body::ApprovalAnswer(ApprovalAnswer {
+                approval_id: approval_id.to_string(),
+                decision: wire_decision(answer) as i32,
+            })),
+        };
+        self.send_frame(&env)
+    }
+
     /// 跑一轮 Run：发 RunStart，随后泵事件流直至终态。
     ///
     /// 返回 `Ok(summary)`（终态 succeeded）或 `Err(原因)`（failed/cancelled/断线）。

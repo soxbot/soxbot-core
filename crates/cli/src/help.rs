@@ -417,6 +417,11 @@ pub const GROUPS: &[HelpGroup] = &[
                 value: Text::lit("<socket>"),
                 desc: Text::key(Key::HelpFlagRuntimeUrlDesc),
             },
+            FlagHelp {
+                forms: &["--runtime-mode"],
+                value: Text::lit("<in-process|protocol>"),
+                desc: Text::key(Key::HelpFlagRuntimeModeDesc),
+            },
         ],
     },
     HelpGroup {
