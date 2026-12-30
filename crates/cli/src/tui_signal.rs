@@ -271,6 +271,9 @@ mod tests {
     }
 
     /// `await_exit_signal` 的三条臂：任意一个 future 完成即返回（其余永不完成也能返回）。
+    ///
+    /// 仅 Unix：该函数是 `#[cfg(unix)]`（Windows 只监听 Ctrl-C，不走三臂 select）。
+    #[cfg(unix)]
     #[tokio::test]
     async fn await_exit_signal_returns_on_any_arm() {
         use std::future::pending;
