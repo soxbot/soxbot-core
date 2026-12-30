@@ -1135,8 +1135,52 @@ if [ -n "${M7_PROF}" ] && [ -s "${M7_PROF}" ]; then
 else
   skipped "TC-M7 ④真 profdata 报告" "profdata 缺失（先跑 gate.sh coverage 产出）；fixture 三态已验，真报告待 coverage 门禁产出后复验"
 fi
+
+# ⑤⑥ 期望面「跳过无可执行代码的文件」判据的**双向**守卫（2026-12 修 TC-M7 既有红：
+#   `crates/core/src/project/mod.rs` 只有 `pub mod`/`pub use`，LLVM 不生成 region
+#   ⇒ 永远不在 SF 集 ⇒ 若算进期望面则 R3 恒假红）。
+#   ⑤ 反向对照（**防恒真**）：把**有 `fn` 的文件**从 SF 集里摘掉 ⇒ 必须仍被 R3 抓住
+#     （证明「跳过」只对无 fn 文件生效，不是把 R3 关了）。
+#   ⑥ 正向：纯重导出文件被跳过时**必须打印文件名**（可诊断，不是静默）。
+m7_noexec="${ROOT_DIR}/crates/core/src/project/mod.rs"
+m7_hasexec="${ROOT_DIR}/crates/core/src/project/notify.rs"
+if [ -f "${m7_noexec}" ] && [ -f "${m7_hasexec}" ]; then
+  # ⑤ 有 fn 的文件缺席于 SF ⇒ 必须报「整段漏报」；无 fn 的 mod.rs 缺席则不报
+  m7_probe_rc=0
+  python3 - "${m7_noexec}" "${m7_hasexec}" <<'PY' >"${M7_T}/probe.txt" 2>&1 || m7_probe_rc=$?
+import sys, importlib.util, os
+spec = importlib.util.spec_from_file_location("cdr", os.path.join("scripts", "coverage-debt-report.py"))
+m = importlib.util.module_from_spec(spec)
+# 只取函数定义，不跑 main
+src = open("scripts/coverage-debt-report.py", encoding="utf-8").read()
+head = src.split("def main(")[0].replace('os.path.dirname(os.path.dirname(os.path.abspath(__file__)))', 'os.getcwd()')
+ns = {"__name__": "cdr", "__file__": os.path.abspath("scripts/coverage-debt-report.py")}
+exec(compile(head, "cdr", "exec"), ns)
+noexec_rel = "crates/core/src/project/mod.rs"
+hasexec_rel = "crates/core/src/project/notify.rs"
+print("NOEXEC_HAS_EXEC", ns["has_executable_code"](noexec_rel))
+print("HASEXEC_HAS_EXEC", ns["has_executable_code"](hasexec_rel))
+PY
+  m7_noexec_has="$(grep -c '^NOEXEC_HAS_EXEC False$' "${M7_T}/probe.txt" || true)"
+  m7_hasexec_has="$(grep -c '^HASEXEC_HAS_EXEC True$' "${M7_T}/probe.txt" || true)"
+  if [ "${m7_noexec_has}" = "1" ] && [ "${m7_hasexec_has}" = "1" ]; then
+    ok "${CASE}：⑤ 判据双向（无 fn 的 mod.rs ⇒ 跳过；有 fn 的 notify.rs ⇒ 留在期望面，R3 仍生效）"
+  else
+    ko "${CASE} ⑤失败：noexec_has=${m7_noexec_has} hasexec_has=${m7_hasexec_has}（probe: $(head -3 "${M7_T}/probe.txt")）"
+  fi
+  # ⑥ 跳过时打印文件名（可诊断，非静默）—— 仅真 profdata 存在时跑
+  if [ -n "${M7_PROF}" ] && [ -s "${M7_PROF}" ]; then
+    m7_skip_ok="$(grep -c '期望面跳过无可执行代码的文件' "${M7_T}/real.err" || true)"
+    if [ "${m7_skip_ok}" -ge 1 ]; then
+      ok "${CASE}：⑥ 跳过时打印文件名（可诊断，非静默；命中 ${m7_skip_ok} 处）"
+    else
+      ko "${CASE} ⑥失败：跳过了却无诊断输出（stderr 无「期望面跳过」行）"
+    fi
+  fi
+fi
+
 rm -rf "${M7_T}" 2>/dev/null || true
-printf '用例：TC-M7（Issue #170 AC-10：覆盖债务报告双路交叉闭合；单侧篡改红、单路后门拒绝、真 profdata 报告格式校验）\n'
+printf '用例：TC-M7（Issue #170 AC-10：覆盖债务报告双路交叉闭合；单侧篡改红、单路后门拒绝、真 profdata 报告格式校验；期望面跳过无 fn 文件的双向守卫）\n'
 # ============================================================ TC-T1-17（负向）
 CASE="TC-T1-17"
 printf '\n===== %s：注入失败的 conformance 用例 → gate.sh conformance 必须非零；恢复后归零 =====\n' "$CASE"

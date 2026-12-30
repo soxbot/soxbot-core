@@ -65,12 +65,47 @@ def git_tracked_sources():
     return sorted({ln for ln in out.splitlines() if ln})
 
 
+def has_executable_code(rel_path: str) -> bool:
+    """该源文件里有没有会被 llvm-cov 记录区域的代码？
+
+    **为什么需要这条**：`crates/core/src/project/mod.rs` 这类**纯重导出**文件
+    只有 `pub mod` / `pub use`，没有任何 `fn` / `impl` / `struct` 的可执行体 ⇒
+    LLVM 不生成任何 region ⇒ 该文件**永远不出现在 SF 集里**。若把它算进期望面，
+    R3 就会把它判成「整段漏报」→ 恒定假红（实测：TC-M7 ④ 因此红）。
+
+    判据取「文件里有没有 `fn` 声明」——保守（宁可多留一个文件进期望面，也不
+    放过真有代码的文件）。**这是放宽 R3 的唯一一处**，所以：
+      · 只跳过**完全没有 `fn`** 的文件（有 `fn` 就必须出现在 SF 集里，仍会被 R3 抓）；
+      · 跳过时把文件名打印出来（可诊断，不是静默）；
+      · 与 `git ls-files crates/*/src/*.rs` 的「面」是两件事：面仍是 git 面，
+        期望面 = 面里**有可执行代码**的那些。
+    """
+    path = os.path.join(REPO, rel_path)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                # 先剥行注释（`//` 之后），避免注释里提到 `fn` 就误判为有代码。
+                # 再按**词边界**找 `fn`（`fn` / `pub fn` / `async fn` / `unsafe fn` 都命中）。
+                code = line.split("//", 1)[0]
+                if re.search(r"\bfn\b", code):
+                    return True
+    except OSError:
+        return True  # 读不到 ⇒ 保守：留在期望面里（让 R2/R3 去报）
+    return False
+
+
 def expect_face():
     regex = load_ignore_regex()
     files = git_tracked_sources()
     if regex:
         rx = re.compile(regex)
         files = [f for f in files if not rx.search(f)]
+    # 纯重导出文件（无 fn）不进期望面：LLVM 不为它生成 region ⇒ 永远不在 SF 集。
+    skipped = [f for f in files if not has_executable_code(f)]
+    for f in skipped:
+        print(f"coverage-debt: 期望面跳过无可执行代码的文件（LLVM 无 region）：{f}",
+              file=sys.stderr)
+    files = [f for f in files if f not in set(skipped)]
     if not files:
         fail("期望文件面为空（git ls-files crates/*/src/*.rs 过滤后）")
     return None, files
