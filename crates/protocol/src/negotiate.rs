@@ -1543,6 +1543,10 @@ mod tests {
             }),
             Body::DebugTasks(v1::DebugTasks {
                 run_id: String::new(),
+                // #232 AC-5：请求方向三个计数字段留空（应答方向由服务端填真值）。
+                active: 0,
+                queued: 0,
+                dropped: 0,
             }),
             // ADR-033 M3 slice 2：跨进程 ask/handover 族（已定义请求 ⇒ 放行；能力门控
             // 语义在 runtime）。

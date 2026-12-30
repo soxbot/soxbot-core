@@ -71,7 +71,17 @@ message ApprovalAnswer {
 message DebugTasks {
   // 空串 ⇒ 全会话范围（T2 细化）。
   string run_id = 1;
-  reserved 2 to 15; // 扩展位
+  // ── **#232 M2/M3（AC-5）**：应答携带**真计数**（此前是 echo 假面：原样回显 run_id）──
+  //
+  // 请求方向忽略这三个字段（客户端发来时留空）；应答方向由服务端填
+  // `RunGate::active_tasks()` / `queued_tasks()` / `EventBus::dropped_events()`。
+  // 历史兼容：旧客户端忽略未知字段（proto3 语义），旧服务端不回这三个字段时
+  // 客户端读到 0 —— 「未知」与「真 0」在此不可区分，故消费方须配合本版服务端。
+  uint32 active = 2;
+  uint32 queued = 3;
+  // 慢消费者被丢弃的事件总数（背压 DropOldest；AC-6 可观测面）。
+  uint64 dropped = 4;
+  reserved 5 to 15; // 扩展位
 }
 
 // 预留 ④（Epic §4.2「事件流落盘 + 回放」）：断线续传（M7；Epic §4.2 写 M7，Issue #67 §10-3）。

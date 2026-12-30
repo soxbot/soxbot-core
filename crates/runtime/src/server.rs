@@ -312,8 +312,8 @@ fn ask_reply(ok: bool, answer: impl Into<String>, session_id: &str) -> Envelope 
 #[must_use]
 pub fn route_request(
     req: &Envelope,
-    _active: usize,
-    _queued: usize,
+    active: usize,
+    queued: usize,
     cancel: &CancelRegistry,
     steer: &mut crate::steer::SteerQueue,
     bus: &EventBus,
@@ -325,10 +325,19 @@ pub fn route_request(
 ) -> Envelope {
     match req.body.as_ref() {
         // ★T2 交付：活动/排队任务数（AC-2/AC-11 机械判定；Epic「→ debug.tasks」）。
-        Some(envelope::Body::DebugTasks(DebugTasks { run_id })) => Envelope {
+        //
+        // **#232 M2/M3（AC-5）**：此前这里是**echo 假面**——原样回显请求的 `run_id`，
+        // 三个计数字段不存在 ⇒ 客户端拿不到「现在有几个在跑、几个在排队、丢了多少」。
+        // 现在填真值：`active`/`queued` 来自 `RunGate`（许可计数，与并发闸同源），
+        // `dropped` 来自 `EventBus`（背压丢弃总数，AC-6 的可观测面）。
+        // `run_id` 仍原样回显（wire 只增不改：既有字段语义不动）。
+        Some(envelope::Body::DebugTasks(DebugTasks { run_id, .. })) => Envelope {
             seq: 0,
             body: Some(envelope::Body::DebugTasks(DebugTasks {
                 run_id: run_id.clone(),
+                active: u32::try_from(active).unwrap_or(u32::MAX),
+                queued: u32::try_from(queued).unwrap_or(u32::MAX),
+                dropped: bus.dropped_events() as u64,
             })),
         },
         // ── #171 T1：steer / follow_up / 队列族（AC-1/AC-2）──
@@ -1530,6 +1539,127 @@ mod tests {
         }
     }
 
+    /// **#232 AC-5（TC-AC5-1）**：`DebugTasks` 返回**真计数**（不再是 echo 假面）。
+    ///
+    /// 此前 `route_request` 的 `_active` / `_queued` 参数**根本没被用到**——应答原样回显
+    /// 请求的 `run_id`，客户端拿不到「几个在跑 / 几个在排队」。本判据把三个数字钉死：
+    /// 传 1/1 进去必须 1/1 出来；`dropped` 来自 `EventBus` 的丢弃计数。
+    ///
+    /// **非恒真**：同一断言里再传 0/0 ⇒ 必须 0/0（若实现把参数写死成常数，这条会红）。
+    #[test]
+    fn tc_ac5_1_debug_tasks_reports_real_counts_not_echo() {
+        let store = test_store();
+        let mut steer = q();
+
+        // ① 1 个执行中 + 1 个排队。
+        let bus = bus_for_route_test();
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks {
+                run_id: "r1".into(),
+                active: 0,
+                queued: 0,
+                dropped: 0,
+            })),
+        };
+        let resp = route_request(
+            &req,
+            1,
+            1,
+            &CancelRegistry::new(),
+            &mut steer,
+            &bus,
+            None,
+            &store,
+            &test_paths(),
+            None,
+            None,
+        );
+        match resp.body.expect("有 body") {
+            envelope::Body::DebugTasks(d) => {
+                assert_eq!(d.active, 1, "active 必须是入参的真值，不是常数");
+                assert_eq!(d.queued, 1, "queued 必须是入参的真值");
+                assert_eq!(d.run_id, "r1", "run_id 仍原样回显（wire 只增不改）");
+            }
+            other => panic!("期望 DebugTasks，得到 {other:?}"),
+        }
+
+        // ② 反向对照：换 0/0 ⇒ 必须 0/0（防「写死成 1/1」）。
+        let resp2 = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut steer,
+            &bus,
+            None,
+            &store,
+            &test_paths(),
+            None,
+            None,
+        );
+        match resp2.body.expect("有 body") {
+            envelope::Body::DebugTasks(d) => {
+                assert_eq!(d.active, 0);
+                assert_eq!(d.queued, 0);
+            }
+            other => panic!("期望 DebugTasks，得到 {other:?}"),
+        }
+    }
+
+    /// **#232 AC-6（TC-AC6-1）**：慢消费者被丢弃的事件数**可观测**（`DebugTasks.dropped`）。
+    ///
+    /// 做法：容量 2 的总线 + 挂一个**不读**的客户端 ⇒ 发 10 条 ⇒ `dropped_events() > 0`
+    /// ⇒ 该数字必须出现在 `DebugTasks` 应答里（此前无处可读）。
+    #[test]
+    fn tc_ac6_1_dropped_events_are_observable_through_debug_tasks() {
+        let store = test_store();
+        let mut steer = q();
+        let bus = EventBus::with_backpressure(2, crate::dispatch::BackpressurePolicy::DropOldest);
+        let _slow_rx = bus.attach(); // 故意不读 ⇒ 背压触发
+        for i in 0..10u64 {
+            let _ = bus.publish_body(envelope::Body::Warning(
+                soxbot_protocol::v1::Warning {
+                    message: format!("w{i}"),
+                },
+            ));
+        }
+        let dropped = bus.dropped_events();
+        assert!(dropped > 0, "容量 2 + 不读的消费者 ⇒ 必须发生丢弃");
+
+        let req = Envelope {
+            seq: 0,
+            body: Some(envelope::Body::DebugTasks(soxbot_protocol::v1::DebugTasks {
+                run_id: String::new(),
+                active: 0,
+                queued: 0,
+                dropped: 0,
+            })),
+        };
+        let resp = route_request(
+            &req,
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut steer,
+            &bus,
+            None,
+            &store,
+            &test_paths(),
+            None,
+            None,
+        );
+        match resp.body.expect("有 body") {
+            envelope::Body::DebugTasks(d) => {
+                assert_eq!(
+                    d.dropped, dropped as u64,
+                    "DebugTasks.dropped 必须是总线真值（AC-6 的可观测面）"
+                );
+            }
+            other => panic!("期望 DebugTasks，得到 {other:?}"),
+        }
+    }
+
     /// T12-T2（#193）：RunStart 路由直测辅助（fail-loud 三臂共用——**带 driver**，
     /// 校验臂在 spawn 前短路，测试内不会触发 tokio::spawn）。
     fn route_with_driver(
@@ -1857,6 +1987,9 @@ mod tests {
             body: Some(envelope::Body::DebugTasks(
                 soxbot_protocol::v1::DebugTasks {
                     run_id: "r1".into(),
+                    active: 0,
+                    queued: 0,
+                    dropped: 0,
                 },
             )),
         };
@@ -1979,6 +2112,9 @@ mod tests {
             body: Some(envelope::Body::DebugTasks(
                 soxbot_protocol::v1::DebugTasks {
                     run_id: "r2".into(),
+                    active: 0,
+                    queued: 0,
+                    dropped: 0,
                 },
             )),
         };
@@ -1993,6 +2129,9 @@ mod tests {
             body: Some(envelope::Body::DebugTasks(
                 soxbot_protocol::v1::DebugTasks {
                     run_id: "r2b".into(),
+                    active: 0,
+                    queued: 0,
+                    dropped: 0,
                 },
             )),
         };
@@ -2279,6 +2418,9 @@ mod tests {
             seq: 0,
             body: Some(envelope::Body::DebugTasks(DebugTasks {
                 run_id: String::new(),
+                active: 0,
+                queued: 0,
+                dropped: 0,
             })),
         };
         let resp = route_request(
@@ -4053,6 +4195,9 @@ mod tests {
                 seq: 0,
                 body: Some(envelope::Body::DebugTasks(DebugTasks {
                     run_id: String::new(),
+                    active: 0,
+                    queued: 0,
+                    dropped: 0,
                 })),
             },
         )
@@ -4361,6 +4506,9 @@ mod m3_pipelining_tests {
                 body: Some(envelope::Body::DebugTasks(
                     soxbot_protocol::v1::DebugTasks {
                         run_id: "r1".into(),
+                        active: 0,
+                        queued: 0,
+                        dropped: 0,
                     },
                 )),
             },

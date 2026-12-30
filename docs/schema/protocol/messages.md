@@ -31,7 +31,7 @@
 **C→H**，`seq=0`。对 [`ApprovalRequested`](#approvalrequested) 的应答：`decision ∈ {ALLOW, DENY, ALLOW_SESSION}`（首值 `UNSPECIFIED=0`——**忘填 ≠ 批准**，非法值按 DENY 兜底）。审批超时语义见 [ADR-029](../../design/decisions/) 与 [errors.md](errors.md#审批时序)。成功 ⇒ 同步 ack（`ApprovalAnswer` 回显，`seq=0`；机器判定以 pending 解除为准）；`approval_id` 不在 pending 表 ⇒ `Error(NOT_FOUND)`。**daemon 可用**（#193 T12-T2 承接——审批源 = run 执行核；serve 未装配 ⇒ `UNSUPPORTED`）。
 
 ### DebugTasks {#debugtasks}
-**C→H**，`seq=0`。活动任务计数（`run_id` 空 ⇒ 全会话范围）。Epic AC-2/AC-11 的机械判定依据。**当前为诊断 echo 臂**（回显请求 `run_id`——路由直测/冒烟判定面；计数语义随 Epic 后续落地，#172 钉板复裁）。
+**C→H**，`seq=0`。活动任务计数（`run_id` 空 ⇒ 全会话范围）。Epic AC-2/AC-11 的机械判定依据。**应答携带真计数**（#232 AC-5）：`active` = 执行中（`RunGate::active_tasks`）、`queued` = 排队中（`queued_tasks`）、`dropped` = 背压丢弃事件总数（`EventBus::dropped_events`，AC-6 可观测面）；`run_id` 仍**原样回显**（wire 只增不改）。请求方向这三个字段留空（客户端发来即被忽略）。
 
 ### EventsResume {#eventsresume}
 **C→H**，`seq=0`。断线续传：从 `since_seq` **之后**续传事件流。应答 [`EventsResumed`](#eventsresumed)（回放批次 + `last_seq` 衔接起点）；请求起点滑出历史窗口 ⇒ fail-closed：`replayed` 为空、`gap_from` 标注窗口首条（不静默回放半段历史）。结构化拒绝，**连接不断**。**daemon 可用**（#193 T12-T3 承接——历史缓冲回放 + 实时流单连接顺序接续）。

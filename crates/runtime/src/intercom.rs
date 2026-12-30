@@ -1405,6 +1405,9 @@ mod tests2 {
                     body: Some(envelope::Body::DebugTasks(
                         soxbot_protocol::v1::DebugTasks {
                             run_id: "r1".into(),
+                            active: 0,
+                            queued: 0,
+                            dropped: 0,
                         },
                     )),
                 }));
@@ -1567,6 +1570,9 @@ mod tests2 {
                     body: Some(envelope::Body::DebugTasks(
                         soxbot_protocol::v1::DebugTasks {
                             run_id: "r1".into(),
+                            active: 0,
+                            queued: 0,
+                            dropped: 0,
                         },
                     )),
                 }));
@@ -1913,6 +1919,9 @@ mod m3s3_wait_tests {
                     body: Some(envelope::Body::DebugTasks(
                         soxbot_protocol::v1::DebugTasks {
                             run_id: "r1".into(),
+                            active: 0,
+                            queued: 0,
+                            dropped: 0,
                         },
                     )),
                 }));

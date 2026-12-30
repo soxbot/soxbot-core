@@ -104,5 +104,6 @@ c.close();
 | 热切换（ModelSwitch/ThinkingSwitch） | ✅ 全量 | 持久化即生效；失败原配置不变 |
 | run 驱动（RunStart/RunCancel/ApprovalAnswer） | ✅ 全量 | #193 T12-T2 承接（daemon 装配执行核；无 driver 的极简 build ⇒ `UNSUPPORTED` 诚实降级）；RunCancel 无活动 run ⇒ `UNSUPPORTED`（`NoActiveCancel`） |
 | 事件流（Delta/ToolCall/Approval/RunState/Budget/Node/Artifact） | ✅ 全量 | run 执行核产生（`-p --mode rpc` 投影面独立实现仍在）；断线续传经 `EventsResume`（#193 T12-T3） |
-| 预留（Agent* 50~52） | 只定义不产生 | M4 |
-| DebugTasks | ⚠️ echo 臂 | 回显请求 `run_id`（诊断判定面）；计数语义随 Epic 后续落地 |
+| 预留（Agent* 50~52） | **#232 M3 已产生** | 子代理生命周期投影（`SubagentStarted/Progress/Finished` → `Agent*`）；`SubagentHeartbeat` 仍不上 wire |
+| 后台任务 / 推理流 / 压缩 | **#232 M3 已产生** | `BackgroundTaskEvent`(152，四阶段共用) / `ReasoningDelta`(153) / `Compacted`(154) |
+| DebugTasks | **真计数** | `active`/`queued`（`RunGate`）+ `dropped`（`EventBus`）；`run_id` 仍回显 |
