@@ -2336,6 +2336,12 @@ catalog! { Key:
         en: "soxbot runtime: swept {} stale TUI socket(s)",
         ja: "soxbot runtime: 残存 TUI socket {} 件を掃除しました"
     },
+    /// #223 收尾（ADR-129）：运行时根目录权限收紧失败（FAT/网络盘可能不支持 chmod）。
+    RuntimeRootChmodFailed = {
+        zh: "soxbot: 警告：无法把 {} 收紧到 0700（{}）——同机其他用户可能能连 daemon",
+        en: "soxbot: warning: could not tighten {} to 0700 ({}) — other local users may reach the daemon",
+        ja: "soxbot: 警告: {} を 0700 に絞れません（{}）——同一マシンの他ユーザーが daemon に接続できる可能性があります"
+    },
     /// decision-model D2：`decision.threshold` 超界（0.0..=1.0 之外；fail-closed）。
     RtCfgDecisionThresholdInvalid = {
         zh: "decision.threshold 的值「{}」非法——合法：0.0 ..= 1.0",

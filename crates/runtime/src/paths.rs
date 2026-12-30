@@ -150,10 +150,13 @@ fn harden_root_permissions(root: &Path) {
         use std::os::unix::fs::PermissionsExt as _;
         let wanted = std::fs::Permissions::from_mode(0o700);
         if let Err(e) = std::fs::set_permissions(root, wanted) {
+            let lang = soxbot_core::i18n::resolve_lang(None).lang;
             eprintln!(
-                "soxbot: 警告：无法把 {} 收紧到 0700（{}）——同机其他用户可能能连 daemon",
-                root.display(),
-                e
+                "{}",
+                soxbot_core::i18n::Key::RuntimeRootChmodFailed.render(
+                    lang,
+                    &[&root.display().to_string(), &e.to_string()]
+                )
             );
         }
     }
