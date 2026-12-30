@@ -111,17 +111,15 @@ pub fn scan_peers(root: &Path) -> Vec<PeerEntry> {
 
 /// peer socket 探活(`std` 同步连接,与 `lifecycle::probe_socket` 同判据;短超时
 /// 由 connect 语义天然保证——本地 socket 无监听即 ECONNREFUSED 立返)。
+///
+/// **#223 M1/T1**：连接走 [`crate::transport`]（平台抽象的唯一出口），本函数
+/// 只把「连得上/连不上」翻成 [`PeerAlive`]。
 #[must_use]
 pub fn probe_peer(socket: &Path) -> PeerAlive {
-    if !socket.exists() {
-        return PeerAlive::Dead;
-    }
-    match std::os::unix::net::UnixStream::connect(socket) {
-        Ok(s) => {
-            drop(s);
-            PeerAlive::Alive
-        }
-        Err(_) => PeerAlive::Dead,
+    if crate::transport::probe_alive(socket) {
+        PeerAlive::Alive
+    } else {
+        PeerAlive::Dead
     }
 }
 
@@ -198,7 +196,7 @@ pub fn tell_peer(socket: &Path, client_id: &str, text: &str) -> TellOutcome {
     use soxbot_protocol::frame::{FrameDecoder, encode};
     use soxbot_protocol::v1::{Envelope, Handshake, RunSteer, envelope};
 
-    let mut stream = match std::os::unix::net::UnixStream::connect(socket) {
+    let mut stream = match crate::transport::connect(socket) {
         Ok(s) => s,
         Err(e) => {
             return TellOutcome::Unreachable {
@@ -312,7 +310,7 @@ where
     use soxbot_protocol::frame::{FrameDecoder, encode};
     use soxbot_protocol::v1::{Envelope, Handshake, envelope};
 
-    let mut stream = match std::os::unix::net::UnixStream::connect(socket) {
+    let mut stream = match crate::transport::connect(socket) {
         Ok(s) => s,
         Err(e) => {
             return Err(RpcFailure::Unreachable {

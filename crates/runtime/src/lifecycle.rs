@@ -115,10 +115,11 @@ impl StartOutcome {
 /// 这正是「对方仍在 `starting`」的形态（ADR-005 / Epic §4.3）。
 #[must_use]
 pub fn probe_socket(socket: &Path) -> SocketProbe {
-    if !socket.exists() {
+    if !crate::transport::endpoint_present(socket) {
         return SocketProbe::Absent;
     }
-    match std::os::unix::net::UnixStream::connect(socket) {
+    // **#223 M1/T1**：连接走 [`crate::transport`]（平台抽象的唯一出口）。
+    match crate::transport::connect(socket) {
         Ok(stream) => drop(stream),
         // 对方在监听队列满/权限问题 ⇒ 仍视为不可达（保守：不接管）。
         Err(_) => return SocketProbe::NotReady,

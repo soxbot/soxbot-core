@@ -1,6 +1,7 @@
 //! #194 CLI-8 T2/T3：attach 客户端（`-p` 面经 daemon 跑 Run）。
 //!
-//! 设计（草案 §4）：同步 `std::os::unix::net::UnixStream`（cli 零新依赖、不引 tokio）+
+//! 设计（草案 §4）：同步传输流（cli 零新依赖、不引 tokio）——**#223 M1/T1** 起
+//! 经 [`soxbot_runtime::transport`] 取得（Unix = `UnixStream`，平台差异收在那一处）+
 //! 读线程消费事件流、主线程发请求；协议面复用 `soxbot_protocol`（握手 / 帧编解码 /
 //! envelope）——零 IDL 新增。
 //!
@@ -11,7 +12,6 @@
 //! cwd 语义（草案「不做」边界）：首版 daemon 单工作区，客户端不传递本地 cwd——诚实留痕。
 
 use std::io::{BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver};
 
 use soxbot_protocol::frame::{self, FrameDecoder};
@@ -29,7 +29,7 @@ enum DownEvent {
 
 /// attach 客户端（一次会话一个实例；非 Send 约束在单线程使用面内自洽）。
 pub struct AttachClient {
-    stream: UnixStream,
+    stream: soxbot_runtime::transport::SyncStream,
     /// 读线程持有流副本；主线程负责发请求。
     events: Receiver<DownEvent>,
     out_seq: u64,
@@ -38,7 +38,7 @@ pub struct AttachClient {
 impl AttachClient {
     /// 连接 + 握手。`url` 为 `None` ⇒ RuntimePaths 缺省 socket。
     pub fn connect(socket: &std::path::Path) -> Result<Self, String> {
-        let stream = UnixStream::connect(socket)
+        let stream = soxbot_runtime::transport::connect(socket)
             .map_err(|e| format!("connect {}: {e}", socket.display()))?;
         stream.set_nonblocking(false).map_err(|e| e.to_string())?;
         let dup = stream.try_clone().map_err(|e| e.to_string())?;
@@ -226,7 +226,10 @@ impl AttachClient {
 }
 
 /// 读线程主循环：解帧 → 转发；EOF/错误 ⇒ 终止通道（主线程侧以 Eof 收口）。
-fn run_reader(mut reader: BufReader<UnixStream>, tx: mpsc::Sender<DownEvent>) {
+fn run_reader(
+    mut reader: BufReader<soxbot_runtime::transport::SyncStream>,
+    tx: mpsc::Sender<DownEvent>,
+) {
     let mut decoder = FrameDecoder::new();
     let mut buf = [0u8; 8192];
     loop {

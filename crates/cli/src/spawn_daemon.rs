@@ -6,11 +6,11 @@
 //! 3. run 结束后 kill 子进程并回收（非 detach——spawn 模式 daemon 生命周期跟随客户端）；
 //! 4. `auto` 永不 spawn（草案 AC-1：`spawn` 是显式选择才起子进程，避免意外挂后台进程）。
 //!
-//! socket 就绪判定 = 轮询 socket 文件存在 + `UnixStream::connect` 真连成功
-//! （文件存在可能是 stale 残留，见 lifecycle probe 同款语义）。
+//! socket 就绪判定 = 轮询端点 + 真连成功（**#223 M1/T1**：经
+//! [`soxbot_runtime::transport::probe_alive`]，与 lifecycle probe 同判据——
+//! 文件存在可能是 stale 残留，connect 才是判据）。
 
 use std::io::Read as _;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -84,7 +84,7 @@ pub fn spawn_and_wait(
             )));
         }
         // socket 真连成功 ⇒ 就绪（stale 文件冒充会在 connect 失败时继续轮询）。
-        if UnixStream::connect(socket).is_ok() {
+        if soxbot_runtime::transport::probe_alive(socket) {
             return Ok(SpawnedDaemon { child });
         }
         // 子进程提前死亡（如 config 缺失 fail-loud）⇒ 立即报错不空等。
