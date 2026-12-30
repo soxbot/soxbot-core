@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# ============================================================================
+# test-machine-loop.sh —— 专用测试机的全量循环（业主 2026-12 裁定）
+#
+# 背景（ADR-124）：开发期（轻轨）只跑局部测试（`scripts/test-scoped.sh`）；
+#   **全量测试**（`gate.sh all` + `negative-tests.sh`）移交专用测试机 24 小时跑。
+#   本脚本就是那台机器上的循环体：拉取 → 全量 → 落日志 → 下一轮。
+#
+# 与 R1 的关系：**不是 CI pipeline**——没有 `.github/workflows/`，没有任何
+#   云端触发器。它是一个**本地 shell 循环**，业主在专用机器上手工启动（可挂
+#   nohup / tmux / launchd），仓库内不新增任何自动化平台配置。
+#
+# 用法：
+#   scripts/test-machine-loop.sh [--once] [--interval SEC] [--ref REF] [--no-fetch] [--dry-run]
+#     --once        只跑一轮（默认：无限循环）
+#     --interval N  两轮之间的休眠秒数（默认 600）
+#     --ref REF     轮询的分支/引用（默认 main）
+#     --no-fetch    不执行 git fetch（离线 / 只测当前 HEAD）
+#     --dry-run     只打印「会跑什么」，不执行
+#
+# 每轮做三件事（全部只读仓库，只写 target/test-machine/）：
+#   ① 可选 `git fetch` + 切到 --ref（脏树则跳过并记 SKIPPED，不覆盖本地改动）；
+#   ② `bash scripts/gate.sh all`（11 项全量门禁，含 unit + coverage 硬阈值）；
+#   ③ `bash scripts/negative-tests.sh`（全量 TC 回放；有干净树守卫，须在已提交树上跑）。
+#   日志落 `target/test-machine/<时间戳>-run.log`；末行写机器可读摘要：
+#     TEST-MACHINE SUMMARY round=N head=<sha> gate_all=<rc> negative=<rc> verdict=<PASS|FAIL>
+#
+# 退出码：0 = 本轮全绿（或 --dry-run）；1 = 本轮有失败；2 = 前置不满足。
+# bash 兼容性：仅 bash 3.2 可用特性（macOS /bin/bash）；全量 `${VAR}` 书写（locale 门禁）。
+# ============================================================================
+set -u -o pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "${ROOT_DIR}" || exit 2
+
+ONCE=0
+INTERVAL=600
+REF="main"
+DO_FETCH=1
+DRY=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+  --once)
+    ONCE=1
+    shift
+    ;;
+  --interval)
+    if [ "$#" -lt 2 ]; then
+      printf 'ERROR: --interval 缺少参数\n' >&2
+      exit 2
+    fi
+    INTERVAL="$2"
+    shift 2
+    ;;
+  --ref)
+    if [ "$#" -lt 2 ]; then
+      printf 'ERROR: --ref 缺少参数\n' >&2
+      exit 2
+    fi
+    REF="$2"
+    shift 2
+    ;;
+  --no-fetch)
+    DO_FETCH=0
+    shift
+    ;;
+  --dry-run)
+    DRY=1
+    shift
+    ;;
+  -h | --help)
+    sed -n '2,32p' "$0"
+    exit 0
+    ;;
+  *)
+    printf 'ERROR: 未知参数 %s（--help 查看用法）\n' "$1" >&2
+    exit 2
+    ;;
+  esac
+done
+
+LOG_DIR="${ROOT_DIR}/target/test-machine"
+mkdir -p "${LOG_DIR}" || exit 2
+
+# $1=时间戳串 ⇒ 打印本次日志路径
+log_path_for() {
+  printf '%s/%s-run.log' "${LOG_DIR}" "$1"
+}
+
+run_round() { # $1=轮次号
+  local round="${1}" stamp log head rc_gate rc_neg verdict dirty
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  log="$(log_path_for "${stamp}")"
+
+  if [ "${DRY}" -eq 1 ]; then
+    printf 'DRY-RUN: git fetch（%s）→ checkout %s → gate.sh all → negative-tests.sh\n' \
+      "${REF}" "${REF}"
+    return 0
+  fi
+
+  {
+    printf '===== test-machine round %s @ %s =====\n' "${round}" "${stamp}"
+    if [ "${DO_FETCH}" -eq 1 ]; then
+      git fetch --quiet origin 2>&1 || printf 'WARN: git fetch 失败（继续用当前 HEAD）\n'
+    fi
+    dirty="$(git status --porcelain 2>/dev/null | wc -l | tr -d '[:space:]')"
+    if [ "${dirty}" != "0" ]; then
+      # 脏树：不切分支、不丢改动（negative 套件本身也要求干净树）
+      printf 'SKIPPED: 工作区有 %s 项未提交改动 ⇒ 不切换、不跑负例\n' "${dirty}"
+      printf 'TEST-MACHINE SUMMARY round=%s head=%s gate_all=SKIPPED negative=SKIPPED verdict=SKIPPED\n' \
+        "${round}" "$(git rev-parse --short HEAD 2>/dev/null || printf 'unknown')"
+      return 0
+    fi
+    if [ "${DO_FETCH}" -eq 1 ]; then
+      git checkout --quiet "${REF}" 2>&1 || printf 'WARN: checkout %s 失败（继续用当前 HEAD）\n' "${REF}"
+      git merge --ff-only --quiet "origin/${REF}" 2>&1 || printf 'INFO: 非快进（保留当前 HEAD）\n'
+    fi
+    head="$(git rev-parse --short HEAD 2>/dev/null || printf 'unknown')"
+    printf 'HEAD=%s ref=%s\n' "${head}" "${REF}"
+
+    bash "${SCRIPT_DIR}/gate.sh" all 2>&1
+    rc_gate=$?
+    printf '--- gate.sh all rc=%s ---\n' "${rc_gate}"
+
+    bash "${SCRIPT_DIR}/negative-tests.sh" 2>&1
+    rc_neg=$?
+    printf '--- negative-tests rc=%s ---\n' "${rc_neg}"
+
+    if [ "${rc_gate}" -eq 0 ] && [ "${rc_neg}" -eq 0 ]; then
+      verdict="PASS"
+    else
+      verdict="FAIL"
+    fi
+    printf 'TEST-MACHINE SUMMARY round=%s head=%s gate_all=%s negative=%s verdict=%s\n' \
+      "${round}" "${head}" "${rc_gate}" "${rc_neg}" "${verdict}"
+  } 2>&1 | tee "${log}"
+
+  # 取本轮摘要行（tee 之后的日志是唯一真相）；不再二次打印（tee 已输出过）
+  local summary
+  summary="$(grep '^TEST-MACHINE SUMMARY ' "${log}" | tail -n 1)"
+  case "${summary}" in
+  *verdict=PASS* | *verdict=SKIPPED*) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+if [ "${ONCE}" -eq 1 ]; then
+  run_round 1
+  exit $?
+fi
+
+printf 'test-machine: 循环启动（ref=%s interval=%ss 日志 %s）\n' "${REF}" "${INTERVAL}" "${LOG_DIR}"
+round=1
+while :; do
+  run_round "${round}" || true
+  round=$((round + 1))
+  sleep "${INTERVAL}"
+done

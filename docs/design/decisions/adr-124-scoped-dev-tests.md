@@ -71,3 +71,21 @@
 - **不改** `gate.sh` 的 `GATES_ALL`（仍 11 项）与 `EXPECTED_GATE_COUNT=11`。
 - **不引入**「跳过测试」：`scoped` 只缩小「跑哪些」，不豁免「必须跑」。
 - 专用测试机的调度/看板/告警不在本 ADR（属运维侧，业主另行安排）。
+
+## 6. 专用测试机的循环体（同批交付）
+
+`scripts/test-machine-loop.sh` —— 那台机器上的循环体（**不是 CI pipeline**，本地 shell 循环，
+业主手工启动；仓库内无 `.github/workflows/`，R1 完好）：
+
+| 选项 | 语义 |
+| --- | --- |
+| `--once` | 只跑一轮 |
+| `--interval N` | 两轮间隔秒数（默认 600） |
+| `--ref REF` | 轮询引用（默认 `main`） |
+| `--no-fetch` | 不 fetch（离线 / 只测当前 HEAD） |
+| `--dry-run` | 只打印会跑什么 |
+
+每轮：`git fetch` → `gate.sh all` → `negative-tests.sh` → 写
+`target/test-machine/<时间戳>-run.log`，末行机器可读
+`TEST-MACHINE SUMMARY round=N head=<sha> gate_all=<rc> negative=<rc> verdict=<PASS|FAIL|SKIPPED>`。
+**脏树 ⇒ `SKIPPED`**（不切分支、不覆盖本地改动；`negative-tests.sh` 本身也要求干净树）。
