@@ -397,6 +397,37 @@ mod tests {
         assert_eq!(p.decide(&err, 0, false), RetryEffect::Fail);
     }
 
+    /// **ADR-119**：流内瞬时/限流类在**预算耗尽**后必须 Fail（不是无限 Retry）。
+    ///
+    /// 这是 `StreamError` 分支里唯一没被覆盖的那条路：`attempts_used >= max_attempts`
+    /// ⇒ Fail。判据对 Transient 与 RateLimit 两类各跑一遍（它们共用同一出口）。
+    #[test]
+    fn stream_transient_and_rate_limit_fail_when_budget_exhausted() {
+        let p = policy();
+        let used = p.effective_max_attempts();
+        for kind in [
+            crate::provider::error::StreamErrorKind::Transient,
+            crate::provider::error::StreamErrorKind::RateLimit,
+        ] {
+            let err = ProviderError::StreamError {
+                api: crate::provider::error::SseApi::OpenAi,
+                kind,
+                detail: "upstream busy".into(),
+            };
+            // 预算未耗尽 ⇒ 仍 Retry（同一条出口的另一侧，防「恒 Fail」假绿）。
+            assert!(
+                matches!(p.decide(&err, 0, false), RetryEffect::Retry { .. }),
+                "{kind:?} 未耗尽预算时应 Retry"
+            );
+            // 预算耗尽 ⇒ Fail（不再退避）。
+            assert_eq!(
+                p.decide(&err, used, false),
+                RetryEffect::Fail,
+                "{kind:?} 预算耗尽后必须 Fail"
+            );
+        }
+    }
+
     /// 400/413 ⇒ Fail（诊断交付，不重发）。
     #[test]
     fn bad_request_fails_with_diagnosis() {

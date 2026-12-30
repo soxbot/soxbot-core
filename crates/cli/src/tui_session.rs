@@ -33056,4 +33056,85 @@ mod s5_approval_panel_tests {
             "/project bogus 必须回用法（三语任一命中即可）"
         );
     }
+
+    /// **ADR-119**：运行中（runner 未结束）提交 `/project` 必须**即时**回诊断，不排队。
+    ///
+    /// 覆盖的是 `#231 W4` 在**运行态**的那条臂（`SA::Project` 第二处分派面）——
+    /// 上面那条 Mock 单屏只走了非运行态那处，运行态那 70 行此前覆盖率 0.00%。
+    /// 断言口径：runner 睡眠期间 `/project status` 的诊断行已进帧（且不带「排队」回显）。
+    #[test]
+    fn project_during_run_prints_diagnostics_instead_of_queueing() {
+        use crate::tui_session::tests::{MockBackend, deps, text_keys};
+        let _g = crate::tui_style::test_lock_globals();
+        let mut backend = MockBackend::new(
+            text_keys("跑一轮")
+                .into_iter()
+                .chain([Key::Enter])
+                .chain(text_keys("/project status"))
+                .chain([Key::Enter])
+                .chain(text_keys("/project bogus"))
+                .chain([Key::Enter])
+                .chain(text_keys("/quit"))
+                .chain([Key::Enter])
+                .collect(),
+            false,
+        );
+        let (config, paths, workspace, info, _deps_tmp) = deps();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        // runner 慢 300ms ⇒ `/project` 提交时 running 仍为 Some（走运行态分派臂）。
+        let runner: Arc<RunFn> = Arc::new(|_g, _a, _p, _c, _e, _a2| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            Ok(RunOnceOutcome {
+                session_id: String::new(),
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            workspace,
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit);
+        // 运行态臂真的执行了（诊断行已进帧）。
+        assert!(
+            backend.frames_contain("[turn] six terminal outcomes:"),
+            "运行中 /project 必须即时回诊断（不排队）：{:?}",
+            backend.frames_text()
+        );
+        // 运行态 Err 臂：未知子动作也即时回用法（不排队、不静默当 status）。
+        assert!(
+            backend.frames_contain("未知 /project 子动作")
+                || backend.frames_contain("unknown /project sub-action"),
+            "运行中 /project bogus 必须回用法：{:?}",
+            backend.frames_text()
+        );
+        // 且没有被当作对话文本入队（否则会有排队回显）。
+        assert!(
+            !backend.frames_contain("（排队第"),
+            "/project 不得作为对话文本入队回显：{:?}",
+            backend.frames_text()
+        );
+    }
 }

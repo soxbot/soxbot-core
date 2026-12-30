@@ -117,17 +117,16 @@ pub fn resolve_intent(source: &dyn IntentSource, intent: &OriginalIntent) -> Res
     }
 }
 
-/// 极简 FNV-1a 摘要（仅作快照一致性哨兵，不作安全哈希）。
+/// 正文摘要（**真 SHA-256**，FIPS 180-4；小写十六进制 64 字符）。
 ///
-/// 生产实现在 T9 落盘时可用真 sha256 替换；本模块只依赖「同一正文 ⇒ 同一摘要、
-/// 不同正文 ⇒ 摘要不同」这一性质，故用无依赖的 FNV-1a，避免为契约层引入哈希依赖。
+/// 名字与实现一致：本函数只是 [`crate::encoding::sha256_hex`] 的 `&str` 入口
+/// （ADR-114 §4 登记的「同名不同物」已在此消除——它曾叫 `sha256_hex` 却算 FNV-1a，
+/// 48 bit 截断下 1 字节差分即可构造碰撞，只够当一致性哨兵）。
+///
+/// 用于快照一致性哨兵（[`resolve_intent`] 的 `text_sha256` 比对）与上下文项版本
+/// （[`crate::project::context::ContextItem::source_version`]）。
 pub fn sha256_hex(text: &str) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in text.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
+    crate::encoding::sha256_hex(text.as_bytes())
 }
 
 // ── 派发 ────────────────────────────────────────────────────────────────────
@@ -573,6 +572,23 @@ impl std::error::Error for ContractError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **ADR-119**：`sha256_hex` 必须**名副其实**——它是真 SHA-256（FIPS 180-4），
+    /// 不是 FNV-1a。判据取 FIPS 已知向量（`abc` 的 SHA-256 是标准值），
+    /// 一旦有人再换回任何非 SHA-256 摘要，这条立刻红。
+    #[test]
+    fn sha256_hex_is_really_sha256() {
+        assert_eq!(
+            sha256_hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "必须是真 SHA-256（64 hex），不是 FNV-1a"
+        );
+        assert_eq!(sha256_hex("").len(), 64, "SHA-256 十六进制恒为 64 字符");
+        // 与 encoding 的同源实现一致（同一个事实只算一处）。
+        assert_eq!(sha256_hex("abc"), crate::encoding::sha256_hex(b"abc"));
+        // 1 字节差分必须改变摘要（FNV-1a 48 bit 截断下的那类构造在这里不成立）。
+        assert_ne!(sha256_hex("aaaaaaaa"), sha256_hex("aaaaaaab"));
+    }
 
     fn intent() -> OriginalIntent {
         OriginalIntent {

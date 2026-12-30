@@ -8651,6 +8651,18 @@ mod tests {
         assert!(!text_round_is_delivery("版本 1.5 和 2.0 以及 3.0 和 4.0"), "小数不是编号");
         assert!(!text_round_is_delivery("1 a\n2 b\n3 c\n4 d"), "无分隔符不算");
         assert!(!text_round_is_delivery("10. a\n20. b\n30. c\n40. d"), "两位数不是 1–4");
+        // **ADR-119**：编号 5–9 不算四节之一（`n` 不在 1..=4 的出口）。
+        assert!(
+            !text_round_is_delivery("5. a\n6. b\n7. c\n8. d"),
+            "编号 5–9 不在 1–4 内 ⇒ 不算契约"
+        );
+        // **ADR-119**：行首小数（`1.5 …`）不是编号（`.` 后紧跟数字的出口）。
+        assert!(
+            !text_round_is_delivery("1.5 a\n2.5 b\n3.5 c\n4.5 d"),
+            "行首小数不是编号 ⇒ 不算契约"
+        );
+        // 同一行首数字但用 `)` 分隔时**是**编号（对照：小数判据只对 `.` 生效）。
+        assert!(text_round_is_delivery("1)5 a\n2)5 b\n3)5 c\n4)5 d"));
         // 实际样本（journal seq 629 那类）：有编号但不到四节 ⇒ 中途叙述。
         assert!(!text_round_is_delivery("所有守卫标准现已明确：\n1. 第一条\n2. 第二条\n接下来我会继续。"));
     }
