@@ -68,7 +68,7 @@ rust-version 锁 1.96（workspace `rust-version`；install.sh 同源机械校验
 实测（Windows 11 x64 / MSVC / Rust 1.96.0）：`cargo build --release --workspace` exit 0 ·
 `soxbot.exe --version` → `soxbot 0.13.0` · `runtime start` + `runtime status` → `running`。
 
-**仍未覆盖**：ARM64 资产未产出 · 进程组/Job Object 回收未做（`signal_group` 返回 false）· 回环 TCP 传输无鉴权 ·
+**仍未覆盖**：ARM64 资产未产出 · 回环 TCP 传输无鉴权 ·
 Windows 上有 12 个 cli 测试因平台语义差异被 `#[cfg(unix)]` 跳过 · 路径语义（大小写不敏感 /
 8.3 短名 / junction）未实测。
 
