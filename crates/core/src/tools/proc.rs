@@ -81,14 +81,31 @@ pub fn signal_group(pgid: u32, sig: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 非 Unix：无进程组语义（Windows 需 Job Object，属 M1b）。
+/// 非 Unix：**Windows 用 `taskkill /T /F /PID <pid>` 杀进程树**（#223 M3 收尾，ADR-127）。
+///
+/// 为什么不是 Job Object：workspace 是 `unsafe_code = "forbid"`，Job Object 需要
+/// `unsafe` 的 Win32 调用（或新增 `windows-sys` 依赖）；`taskkill` 是 Windows 自带的
+/// 进程树终止命令（`/T` = 连同子进程树，`/F` = 强杀），零依赖、零 unsafe。
+///
+/// 语义差异（诚实边界）：Unix 的 `TERM`→宽限→`KILL` 两段式在 Windows 上没有等价物
+/// （`taskkill` 没有「先礼后兵」）⇒ **一律强杀**。`sig` 参数在 Windows 上被忽略。
 #[cfg(not(unix))]
 #[must_use]
-pub fn signal_group(_pgid: u32, _sig: &str) -> bool {
-    false
+pub fn signal_group(pgid: u32, _sig: &str) -> bool {
+    Command::new("taskkill")
+        .arg("/T")
+        .arg("/F")
+        .arg("/PID")
+        .arg(pgid.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
-/// 整组是否仍有存活成员（`kill -0 -<pgid>`）。
+/// 整组是否仍有存活成员（Unix 用 `kill -0 -<pgid>`）。
 #[cfg(unix)]
 #[must_use]
 pub fn group_alive(pgid: u32) -> bool {
@@ -104,11 +121,33 @@ pub fn group_alive(pgid: u32) -> bool {
         .unwrap_or(false)
 }
 
-/// 非 Unix：无从判定 ⇒ 报「不存活」，让调用方直接走 `Child::kill`。
+/// 非 Unix（Windows）：用 `tasklist /FI "PID eq <pgid>"` 判断该 pid 是否还活着。
+///
+/// 判据：`tasklist` 输出里含该 pid 的数字（无匹配时会打印 `INFO: No tasks…`，
+/// 那行不含 pid ⇒ 判 false）。**只判组长 pid 本身**——Windows 没有进程组概念，
+/// 子孙由 `taskkill /T` 一次带走，这里只用于「宽限期内是否已退出」的轮询。
 #[cfg(not(unix))]
 #[must_use]
-pub fn group_alive(_pgid: u32) -> bool {
-    false
+pub fn group_alive(pgid: u32) -> bool {
+    let out = Command::new("tasklist")
+        .arg("/FI")
+        .arg(format!("PID eq {pgid}"))
+        .arg("/NH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output();
+    match out {
+        Ok(o) => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            // 匹配「行里出现该 pid 作为独立字段」——避免 pid=12 命中 pid=123。
+            text.lines().any(|l| {
+                l.split_whitespace()
+                    .any(|f| f.trim() == pgid.to_string())
+            })
+        }
+        Err(_) => false,
+    }
 }
 
 /// **整组**终止：TERM → 宽限轮询 → KILL。返回是否曾发出过信号。
@@ -116,23 +155,37 @@ pub fn group_alive(_pgid: u32) -> bool {
 /// 语义保证（#174 P0-1 的判据）：
 /// - 返回后**该进程组的存活成员应为 0**（除非有成员 `setsid` 逃逸，见模块级边界声明）；
 /// - 即便组长已退出（zombie），仍会向 pgid 发信号（后代可能还在跑）。
+///
+/// **Windows（#223 M3 收尾，ADR-127）**：没有「先礼后兵」的两段式信号 ⇒
+/// `signal_group` 就是 `taskkill /T /F`（一次强杀整棵进程树）。因此本函数在
+/// Windows 上**不做宽限轮询**（第一次调用已强杀完），直接返回；`grace` 参数被忽略。
+/// 语义差异写在这里而不是藏在调用方：调用方（`bash_tool` / `git_tool` /
+/// `bg_registry`）一行都不用改。
 pub fn terminate_group(pgid: u32, grace: Duration) -> bool {
-    let mut sent = signal_group(pgid, "TERM");
-    if !sent {
-        // 组已不存在（或非 Unix）——没有可回收的东西。
-        return false;
+    #[cfg(not(unix))]
+    {
+        let _ = grace;
+        return signal_group(pgid, "KILL");
     }
-    let deadline = Instant::now() + grace;
-    while Instant::now() < deadline {
-        if !group_alive(pgid) {
-            return true;
+    #[cfg(unix)]
+    {
+        let mut sent = signal_group(pgid, "TERM");
+        if !sent {
+            // 组已不存在 —— 没有可回收的东西。
+            return false;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            if !group_alive(pgid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // 宽限到期仍存活 ⇒ KILL 兜底（不留残余进程）。
+        let _ = signal_group(pgid, "KILL");
+        sent = true;
+        sent
     }
-    // 宽限到期仍存活 ⇒ KILL 兜底（不留残余进程）。
-    let _ = signal_group(pgid, "KILL");
-    sent = true;
-    sent
 }
 
 /// 从 reader 线程收结果，**带上限**等待（`DRAIN_TIMEOUT`）——永不永久阻塞。
@@ -285,11 +338,25 @@ mod tests {
         );
     }
 
-    /// 非 Unix 回落：`signal_group` 恒 false（不伪装成成功）。
+    /// 非 Unix（Windows）：`signal_group` 走 `taskkill /T /F`（ADR-127）。
+    ///
+    /// 判据：给一个**不存在的 pid** ⇒ `taskkill` 非零 ⇒ 返回 false（不伪装成功）。
+    /// 真杀进程树的判据在 Windows 主机上另有实测（见 ADR-127 §3）。
     #[cfg(not(unix))]
     #[test]
-    fn non_unix_signal_group_is_false() {
-        assert!(!signal_group(1, "TERM"));
+    fn non_unix_signal_group_uses_taskkill_and_fails_on_missing_pid() {
+        // 不存在的 pid：taskkill 会报「找不到进程」并返回非零 ⇒ false。
+        assert!(
+            !signal_group(u32::MAX, "KILL"),
+            "不存在的 pid 不得伪装成「杀成功」"
+        );
+    }
+
+    /// 非 Unix（Windows）：`group_alive` 对不存在的 pid 报「不存活」。
+    #[cfg(not(unix))]
+    #[test]
+    fn non_unix_group_alive_false_for_missing_pid() {
+        assert!(!group_alive(u32::MAX), "不存在的 pid 应判不存活");
     }
 
     /// `recv_with_deadline`：有值立刻取；无值到点返回 None（不永久阻塞）。
