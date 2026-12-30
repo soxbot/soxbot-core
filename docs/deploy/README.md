@@ -25,7 +25,7 @@
 > `soxbot.exe --version` → `soxbot 0.13.0` · `runtime start` + `runtime status` → `running` ·
 > `-p "say hi"` → 端到端跑通 · shell 工具真跑（PowerShell）· 打包两次 SHA-256 一致。
 >
-> **仍未覆盖**（如实登记）：ARM64 资产未产出 · hooks 仍是 Unix 形态（`/bin/sh -c`）·
+> **仍未覆盖**（如实登记）：ARM64 资产未产出 ·
 > 回环 TCP 传输无鉴权（Unix socket 靠目录权限）· Windows 上有 12 个 cli 测试因平台语义差异被跳过。
 
 - 安装器**下载 GitHub Release 二进制**（`soxbot-<arch>-<os>.tar.gz`），

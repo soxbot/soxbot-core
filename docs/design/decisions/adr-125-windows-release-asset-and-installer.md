@@ -56,7 +56,7 @@
   且发布动作属业主）。
 - **AC-5 的判定层**另有单测（ADR-121 `t3_windows_never_uses_sh` 断言 Windows 两个家族都不选 `sh`/`-c`），与真机实测互证。
 - **ARM64 资产未产出**（脚本的 `aarch64` 分支保留，缺资产时安装器下载会 fail-loud）。
-- **hooks 仍是 Unix 形态**（`/bin/sh -c`）——ADR-121 的 shell 选择只覆盖 shell 工具。
+- **hooks 不需要改**（核实结论，ADR-126）：`hooks.json` 的 `command` 是 argv 形、`run_hook_process` 不经 shell；`/bin/sh` 只在测试夹具里。
 - **回环 TCP 传输无鉴权**（ADR-123 §2.1 边界）。
 - Windows 上 12 个 cli 测试因平台语义差异被 `#[cfg(unix)]` 跳过。
 - 路径语义（大小写不敏感 / 8.3 短名 / junction）未实测。

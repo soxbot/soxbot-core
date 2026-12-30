@@ -6557,8 +6557,12 @@ fn execute_user_shell(
 ) {
     sb.push("\n");
     sb.push(&format!("ⓘ $ {cmd}\n"));
-    match std::process::Command::new("sh")
-        .arg("-c")
+    // #223 M3 收尾（2026-12-30）：此前硬编码 `sh -c` ⇒ Windows 上没有 `sh`，
+    // `!` 前缀用户命令当场失败。改走 `shell::current_shell()`（Unix 仍是 `sh -c`，
+    // 逐字不变；Windows 用 PowerShell / cmd）。
+    let choice = soxbot_core::tools::shell::current_shell();
+    match std::process::Command::new(&choice.program)
+        .args(&choice.args)
         .arg(cmd)
         .current_dir(workspace)
         .output()
@@ -15148,6 +15152,29 @@ mod tests {
             sb.text().contains("marker_157.txt"),
             "在 workspace 执行: {}",
             sb.text()
+        );
+    }
+
+    /// #223 M3 收尾：`!` 前缀走 `shell::current_shell()`，**不是**硬编码 `sh -c`。
+    ///
+    /// 判据用**源码文本**（这一条防的是「有人把 `sh -c` 写回去」）：`execute_user_shell`
+    /// 的函数体里不得出现 `Command::new("sh")`，且必须出现 `current_shell`。
+    /// 行为面另有一条：本机（Unix）仍能跑 `echo`（Unix 行为逐字不变，见上面 4 条）。
+    #[test]
+    fn execute_user_shell_uses_current_shell_not_hardcoded_sh() {
+        let src = include_str!("tui_session.rs");
+        let start = src
+            .find("fn execute_user_shell(")
+            .expect("必须存在 execute_user_shell");
+        // 取函数体（到下一个顶层 `}` 为止；本函数足够长，取 3000 字节窗口够用）
+        let body = &src[start..(start + 3000).min(src.len())];
+        assert!(
+            !body.contains("Command::new(\"sh\")"),
+            "不得硬编码 sh（Windows 上没有 sh ⇒ `!` 前缀会当场失败）"
+        );
+        assert!(
+            body.contains("current_shell()"),
+            "必须走 shell::current_shell()（Unix sh -c / Windows PowerShell）"
         );
     }
 
