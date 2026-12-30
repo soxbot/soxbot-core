@@ -1743,6 +1743,12 @@ catalog! { Key:
         en: "(runtime is already running: attach)",
         ja: "（runtime はすでに実行中：attach）"
     },
+    /// **#232 M4**：`--runtime-mode protocol` 但 daemon 不可达（fail-loud，不静默回落 in-process）。
+    TuiProtocolNeedsDaemon = {
+        zh: "──runtime-mode protocol 需要可达的 daemon：socket 不可达（先 `soxbot runtime start`；或去掉该旗标走 in-process）",
+        en: "--runtime-mode protocol needs a reachable daemon: the socket is unreachable (run `soxbot runtime start` first, or drop the flag to stay in-process)",
+        ja: "──runtime-mode protocol には到達可能なデーモンが必要です：ソケットに到達できません（先に `soxbot runtime start`、または旗標を外して in-process で実行）"
+    },
     /// TUI：终端初始化失败（非 tty）。
     TuiTermInitNoTty = {
         zh: "终端初始化失败（非交互环境请用 -p）：stdin/stdout 不是 tty",

@@ -216,8 +216,16 @@ pub fn run_via_protocol(
     use std::sync::atomic::Ordering;
 
     let mut client = crate::attach::AttachClient::connect(socket)?;
+    // **#232 M4**：`session_id` 空 ⇒ 先经协议建会话（daemon 的 `RunStart` 要求会话存在；
+    // 首轮用户消息在进程内模式下是 `run_once_in_session` 自己建会话，协议模式没有那条路）。
+    // 建出的 id 会随 outcome 回去，TUI 的 `spawn_user_message_run` 据此回填 `session_cell`。
+    let sid = if session_id.is_empty() {
+        client.session_create("")?
+    } else {
+        session_id.to_string()
+    };
     // RunStart：daemon 侧 `route_request` 要求 session_id 非空且会话存在。
-    client.send_run_start(goal, session_id)?;
+    client.send_run_start(goal, &sid)?;
 
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -247,7 +255,7 @@ pub fn run_via_protocol(
             if let Some(ev) = decode(&env) {
                 on_event(&ev);
             }
-            return Ok(outcome_of(&outcome, session_id));
+            return Ok(outcome_of(&outcome, &sid));
         }
         if let Some(ev) = decode(&env) {
             on_event(&ev);
@@ -397,6 +405,95 @@ mod tests {
         assert_eq!(out.session_id, "s1");
         let saw = daemon.join().expect("daemon join");
         assert!(saw, "假 daemon 必须收到客户端上行的 ApprovalAnswer");
+    }
+
+    /// **#232 M4**：`session_id` 空 ⇒ 协议路径**先建会话**（`SessionCreate`）再 `RunStart`
+    /// —— daemon 的 `RunStart` 要求会话存在；进程内模式下是 `run_once_in_session` 自己建，
+    /// 协议模式没有那条路，所以必须显式建。
+    ///
+    /// 断言：假 daemon 先收到 `SessionCreate`、再收到 `RunStart`，且返回的 `session_id`
+    /// 是**新建的那个**（不是空串）。
+    #[test]
+    fn run_via_protocol_creates_session_when_id_is_empty() {
+        use soxbot_protocol::frame::{FrameDecoder, encode};
+        use soxbot_protocol::v1;
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("fake2.sock");
+        let listener = UnixListener::bind(&sock).expect("bind");
+
+        let daemon = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut dec = FrameDecoder::new();
+            let mut buf = [0u8; 4096];
+            let mut read_one = |s: &mut std::os::unix::net::UnixStream,
+                                dec: &mut FrameDecoder,
+                                buf: &mut [u8]|
+             -> Option<v1::Envelope> {
+                loop {
+                    let n = s.read(buf).ok()?;
+                    if n == 0 {
+                        return None;
+                    }
+                    for out in dec.feed(&buf[..n]) {
+                        if let Ok(e) = out {
+                            return Some(e);
+                        }
+                    }
+                }
+            };
+            // ① 握手
+            let _hs = read_one(&mut s, &mut dec, &mut buf).expect("握手");
+            let ack = v1::Envelope {
+                seq: 0,
+                body: Some(Body::HandshakeAck(v1::HandshakeAck {
+                    degraded: false,
+                    reason: String::new(),
+                    runtime_id: "fake".into(),
+                    capabilities: vec!["protocol.v1".into()],
+                })),
+            };
+            s.write_all(&encode(&ack)).ok();
+            s.flush().ok();
+            // ② 应收到 SessionCreate（不是 RunStart）
+            let sc = read_one(&mut s, &mut dec, &mut buf).expect("SessionCreate");
+            let created = matches!(sc.body, Some(Body::SessionCreate(_)));
+            let reply = v1::Envelope {
+                seq: 0,
+                body: Some(Body::SessionMetaInfo(v1::SessionMetaInfo {
+                    session_id: "new-sess-1".into(),
+                    ..Default::default()
+                })),
+            };
+            s.write_all(&encode(&reply)).ok();
+            s.flush().ok();
+            // ③ 再收 RunStart（带着新建的 id）
+            let rs = read_one(&mut s, &mut dec, &mut buf).expect("RunStart");
+            let used_new_id = matches!(rs.body.as_ref(), Some(Body::RunStart(r)) if r.session_id == "new-sess-1");
+            // ④ 终态
+            let fin = v1::Envelope {
+                seq: 1,
+                body: Some(Body::RunStateChanged(v1::RunStateChanged {
+                    run_id: "r".into(),
+                    status: v1::RunStatus::Succeeded.into(),
+                    detail: String::new(),
+                })),
+            };
+            s.write_all(&encode(&fin)).ok();
+            s.flush().ok();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            (created, used_new_id)
+        });
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let out = run_via_protocol(&sock, "", "hi", &cancel, &mut |_| {}, None)
+            .expect("协议 runner 应成功");
+        let (created, used_new_id) = daemon.join().expect("join");
+        assert!(created, "session 空 ⇒ 必须先发 SessionCreate");
+        assert!(used_new_id, "RunStart 必须带新建的 session_id");
+        assert_eq!(out.session_id, "new-sess-1", "outcome 回传新建的 id");
     }
 
     /// 正文 / 推理 都还原成对应 RunEvent（值逐字相等）。

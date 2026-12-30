@@ -2015,6 +2015,27 @@ fn cmd_tui(
         }
     };
     let action = tui_bootstrap(lifecycle::probe_socket(&paths.socket()));
+    // **#232 M4**：`--runtime-mode protocol` 的 fail-loud 前置检查。
+    //
+    // 协议模式下执行核在 daemon 里 ⇒ daemon 不可达时**不能静默回落 in-process**
+    // （那会让用户以为自己走的是协议路径，实际不是）。这里显式报错并给两条出路
+    // （先起 daemon / 去掉旗标）。置于终端初始化之前（fail-fast，不开 raw mode）。
+    if runtime_mode == soxbot_cli::args::TuiRuntimeMode::Protocol
+        && !matches!(
+            lifecycle::probe_socket(&paths.socket()),
+            lifecycle::SocketProbe::Reachable
+        )
+    {
+        let lang = soxbot_core::i18n::resolve_lang(
+            soxbot_cli::args::peek_lang(paths.root()).as_deref(),
+        )
+        .lang;
+        eprintln!(
+            "soxbot: {}",
+            soxbot_core::i18n::Key::TuiProtocolNeedsDaemon.get(lang)
+        );
+        std::process::exit(1);
+    }
     // 首次运行：缺 config.json / models.json（或默认配置不可用）⇒ 交互终端下进
     // onboard 向导。置于终端初始化之前（不进备用屏，提示与行为都在主屏可见可读）。
     // 拿到 `false`（用户取消 / 向导失败 / 非交互）⇒ **直接 fail-loud 退出**，不进
