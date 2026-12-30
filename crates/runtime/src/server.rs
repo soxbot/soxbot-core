@@ -843,7 +843,11 @@ pub fn route_request(
             | envelope::Body::AskReply(_)
             | envelope::Body::AgentSpawned(_)
             | envelope::Body::AgentMessage(_)
-            | envelope::Body::AgentCompleted(_),
+            | envelope::Body::AgentCompleted(_)
+            // **#232 M3**：事件投影补宽（服务端 → 客户端方向；客户端发来即方向不符）。
+            | envelope::Body::BackgroundTaskEvent(_)
+            | envelope::Body::ReasoningDelta(_)
+            | envelope::Body::Compacted(_),
         ) => error_response(ErrorCode::DecodeError, RpcDetail::ServerFrameAsRequest.zh()),
         None => error_response(ErrorCode::EmptyFrame, RpcDetail::EmptyFrame.zh()),
     }

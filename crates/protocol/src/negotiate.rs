@@ -572,7 +572,11 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::EventsResumed(_)
             | Body::AgentSpawned(_)
             | Body::AgentMessage(_)
-            | Body::AgentCompleted(_),
+            | Body::AgentCompleted(_)
+            // **#232 M3**：事件投影补宽（服务端 → 客户端方向；客户端发来即方向不符）。
+            | Body::BackgroundTaskEvent(_)
+            | Body::ReasoningDelta(_)
+            | Body::Compacted(_),
         ) => ClientRoute::Unsupported,
     }
 }

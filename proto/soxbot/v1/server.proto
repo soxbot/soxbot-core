@@ -191,3 +191,50 @@ message AgentCompleted {
   string summary = 3;
   reserved 4 to 15; // 扩展位
 }
+
+// ── #232 M3：后台任务 / 推理流 / 压缩历史（此前 20+ 种事件在 RpcProjector 里被 `return None`
+// 丢弃 ⇒ RPC/GUI 消费方看不到子代理树、后台任务与压缩历史）。编号自服务端应答扩展位
+// 152 起取（150/151 已被 T12-T3 占用），只增不改。
+message BackgroundTaskEvent {
+  string run_id = 1;
+  // 任务 id（`bg_registry` 的注册键；呈现层据此关联同任务的四个阶段）。
+  string task_id = 2;
+  // 阶段（wire 小写串）：`queued` / `started` / `finished` / `orphaned`。
+  // ★ 未知值 ⇒ 集成方**忽略该帧**（与既有「未知 body 忽略」同口径，不猜）。
+  string phase = 3;
+  // 命令正文（queued/started/orphaned 携带；finished 为空）。
+  string command = 4;
+  // 退出码（仅 finished 有意义；其余为 0）。
+  int32 exit_code = 5;
+  // 结果摘要（仅 finished 携带）。
+  string summary = 6;
+  // 死因（仅 finished；wire 小写串：`exit` / `signal` / `timeout` / `resource_limit` / `unknown`）。
+  string death_cause = 7;
+  // 峰值 RSS（KB；仅 finished；0 = 未知——**不造数**）。
+  uint64 peak_rss_kb = 8;
+  // 墙钟毫秒（仅 finished；runtime 测量，呈现层不猜）。
+  uint64 elapsed_ms = 9;
+  reserved 10 to 15; // 扩展位
+}
+
+// 推理流增量（`ReasoningDelta`）。**逐 token 不上 wire**——调用方按节流窗聚合后再发
+// （ADR-132 §2.2：带宽与 GUI 重绘成本，非能力取舍）。
+message ReasoningDelta {
+  string run_id = 1;
+  // 聚合后的推理文本片段（可能跨多个 token）。
+  string text = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// 压缩历史（`Compacted`）：一次上下文压缩的诚实计量（不隐藏成本）。
+message Compacted {
+  string run_id = 1;
+  // 压缩前 / 后装配估算（token）。
+  uint64 est_before = 2;
+  uint64 est_after = 3;
+  // 保留段消息条数。
+  uint32 kept_messages = 4;
+  // 压缩请求自身消耗（不隐藏成本）。
+  uint64 compact_cost_tokens = 5;
+  reserved 6 to 15; // 扩展位
+}

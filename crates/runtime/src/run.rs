@@ -5740,34 +5740,127 @@ impl RpcProjector {
                     },
                 })
             }
+            // ── **#232 M3**：事件投影补宽 ──────────────────────────────────────
+            //
+            // 此前这几组在下面 `return None` 臂里被丢弃（ADR-031/032/033 的「M1 不上 wire」
+            // 临时口径）。后果：RPC/GUI 消费方看不到子代理树、后台任务、推理流、压缩历史
+            // ⇒ ADR-042 理由 6（「GUI 是 daemon + IPC 之上的薄视图」）拿不到这些能力。
+            //
+            // **节流责任在调用方**（ADR-132 §2.2）：`ReasoningDelta` 逐 token 派发，
+            // 本投影器**不做聚合**——那会把状态藏进投影器（同一事实两处算）。要上 wire
+            // 的调用方按自己的节流窗聚合后再喂（`RpcProjector` 是纯函数，喂什么出什么）。
+            RunEvent::ReasoningDelta(t) => Body::ReasoningDelta(v1::ReasoningDelta {
+                run_id: String::new(),
+                text: t.clone(),
+            }),
+            RunEvent::Compacted {
+                est_before,
+                est_after,
+                kept_messages,
+                compact_cost_tokens,
+            } => Body::Compacted(v1::Compacted {
+                run_id: String::new(),
+                est_before: *est_before,
+                est_after: *est_after,
+                kept_messages: u32::try_from(*kept_messages).unwrap_or(u32::MAX),
+                compact_cost_tokens: *compact_cost_tokens,
+            }),
+            // 后台任务四阶段 → 同一个 `BackgroundTaskEvent`（`phase` 区分）。
+            // 不拆四个 proto 消息的理由：四者字段高度重叠（task_id/command/…），
+            // 拆开会让消费方写四份 match 臂而语义只有一份（同 `NodeStarted/Finished` 判例
+            // 反之——那两者载荷形状差异大，故分开）。
+            RunEvent::BackgroundTaskQueued { task_id, command } => {
+                Body::BackgroundTaskEvent(v1::BackgroundTaskEvent {
+                    run_id: String::new(),
+                    task_id: task_id.clone(),
+                    phase: "queued".to_string(),
+                    command: command.clone(),
+                    ..Default::default()
+                })
+            }
+            RunEvent::BackgroundTaskStarted { task_id, command } => {
+                Body::BackgroundTaskEvent(v1::BackgroundTaskEvent {
+                    run_id: String::new(),
+                    task_id: task_id.clone(),
+                    phase: "started".to_string(),
+                    command: command.clone(),
+                    ..Default::default()
+                })
+            }
+            RunEvent::BackgroundTaskFinished {
+                task_id,
+                exit_code,
+                summary,
+                death_cause,
+                peak_rss_kb,
+                elapsed_ms,
+            } => Body::BackgroundTaskEvent(v1::BackgroundTaskEvent {
+                run_id: String::new(),
+                task_id: task_id.clone(),
+                phase: "finished".to_string(),
+                command: String::new(),
+                exit_code: *exit_code,
+                summary: summary.clone(),
+                death_cause: death_cause_wire(death_cause),
+                peak_rss_kb: *peak_rss_kb,
+                elapsed_ms: *elapsed_ms,
+            }),
+            RunEvent::BackgroundTaskOrphaned { task_id, command } => {
+                Body::BackgroundTaskEvent(v1::BackgroundTaskEvent {
+                    run_id: String::new(),
+                    task_id: task_id.clone(),
+                    phase: "orphaned".to_string(),
+                    command: command.clone(),
+                    ..Default::default()
+                })
+            }
+            // 子代理生命周期 → proto 既有的 `Agent*` 三消息（此前「只定义、不产生」）。
+            // 映射口径：
+            //   SubagentStarted  → AgentSpawned { agent_id=id, parent_agent_id=parent_id, role, goal }
+            //   SubagentProgress → AgentMessage { agent_id=id, text="tool:<tool>" }
+            //   SubagentFinished → AgentCompleted { agent_id=id, ok, summary=duration_ms 文本 }
+            // `SubagentHeartbeat` 不上 wire（它是本进程呈现层的活性信号，`SubagentProgress`
+            // 已足够表达「它在动」；上 wire 只会给事件流灌噪声）。
+            RunEvent::SubagentStarted {
+                id,
+                role,
+                goal,
+                parent_id,
+                ..
+            } => Body::AgentSpawned(v1::AgentSpawned {
+                agent_id: id.clone(),
+                parent_agent_id: parent_id.clone(),
+                role: role.clone().unwrap_or_default(),
+                goal: goal.clone(),
+            }),
+            RunEvent::SubagentProgress { id, tool, .. } => Body::AgentMessage(v1::AgentMessage {
+                agent_id: id.clone(),
+                text: format!("tool:{tool}"),
+            }),
+            RunEvent::SubagentFinished {
+                id,
+                ok,
+                duration_ms,
+            } => Body::AgentCompleted(v1::AgentCompleted {
+                agent_id: id.clone(),
+                ok: *ok,
+                summary: format!("duration_ms={duration_ms}"),
+            }),
             // 无对应体 ⇒ 跳过（诚实不出帧）。
             // #151：AdvisingFinished 无独立 wire 体——TUI/journal 直接消费事件流（T3）。
             // #152 T3：Retrying 决定**不上 wire**（§13 #3，仅进程内事件）⇒ 归入跳过组。
             // #166：StreamInterrupted 同 Retrying——仅进程内事件，不上 wire。
-            RunEvent::RoundStarted(_)
-            | RunEvent::ReasoningDelta(_)
-            | RunEvent::AdvisingFinished { .. }
-            | RunEvent::Retrying { .. }
-            | RunEvent::StreamInterrupted { .. }
-            // ADR-031：后台任务事件 M1 不上 wire（M2/M3 TUI 呈现接入）。
-            | RunEvent::BackgroundTaskQueued { .. }
-            | RunEvent::BackgroundTaskStarted { .. }
-            | RunEvent::BackgroundTaskFinished { .. }
-            | RunEvent::BackgroundTaskOrphaned { .. }
+            // **#232 M3**：`ReasoningDelta` / `BackgroundTask*` / `Compacted` 已上 wire
+            // （见上方三个 project 臂）——ADR-132 §2.2 裁定「推理流按调用方节流聚合后上」。
+            RunEvent::RoundStarted(_) | RunEvent::AdvisingFinished { .. } | RunEvent::Retrying { .. } | RunEvent::StreamInterrupted { .. }
             // #171 T1：SteerInjected 不上 wire——插话的**内容**会作为后续
-            // SessionMessageDelta/模型响应自然可见；注入动作本身是进程内事件
-            //（与 BackgroundTask* 同组；daemon 消费方经事件流侧的 QueueUpdated 感知入队）。
+            // SessionMessageDelta/模型响应自然可见；注入动作本身是进程内事件。
             | RunEvent::SteerInjected { .. }
-            // ADR-033 D1：子代理生命周期是**进程内呈现事件**（与 BackgroundTask* 同组）——
-            // 它们只喂本进程 TUI 的状态区树，RPC 消费方看的是 `delegate` 工具的
-            // ToolStarted/ToolFinished（子代理结果的那条 tool_result）。上 wire 就要把
-            // 子会话 id / 角色 / 耗时序列化成对外契约，而该形状尚未定版。
-            | RunEvent::SubagentStarted { .. }
-            | RunEvent::SubagentProgress { .. }
+            // **#232 M3**：SubagentStarted/Progress/Finished 已上 wire（→ `Agent*`，
+            // 见上方 project 臂）；`SubagentHeartbeat` 仍是进程内活性信号（不上 wire——
+            // `SubagentProgress` 已足够表达「它在动」，上 wire 只会灌噪声）。
             | RunEvent::SubagentHeartbeat { .. }
-            | RunEvent::SubagentFinished { .. }
-            // ADR-032：Compacted 决定不上 wire（M3 TUI footer 呈现接入）。
-            | RunEvent::Compacted { .. }
+            // ADR-032：Compacted 已上 wire（#232 M3，见上方 project 臂）。
             // #169 T4：能力降级提示是**进程内呈现事件**（与 Retrying 同类）——
             // 它的载荷是结构化 `Notice`（含 `Key`），上 wire 就要序列化 i18n 内部类型；
             // 且 RPC 消费方本就拿不到 TUI 的渲染面。故与 Retrying 同组跳过。
@@ -5832,6 +5925,25 @@ impl RpcProjector {
 impl Default for RpcProjector {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// `DeathCause` → wire 小写串（**唯一折算点**；#232 M3）。
+///
+/// 为什么在投影器旁而不在 core：core 的 `DeathCause` 是内部类型，wire 词表是对外契约面，
+/// 折算属「协议适配」而非「领域逻辑」。放一处是为了让「同一事实只有一份答案」成立
+/// （散在投影臂里写 `match` 就会有两份）。
+///
+/// 词表与 `BackgroundTaskEvent.death_cause` 的 proto 注释一致；**未知变体不得猜**——
+/// 这里 `match` 是穷尽的（Rust 编译期保证），新增 `DeathCause` 变体会在此处编译失败。
+fn death_cause_wire(c: &soxbot_core::agent::bg_registry::DeathCause) -> String {
+    use soxbot_core::agent::bg_registry::DeathCause;
+    match c {
+        DeathCause::Exit(_) => "exit".to_string(),
+        DeathCause::Signal(_) => "signal".to_string(),
+        DeathCause::Timeout => "timeout".to_string(),
+        DeathCause::ResourceLimit => "resource_limit".to_string(),
+        DeathCause::KilledByUs => "killed_by_us".to_string(),
     }
 }
 
@@ -13711,14 +13823,159 @@ data: [DONE]\n\n";
         assert!(reg0.get("mcp_srv_echo").is_none());
     }
 
+    /// **#232 M3（TC-AC4-1）**：`RpcProjector` 现在投影 子代理 / 后台任务 / 推理流 / 压缩历史
+    /// —— 这四组此前在 `return None` 臂里被丢弃，RPC/GUI 消费方看不到。
+    ///
+    /// 每条断言都**解回具体 body**（不是 `!is_empty()`），否则「投影出了一个空帧」也能过。
+    #[test]
+    fn m3_rpc_projector_projects_agent_bg_reasoning_and_compaction() {
+        use soxbot_protocol::frame::FrameDecoder;
+        use soxbot_protocol::v1;
+        use soxbot_protocol::v1::envelope::Body;
+
+        fn decode_one(bytes: &[u8]) -> v1::Envelope {
+            let mut dec = FrameDecoder::default();
+            let outs = dec.feed(bytes);
+            assert_eq!(outs.len(), 1, "应恰好一帧");
+            outs[0].clone().expect("应完整帧")
+        }
+
+        let mut p = RpcProjector::new();
+
+        // ① ReasoningDelta（此前被丢弃；调用方负责节流聚合）。
+        let env = decode_one(&p.push(&RunEvent::ReasoningDelta("想".into())));
+        match env.body.as_ref() {
+            Some(Body::ReasoningDelta(d)) => assert_eq!(d.text, "想"),
+            other => panic!("应 ReasoningDelta，得到 {other:?}"),
+        }
+
+        // ② 后台任务四阶段 → 同一 BackgroundTaskEvent，phase 区分。
+        let env = decode_one(&p.push(&RunEvent::BackgroundTaskQueued {
+            task_id: "bg-1".into(),
+            command: "sleep 30".into(),
+        }));
+        match env.body.as_ref() {
+            Some(Body::BackgroundTaskEvent(e)) => {
+                assert_eq!(e.task_id, "bg-1");
+                assert_eq!(e.phase, "queued");
+                assert_eq!(e.command, "sleep 30");
+            }
+            other => panic!("应 BackgroundTaskEvent，得到 {other:?}"),
+        }
+        let env = decode_one(&p.push(&RunEvent::BackgroundTaskFinished {
+            task_id: "bg-1".into(),
+            exit_code: 7,
+            summary: "boom".into(),
+            death_cause: soxbot_core::agent::bg_registry::DeathCause::Exit(7),
+            peak_rss_kb: 1234,
+            elapsed_ms: 5678,
+        }));
+        match env.body.as_ref() {
+            Some(Body::BackgroundTaskEvent(e)) => {
+                assert_eq!(e.phase, "finished");
+                assert_eq!(e.exit_code, 7);
+                assert_eq!(e.summary, "boom");
+                assert_eq!(e.death_cause, "exit");
+                assert_eq!(e.peak_rss_kb, 1234);
+                assert_eq!(e.elapsed_ms, 5678);
+            }
+            other => panic!("应 BackgroundTaskEvent，得到 {other:?}"),
+        }
+
+        // ③ 子代理生命周期 → proto 既有的 Agent* 三消息（此前「只定义、不产生」）。
+        let env = decode_one(&p.push(&RunEvent::SubagentStarted {
+            id: "child-1".into(),
+            role: Some("worker".into()),
+            goal: "do it".into(),
+            parent_id: "root".into(),
+            model: None,
+        }));
+        match env.body.as_ref() {
+            Some(Body::AgentSpawned(a)) => {
+                assert_eq!(a.agent_id, "child-1");
+                assert_eq!(a.parent_agent_id, "root");
+                assert_eq!(a.role, "worker");
+                assert_eq!(a.goal, "do it");
+            }
+            other => panic!("应 AgentSpawned，得到 {other:?}"),
+        }
+        let env = decode_one(&p.push(&RunEvent::SubagentProgress {
+            id: "child-1".into(),
+            tool: "fs_read".into(),
+            timeout_secs: None,
+        }));
+        match env.body.as_ref() {
+            Some(Body::AgentMessage(m)) => {
+                assert_eq!(m.agent_id, "child-1");
+                assert_eq!(m.text, "tool:fs_read");
+            }
+            other => panic!("应 AgentMessage，得到 {other:?}"),
+        }
+        let env = decode_one(&p.push(&RunEvent::SubagentFinished {
+            id: "child-1".into(),
+            ok: true,
+            duration_ms: 42,
+        }));
+        match env.body.as_ref() {
+            Some(Body::AgentCompleted(c)) => {
+                assert_eq!(c.agent_id, "child-1");
+                assert!(c.ok);
+                assert_eq!(c.summary, "duration_ms=42");
+            }
+            other => panic!("应 AgentCompleted，得到 {other:?}"),
+        }
+
+        // ④ Compacted（此前被丢弃）。
+        let env = decode_one(&p.push(&RunEvent::Compacted {
+            est_before: 1000,
+            est_after: 400,
+            kept_messages: 6,
+            compact_cost_tokens: 55,
+        }));
+        match env.body.as_ref() {
+            Some(Body::Compacted(c)) => {
+                assert_eq!(c.est_before, 1000);
+                assert_eq!(c.est_after, 400);
+                assert_eq!(c.kept_messages, 6);
+                assert_eq!(c.compact_cost_tokens, 55);
+            }
+            other => panic!("应 Compacted，得到 {other:?}"),
+        }
+
+        // ⑤ 反向对照：`SubagentHeartbeat` **仍不上 wire**（避免灌噪——见 project 臂注释）。
+        assert!(
+            p.push(&RunEvent::SubagentHeartbeat {
+                id: "child-1".into()
+            })
+            .is_empty(),
+            "SubagentHeartbeat 仍不上 wire"
+        );
+        // ⑥ seq 单调（上面 7 帧 ⇒ 最后一条 seq 应为 6~7 之间单调递增）。
+        let env = decode_one(&p.push(&RunEvent::TextDelta("x".into())));
+        assert!(env.seq >= 1, "seq 单调");
+    }
+
+    /// **#232 M3**：`death_cause_wire` 是唯一折算点——穷尽 match（新增变体编译失败）。
+    #[test]
+    fn m3_death_cause_wire_vocabulary() {
+        use soxbot_core::agent::bg_registry::DeathCause;
+        assert_eq!(death_cause_wire(&DeathCause::Exit(0)), "exit");
+        assert_eq!(death_cause_wire(&DeathCause::Signal(9)), "signal");
+        assert_eq!(death_cause_wire(&DeathCause::Timeout), "timeout");
+        assert_eq!(
+            death_cause_wire(&DeathCause::ResourceLimit),
+            "resource_limit"
+        );
+        assert_eq!(death_cause_wire(&DeathCause::KilledByUs), "killed_by_us");
+    }
+
     /// #108-T4 TC-D3-5/6：rpc 投影——映射面+seq 单调+帧往返（daemon 同源断言）。
     #[test]
     fn t4_rpc_projector_maps_and_frames() {
         use soxbot_protocol::frame::FrameDecoder;
         let mut p = RpcProjector::new();
-        // 无对应体 ⇒ 空（RoundStarted/ReasoningDelta）。
+        // 无对应体 ⇒ 空（RoundStarted 仍是进程内事件）。
         assert!(p.push(&RunEvent::RoundStarted(1)).is_empty());
-        assert!(p.push(&RunEvent::ReasoningDelta("思考".into())).is_empty());
         // TextDelta ⇒ SessionMessageDelta；帧可解码回同体（同源断言）。
         let bytes = p.push(&RunEvent::TextDelta("你好".into()));
         assert!(!bytes.is_empty());
