@@ -97,12 +97,25 @@ daemon 仍活。
 **仍未证明**：重开 TUI 能 `EventsResume` 补齐（要再起一个 TUI 并断言回放）；被杀那一轮的
 TUI 屏上显示。
 
-## 4. 不做 / 边界（**M4 未完成**，如实记）
+## 4. AC-7 达成状态（三条 e2e 实测）
+
+| 判据 | 用例 | 结果 |
+| --- | --- | --- |
+| 执行核在 daemon 内（客户端死不影响） | `case-tc-ac7-1-daemon-core.sh` | ✅ |
+| `--runtime-mode protocol` 下 TUI 经 daemon 跑通一轮 | `case-tc-ac7-2-tui-protocol-mode.sh` | ✅（`message_count=2`） |
+| **杀 TUI 后 run 在 daemon 内继续到终态** | `case-tc-ac7-3-kill-tui-run-continues.sh` | ✅（`message_count=2`） |
+
+**AC-7 的「杀 TUI 后 run 继续到终态」—— 达成**（`case-tc-ac7-3` 实测）。
+**仍未证明**（AC-7 的另一句）：重开 TUI 能 `EventsResume` 补齐 —— 要再起一个 TUI 并断言回放
+（服务端 `EventsResume` 已由 #193 T12-T3 实现，但**客户端侧的回放消费**未接）。
+**另**：被杀那一轮在 TUI 屏上显示未断言。
+
+## 5. 不做 / 边界（如实记）
 
 - **`tui_session.rs` 主循环未改**：`runner` 现在按 `runtime_mode` 分派（Protocol 走
-  `run_via_protocol`、InProcess 走原路径），但 **TUI 主循环的其余部分**
-  （会话 cell 回写、事件呈现的完整映射、审批面板接协议、`/new` 的代号作废等）
-  仍按「进程内」假设写的。⇒ **AC-7 未达**：没有「杀 TUI 后 run 继续到终态」的 e2e。
+  `run_via_protocol`、InProcess 走原路径）。**协议模式能跑通一轮 + 杀 TUI 后 run 继续**已实测
+  （§4）。但主循环的其余部分（会话 cell 回写、事件呈现的完整映射、审批面板接协议、
+  `/new` 的代次作废）仍按「进程内」假设写——协议模式下这些**未必**都对。
 - **取消不发 `RunCancel`**：`RunStart` 的 ack 不带 `run_id`（协议面拿不到），所以协议模式
   的取消只停本端泵（`cancel` 旗标），daemon 侧该 run 会跑到终态——**这正是 M4 想要的语义**
   （执行核在 daemon），但「真取消」需要先在协议面拿到 run_id。
@@ -112,7 +125,8 @@ TUI 屏上显示。
   （`run_driver.rs` 1 + `run.rs` 2 + `cli/main.rs` 2）。
 - 旧账未清：`ArtifactCreated` 未接发布点 · 事件容量未接 config。
 
-## 5. 结果
+## 6. 结果
 
-M4 的**起点**：反投影面 + 协议 runner + 回退口旗标 + 判据（6 条）。
-**M4 本体（主循环迁移 + 关 TUI 存活 e2e）未做** ⇒ #232 仍 open。
+M4：**AC-7 的「杀 TUI 后 run 继续到终态」达成**（三条 e2e 实测 + 7 条单元判据）。
+**仍未做**：`EventsResume` 的客户端消费 · TUI 主循环其余部分按协议假设重审 ·
+M5（守卫入 CI）· AC-2（`run_once_in_session(` 调用点唯一，现 5 处）⇒ **#232 仍 open**。
