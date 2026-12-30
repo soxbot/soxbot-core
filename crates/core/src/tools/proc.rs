@@ -359,6 +359,58 @@ mod tests {
         assert!(!group_alive(u32::MAX), "不存在的 pid 应判不存活");
     }
 
+    /// 非 Unix（Windows）**真判据**：`terminate_group` 能杀掉整棵进程树。
+    ///
+    /// 用 PowerShell 派生一个子进程（`Start-Process … -PassThru` 后自己等着），
+    /// 然后 `terminate_group(pid)` ⇒ 组长与子进程都应消失（`taskkill /T` 的语义）。
+    /// 这条是「`u32::MAX` 只证明不假阳性」的补足——必须有**真杀得掉**的证据。
+    #[cfg(not(unix))]
+    #[test]
+    fn non_unix_terminate_group_kills_child_tree() {
+        let d = tmp();
+        // PowerShell：派生一个长时间 sleep 的子进程，把它的 pid 写到文件，然后自己也睡。
+        let pid_file = d.path().join("child.pid");
+        let script = format!(
+            "$c = Start-Process -FilePath powershell -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 120' -PassThru; \
+             Set-Content -Path '{}' -Value $c.Id; Start-Sleep -Seconds 120",
+            pid_file.display()
+        );
+        let mut child = spawn_shell(&script, d.path()).expect("spawn");
+        let pid = child.id();
+        // 等子进程 pid 落盘（最多 10s）。
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut child_pid = String::new();
+        while Instant::now() < deadline {
+            if let Ok(s) = std::fs::read_to_string(&pid_file) {
+                if !s.trim().is_empty() {
+                    child_pid = s.trim().to_string();
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!child_pid.is_empty(), "子进程 pid 未落盘 ⇒ 夹具不成立");
+
+        terminate_group(pid, KILL_GRACE);
+        let _ = child.wait();
+
+        // 组长与子进程都应消失（轮询一下，杀进程是异步的）。
+        let child_pid_num: u32 = child_pid.parse().unwrap_or(0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut child_alive = true;
+        while Instant::now() < deadline {
+            child_alive = group_alive(child_pid_num);
+            if !child_alive {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(
+            !child_alive,
+            "taskkill /T 应把子进程也带走（child pid {child_pid} 仍存活）"
+        );
+    }
+
     /// `recv_with_deadline`：有值立刻取；无值到点返回 None（不永久阻塞）。
     #[test]
     fn recv_with_deadline_bounds_wait() {
