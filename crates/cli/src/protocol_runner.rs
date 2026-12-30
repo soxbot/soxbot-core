@@ -267,6 +267,138 @@ mod tests {
         }
     }
 
+    /// **#232 M4**：`run_via_protocol` 的判据——起一个**假 daemon**（std UnixListener），
+    /// 走完整链路：握手 → RunStart → 事件流（正文 + 审批）→ 终态。
+    ///
+    /// 断言：① `on_event` 收到 `TextDelta`；② `on_ask` 被调用且答案（AllowOnce）真的
+    /// 上行了（假 daemon 读到 `ApprovalAnswer`）；③ 返回的 outcome `ok=true`。
+    ///
+    /// 这条测试覆盖 [`run_via_protocol`] 的 IO 循环（新增生产区域覆盖率的下限判据）。
+    #[test]
+    fn run_via_protocol_pumps_events_and_answers_approval() {
+        use soxbot_protocol::frame::{FrameDecoder, encode};
+        use soxbot_protocol::v1;
+        use std::io::{BufReader, Read as _, Write as _};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("fake.sock");
+        let listener = UnixListener::bind(&sock).expect("bind fake daemon");
+
+        // 假 daemon：握手 → 收 RunStart → 推 ApprovalRequested + TextDelta + 终态。
+        // 同时**读**客户端上行的 ApprovalAnswer（断言它真的来了）。
+        let daemon = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut dec = FrameDecoder::new();
+            let mut buf = [0u8; 4096];
+            let mut saw_approval_answer = false;
+            let mut read_one = |s: &mut std::os::unix::net::UnixStream,
+                                dec: &mut FrameDecoder,
+                                buf: &mut [u8]|
+             -> Option<v1::Envelope> {
+                loop {
+                    let n = s.read(buf).ok()?;
+                    if n == 0 {
+                        return None;
+                    }
+                    for out in dec.feed(&buf[..n]) {
+                        if let Ok(e) = out {
+                            return Some(e);
+                        }
+                    }
+                }
+            };
+            // ① 握手
+            let hs = read_one(&mut s, &mut dec, &mut buf).expect("握手帧");
+            assert!(matches!(hs.body, Some(Body::Handshake(_))));
+            let ack = v1::Envelope {
+                seq: 0,
+                body: Some(Body::HandshakeAck(v1::HandshakeAck {
+                    degraded: false,
+                    reason: String::new(),
+                    runtime_id: "fake".into(),
+                    capabilities: vec!["protocol.v1".into()],
+                })),
+            };
+            s.write_all(&encode(&ack)).expect("write ack");
+            s.flush().ok();
+
+            // ② RunStart
+            let rs = read_one(&mut s, &mut dec, &mut buf).expect("RunStart 帧");
+            assert!(matches!(rs.body, Some(Body::RunStart(_))));
+
+            // ③ 推事件：审批问询 → 正文 → 终态
+            for b in [
+                Body::ApprovalRequested(v1::ApprovalRequested {
+                    approval_id: "a1".into(),
+                    run_id: "r1".into(),
+                    tool: "bash".into(),
+                    summary: "echo hi".into(),
+                }),
+                Body::SessionMessageDelta(v1::SessionMessageDelta {
+                    text: "hello".into(),
+                    ..Default::default()
+                }),
+                Body::RunStateChanged(v1::RunStateChanged {
+                    run_id: "r1".into(),
+                    status: v1::RunStatus::Succeeded.into(),
+                    detail: String::new(),
+                }),
+            ] {
+                let e = v1::Envelope {
+                    seq: 1,
+                    body: Some(b),
+                };
+                s.write_all(&encode(&e)).expect("write event");
+                s.flush().ok();
+                // 在审批那一帧后读一次客户端的上行答案。
+                if saw_approval_answer == false {
+                    if let Some(ans) = read_one(&mut s, &mut dec, &mut buf) {
+                        if matches!(ans.body, Some(Body::ApprovalAnswer(_))) {
+                            saw_approval_answer = true;
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            saw_approval_answer
+        });
+
+        let mut got_text = false;
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked_c = std::sync::Arc::clone(&asked);
+        let on_ask: soxbot_core::tools::approval::PromptHook =
+            std::sync::Arc::new(move |_req| {
+                asked_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                soxbot_core::tools::approval::PromptAnswer::AllowOnce
+            });
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let out = run_via_protocol(
+            &sock,
+            "s1",
+            "say hi",
+            &cancel,
+            &mut |ev| {
+                if matches!(ev, soxbot_runtime::run::RunEvent::TextDelta(t) if t == "hello") {
+                    got_text = true;
+                }
+            },
+            Some(on_ask),
+        )
+        .expect("协议 runner 应成功");
+
+        assert!(got_text, "on_event 必须收到 TextDelta");
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "on_ask 必须被调用一次"
+        );
+        assert!(out.ok, "终态 Succeeded ⇒ outcome.ok");
+        assert_eq!(out.session_id, "s1");
+        let saw = daemon.join().expect("daemon join");
+        assert!(saw, "假 daemon 必须收到客户端上行的 ApprovalAnswer");
+    }
+
     /// 正文 / 推理 都还原成对应 RunEvent（值逐字相等）。
     #[test]
     fn decode_text_and_reasoning() {
