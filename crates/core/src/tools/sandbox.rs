@@ -96,12 +96,18 @@ impl PathSandbox {
     }
 
     /// 词法规范化：相对路径以 root 为基；消 `.`；`..` 弹栈，弹空（越过根）即越界。
+    ///
+    /// **#223 M3/T3**：拼回绝对路径时**保留根前缀**（[`Self::lexical_root_of`]）——
+    /// 此前一律 `PathBuf::from("/")`，在 Windows 上会把 `C:\proj` 压成 `\proj`（**盘符
+    /// 被丢掉** ⇒ 之后的 `starts_with(root)` 与 `canonicalize` 全部对不上）。
+    /// Unix 上 `lexical_root_of` 就是 `/`，行为逐字不变。
     fn lexically_absolute(&self, path: &Path) -> Result<PathBuf, ToolError> {
         let raw = if path.is_absolute() {
             path.to_path_buf()
         } else {
             self.root.join(path)
         };
+        let mut root_prefix: Option<PathBuf> = None;
         let mut stack: Vec<std::ffi::OsString> = Vec::new();
         for comp in raw.components() {
             match comp {
@@ -118,16 +124,42 @@ impl PathSandbox {
                     }
                 }
                 std::path::Component::Normal(c) => stack.push(c.to_os_string()),
+                // 根前缀（Unix `/`，Windows `C:\` / `\\?\C:\`）**保留**而不是跳过。
                 std::path::Component::RootDir | std::path::Component::Prefix(_) => {
-                    // 绝对路径自带根；Windows 前缀原样跳过（M1a 只服务类 Unix）。
+                    let mut p = root_prefix.take().unwrap_or_default();
+                    p.push(comp.as_os_str());
+                    root_prefix = Some(p);
                 }
             }
         }
-        let mut abs = PathBuf::from("/");
+        let mut abs = match root_prefix {
+            Some(p) => p,
+            // 没有根前缀（纯相对）⇒ 用 root 自己的词法根（Unix `/`，Windows 盘符根）。
+            None => Self::lexical_root_of(&self.root),
+        };
         for c in stack {
             abs.push(c);
         }
         Ok(abs)
+    }
+
+    /// 取一个绝对路径的**词法根**（Unix `/`；Windows `C:\`）。
+    ///
+    /// 只剥到第一个非根组件为止：不 canonicalize（那要碰盘），只做词法。
+    fn lexical_root_of(abs: &Path) -> PathBuf {
+        let mut root = PathBuf::new();
+        for comp in abs.components() {
+            match comp {
+                std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                    root.push(comp.as_os_str());
+                }
+                _ => break,
+            }
+        }
+        if root.as_os_str().is_empty() {
+            root.push("/");
+        }
+        root
     }
 
     /// 沿「最近存在祖先」canonicalize：把不存在的尾部组件按词法拼回，
@@ -317,5 +349,29 @@ mod tests {
         std::fs::write(f.path().join("file"), "x").expect("文件");
         let err = PathSandbox::new(&f.path().join("file")).expect_err("root 必须是目录");
         assert_eq!(err.code, ToolErrorCode::InvalidParams);
+    }
+
+    /// **#223 M3/T3**：词法规范化**保留根前缀**（不把 `C:\proj` 压成 `\proj`）。
+    ///
+    /// 此前 `lexically_absolute` 一律 `PathBuf::from("/")` ⇒ Windows 上盘符被丢掉，
+    /// 之后的 `starts_with(root)` 与 `canonicalize` 全部对不上。判据取**词法根**函数
+    /// （纯词法、不碰盘）在 Unix 上的形态：`/` 必须保得住，且相对路径仍以 root 为基。
+    #[test]
+    fn lexical_root_prefix_is_preserved() {
+        // Unix 上 root 的词法根是 `/`。
+        assert_eq!(PathSandbox::lexical_root_of(Path::new("/a/b/c")), PathBuf::from("/"));
+        // 空路径/纯相对 ⇒ 兜底 `/`（不返回空串，否则拼出来的路径是相对的）。
+        assert_eq!(PathSandbox::lexical_root_of(Path::new("")), PathBuf::from("/"));
+        assert_eq!(PathSandbox::lexical_root_of(Path::new("rel/x")), PathBuf::from("/"));
+
+        // 端到端：相对路径仍以 root 为基（`..` 弹空仍算越界）。
+        let (d, s) = fixture();
+        let p = s.ensure_inside(Path::new("sub/x.txt")).expect("相对路径放行");
+        assert!(p.starts_with(s.root()), "相对路径必须落在 root 下：{p:?}");
+        let err = s
+            .ensure_inside(Path::new("../outside"))
+            .expect_err("`..` 弹出 root 必越界");
+        assert_eq!(err.code, ToolErrorCode::PathOutsideWorkspace);
+        drop(d);
     }
 }
