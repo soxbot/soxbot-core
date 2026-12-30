@@ -47,11 +47,14 @@
 | 可复现 | 手工打包 vs 脚本打包 | **SHA-256 一致**（两次独立打包同一哈希） |
 | AC-3 版本 | 解压 zip → `soxbot.exe --version` | **`soxbot 0.13.0`**，rc=0 |
 | 冒烟 | `soxbot.exe --help` | rc=0 |
+| **AC-4 单次运行** | `soxbot.exe -p "say hi" -a`（mock provider `tests/e2e/mock-provider.py canned`） | **rc=0**，输出 `E2E-VT100-OK`，mock 收到 1 次 CONN |
+| **AC-5 shell 工具** | `soxbot.exe -p "run a command" -a`（mock 发 `echo ADR30_INJECT_PAYLOAD` 的 bash 工具调用） | **rc=0**，req-2 含 `ADR30_INJECT_PAYLOAD` ⇒ shell 工具在 Windows 上真跑通（走 `sh -c` 会当场失败） |
 
 ## 4. 不做 / 边界（诚实登记）
 
 - **AC-2（`install.ps1` 一行命令真跑）未验**：需要 GitHub Release 上真挂着资产（本机无外网，
   且发布动作属业主）。
+- **AC-5 的判定层**另有单测（ADR-121 `t3_windows_never_uses_sh` 断言 Windows 两个家族都不选 `sh`/`-c`），与真机实测互证。
 - **ARM64 资产未产出**（脚本的 `aarch64` 分支保留，缺资产时安装器下载会 fail-loud）。
 - **hooks 仍是 Unix 形态**（`/bin/sh -c`）——ADR-121 的 shell 选择只覆盖 shell 工具。
 - **回环 TCP 传输无鉴权**（ADR-123 §2.1 边界）。
