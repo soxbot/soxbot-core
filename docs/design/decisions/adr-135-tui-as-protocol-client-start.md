@@ -70,6 +70,12 @@ Epic #232 的 M4「TUI 迁为协议客户端」是全 Epic 最大的一格：把
 
 **实测**：`soxbot-cli` **712 passed**（原 706）；`soxbot-core` i18n 23 passed；i18n 棘轮 0 行。
 
+**e2e（新增 `tests/e2e/case-tc-ac7-1-daemon-core.sh`，已登记 `scripts/e2e.sh` self-check）**：
+真实 daemon + mock provider，三步断言——① attach 路径的 run 成功（rc=0 + `E2E-VT100-OK`）；
+② **客户端 SIGKILL 后 daemon 仍活**（`kill -0`）；③ 再 attach 仍跑通。
+**诚实边界**：该用例**没有**断言「被杀客户端那一轮的 run 跑到了终态」（要读 daemon 侧终态，
+需 `GetState`/journal 落盘面）——它证明的是「执行核在 daemon 内 + 客户端死不影响它」。
+
 ## 4. 不做 / 边界（**M4 未完成**，如实记）
 
 - **`tui_session.rs` 主循环未改**：`runner` 现在按 `runtime_mode` 分派（Protocol 走

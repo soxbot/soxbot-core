@@ -35,6 +35,8 @@ self_check() {
   [ -f "${CASES_DIR}/case-s6-first-run-onboard.sh" ] || { printf 'e2e: 缺首跑引导用例（case-s6-first-run-onboard.sh）\n'; fails=1; }
   # 审批面板（业主 2026-12）：输入框上方横排三按钮（vt100 回放断言）
   [ -f "${CASES_DIR}/case-approval-panel-vt100.sh" ] || { printf 'e2e: 缺审批面板用例（case-approval-panel-vt100.sh）\n'; fails=1; }
+  # **#232 AC-7**：执行核在 daemon 进程内（客户端被杀不影响 —— attach 路径 e2e）
+  [ -f "${CASES_DIR}/case-tc-ac7-1-daemon-core.sh" ] || { printf 'e2e: 缺 TC-AC7-1 用例（执行核在 daemon 内）\n'; fails=1; }
   # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
   if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
     printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'
