@@ -39,6 +39,8 @@ self_check() {
   [ -f "${CASES_DIR}/case-tc-ac7-1-daemon-core.sh" ] || { printf 'e2e: 缺 TC-AC7-1 用例（执行核在 daemon 内）\n'; fails=1; }
   # **#232 M4**：`--runtime-mode protocol` 下 TUI 经 daemon 跑通一轮（PTY + 会话库断言）
   [ -f "${CASES_DIR}/case-tc-ac7-2-tui-protocol-mode.sh" ] || { printf 'e2e: 缺 TC-AC7-2 用例（protocol 模式 TUI）\n'; fails=1; }
+  # **#232 AC-7 另一半**：杀 TUI 后 run 在 daemon 内继续到终态
+  [ -f "${CASES_DIR}/case-tc-ac7-3-kill-tui-run-continues.sh" ] || { printf 'e2e: 缺 TC-AC7-3 用例（杀 TUI run 继续）\n'; fails=1; }
   # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
   if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
     printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'

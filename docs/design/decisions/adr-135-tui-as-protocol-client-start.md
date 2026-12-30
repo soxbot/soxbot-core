@@ -88,6 +88,15 @@ PTY 里起 TUI 带 `--runtime-mode protocol` + 真 daemon + mock provider ⇒
    rc=1）——**不静默回落 in-process**（那会让用户以为走了协议）。
 3. 判据 7 条（新增 `run_via_protocol_creates_session_when_id_is_empty`）。
 
+**`tests/e2e/case-tc-ac7-3-kill-tui-run-continues.sh`（AC-7 的另一半，已登记 `e2e.sh`）**：
+PTY 起 TUI（protocol）→ 发一句 → **等 daemon 侧会话行出现**（= RunStart 已发出）→
+**SIGKILL 整个 TUI 进程组** → 等 daemon 跑完 ⇒ **daemon 侧 `message_count=2`**（实测），
+daemon 仍活。
+**为什么必须「等会话行出现再杀」**：杀早了 RunStart 还没发出（实测 sessions 表为空）——
+那不是「run 被中断」而是「run 还没开始」，会把假阴当证据。
+**仍未证明**：重开 TUI 能 `EventsResume` 补齐（要再起一个 TUI 并断言回放）；被杀那一轮的
+TUI 屏上显示。
+
 ## 4. 不做 / 边界（**M4 未完成**，如实记）
 
 - **`tui_session.rs` 主循环未改**：`runner` 现在按 `runtime_mode` 分派（Protocol 走
