@@ -76,6 +76,18 @@ Epic #232 的 M4「TUI 迁为协议客户端」是全 Epic 最大的一格：把
 **诚实边界**：该用例**没有**断言「被杀客户端那一轮的 run 跑到了终态」（要读 daemon 侧终态，
 需 `GetState`/journal 落盘面）——它证明的是「执行核在 daemon 内 + 客户端死不影响它」。
 
+**`tests/e2e/case-tc-ac7-2-tui-protocol-mode.sh`（本轮新增，已登记 `e2e.sh`）**：
+PTY 里起 TUI 带 `--runtime-mode protocol` + 真 daemon + mock provider ⇒
+① 屏上出现正文哨兵（= 经 daemon 跑通一轮）；② **daemon 侧 `sessions/index.db` 有消息**
+（`message_count=2` 实测）——执行核真在 daemon 进程内。
+
+**本轮补的三处（commit `56a2f613`）**：
+1. `session_id` 空 ⇒ 协议路径**先 `SessionCreate`**（daemon 的 `RunStart` 要求会话存在；
+   进程内模式下是 `run_once_in_session` 自己建，协议模式没那条路）。
+2. `--runtime-mode protocol` 但 daemon 不可达 ⇒ **fail-loud**（`TuiProtocolNeedsDaemon`，
+   rc=1）——**不静默回落 in-process**（那会让用户以为走了协议）。
+3. 判据 7 条（新增 `run_via_protocol_creates_session_when_id_is_empty`）。
+
 ## 4. 不做 / 边界（**M4 未完成**，如实记）
 
 - **`tui_session.rs` 主循环未改**：`runner` 现在按 `runtime_mode` 分派（Protocol 走
