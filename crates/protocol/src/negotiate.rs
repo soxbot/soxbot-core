@@ -540,7 +540,16 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             //（业务语义 + 能力门控归 runtime；旧端解码 body=None 静默忽略是 fail-open
             // 底座，不因本批改变）。
             | Body::RunAsk(_)
-            | Body::RunHandover(_),
+            | Body::RunHandover(_)
+            // **#232 M2**：协议补宽——GUI 所需请求面（已定义请求 ⇒ 放行；业务语义归 runtime）。
+            | Body::ConfigGet(_)
+            | Body::ConfigSet(_)
+            | Body::ModelsList(_)
+            | Body::SkillsList(_)
+            | Body::RolesList(_)
+            | Body::DoctorGet(_)
+            | Body::SessionRename(_)
+            | Body::SessionDelete(_),
         ) => ClientRoute::Accepted,
         // 服务端 → 客户端方向的消息由**客户端**发来（方向不符；含 M1b 节点生命周期事件
         // `node.started`/`node.finished` —— 客户端不发送），以及 M4 预留的 `agent.*`
@@ -576,7 +585,13 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             // **#232 M3**：事件投影补宽（服务端 → 客户端方向；客户端发来即方向不符）。
             | Body::BackgroundTaskEvent(_)
             | Body::ReasoningDelta(_)
-            | Body::Compacted(_),
+            | Body::Compacted(_)
+            // **#232 M2**：协议补宽应答体（服务端 → 客户端方向）。
+            | Body::ConfigValue(_)
+            | Body::ModelsPage(_)
+            | Body::SkillsPage(_)
+            | Body::RolesPage(_)
+            | Body::DoctorReport(_),
         ) => ClientRoute::Unsupported,
     }
 }

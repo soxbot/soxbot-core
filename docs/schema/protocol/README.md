@@ -53,6 +53,7 @@ RPC 连接上有**两类**服务端应答，客户端必须区分消费：
 | 面 | 触发 | `seq` | 形态 |
 |---|---|---|---|
 | **请求-响应面** | `SessionCreate` / `SessionList` / `SessionGet` / `SessionResume` / `DebugTasks` / `GetState` / `GetMessages` / `SessionFork` / `SessionTree` / `SessionImport` / `ModelSwitch` / `ThinkingSwitch` / `QueueClear` / `EventsResume` | 应答帧 `seq = 0` | 每请求**恰好一条**应答（成功 = 对应应答体；失败 = `Error`） |
+| **#232 M2 补宽面** | `ConfigGet` / `ConfigSet` / `ModelsList` / `SkillsList` / `RolesList` / `DoctorGet` / `SessionRename` / `SessionDelete` | 同上 | 同上；`SessionDelete` **显式 `UNSUPPORTED`**（`SessionStore` 无删除语义，ADR-134 §2.3） |
 | **事件流面** | run 生命周期（`RunStart` 驱动后）、`RunSteer` / `RunFollowUp` 的队列回执、审批请求、降级警告 | 应答帧 `seq ≥ 1` 单调 | 广播语义：`SessionMessageDelta` / `ToolCallStarted|Finished` / `ApprovalRequested` / `RunStateChanged` / `BudgetUpdated` / `QueueUpdated` / `NodeStarted|Finished` / `ArtifactCreated` |
 
 - 请求-响应面的应答**无事件流序号**（`seq=0`）；客户端按「发出请求 ⇒ 等下一条 `seq=0` 帧」配对（一请求一应答，无多路复用）。

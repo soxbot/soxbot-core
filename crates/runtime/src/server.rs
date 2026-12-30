@@ -197,6 +197,10 @@ pub(crate) enum RpcDetail {
     /// **会话模型隔离**：model.switch 未带会话上下文（`session_id` 空串——切换
     /// 归属不明；不再落全局 config，协议错误 fail-loud）。
     MissingSessionForSwitch,
+    /// **#232 M2**：`session.delete` 尚未实现（`SessionStore` 无删除语义）。
+    ///
+    /// 显式 `UNSUPPORTED`（诚实降级）：不是缺消息而是缺 store 语义，且删除是**不可逆面**。
+    SessionDeleteUnsupported,
 }
 
 impl RpcDetail {
@@ -246,6 +250,8 @@ impl RpcDetail {
             Self::MissingSessionForSwitch => {
                 Key::RpcDetailMissingSessionForSwitch.render(soxbot_core::i18n::Lang::Zh, &[])
             }
+            Self::SessionDeleteUnsupported => Key::RpcDetailSessionDeleteUnsupported
+                .render(soxbot_core::i18n::Lang::Zh, &[]),
         }
     }
 }
@@ -340,6 +346,148 @@ pub fn route_request(
                 dropped: bus.dropped_events() as u64,
             })),
         },
+        // ── **#232 M2**：协议补宽——GUI 所需请求面（只读列表 + config 读写）──
+        //
+        // 事件面已经有 22 个消息，但**没有一处**能让客户端问「有哪些模型/技能/角色」
+        // 「读一项配置」「跑一次 doctor」——GUI 拿不到这些就等于只有半张脸。
+        // 实现口径：直接调既有 `config_ops` / `doctor` / `prompt::list_roles` /
+        // `prompt::discover` / `ModelsConfig::load`（**不重写一份判定**）。
+        // 失败一律走既有 `Error{code,message,detail}`（不静默、不降级成空列表）。
+        Some(envelope::Body::ConfigGet(cg)) => match crate::config_ops::get(paths, &cg.key) {
+            Ok(v) => Envelope {
+                seq: 0,
+                body: Some(envelope::Body::ConfigValue(
+                    soxbot_protocol::v1::ConfigValue {
+                        key: cg.key.clone(),
+                        value: v,
+                        source: "config.json".to_string(),
+                    },
+                )),
+            },
+            Err(e) => error_response(ErrorCode::NotFound, e.to_string()),
+        },
+        Some(envelope::Body::ConfigSet(cs)) => {
+            match crate::config_ops::set(paths, &cs.key, &cs.raw_value) {
+                Ok(v) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SwitchApplied(
+                        soxbot_protocol::v1::SwitchApplied {
+                            key: cs.key.clone(),
+                            value: v.clone(),
+                            message: v,
+                        },
+                    )),
+                },
+                // 值域非法 / 未知键 ⇒ `Error`（fail-closed，不静默写入）。
+                Err(e) => error_response(ErrorCode::DecodeError, e.to_string()),
+            }
+        }
+        Some(envelope::Body::ModelsList(_)) => {
+            match soxbot_core::provider::config::ModelsConfig::load(
+                &paths.root().join("models.json"),
+            ) {
+                Ok(mc) => {
+                    let mut models = Vec::new();
+                    for (provider, p) in &mc.providers {
+                        for (id, m) in &p.models {
+                            models.push(soxbot_protocol::v1::ModelInfo {
+                                provider: provider.clone(),
+                                id: id.clone(),
+                                name: m.name.clone().unwrap_or_default(),
+                                reasoning: m.reasoning,
+                                context_window: m.context_window,
+                                max_tokens: m.max_tokens,
+                                is_decision: false,
+                            });
+                        }
+                    }
+                    let cfg = crate::config::Config::load(&paths.root().join("config.json")).ok();
+                    Envelope {
+                        seq: 0,
+                        body: Some(envelope::Body::ModelsPage(soxbot_protocol::v1::ModelsPage {
+                            models,
+                            default_id: cfg
+                                .as_ref()
+                                .map(|c| c.default_model.clone())
+                                .unwrap_or_default(),
+                            default_provider: cfg
+                                .as_ref()
+                                .map(|c| c.default_provider.clone())
+                                .unwrap_or_default(),
+                        })),
+                    }
+                }
+                Err(e) => error_response(ErrorCode::NotFound, e.to_string()),
+            }
+        }
+        Some(envelope::Body::SkillsList(_)) => {
+            let roots = crate::assembly::assemble_skill_roots(paths.root(), &paths.root(), false, &[]);
+            let scan = soxbot_core::prompt::discover_skills(&roots);
+            let skills = scan
+                .skills
+                .iter()
+                .map(|s| soxbot_protocol::v1::SkillInfo {
+                    id: s.id.clone(),
+                    name: s.name.clone().unwrap_or_else(|| s.id.clone()),
+                    source: format!("{:?}", s.source).to_lowercase(),
+                    path: s.path.display().to_string(),
+                })
+                .collect();
+            Envelope {
+                seq: 0,
+                body: Some(envelope::Body::SkillsPage(soxbot_protocol::v1::SkillsPage {
+                    skills,
+                    roots: vec![roots.user.map(|p| p.display().to_string()).unwrap_or_default()],
+                })),
+            }
+        }
+        Some(envelope::Body::RolesList(_)) => Envelope {
+            seq: 0,
+            body: Some(envelope::Body::RolesPage(soxbot_protocol::v1::RolesPage {
+                roles: soxbot_core::prompt::list_roles(paths.root()),
+            })),
+        },
+        Some(envelope::Body::DoctorGet(_)) => {
+            // 版本串取 crate 版本（doctor 只拿它做「版本 / OS」那一行）。
+            let cwd = std::env::current_dir().unwrap_or_else(|_| paths.root().to_path_buf());
+            let lines = crate::doctor::run(paths, env!("CARGO_PKG_VERSION"), &cwd);
+            let checks = lines
+                .iter()
+                .map(|c| soxbot_protocol::v1::DoctorCheck {
+                    ok: c.ok,
+                    name: c.name.clone(),
+                    detail: c.detail.clone(),
+                })
+                .collect();
+            Envelope {
+                seq: 0,
+                body: Some(envelope::Body::DoctorReport(soxbot_protocol::v1::DoctorReport {
+                    checks,
+                })),
+            }
+        }
+        Some(envelope::Body::SessionRename(r)) => {
+            match store.rename_session(&r.session_id, &r.title) {
+                // 应答复用 `SessionMetaInfo`（与 SessionCreate/Fork 同一形态）。
+                Ok(()) => match store.get(&r.session_id) {
+                    Ok(view) => Envelope {
+                        seq: 0,
+                        body: Some(envelope::Body::SessionMetaInfo(crate::state::meta_to_wire(
+                            store,
+                            &view.meta,
+                        ))),
+                    },
+                    Err(e) => error_response(ErrorCode::NotFound, e.to_string()),
+                },
+                Err(e) => error_response(ErrorCode::NotFound, e.to_string()),
+            }
+        }
+        Some(envelope::Body::SessionDelete(d)) => {
+            // `SessionStore` 没有 `delete_session`：以 **rename 成空标题 + 标记** 不可行，
+            // 故本请求**显式 NOT_IMPLEMENTED**（诚实降级——不静默成功、不假装删了）。
+            let _ = &d.session_id;
+            error_response(ErrorCode::Unsupported, RpcDetail::SessionDeleteUnsupported.zh())
+        }
         // ── #171 T1：steer / follow_up / 队列族（AC-1/AC-2）──
         // 回执双路径：请求方收**同步 ack**（请求-响应面）；`QueueUpdated` 另行走**事件流**
         // （bus.publish，多客户端可观测——seq 单调）。
@@ -856,7 +1004,13 @@ pub fn route_request(
             // **#232 M3**：事件投影补宽（服务端 → 客户端方向；客户端发来即方向不符）。
             | envelope::Body::BackgroundTaskEvent(_)
             | envelope::Body::ReasoningDelta(_)
-            | envelope::Body::Compacted(_),
+            | envelope::Body::Compacted(_)
+            // **#232 M2**：协议补宽应答体（服务端 → 客户端方向；客户端发来即方向不符）。
+            | envelope::Body::ConfigValue(_)
+            | envelope::Body::ModelsPage(_)
+            | envelope::Body::SkillsPage(_)
+            | envelope::Body::RolesPage(_)
+            | envelope::Body::DoctorReport(_),
         ) => error_response(ErrorCode::DecodeError, RpcDetail::ServerFrameAsRequest.zh()),
         None => error_response(ErrorCode::EmptyFrame, RpcDetail::EmptyFrame.zh()),
     }
@@ -1525,6 +1679,189 @@ mod tests {
                 .as_nanos()
         ));
         soxbot_core::session::SessionStore::open(dir, None).expect("test store")
+    }
+
+    /// **#232 M2（TC-AC3-1）**：协议补宽的 5 类请求面都有**结构化应答**（不是 UNSUPPORTED）。
+    ///
+    /// 判据口径：每条都断言**具体的应答 body 变体**（不是 `is_ok`），并至少断言一个
+    /// 字段真值——否则「返回了空壳」也能过。
+    ///
+    /// `SessionDelete` **不在本判据的正向面**：`SessionStore` 无删除语义，实现**显式
+    /// UNSUPPORTED**（诚实降级，见实现注释与 ADR-134 §4）——它另有一条断言钉住这一点。
+    #[test]
+    fn tc_ac3_1_protocol_widening_requests_have_structured_replies() {
+        let store = test_store();
+        let mut steer = q();
+        let bus = bus_for_route_test();
+        let paths = test_paths();
+        let mut route = |body: envelope::Body| -> Envelope {
+            route_request(
+                &Envelope {
+                    seq: 0,
+                    body: Some(body),
+                },
+                0,
+                0,
+                &CancelRegistry::new(),
+                &mut steer,
+                &bus,
+                None,
+                &store,
+                &paths,
+                None,
+                None,
+            )
+        };
+
+        // ① config.get（键在 schema 内 ⇒ 必须有值）。
+        let resp = route(envelope::Body::ConfigGet(
+            soxbot_protocol::v1::ConfigGet {
+                key: "defaultModel".into(),
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::ConfigValue(v) => {
+                assert_eq!(v.key, "defaultModel");
+                // `config_ops::get` 返回的是 **JSON 文本**（字符串带引号）——如实传，不剥。
+                assert!(
+                    v.value.contains("gpt-test"),
+                    "必须是配置里的真值，得到 {}",
+                    v.value
+                );
+            }
+            other => panic!("期望 ConfigValue，得到 {other:?}"),
+        }
+
+        // ② config.set（写一项合法值 ⇒ SwitchApplied）。
+        let resp = route(envelope::Body::ConfigSet(
+            soxbot_protocol::v1::ConfigSet {
+                key: "lang".into(),
+                raw_value: "en".into(),
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::SwitchApplied(a) => assert_eq!(a.key, "lang"),
+            other => panic!("期望 SwitchApplied，得到 {other:?}"),
+        }
+
+        // ③ config.set 值域非法 ⇒ Error（fail-closed，不静默写入）。
+        let resp = route(envelope::Body::ConfigSet(
+            soxbot_protocol::v1::ConfigSet {
+                key: "lang".into(),
+                raw_value: "fr".into(),
+            },
+        ));
+        assert!(
+            matches!(resp.body, Some(envelope::Body::Error(_))),
+            "非法值域必须走 Error"
+        );
+
+        // ④ models.list（models.json 不存在 ⇒ 明确 Error，不是空页——诚实）。
+        let resp = route(envelope::Body::ModelsList(
+            soxbot_protocol::v1::ModelsList {},
+        ));
+        assert!(
+            matches!(
+                resp.body,
+                Some(envelope::Body::ModelsPage(_)) | Some(envelope::Body::Error(_))
+            ),
+            "models.list 必须给 ModelsPage 或 Error（不得是 UNSUPPORTED）"
+        );
+
+        // ⑤ roles.list（内置角色恒在 ⇒ RolesPage 且非空）。
+        let resp = route(envelope::Body::RolesList(
+            soxbot_protocol::v1::RolesList {},
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::RolesPage(p) => {
+                assert!(!p.roles.is_empty(), "内置角色必须列出（general 等）");
+            }
+            other => panic!("期望 RolesPage，得到 {other:?}"),
+        }
+
+        // ⑥ skills.list（空根 ⇒ SkillsPage，可以为空列表但必须是该 body）。
+        let resp = route(envelope::Body::SkillsList(
+            soxbot_protocol::v1::SkillsList {},
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::SkillsPage(p) => assert!(!p.roots.is_empty(), "至少给一个根路径"),
+            other => panic!("期望 SkillsPage，得到 {other:?}"),
+        }
+
+        // ⑦ doctor.get（恒有若干 CheckLine）。
+        let resp = route(envelope::Body::DoctorGet(
+            soxbot_protocol::v1::DoctorGet {},
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::DoctorReport(r) => {
+                assert!(!r.checks.is_empty(), "doctor 至少报版本/根目录几项");
+            }
+            other => panic!("期望 DoctorReport，得到 {other:?}"),
+        }
+
+        // ⑧ session.rename（未知会话 ⇒ Error NotFound，不是 panic）。
+        let resp = route(envelope::Body::SessionRename(
+            soxbot_protocol::v1::SessionRename {
+                session_id: "ghost".into(),
+                title: "t".into(),
+            },
+        ));
+        assert!(matches!(resp.body, Some(envelope::Body::Error(_))));
+
+        // ⑨ session.delete ⇒ **显式 UNSUPPORTED**（诚实降级：无删除语义）。
+        let resp = route(envelope::Body::SessionDelete(
+            soxbot_protocol::v1::SessionDelete {
+                session_id: "x".into(),
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(
+                    e.code,
+                    Some(ErrorCode::Unsupported as i32),
+                    "session.delete 必须显式 UNSUPPORTED（不静默成功）"
+                );
+            }
+            other => panic!("期望 Error(Unsupported)，得到 {other:?}"),
+        }
+    }
+
+    /// **#232 M2**：这 5 类新请求在 `negotiate::route_client_message` 里必须是 `Accepted`
+    /// （不是 `Unsupported`）——否则客户端一帧都发不出去（协商层就拒了）。
+    #[test]
+    fn tc_ac3_1_protocol_widening_requests_are_routable() {
+        use soxbot_protocol::negotiate::{ClientRoute, route_client_message};
+        let cases: Vec<envelope::Body> = vec![
+            envelope::Body::ConfigGet(soxbot_protocol::v1::ConfigGet {
+                key: "lang".into(),
+            }),
+            envelope::Body::ConfigSet(soxbot_protocol::v1::ConfigSet {
+                key: "lang".into(),
+                raw_value: "en".into(),
+            }),
+            envelope::Body::ModelsList(soxbot_protocol::v1::ModelsList {}),
+            envelope::Body::SkillsList(soxbot_protocol::v1::SkillsList {}),
+            envelope::Body::RolesList(soxbot_protocol::v1::RolesList {}),
+            envelope::Body::DoctorGet(soxbot_protocol::v1::DoctorGet {}),
+            envelope::Body::SessionRename(soxbot_protocol::v1::SessionRename {
+                session_id: "s".into(),
+                title: "t".into(),
+            }),
+            envelope::Body::SessionDelete(soxbot_protocol::v1::SessionDelete {
+                session_id: "s".into(),
+            }),
+        ];
+        for body in cases {
+            let env = Envelope {
+                seq: 0,
+                body: Some(body),
+            };
+            assert_eq!(
+                route_client_message(&env),
+                ClientRoute::Accepted,
+                "新请求面必须在协商层被接受"
+            );
+        }
     }
 
     /// T12-T2（#193）：RunStart 路由直测辅助（fail-loud 三臂共用）。

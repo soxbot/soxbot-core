@@ -238,3 +238,80 @@ message Compacted {
   uint64 compact_cost_tokens = 5;
   reserved 6 to 15; // 扩展位
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// **#232 M2**：协议补宽应答体（只增不改；编号自服务端扩展位 155 取）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+// `config.get` 应答。
+message ConfigValue {
+  string key = 1;
+  // 生效值（原样串；`config_ops::get` 的输出）。
+  string value = 2;
+  // 来源（`config.json` / 缺省 / …；诊断用，机器判定以 value 为准）。
+  string source = 3;
+  reserved 4 to 15; // 扩展位
+}
+
+// 模型条目（`ModelsList` 应答的元素）。
+message ModelInfo {
+  string provider = 1;
+  string id = 2;
+  // 显示名（`models.json` 的 `name`；缺省空 ⇒ 集成方回落 id）。
+  string name = 3;
+  bool reasoning = 4;
+  uint64 context_window = 5;
+  uint64 max_tokens = 6;
+  // 是否被 `role` 标成决策模型（`decision`）——只读展示，不改语义。
+  bool is_decision = 7;
+  reserved 8 to 15; // 扩展位
+}
+
+// `models.list` 应答。
+message ModelsPage {
+  repeated ModelInfo models = 1;
+  // 当前默认模型 id（`config.defaultModel`）。
+  string default_id = 2;
+  // 当前默认 provider。
+  string default_provider = 3;
+  reserved 4 to 15; // 扩展位
+}
+
+// 技能条目（`SkillsList` 应答的元素）。
+message SkillInfo {
+  string id = 1;
+  // 展示名（`Skill::name` 或回落 id）。
+  string name = 2;
+  // 来源层（`official` / `community` / `user` / `workspace` / `extra`）。
+  string source = 3;
+  string path = 4;
+  reserved 5 to 15; // 扩展位
+}
+
+// `skills.list` 应答。
+message SkillsPage {
+  repeated SkillInfo skills = 1;
+  // 技能根列表（诊断用；顺序 = 发现层序）。
+  repeated string roots = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// `roles.list` 应答。
+message RolesPage {
+  repeated string roles = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// 诊断项（`DoctorGet` 应答的元素；与 `doctor::CheckLine` 同构）。
+message DoctorCheck {
+  bool ok = 1;
+  string name = 2;
+  string detail = 3;
+  reserved 4 to 15; // 扩展位
+}
+
+// `doctor.get` 应答。
+message DoctorReport {
+  repeated DoctorCheck checks = 1;
+  reserved 2 to 15; // 扩展位
+}

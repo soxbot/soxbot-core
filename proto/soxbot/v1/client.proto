@@ -239,3 +239,56 @@ message ThinkingSwitch {
   string level = 1;
   reserved 2 to 15; // 扩展位
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// **#232 M2**：协议补宽——GUI 所需请求面（只增不改；编号自客户端 reserved 102..119 取）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+// `config.get`：读一项配置（`config_ops::get` 同源）。
+message ConfigGet {
+  // 点路径键（如 `approval.mode` / `lang`）；顶层键必须在 schema `known_keys` 内。
+  string key = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// `config.set`：写一项配置（`config_ops::set` 同源——值域 fail-closed，失败走 `Error`）。
+message ConfigSet {
+  // 点路径键（同上）。
+  string key = 1;
+  // 原始串值（与 CLI `config set <key> <value>` 完全同域）。
+  string raw_value = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// `models.list`：模型选择器数据源（`models.json` 的 providers × models）。
+message ModelsList {
+  reserved 1 to 15; // 扩展位（当前无入参）
+}
+
+// `skills.list`：技能面板数据源（各技能根的发现结果）。
+message SkillsList {
+  reserved 1 to 15; // 扩展位（当前无入参）
+}
+
+// `roles.list`：角色面板数据源（`<home>/roles/*.md` + 内置）。
+message RolesList {
+  reserved 1 to 15; // 扩展位（当前无入参）
+}
+
+// `doctor.get`：诊断面板数据源（`doctor::run` 同源——逐项 CheckLine）。
+message DoctorGet {
+  reserved 1 to 15; // 扩展位（当前无入参）
+}
+
+// `session.rename`：会话侧栏改名。
+message SessionRename {
+  string session_id = 1;
+  string title = 2;
+  reserved 3 to 15; // 扩展位
+}
+
+// `session.delete`：会话侧栏删除。
+message SessionDelete {
+  string session_id = 1;
+  reserved 2 to 15; // 扩展位
+}

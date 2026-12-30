@@ -52,6 +52,15 @@ message Envelope {
     //（20..29 已满；编号只增不改，60..99 留给事件；语义防呆见 intercom.md）。
     RunAsk run_ask = 100; // 跨进程单轮咨询（对端只读回答，不进 journal）
     RunHandover run_handover = 101; // 跨进程移交（对端开新 run 承接任务）
+    // **#232 M2**：协议补宽——GUI 所需请求面（自客户端 reserved 102..119 取 102~109）。
+    ConfigGet config_get = 102;
+    ConfigSet config_set = 103;
+    ModelsList models_list = 104;
+    SkillsList skills_list = 105;
+    RolesList roles_list = 106;
+    DoctorGet doctor_get = 107;
+    SessionRename session_rename = 108;
+    SessionDelete session_delete = 109;
 
     // ── 服务端 → 客户端：30..40 ──
     HandshakeAck handshake_ack = 30;
@@ -96,6 +105,12 @@ message Envelope {
     BackgroundTaskEvent background_task_event = 152;
     ReasoningDelta reasoning_delta = 153;
     Compacted compacted = 154;
+    // **#232 M2**：协议补宽应答体（自服务端扩展位 155 取）。
+    ConfigValue config_value = 155;
+    ModelsPage models_page = 156;
+    SkillsPage skills_page = 157;
+    RolesPage roles_page = 158;
+    DoctorReport doctor_report = 159;
   }
 
   // 编号分配图（只增不改；下列区间**永不复用**）：
@@ -104,8 +119,9 @@ message Envelope {
   reserved 49;        // 服务端方向预留位末 1 个（41~48 已分配）
   reserved 53 to 59;  // `agent.*` 之后的预留位
   reserved 60 to 99;  // 未来事件预留位
-  // ADR-033 M3 slice 2：新客户端批 102..119（100~101 已分配；后续客户端扩展自此取号）。
-  reserved 102 to 119;
+  // ADR-033 M3 slice 2：新客户端批 102..119（100~101 已分配；102~109 为 #232 M2 所占，
+  // 后续客户端扩展自 110 取号）。
+  reserved 110 to 119;
   // ADR-033 M3 slice 2：新服务端应答批 121..149（120 已分配）。
   // T12 T3（#193）：服务端应答扩展自 150 起（150/151 已分配；152~154 为 #232 M3 所占，
   // 后续自 155 取号）。

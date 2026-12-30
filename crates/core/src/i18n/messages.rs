@@ -4274,6 +4274,12 @@ catalog! { Key:
         en: "approval request not found or already resolved: {}",
         ja: "承認リクエストが存在しないか処理済みです: {}"
     },
+    /// **#232 M2**：`session.delete` 尚未实现（`SessionStore` 无删除语义——显式 UNSUPPORTED）。
+    RpcDetailSessionDeleteUnsupported = {
+        zh: "session.delete 尚未实现：SessionStore 无删除语义（不假装删成功）",
+        en: "session.delete is not implemented: SessionStore has no delete semantics (it does not pretend to succeed)",
+        ja: "session.delete は未実装です：SessionStore に削除の意味論がありません（成功したふりはしません）"
+    },
     /// 会话模型隔离：model.switch 缺会话上下文。
     RpcDetailMissingSessionForSwitch = {
         zh: "模型切换需要会话上下文：session_id 为空（模型只写进指定会话，不再改全局默认——其他会话不受影响）",
