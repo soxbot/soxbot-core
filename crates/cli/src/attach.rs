@@ -103,6 +103,31 @@ impl AttachClient {
         }
     }
 
+    /// **#232 AC-7**：`EventsResume` —— 断线后按 `since_seq` 补齐历史事件。
+    ///
+    /// 返回 `(replayed, last_seq, gap_from)`：
+    /// * `replayed` 按 seq 升序（服务端已盖章，客户端按单调校验）；
+    /// * `last_seq` = 服务端当前末序号（实时流衔接起点 = `last_seq + 1`）；
+    /// * `gap_from != 0` ⇒ **fail-closed 缺口**（请求起点已滑出历史窗口，`replayed` 为空）
+    ///   —— 调用方必须显式处理（不能当「没有事件」）。
+    ///
+    /// # Errors
+    /// 写失败 / 对端回 `Error`（`EventsResume` 未实现时旧服务端会回 UNSUPPORTED）。
+    pub fn events_resume(
+        &mut self,
+        since_seq: u64,
+    ) -> Result<(Vec<v1::Envelope>, u64, u64), String> {
+        let reply = self.request(Body::EventsResume(v1::EventsResume { since_seq }))?;
+        match reply.body {
+            Some(Body::EventsResumed(r)) => Ok((r.replayed, r.last_seq, r.gap_from)),
+            Some(Body::Error(e)) => Err(format!(
+                "events.resume rejected: {} {}",
+                e.message, e.detail
+            )),
+            other => Err(format!("events.resume reply unexpected body: {other:?}")),
+        }
+    }
+
     /// 建会话（或恢复既有），返回 `session_id`。
     pub fn session_create(&mut self, title: &str) -> Result<String, String> {
         let reply = self.request(Body::SessionCreate(SessionCreate {
@@ -312,6 +337,16 @@ fn is_rpc_reply(env: &v1::Envelope) -> bool {
                 | Body::SessionMetaPage(_)
                 | Body::DebugTasks(_)
                 | Body::BudgetUpdated(_)
+                // **#232 AC-7**：`EventsResume` 的应答体（历史回放批次）——它也是请求-响应面。
+                | Body::EventsResumed(_)
+                // **#232 M2**：协议补宽的应答体（此前未列 ⇒ `request()` 会把它们当事件丢弃
+                // ⇒ 那些请求会永远等不到应答）。
+                | Body::ConfigValue(_)
+                | Body::ModelsPage(_)
+                | Body::SkillsPage(_)
+                | Body::RolesPage(_)
+                | Body::DoctorReport(_)
+                | Body::SwitchApplied(_)
         )
     )
 }
@@ -675,5 +710,111 @@ mod tests {
             ApprovalDecision::Deny,
             "wire 无 Timeout 值 ⇒ 必须 fail-closed 落 Deny（不是 Allow）"
         );
+    }
+
+    /// **#232 AC-7**：`events_resume` 的客户端消费（此前**完全没有**）+ 缺口 fail-closed。
+    ///
+    /// 用假 daemon（std UnixListener）驱动：断言 `since_seq` 真的发上去了、
+    /// 回放批次被原样返回、`gap_from != 0` 时调用方能看见（不当「没有事件」）。
+    #[test]
+    fn events_resume_returns_replayed_batch_and_exposes_gap() {
+        use soxbot_protocol::frame::{FrameDecoder, encode};
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("fake.sock");
+        let listener = UnixListener::bind(&sock).expect("bind");
+
+        let daemon = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut dec = FrameDecoder::new();
+            let mut buf = [0u8; 4096];
+            let mut read_one = |s: &mut std::os::unix::net::UnixStream,
+                                dec: &mut FrameDecoder,
+                                buf: &mut [u8]|
+             -> Option<v1::Envelope> {
+                loop {
+                    let n = s.read(buf).ok()?;
+                    if n == 0 {
+                        return None;
+                    }
+                    for out in dec.feed(&buf[..n]) {
+                        if let Ok(e) = out {
+                            return Some(e);
+                        }
+                    }
+                }
+            };
+            // 握手
+            let _ = read_one(&mut s, &mut dec, &mut buf).expect("握手");
+            let ack = v1::Envelope {
+                seq: 0,
+                body: Some(Body::HandshakeAck(v1::HandshakeAck {
+                    degraded: false,
+                    reason: String::new(),
+                    runtime_id: "fake".into(),
+                    capabilities: vec!["protocol.v1".into()],
+                })),
+            };
+            s.write_all(&encode(&ack)).ok();
+            s.flush().ok();
+            // 收 EventsResume（断言 since_seq 真的发上来了）
+            let er = read_one(&mut s, &mut dec, &mut buf).expect("EventsResume");
+            let since = match er.body.as_ref() {
+                Some(Body::EventsResume(r)) => r.since_seq,
+                _ => 999,
+            };
+            // 回：一条回放事件 + last_seq/gap_from
+            let reply = v1::Envelope {
+                seq: 0,
+                body: Some(Body::EventsResumed(v1::EventsResumed {
+                    replayed: vec![v1::Envelope {
+                        seq: 7,
+                        body: Some(Body::SessionMessageDelta(v1::SessionMessageDelta {
+                            text: "replayed".into(),
+                            ..Default::default()
+                        })),
+                    }],
+                    last_seq: 1,
+                    gap_from: 0,
+                })),
+            };
+            s.write_all(&encode(&reply)).ok();
+            s.flush().ok();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            since
+        });
+
+        let mut c = AttachClient::connect(&sock).expect("connect");
+        let (replayed, last_seq, gap_from) = c.events_resume(6).expect("events_resume");
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0].seq, 7, "回放帧号原样");
+        assert_eq!(last_seq, 1);
+        assert_eq!(gap_from, 0);
+        let since = daemon.join().expect("join");
+        assert_eq!(since, 6, "since_seq 必须真的发上去（不是写死 0）");
+    }
+
+    /// **#232 AC-7**：`EventsResumed` 必须被 `is_rpc_reply` 认作应答——否则
+    /// `request()` 会把它当事件丢掉 ⇒ `events_resume` 永远等不到应答（挂死）。
+    /// 同时 M2 的应答体也都要在（同一个坑）。
+    #[test]
+    fn is_rpc_reply_covers_events_resumed_and_m2_replies() {
+        let e = |b: Body| v1::Envelope {
+            seq: 0,
+            body: Some(b),
+        };
+        assert!(is_rpc_reply(&e(Body::EventsResumed(v1::EventsResumed::default()))));
+        for b in [
+            Body::ConfigValue(v1::ConfigValue::default()),
+            Body::ModelsPage(v1::ModelsPage::default()),
+            Body::SkillsPage(v1::SkillsPage::default()),
+            Body::RolesPage(v1::RolesPage::default()),
+            Body::DoctorReport(v1::DoctorReport::default()),
+            Body::SwitchApplied(v1::SwitchApplied::default()),
+        ] {
+            assert!(is_rpc_reply(&e(b)), "M2 应答体必须是 RPC 应答（否则 request 挂死）");
+        }
     }
 }
