@@ -101,7 +101,9 @@ impl RuntimePaths {
     /// 创建失败 ⇒ [`RuntimeError::Io`]。
     pub fn ensure_root(&self) -> Result<(), RuntimeError> {
         std::fs::create_dir_all(&self.root)
-            .map_err(|e| RuntimeError::io(IoOp::CreateRuntimeDir, &self.root, e))
+            .map_err(|e| RuntimeError::io(IoOp::CreateRuntimeDir, &self.root, e))?;
+        harden_root_permissions(&self.root);
+        Ok(())
     }
 
     /// 把配置里的路径展开为绝对路径（支持前导 `~`）。
@@ -121,6 +123,43 @@ impl RuntimePaths {
         } else {
             self.root.join(p)
         }
+    }
+}
+
+/// 把运行时根目录收紧到 **仅属主可访问**（Unix：`0700`）。
+///
+/// ## 为什么需要（#223 收尾，ADR-129）
+///
+/// daemon 端点（Unix socket / Windows 端口文件）都在 `<root>/runtime/` 下。
+/// 此前 `<root>` 与 `runtime/` 都是 `0755`（实测）⇒ **同机其他用户能连上 daemon**
+/// （Unix socket 没有鉴权、Windows 回环 TCP 也没有）——这是「同一用户信任模型」
+/// 假设被打破的地方。收成 `0700` 后，非属主连目录都进不去 ⇒ socket / 端口文件
+/// 都不可达（Unix 靠目录权限、Windows 靠目录 ACL 的等价物）。
+///
+/// ## 边界
+///
+/// - 只在 **Unix** 设 mode（`std::os::unix::fs::PermissionsExt`）；Windows 上没有
+///   POSIX mode 概念（ACL 由系统默认继承父目录，`%USERPROFILE%` 本就是用户私有）
+///   ⇒ 那边不做，也不假装做了。
+/// - **失败不阻断启动**（`let _ =`）：某些文件系统（FAT/网络盘）不支持 chmod，
+///   把启动搞崩比「权限没收紧」更糟。**但会留痕**：失败时 stderr 打一行。
+/// - 这是「加固」不是「鉴权」：同机同用户仍可连（那本来就是允许的）。
+fn harden_root_permissions(root: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let wanted = std::fs::Permissions::from_mode(0o700);
+        if let Err(e) = std::fs::set_permissions(root, wanted) {
+            eprintln!(
+                "soxbot: 警告：无法把 {} 收紧到 0700（{}）——同机其他用户可能能连 daemon",
+                root.display(),
+                e
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
     }
 }
 
@@ -189,6 +228,22 @@ mod tests {
         std::fs::write(&file_path, "x").expect("写文件");
         let p2 = RuntimePaths::from_root(&file_path);
         assert!(p2.ensure_root().is_err(), "文件占位根必失败");
+    }
+
+    /// #223 收尾（ADR-129）：`ensure_root` 把根目录收紧到 **0700**（仅属主可访问）。
+    ///
+    /// 判据：`ensure_root` 后 `mode & 0o777 == 0o700`（**不是**只看「有没有设」——
+    /// 直接比对最终 mode，否则「设了个 0755」也会过）。仅 Unix：Windows 无 POSIX mode。
+    #[cfg(unix)]
+    #[test]
+    fn ensure_root_hardens_permissions_to_0700() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("hardened");
+        let p = RuntimePaths::from_root(&root);
+        p.ensure_root().expect("ensure_root");
+        let mode = std::fs::metadata(&root).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "根目录应收紧到 0700（仅属主），实际 {:o}", mode);
     }
 
     #[test]
