@@ -363,6 +363,8 @@ mod tests {
     }
 
     /// TC-AC5-1（bash）：stderr 与非零 exit code 捕获（结果可见，不算硬错误）。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn tc_ac5_1_stderr_and_exit_code_captured() {
         let (_d, s) = fixture();
@@ -501,6 +503,8 @@ mod tests {
     }
 
     /// #174 P0-5：`cancel` 置位 ⇒ 子进程被终止并返回「已被取消」。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn p0_5_cancel_terminates_child() {
         let (_d, s) = fixture();
@@ -546,6 +550,8 @@ mod tests {
     }
 
     /// #174 P0-4：`timeout` 参数生效（覆盖 config 缺省值）。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn p0_4_per_call_timeout_overrides_config() {
         let (_d, s) = fixture();
@@ -627,6 +633,8 @@ mod tests {
     }
 
     /// 输出限长：单流超 64KB ⇒ 截断 + 标记（裁定 #4）。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn output_truncated_at_limit() {
         let (_d, s) = fixture();
@@ -636,6 +644,8 @@ mod tests {
     }
 
     /// cwd = workspace root（裁定 #4）：pwd 指向沙箱根。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn cwd_is_workspace_root() {
         let (d, s) = fixture();

@@ -316,7 +316,12 @@ pub fn glob(
             .strip_prefix(&base)
             .map(|r| r.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if glob_match(&p.pattern, &rel) {
+        // **#223 M3**：`glob_match` 按 `/` 切段，而 `to_string_lossy()` 给的是**平台**
+        // 分隔符（Windows 为 `\`）⇒ 不归一化则 Windows 上恒不匹配（实测
+        // `sub/**/*.txt` 零命中）。只归一化「喂给匹配器的相对路径」，`hits` 里仍是
+        // 平台路径（用户要能直接复制）。
+        let rel_for_match = rel.replace('\\', "/");
+        if glob_match(&p.pattern, &rel_for_match) {
             hits.push(f.display().to_string());
             if hits.len() >= RESULTS_LIMIT {
                 truncated = true;

@@ -764,8 +764,11 @@ mod tests {
                 let p = e.path();
                 if p.is_dir() {
                     walk(&p, out);
+                // **#223 M3**：判据用**归一化**后的路径——Windows 的分隔符是 `\`，
+                // 原 `contains("/src/")` 在 Windows 上恒假 ⇒ 扫描面为 0、断言
+                // 「扫描面过小（0 个源文件）」转红。
                 } else if p.extension().is_some_and(|x| x == "rs")
-                    && p.to_string_lossy().contains("/src/")
+                    && p.to_string_lossy().replace('\\', "/").contains("/src/")
                     && let Ok(s) = std::fs::read_to_string(&p)
                 {
                     out.push((p.to_string_lossy().to_string(), s));

@@ -1262,6 +1262,8 @@ mod tests {
 
     /// **#esc-stop-all**：跨线程 kill——TUI 线程经 `Arc<BgTaskRegistry>` 调
     /// `kill_all_external`，在途任务被终止（进程组收掉），pending 队列清空。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn esc_stop_all_kills_across_threads() {
         let dir = std::env::temp_dir().join("bg-esc-stop-test");
@@ -1300,6 +1302,8 @@ mod tests {
 
     /// **S1（#bg-governance）**：输出**运行中实时落盘**——任务还在跑就能读到已产出的内容；
     /// 结束后文件含全部输出（增量写入，不丢）。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn s1_output_streamed_to_artifact_while_running() {
         let dir = std::env::temp_dir().join("bg-s1-test");
@@ -1404,6 +1408,8 @@ mod tests {
     /// 旧实现两处缺陷叠加：① 根本没接 `BashConfig.timeout`（ADR-031 m3 是纸面承诺）；
     /// ② 监控线程 `wait_with_output()` 等**管道 EOF** ⇒ 孙进程逃逸时永久不发报告
     /// （业主实测 `bg-7`/`bg-10` 从未回报）。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn p0_3_timeout_emits_task_finished_with_124() {
         let dir = std::env::temp_dir().join("bg-p03-test");
@@ -1541,6 +1547,8 @@ mod tests {
     /// [`DeathCause::KilledByUs`]（我方主动终止 ≠ 任务自身失败；旧形态报 signal 15
     /// 并被计入异常连击 ⇒ 「机器资源」误报）。「信号死因给信号号」的覆盖由
     /// [`tc_bgt_2_2_two_real_signal_deaths_still_escalate`]（真实自杀路径）承担。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn s2_signal_death_records_signal_cause() {
         let dir = std::env::temp_dir().join("bg-s2-sig-test");
@@ -1681,6 +1689,8 @@ mod tests {
     /// 映射说明：`BackgroundTaskOrphaned` **事件**派发本身由 `run.rs` 的
     /// `adr031_bg_task_orphaned_on_finish` 覆盖；本例补的是「归因标记」面——孤儿的
     /// 终态（TaskFinished）必须可与「任务自身失败」区分（旧形态报 signal 15）。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn tc_bgt_1_1_run_end_kill_attributed_to_us() {
         let dir = std::env::temp_dir().join("bg-tcbgt11-test");
@@ -1715,6 +1725,8 @@ mod tests {
 
     /// **#224 TC-BGT-2-1（AC-2）**：连续两次「Run 结束清理杀」（真实路径，非注入计数）
     /// ⇒ 连击 0、不升级、通知任何一行不含「机器资源」——误报从源头消除。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn tc_bgt_2_1_two_run_end_kills_do_not_escalate() {
         let dir = std::env::temp_dir().join("bg-tcbgt21-test");
@@ -1759,6 +1771,8 @@ mod tests {
 
     /// **#224 TC-BGT-2-2（AC-2）**：连续两次**真实**异常死亡（任务自杀 signal 9，
     /// 不经我方 kill 通道 ⇒ 不标记）⇒ 连击 2、照常升级——既有行为不回退。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn tc_bgt_2_2_two_real_signal_deaths_still_escalate() {
         let dir = std::env::temp_dir().join("bg-tcbgt22-test");
@@ -1916,6 +1930,8 @@ mod tests {
 
     /// S3 验收①（backlog 逐字）：`maxRssMb=1` 跑 `yes > /dev/null` ⇒ 任务被杀、
     /// 死因 = `ResourceLimit`、exit_code = 137（128+9 惯例）。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn s3_rss_limit_kills_group_with_resource_cause() {
         let dir = std::env::temp_dir().join("bg-s3-rss-test");
@@ -1974,6 +1990,8 @@ mod tests {
     }
 
     /// S3 验收③：CPU 秒上限生效（`yes` 吃满 CPU ⇒ 累计 CPU 超 1s 被整组杀）。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn s3_cpu_limit_kills_group() {
         let dir = std::env::temp_dir().join("bg-s3-cpu-test");
@@ -2140,6 +2158,8 @@ mod t_f2_collect_bound {
 
     /// #221 复审 F-2（blocker）：后台任务产生远超事件上限的输出时，
     /// `summary` 必须被封顶（不能把整份输出塞进完成事件）。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn t_f2_summary_is_bounded_for_huge_output() {
         let dir = tempfile::tempdir().expect("tmpdir");

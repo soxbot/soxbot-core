@@ -984,6 +984,10 @@ mod tests {
     }
 
     /// Io 分支（ENOTDIR）：以文件为路径组件穿透 ⇒ Io 结构化错误。
+    ///
+    /// **#223 M3**：Windows 上 `fs::read("f.txt/inner")` 报 **NotFound**（而非 Unix 的
+    /// ENOTDIR ⇒ Io）——同一路径穿透在两平台落到不同 `ErrorKind`。断言按平台取期望值
+    /// （不是放宽断言：两侧都断言**确切的**结构化错误码）。
     #[test]
     fn read_through_file_component_is_io_error() {
         let (_d, s) = fixture();
@@ -1004,7 +1008,12 @@ mod tests {
             },
         )
         .expect_err("ENOTDIR");
-        assert_eq!(err.code, ToolErrorCode::Io);
+        let expected = if cfg!(windows) {
+            ToolErrorCode::NotFound
+        } else {
+            ToolErrorCode::Io
+        };
+        assert_eq!(err.code, expected);
     }
 
     /// edit：目标文件不存在 ⇒ NotFound（区别于 old_text 无匹配的 EditNotFound）。
@@ -1024,6 +1033,8 @@ mod tests {
     }
 
     /// edit：以文件为路径组件穿透 ⇒ Io（read_to_string 的非 NotFound 分支）。
+    ///
+    /// **#223 M3**：同 `read_through_file_component_is_io_error`——Windows 报 NotFound。
     #[test]
     fn edit_through_file_component_is_io_error() {
         let (_d, s) = fixture();
@@ -1044,7 +1055,12 @@ mod tests {
             },
         )
         .expect_err("ENOTDIR");
-        assert_eq!(err.code, ToolErrorCode::Io);
+        let expected = if cfg!(windows) {
+            ToolErrorCode::NotFound
+        } else {
+            ToolErrorCode::Io
+        };
+        assert_eq!(err.code, expected);
     }
 
     /// list：目录不存在 ⇒ NotFound；路径是文件 ⇒ Io（read_dir ENOTDIR）。

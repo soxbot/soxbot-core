@@ -1219,6 +1219,7 @@ dependencies = [
 name = "soxbot-core"
 version = "0.13.0"
 dependencies = [
+ "getrandom 0.4.3",
  "image",
  "regex",
  "rquickjs",

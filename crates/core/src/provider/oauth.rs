@@ -221,14 +221,36 @@ pub fn pkce_pair() -> Result<PkcePair, OAuthError> {
 
 /// 随机 `code_verifier`（43 字符 base64url）。
 ///
+/// **随机源（#223 M3 跨平台）**：
+/// * **Unix**：`/dev/urandom`（macOS/Linux 都有）。
+/// * **Windows**：`getrandom::fill`（`RtlGenRandom` / `ProcessPrng` 的 Rust 绑定；
+///   Windows 上**没有** `/dev/urandom` —— 原实现硬编码该路径，OAuth 在 Windows 上
+///   必然失败（实测：`no cryptographic randomness: The system cannot find the path
+///   specified. (os error 3)`）。
+///
+/// 两条路都是 **OS 级 CSPRNG**，失败一律 fail-closed 返回 `Err`；绝不降级到时间/pid
+/// 派生的弱随机（0.11.1 评审 round 3 BLOCKER）。
+///
 /// # Errors
 /// 系统随机源不可用（[`OAuthError::Random`]）——**不降级**为弱随机。
 pub fn fresh_verifier() -> Result<String, OAuthError> {
     let mut buf = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .map_err(|e| OAuthError::Random(e.to_string()))?;
+    fill_random(&mut buf).map_err(|e| OAuthError::Random(e.to_string()))?;
     Ok(base64url_encode_nopad(&buf))
+}
+
+/// 用 OS 的密码学随机源填满 `buf`（跨平台，#223 M3）。
+///
+/// Unix 走 `/dev/urandom`（保持既有实现与既有回归守卫），非 Unix 走 `getrandom`。
+#[cfg(unix)]
+fn fill_random(buf: &mut [u8]) -> std::io::Result<()> {
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf))
+}
+
+/// Windows：`getrandom::fill` 直读 OS CSPRNG（无 `/dev/urandom`）。
+#[cfg(not(unix))]
+fn fill_random(buf: &mut [u8]) -> std::io::Result<()> {
+    getrandom::fill(buf).map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 /// 从 HTTP 回调请求行里取 query 参数（`GET /callback?code=…&state=… HTTP/1.1`）。

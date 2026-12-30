@@ -848,10 +848,11 @@ mod tests {
             name: "test:必败 v3→v4".into(),
             apply: |_conn| Err("故意失败".into()),
         };
-        let conn = Connection::open(SessionStore::db_path(&dir)).expect("open");
+        // **#223 M3**：不在此处另开一条 `Connection` ——Windows 上「已打开的文件」会锁住
+        // `rename`（回滚把 .bak 还原成 index.db 时报 `PermissionDenied`），而 Unix 允许
+        // rename 已打开文件 ⇒ macOS 上碰巧过。`open_index_connection` 自己开会话连接。
         let err = crate::session::store::open_index_connection(&dir, None, &[bad])
             .expect_err("必须失败");
-        drop(conn);
         assert!(
             matches!(
                 err,

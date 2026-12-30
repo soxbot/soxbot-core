@@ -1448,7 +1448,10 @@ The following capabilities are the actions available in this session. Each state
             vec![
                 ContextItem::new(
                     ContextSourceKind::ProjectInstructions,
-                    &root.join("sub/AGENTS.md").display().to_string(),
+                    // **#223 M3**：用 `join("sub").join(..)` 而非 `join("sub/AGENTS.md")`——
+                    // 后者在 Windows 上产出混斜杠 `…\root\sub/AGENTS.md`，与 discovery
+                    // （纯平台分隔符）的 `source_id` 不等 ⇒ provenance 行对不上、判据转红。
+                    &root.join("sub").join("AGENTS.md").display().to_string(),
                     "内层规则\n",
                     0,
                 )

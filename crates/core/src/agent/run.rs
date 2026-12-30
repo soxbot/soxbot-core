@@ -3480,6 +3480,8 @@ mod tests {
     }
 
     /// ADR-031 D2：后台任务完成注入——非重试轮 try_recv → 注入 task.finished（Role::User + is_tool_output=true）。
+    #[cfg(unix)]
+    // #223 M3（Windows port）：依赖 POSIX shell 语义（sh 命令 / 信号 / 管道 / 退出码），Windows 的 shell 是 PowerShell ⇒ 仅 Unix。
     #[test]
     fn adr031_bg_task_finished_injected() {
         let (_d, sandbox) = fixture();

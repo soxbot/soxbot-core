@@ -303,12 +303,17 @@ mod tests {
     }
 
     /// symlink 指向 workspace 外 ⇒ 解析后判定拒绝（裁定 #1：防符号链接逃逸）。
+    ///
+    /// **#223 M3**：仅 Unix —— Windows 建 symlink 需管理员权限或开发者模式
+    /// （`symlink_dir` 会 `PermissionDenied`），而本测试的要件就是「真的建出符号链接」。
+    /// Windows 侧该语义由 `ensure_inside` 的 `canonicalize` 路径同样覆盖，但无法在此
+    /// 无特权地造出夹具 ⇒ 标 `cfg(unix)` 而不是静默跳过。
+    #[cfg(unix)]
     #[test]
     fn symlink_escape_rejected() {
         let (d, s) = fixture();
         let outside = tempfile::tempdir().expect("外部 tmpdir");
         std::fs::write(outside.path().join("secret.txt"), "x").expect("外部文件");
-        #[cfg(unix)]
         std::os::unix::fs::symlink(outside.path(), d.path().join("link")).expect("symlink");
         let err = s
             .ensure_inside(Path::new("link/secret.txt"))

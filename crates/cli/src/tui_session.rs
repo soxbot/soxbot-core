@@ -15373,6 +15373,26 @@ mod tests {
         on_resize_calls: std::sync::Mutex<u32>,
         /// **D-56**：收到的硬件光标提示（搜索框内光标用；`None` = 回到帧推导）。
         cursor_hints: std::sync::Mutex<Vec<Option<(usize, usize)>>>,
+        /// **#223 M3（Windows port）**：**键序号门**——`(起始键序号, 标志)`。
+        ///
+        /// 根因：Mock 按帧交付键，而 runner 在**独立线程**里跑。macOS 上调度快，
+        /// 「run 开始/结束」与「下一枚键被交付」的先后**碰巧**总是对的；Windows 上
+        /// 调度慢，先后就反过来 ⇒ 同一份断言在 Windows 上转红。这是「时序巧合，非
+        /// 契约」的一类缺陷（与 `startup_gate` 注释里描述的同源）。
+        ///
+        /// 两种用法（都是把「run 的某个时刻」变成可观测条件，**不放宽任何断言**）：
+        /// * **等 run 开始**——`slash_new_during_run_takes_effect_immediately` /
+        ///   `slash_spawn_role_gate_and_usage_arms`：普通消息提交后的键要等 runner
+        ///   真的被进入才交付（否则 `/quit` 先到，run 根本没跑，`goals` 为空 /
+        ///   `runner_touched` 为假）。
+        /// * **等 run 结束**——`slash_arm_deep_sweep`：run 之后的 `/session` `/tree`
+        ///   要等 runner 跑完才交付（否则被当成「运行中斜杠」入队，实测帧里是
+        ///   「排队中（第 2 位）」而断言要的是 `/session` 的单会话详察）。
+        ///
+        /// 语义：键序号 >= `start_index` 时，标志为 false 则**不交付**。
+        key_gate: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
+        /// 已交付的键数（`post_run_gate` 的序号比较基准）。
+        keys_delivered: std::sync::atomic::AtomicUsize,
     }
     impl MockBackend {
         pub(super) fn new(keys: Vec<Key>, exit_when_idle: bool) -> Self {
@@ -15422,6 +15442,8 @@ mod tests {
                 startup_gate: None,
                 on_resize_calls: std::sync::Mutex::new(0),
                 cursor_hints: std::sync::Mutex::new(Vec::new()),
+                key_gate: None,
+                keys_delivered: std::sync::atomic::AtomicUsize::new(0),
                 // #166-block 块驱动统一：MockBackend 缺省也走全屏（与生产缺省一致）
                 fullscreen: true,
                 docs: std::sync::Mutex::new(Vec::new()),
@@ -15456,6 +15478,18 @@ mod tests {
             gate: Arc<std::sync::atomic::AtomicBool>,
         ) -> Self {
             self.startup_gate = Some(gate);
+            self
+        }
+
+        /// **#223 M3**：`start_index` 起的键要等 `gate` 为真才交付。
+        ///
+        /// 见 [`Self::key_gate`] 的根因说明与两种用法（等 run 开始 / 等 run 结束）。
+        pub(super) fn with_key_gate(
+            mut self,
+            start_index: usize,
+            gate: Arc<std::sync::atomic::AtomicBool>,
+        ) -> Self {
+            self.key_gate = Some((start_index, gate));
             self
         }
 
@@ -15514,6 +15548,16 @@ mod tests {
             if matches!(k, Key::Esc)
                 && let Some(g) = &self.startup_gate
                 && !g.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return false;
+            }
+            // **#223 M3** 键序号门：序号 >= 起始线时，标志为假 ⇒ 不交付。
+            if let Some((start, gate)) = &self.key_gate
+                && self
+                    .keys_delivered
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    >= *start
+                && !gate.load(std::sync::atomic::Ordering::SeqCst)
             {
                 return false;
             }
@@ -15843,6 +15887,9 @@ mod tests {
                     {
                         *self.size_cur.lock().unwrap() = next;
                     }
+                    // **#223 M3**：交付计数（`key_gate` 的序号比较基准）。
+                    self.keys_delivered
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     return Ok(Some(k));
                 }
             }
@@ -17266,8 +17313,15 @@ mod tests {
         let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(paths.root(), ws.path());
         let runner_touched = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let touched2 = Arc::clone(&runner_touched);
+        // **#223 M3**：`/quit` 起的键要等 runner 真的被进入才交付。根因见
+        // [`MockBackend::key_gate`]：Mock 按帧交付键而 runner 在独立线程里跑，
+        // Windows 上调度慢 ⇒ `/quit` 先到、run 根本没跑（`runner_touched` 为假而
+        // 断言要它为真）。键序号 36 = 三条 `/spawn` 用法臂 33 枚 + `你好` 2 枚 + Enter。
+        let run_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let run_started_t = Arc::clone(&run_started);
         let runner: Arc<RunFn> = Arc::new(move |_g, _at, _p, _c, _oe, _ask| {
             touched2.store(true, std::sync::atomic::Ordering::SeqCst);
+            run_started_t.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
@@ -17288,7 +17342,8 @@ mod tests {
         keys.push(Key::Enter);
         keys.extend(text_keys("/quit"));
         keys.push(Key::Enter);
-        let mut backend = MockBackend::new(keys, true).regular();
+        let mut backend =
+            MockBackend::new(keys, true).regular().with_key_gate(36, Arc::clone(&run_started));
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -17759,8 +17814,15 @@ mod tests {
         let skill_roots = soxbot_core::prompt::SkillRoots::from_layout(paths.root(), ws.path());
         let runner_touched = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let touched2 = Arc::clone(&runner_touched);
+        // **#223 M3**：`/quit` 要等 runner 真的被进入才交付。根因见
+        // [`MockBackend::key_gate`]：Mock 按帧交付键而 runner 在独立线程里跑，
+        // Windows 上调度慢 ⇒ `/quit` 先到、run 根本没跑（`普通消息必须触达主 runner`
+        // 断言转红）。键序号 62 = 六条 fail-loud 命令 59 枚 + `你好` 2 枚 + Enter。
+        let run_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let run_started_t = Arc::clone(&run_started);
         let runner: Arc<RunFn> = Arc::new(move |_g, _at, _p, _c, _oe, _ask| {
             touched2.store(true, std::sync::atomic::Ordering::SeqCst);
+            run_started_t.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
                 session_id: String::new(),
                 compact_cost_tokens: 0,
@@ -17791,7 +17853,13 @@ mod tests {
         keys.push(Key::Enter);
         keys.extend(text_keys("/quit"));
         keys.push(Key::Enter);
-        let mut backend = MockBackend::new(keys, true).regular();
+        // **#223 M3**：`/quit` 要等 runner 真的被进入才交付。根因见
+        // [`MockBackend::key_gate`]：Mock 按帧交付键而 runner 在独立线程里跑，
+        // Windows 上调度慢 ⇒ `/quit` 先到、run 根本没跑（`普通消息必须触达主 runner`
+        // 断言转红）。键序号 62 = 六条 fail-loud 命令 59 枚 + `你好` 2 枚 + Enter。
+        let run_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut backend =
+            MockBackend::new(keys, true).regular().with_key_gate(62, Arc::clone(&run_started));
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
@@ -17905,6 +17973,11 @@ mod tests {
     /// `join(" ")` 重组，多行被压成一行（#149 P4a 引入）。
     #[test]
     fn multiline_input_preserves_newlines_in_goal_and_echo() {
+        // **#223 M3**：`CtrlC` 要等 runner 真的被进入才交付。根因见
+        // [`MockBackend::key_gate`]：Mock 按帧交付键而 runner 在独立线程里跑，
+        // Windows 上调度慢 ⇒ `CtrlC` 先到、run 根本没跑（`goal 应保留换行` 断言
+        // 拿到空列表）。键序号 8 = `第一行` 3 枚 + `\n` 1 枚 + `第二行` 3 枚 + Enter。
+        let run_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut backend = MockBackend::new(
             text_keys("第一行")
                 .into_iter()
@@ -17913,7 +17986,8 @@ mod tests {
                 .chain([Key::Enter, Key::CtrlC])
                 .collect(),
             true,
-        );
+        )
+        .with_key_gate(8, Arc::clone(&run_started));
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
@@ -17927,7 +18001,9 @@ mod tests {
         let goal_seen: Arc<std::sync::Mutex<Vec<String>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let goal_seen2 = Arc::clone(&goal_seen);
+        let run_started_t = Arc::clone(&run_started);
         let runner: Arc<RunFn> = Arc::new(move |goal, _at, _auto, _cancel, on_event, _ask| {
+            run_started_t.store(true, std::sync::atomic::Ordering::SeqCst);
             goal_seen2.lock().expect("goal cell").push(goal.to_string());
             on_event(&RunEvent::Usage {
                 used: 100,
@@ -19403,6 +19479,9 @@ mod tests {
     #[test]
     /// **#esc-stop-all（2026-11）**：全停——所有在途类别一次取消（计数 = 类别数）；
     /// 空状态 ⇒ 0（不误报）；后台任务经共享注册表置 kill 旗标。
+    // #223 M3（Windows port）：用 `sleep 30` / `kill -9 $$` 等 POSIX shell 命令
+    // 注册后台任务——Windows 的 shell 是 PowerShell（`sleep` 不存在）⇒ 仅 Unix。
+    #[cfg(unix)]
     #[test]
     fn esc_stop_all_cancels_everything() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -21348,6 +21427,13 @@ mod tests {
         // 并发 flake（与 S3 同款根因）：本测断言中文字面量，而 `lang` 是进程级全局 ⇒
         // 必须取锁，否则会读到别的测试写下的 `En`（10 轮 / 16 线程可复现）。
         let _g = crate::tui_style::test_lock_globals();
+        // **#223 M3（Windows port）**：run 之后的门——第 38 枚键（`/session`）起要等
+        // runner 跑完才交付。根因见 [`MockBackend::key_gate`]：runner 在独立线程
+        // 里跑，Mock 按帧交付键；Windows 上线程调度慢 ⇒ 那两枚键会早于 run 完成交付，
+        // 被当成「运行中斜杠」入队（实测帧里是「排队中（第 2 位）」而断言要的是
+        // `/session` 的单会话详察）。macOS 上因调度快碰巧没暴露（同 `startup_gate` 的
+        // 「时序巧合，非契约」）。不放宽任何断言。
+        let run_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut backend = MockBackend::new(
             text_keys("/hotkeys")
                 .into_iter()
@@ -21368,7 +21454,8 @@ mod tests {
                 .chain([Key::Enter])
                 .collect(),
             false,
-        );
+        )
+        .with_key_gate(38, Arc::clone(&run_done));
         let (config, paths, workspace, info, _deps_tmp) = deps();
         // 预置会话库：s1（带节点事件 + 终态）+ s2（空）——/session 列表与 /tree 节点图的真态。
         let store = soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
@@ -21398,11 +21485,15 @@ mod tests {
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let cell_t = session_cell.clone();
+        let run_done_t = Arc::clone(&run_done);
         let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _auto, _cancel, on_event, _ask| {
             on_event(&RunEvent::Finished(
                 soxbot_core::agent::RunOutcome::Succeeded,
             ));
             *cell_t.lock().expect("cell") = Some(sid.clone());
+            // **#223 M3**：run 跑完 ⇒ 开后门，让 `/session` `/tree` 两枚键可以交付
+            // （见 [`MockBackend::key_gate`]）。
+            run_done_t.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(RunOnceOutcome {
                 session_id: sid.clone(),
                 compact_cost_tokens: 0,
@@ -21443,7 +21534,8 @@ mod tests {
         );
         assert!(
             backend.frames_contain("标题：s1"),
-            "/session 单会话详察（当前会话）"
+            "/session 单会话详察（当前会话）｜实际帧：{:?}",
+            backend.frames_text().iter().map(|f| f.chars().take(300).collect::<String>()).collect::<Vec<_>>()
         );
         assert!(backend.frames_contain("节点图（1）"), "tree 节点图行数");
         assert!(backend.frames_contain("✓ n1"), "节点 ✓ 标记");
@@ -22035,6 +22127,7 @@ mod tests {
     #[test]
     fn slash_new_during_run_takes_effect_immediately() {
         let _g = crate::tui_style::test_lock_globals();
+        let run_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut backend = MockBackend::new(
             text_keys("跑一轮")
                 .into_iter()
@@ -22045,15 +22138,22 @@ mod tests {
                 .chain([Key::Enter])
                 .collect(),
             false,
-        );
+        )
+        // **#223 M3**：`/new` 起的键要等 runner 真的被进入才交付。根因见
+        // [`MockBackend::key_gate`]：Mock 按帧交付键而 runner 在独立线程里跑，
+        // Windows 上调度慢 ⇒ `/quit` 先到、run 根本没跑（`goals` 为空而断言要
+        // `["跑一轮"]`）。只把「run 已开始」变成可观测条件，断言原样保留。
+        .with_key_gate(4, Arc::clone(&run_started));
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
         let goals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let goals2 = Arc::clone(&goals);
+        let run_started_t = Arc::clone(&run_started);
         let runner: Arc<RunFn> = Arc::new(move |goal, _at, _p, _cancel, on_event, _ask| {
             goals2.lock().unwrap().push(goal.to_string());
+            run_started_t.store(true, std::sync::atomic::Ordering::SeqCst);
             // runner 慢 300ms ⇒ 保证 `/new` 提交时 running 仍为 Some。
             std::thread::sleep(Duration::from_millis(300));
             on_event(&RunEvent::Finished(
@@ -22559,6 +22659,7 @@ mod tests {
     fn tui4_advisor_tokens_row_in_runs() {
         // 并发 flake（与 S3 同款根因）：断言中文字面量 ⇒ 取全局锁。
         let _g = crate::tui_style::test_lock_globals();
+        let run_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut backend = MockBackend::new(
             text_keys("问")
                 .into_iter()
@@ -22569,7 +22670,12 @@ mod tests {
                 .chain([Key::Enter])
                 .collect(),
             false,
-        );
+        )
+        // **#223 M3**：`/runs` 起的键要等 runner 真的被进入才交付。根因见
+        // [`MockBackend::key_gate`]：Mock 按帧交付键而 runner 在独立线程里跑，
+        // Windows 上调度慢 ⇒ `/runs` 先到，`AdvisingFinished` 还没入流，帧里就没有
+        // 「顾问 token」行。只把「run 已开始」变成可观测条件，断言原样保留。
+        .with_key_gate(2, Arc::clone(&run_started));
         let (config, paths, workspace, info, _deps_tmp) = deps();
         let session_cell = Arc::new(std::sync::Mutex::new(None::<String>));
         let role_cell = Arc::new(std::sync::Mutex::new(None::<String>));
@@ -22579,6 +22685,7 @@ mod tests {
         // mock runner 注入 AdvisingFinished（非零 token）——/runs 单列行数据源。
         let runner: Arc<RunFn> = Arc::new(
             move |_g, _a, _p, _c, on_event: &mut dyn FnMut(&RunEvent), _k| {
+                run_started.store(true, std::sync::atomic::Ordering::SeqCst);
                 on_event(&RunEvent::AdvisingFinished {
                     model: "jingyuan/glm-5.3".to_string(),
                     status: soxbot_core::agent::advisor::AdvisorStatus::Reviewed,
@@ -26217,6 +26324,9 @@ mod tests {
     ///
     /// 真实路径：两个自杀任务（signal 9，非我方 kill）⇒ 连击 2 ⇒ 升级行必现。
     /// 反向验证（修复前代码上实跑转红，挂在「帧内裸换行」断言）：✅ 2026-12-27。
+    // #223 M3（Windows port）：用 `sleep 30` / `kill -9 $$` 等 POSIX shell 命令
+    // 注册后台任务——Windows 的 shell 是 PowerShell（`sleep` 不存在）⇒ 仅 Unix。
+    #[cfg(unix)]
     #[test]
     fn tc_bgt_3_2_notice_lines_are_separate_frame_lines() {
         let _g = crate::tui_style::test_lock_globals();
@@ -26291,6 +26401,9 @@ mod tests {
     /// **#224**：`drain_bg_notices` 分级映射的**真实路径**——全正常 ⇒ 绿线；
     /// 仅我方终止（Run 结束清理序列杀）⇒ 黄线（取消类）。红线（真实异常）由
     /// TC-BGT-3-2 覆盖；本例补 Ok/Warn 两态 + 死因标签「由 soxbot 主动终止」。
+    // #223 M3（Windows port）：用 `sleep 30` / `kill -9 $$` 等 POSIX shell 命令
+    // 注册后台任务——Windows 的 shell 是 PowerShell（`sleep` 不存在）⇒ 仅 Unix。
+    #[cfg(unix)]
     #[test]
     fn tc_bgt_drain_maps_severity_to_ring_colors() {
         let dir = std::env::temp_dir().join("bg-tcbgt-drain-test");
@@ -29218,11 +29331,19 @@ mod session_cli_tests {
         let seen2 = Arc::clone(&seen);
         let mut keys = text_keys("看 @RE");
         keys.extend([Key::Enter, Key::Enter, Key::CtrlC]);
-        let mut backend = MockBackend::new(keys, false);
+        // **#223 M3**：`CtrlC` 要等 runner 真的被进入才交付。根因见
+        // [`MockBackend::key_gate`]：Mock 按帧交付键而 runner 在独立线程里跑，
+        // Windows 上调度慢 ⇒ `CtrlC` 先到、run 根本没跑（`runner 应被调用` 断言转红）。
+        // 键序号 7 = `看 @RE` 5 枚 + 两枚 Enter。
+        let run_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut backend =
+            MockBackend::new(keys, false).with_key_gate(7, Arc::clone(&run_started));
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let run_started_t = Arc::clone(&run_started);
         let runner: Arc<RunFn> = Arc::new(move |goal, at, _p, _c, _e, _a| {
+            run_started_t.store(true, std::sync::atomic::Ordering::SeqCst);
             *seen2.lock().unwrap() = Some((goal.to_string(), at.to_vec()));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
@@ -29373,11 +29494,19 @@ mod session_cli_tests {
         keys.extend(text_keys("@README.md 描述这个文件"));
         keys.push(Key::Enter);
         keys.push(Key::CtrlC);
-        let mut backend = MockBackend::new(keys, false);
+        // **#223 M3**：`CtrlC` 要等 runner 真的被进入才交付。根因见
+        // [`MockBackend::key_gate`]：Mock 按帧交付键而 runner 在独立线程里跑，
+        // Windows 上调度慢 ⇒ `CtrlC` 先到、run 根本没跑（`runner 必须被调用` 断言转红）。
+        // 键序号 18 = `@README.md 描述这个文件` 17 枚 + Enter。
+        let run_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut backend =
+            MockBackend::new(keys, false).with_key_gate(18, Arc::clone(&run_started));
         let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
         let (ans_tx, _ans_rx) =
             std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let run_started_t = Arc::clone(&run_started);
         let runner: Arc<RunFn> = Arc::new(move |goal, at, _p, _c, _e, _a| {
+            run_started_t.store(true, std::sync::atomic::Ordering::SeqCst);
             *seen2.lock().expect("锁") = Some((goal.to_string(), at.to_vec()));
             Ok(RunOnceOutcome {
                 session_id: String::new(),
@@ -32416,6 +32545,9 @@ mod ice_s2_tests {
     /// 出队门起新 Run（模型收到死因 + 摘要；「等报告回来再继续」成为可兑现的承诺）。
     /// 时序无竞态：任务在 `run_tui` 启动**前**注册并等待完成（完成事件早已在队列），
     /// D2 块只在完全空闲时消费；退出预算（8 帧真空闲 + 60ms）远大于唤醒所需 1-2 帧。
+    // #223 M3（Windows port）：用 `sleep 30` / `kill -9 $$` 等 POSIX shell 命令
+    // 注册后台任务——Windows 的 shell 是 PowerShell（`sleep` 不存在）⇒ 仅 Unix。
+    #[cfg(unix)]
     #[test]
     fn bg_completion_wakes_idle_session() {
         let dir = std::env::temp_dir().join("bg-wake-idle-test");
@@ -32712,6 +32844,9 @@ mod ice_s2_tests {
 
     /// **#227 D2**：`KilledByUs` 终态不唤醒（我方清理的预期终态）；消费后空出 slot
     /// 须提升 pending 任务（`try_promote`），被提升任务的真终态再唤醒会话。
+    // #223 M3（Windows port）：用 `sleep 30` / `kill -9 $$` 等 POSIX shell 命令
+    // 注册后台任务——Windows 的 shell 是 PowerShell（`sleep` 不存在）⇒ 仅 Unix。
+    #[cfg(unix)]
     #[test]
     fn bg_killed_by_us_does_not_wake_but_promotes_pending() {
         let dir = std::env::temp_dir().join("bg-wake-killed-test");
