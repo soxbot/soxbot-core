@@ -110,13 +110,22 @@ fn serve_forever_at(
     rt.block_on(async move {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         // 信号哨兵任务：SIGTERM / ctrl_c ⇒ 触发停机（serve 循环 draining）。
+        // Windows（#223 M2）没有 SIGTERM（tokio::signal::unix 在那边不存在），
+        // 只监听 ctrl_c（Ctrl+C / Ctrl+Break 的控制台关闭由 OS 直接终止进程）。
         tokio::spawn(async move {
-            let mut term =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .expect("SIGTERM handler");
-            tokio::select! {
-                _ = term.recv() => {},
-                _ = tokio::signal::ctrl_c() => {},
+            #[cfg(unix)]
+            {
+                let mut term =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                        .expect("SIGTERM handler");
+                tokio::select! {
+                    _ = term.recv() => {},
+                    _ = tokio::signal::ctrl_c() => {},
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = tokio::signal::ctrl_c().await;
             }
             let _ = shutdown_tx.send(true);
         });

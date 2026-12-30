@@ -367,9 +367,10 @@ impl SessionStore {
             .truncate(false)
             .open(lock_path)
             .ok()?;
-        // 阻塞式独占（工作区 `unsafe_code = "forbid"` ⇒ 走 rustix 而非 libc）。
+        // 阻塞式独占（工作区 `unsafe_code = "forbid"` ⇒ 不直调 libc）。
+        // 用标准库 `File::lock`（#223 M3：跨平台；Unix 底层即 flock，Windows 为 LockFileEx）。
         // 只在首开路径使用，且临界区很短（建表 + 写 schema_version），可接受阻塞。
-        rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive).ok()?;
+        f.lock().ok()?;
         Some(f)
     }
 

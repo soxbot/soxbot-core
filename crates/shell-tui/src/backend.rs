@@ -367,6 +367,10 @@ fn osc_swallow_step(
 /// 临时置 stdin 非阻塞（#112-P6f）：rustix 安全封装（workspace `unsafe_code =
 /// "forbid"` ⇒ 不直调 libc）。用于 OSC 应答排干——避免阻塞读挂死，也避免
 /// crossterm 事件源抢先吃掉字节后再以按键形式吐回。
+///
+/// Windows 没有「置 fd 非阻塞」这一步（#223 M3）：那边由 `drain_osc` 的
+/// `#[cfg(windows)]` 分支直接退化为不读（见该函数注释）。
+#[cfg(unix)]
 fn set_stdin_nonblocking(on: bool) -> std::io::Result<()> {
     rustix::io::ioctl_fionbio(std::io::stdin(), on).map_err(std::io::Error::other)
 }
@@ -1237,6 +1241,19 @@ impl Terminal {
 
     /// #112-P5c：非阻塞泵 stdin 原始字节 → 增量 OSC 解析器（跨 poll 累积）。
     /// 返回累计完整响应（foreground/background/palette）——未完整则 None。
+    ///
+    /// **Windows（#223 M3）**：Windows 控制台不走「fd 非阻塞直读」这条路（没有
+    /// `ioctl(FIONBIO)` 这种通道，应答是控制台输入记录而不是字节流）。本轮退化为
+    /// **不读、立即返回 `Ok(None)`**——调用方（`main.rs`）对「终端不答」已有治理
+    /// （system 主题落暗色保可用），因此行为是「Windows 上用缺省暗色主题」而不是
+    /// 挂死或误读。这是**显式降级**，不是静默失败。
+    #[cfg(not(unix))]
+    pub fn drain_osc(&mut self, acc: &mut OscAccumulator) -> std::io::Result<Option<OscColors>> {
+        let _ = acc;
+        Ok(None)
+    }
+
+    #[cfg(unix)]
     pub fn drain_osc(&mut self, acc: &mut OscAccumulator) -> std::io::Result<Option<OscColors>> {
         // ★ #112-P6f 关键修：stdin 在 raw 模式下**仍是阻塞**的（crossterm raw mode
         //   只改 termios 的 ICANON/ECHO，未设 O_NONBLOCK）——原实现直接

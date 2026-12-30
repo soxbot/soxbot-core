@@ -92,19 +92,20 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 /// 建临时 SOXBOT_HOME：config.json（defaultProvider=mock）+ models.json
 /// （baseUrl → mock 端口；apiKey=$MOCK_KEY——R13 禁明文，引用 env）。
 fn make_home(dir: &std::path::Path, port: u16) {
+    // #223 M3：路径必须按 JSON 转义（Windows 路径含反斜杠）。
     let config = format!(
         r#"{{
   "schema_version": 1,
   "defaultProvider": "mock",
   "defaultModel": "test-model",
   "defaultThinkingLevel": "off",
-  "sessionDir": "{}",
+  "sessionDir": {},
   "approval": {{ "mode": "ask" }},
   "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
-  "logging": {{ "level": "info", "dir": "{}" }}
+  "logging": {{ "level": "info", "dir": {} }}
 }}"#,
-        dir.join("sessions").display(),
-        dir.join("logs").display()
+        serde_json::Value::String(dir.join("sessions").display().to_string()),
+        serde_json::Value::String(dir.join("logs").display().to_string())
     );
     let models = format!(
         r#"{{

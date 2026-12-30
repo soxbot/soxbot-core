@@ -15,8 +15,17 @@ workspace = true
 soxbot-protocol = { path = "../protocol" }
 # T7（Issue #79）：终端事件/AlternateScreen/resize；unicode-width 处理 CJK 宽度（§4.12 风险表）
 crossterm = "=0.29.0"
-# #112-P5c：OSC 配色查询非阻塞读（安全封装；workspace forbid unsafe）
-rustix = { version = "=1.1.5", features = ["std", "termios"] }
 unicode-width = "=0.2.2"
 # backlog#8/#9：UAX#29 词边界（pi Intl.Segmenter 等价；ASCII 面实测等价，D-57 变更）
 unicode-segmentation = "=1.13.3"
+
+# #112-P5c：OSC 配色查询非阻塞读（安全封装；workspace forbid unsafe）
+# #223 M3：仅 Unix——Windows 上 OSC 应答不走「fd 非阻塞直读」这条路（见 backend::drain_osc）
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.5", features = ["std", "termios"] }
+
+# #223 M3：Windows 控制台模式（关回显）。crossterm 的传递依赖，这里显式引入以便
+# `secret::EchoGuard` 在 Windows 上走安全封装（`unsafe_code = "forbid"` 下不直调 WinAPI）。
+# 外部依赖登记见 ADR-017 台账。
+[target.'cfg(windows)'.dependencies]
+crossterm_winapi = "=0.9.1"

@@ -453,9 +453,9 @@ mod tests2 {
             )
             .expect("写历史");
         let cfg_json = format!(
-            r#"{{"schema_version":1,"defaultProvider":"mock","defaultModel":"m1","defaultThinkingLevel":"off","advisorModel":"mock/m1","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
-            root.join("sessions").display(),
-            root.join("logs").display()
+            r#"{{"schema_version":1,"defaultProvider":"mock","defaultModel":"m1","defaultThinkingLevel":"off","advisorModel":"mock/m1","sessionDir":{},"approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":{}}}}}"#,
+            serde_json::Value::String(root.join("sessions").display().to_string()),
+            serde_json::Value::String(root.join("logs").display().to_string())
         );
         let config = std::sync::Arc::new(
             soxbot_runtime::config::Config::from_json_validated(&cfg_json).expect("测试配置应合法"),
@@ -552,9 +552,9 @@ mod tests2 {
         )
         .expect("写 models.json");
         let cfg_json = format!(
-            r#"{{"schema_version":1,"defaultProvider":"mock","defaultModel":"m1","defaultThinkingLevel":"off","advisorModel":"mock/m1","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
-            root.join("sessions").display(),
-            root.join("logs").display()
+            r#"{{"schema_version":1,"defaultProvider":"mock","defaultModel":"m1","defaultThinkingLevel":"off","advisorModel":"mock/m1","sessionDir":{},"approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":{}}}}}"#,
+            serde_json::Value::String(root.join("sessions").display().to_string()),
+            serde_json::Value::String(root.join("logs").display().to_string())
         );
         let config = std::sync::Arc::new(
             soxbot_runtime::config::Config::from_json_validated(&cfg_json).expect("测试配置应合法"),

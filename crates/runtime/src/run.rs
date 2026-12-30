@@ -7240,6 +7240,9 @@ mod tests {
     /// #174 T3（AC-4 实测）：多 MCP server（3 × 12 工具 = 36 条 ≥ 30）——
     /// **前后对比留证**：全量注入 vs deferred 治理后的段大小 + 阈值 fail-closed。
     /// 记录写入 fastlane 记账行（实测数值断言钉在本测）。
+    ///
+    /// #223 M3：fixture 是 `#!/bin/sh` 脚本 + chmod 0755 ⇒ 仅 Unix。
+    #[cfg(unix)]
     #[test]
     fn t174_ac4_multi_mcp_section_size_measured() {
         use std::os::unix::fs::PermissionsExt;
@@ -13650,6 +13653,9 @@ data: [DONE]\n\n";
     }
 
     /// #108-T3：装配缝——Some ⇒ MCP 条目入注册表且 execute 路由（sh fixture 真子进程）。
+    ///
+    /// #223 M3：fixture 是 `#!/bin/sh` 脚本 + chmod 0755 ⇒ 仅 Unix。
+    #[cfg(unix)]
     #[test]
     fn t3_assemble_registry_bridges_mcp() {
         use soxbot_core::mcp::{McpPool, McpServerSpec};

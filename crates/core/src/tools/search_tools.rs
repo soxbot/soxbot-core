@@ -380,6 +380,9 @@ mod tests {
 
     /// #108-T8 波15：grep 防御矩阵（空 pattern/单文件二进制 NotUtf8/目录二进制跳过/
     /// 不可读跳过/200 截断）+ glob 尾星匹配 + walk 子目录递归。
+    ///
+    /// #223 M3：含 `chmod 000` 造不可读文件（POSIX 语义）⇒ 仅 Unix。
+    #[cfg(unix)]
     #[test]
     fn t8_grep_defense_and_glob_walk_arms() {
         let d = tempfile::tempdir().expect("tmpdir");

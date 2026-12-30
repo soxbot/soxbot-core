@@ -4,16 +4,16 @@
 //! * **E1**：`flock` 独占锁（随进程退出自动释放）**+ socket 探测双保险**（socket 探测在 `lifecycle`）。
 //! * **E2**：锁文件**残留**但 `flock` 可获取 ⇒ 视为 **stale**，**直接接管**并记录一条 warning。
 //!
-//! 实现约束：工作区 `unsafe_code = "forbid"` ⇒ 不得直接调 `libc::flock`，用 `rustix::fs::flock`。
+//! 实现约束：工作区 `unsafe_code = "forbid"` ⇒ 不得直接调 `libc::flock`；
+//! 用标准库 `File::try_lock`（#223 M3：跨平台 —— Unix 上底层即 `flock`，Windows 上为
+//! `LockFileEx`；实测 std 的 `try_lock` 与 rustix 的 `flock` 互斥，是同一机制）。
 //!
 //! **语义细节（写死）**：`flock` 锁的是**打开的文件描述**，不是文件名 —— 因此持锁者必须**持有
 //! 文件句柄直到退出**（本类型 Drop 前不释放）；而“锁文件是否为残留”用**创建时刻的既有性**判定：
 //! 打开前文件已存在且本次成功取得锁 ⇒ 上一个持有者已死 ⇒ stale。
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-
-use rustix::fs::FlockOperation;
 
 use crate::error::{IoOp, RuntimeError};
 
@@ -85,7 +85,7 @@ pub fn try_acquire(lock_path: &Path) -> Result<LockOutcome, RuntimeError> {
         .open(lock_path)
         .map_err(|e| RuntimeError::io(IoOp::OpenLockFile, lock_path, e))?;
 
-    match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
+    match file.try_lock() {
         Ok(()) => {
             let lock = ExclusiveLock {
                 file,
@@ -98,13 +98,11 @@ pub fn try_acquire(lock_path: &Path) -> Result<LockOutcome, RuntimeError> {
                 Ok(LockOutcome::Acquired(lock))
             }
         }
-        // EWOULDBLOCK/EAGAIN：锁被其他存活进程持有（rustix 的 Errno 转成了 std::io::Error）。
-        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Ok(LockOutcome::Held),
-        Err(err) => Err(RuntimeError::io(
-            IoOp::AcquireFlock,
-            lock_path,
-            std::io::Error::other(err),
-        )),
+        // WouldBlock：锁被其他存活进程持有（EWOULDBLOCK/EAGAIN 的跨平台形态）。
+        Err(TryLockError::WouldBlock) => Ok(LockOutcome::Held),
+        Err(TryLockError::Error(err)) => {
+            Err(RuntimeError::io(IoOp::AcquireFlock, lock_path, err))
+        }
     }
 }
 

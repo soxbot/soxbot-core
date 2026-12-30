@@ -479,6 +479,10 @@ mod tests {
     }
 
     /// AC-4 执行面：真实子进程——成功（exit 0）+ 载荷经 stdin 送达。
+    // #223 M3（Windows port）：下列 hook 测试直接用 `/bin/sh` 与 shell 脚本（
+    // 写文件 + chmod）——Windows 上没有 `/bin/sh`，hook 的 Windows 命令形态
+    // 属另一格（ADR-121 的 shell 选择只覆盖 shell 工具，不含 hooks）。
+    #[cfg(unix)]
     #[test]
     fn tc_ac4_9_hook_process_success_and_stdin_payload() {
         // cat 从 stdin 读载荷写入临时文件 = 断言「载荷经 stdin 送达」。
@@ -502,6 +506,7 @@ mod tests {
     }
 
     /// AC-4 策略面：非零退出 = 失败（Err）；超时 kill = 失败（Err 且快）。
+    #[cfg(unix)]
     #[test]
     fn tc_ac4_10_hook_failure_and_timeout() {
         // 非零退出。
@@ -520,6 +525,7 @@ mod tests {
     }
 
     /// AC-4 主路径不阻塞：dispatch_async 立即返回（即使 hook 睡 1s）。
+    #[cfg(unix)]
     #[test]
     fn tc_ac4_11_dispatch_async_nonblocking() {
         let specs = parse_hooks_json(
@@ -540,6 +546,7 @@ mod tests {
     }
 
     /// AC-4 注入策略：inject 失败 ⇒ sink 收到注入文本。
+    #[cfg(unix)]
     #[test]
     fn tc_ac4_12_inject_policy_on_failure() {
         let specs = parse_hooks_json(

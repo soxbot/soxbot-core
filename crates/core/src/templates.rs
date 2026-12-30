@@ -220,6 +220,9 @@ mod tests {
         assert_eq!(expand_args("无占位", Some("x")), "无占位");
     }
 
+    // #223 M3（Windows port）：同 `custom_commands` 的 `readdir_denied`——
+    // `chmod 000` 是 POSIX 语义，Windows 上无等价手段 ⇒ 仅 Unix 跑。
+    #[cfg(unix)]
     #[test]
     fn tc_t1_7_readdir_denied_reported() {
         if std::env::var("USER").map(|u| u == "root").unwrap_or(false) {

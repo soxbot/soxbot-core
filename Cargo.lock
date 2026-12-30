@@ -1223,7 +1223,6 @@ dependencies = [
  "regex",
  "rquickjs",
  "rusqlite",
- "rustix",
  "serde",
  "serde_json",
  "soxbot-host",
@@ -1251,7 +1250,6 @@ name = "soxbot-runtime"
 version = "0.13.0"
 dependencies = [
  "prost",
- "rustix",
  "serde",
  "serde_json",
  "soxbot-core",
@@ -1267,6 +1265,7 @@ name = "soxbot-shell-tui"
 version = "0.13.0"
 dependencies = [
  "crossterm",
+ "crossterm_winapi",
  "rustix",
  "soxbot-protocol",
  "unicode-segmentation",

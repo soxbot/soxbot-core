@@ -109,56 +109,89 @@ pub fn probe_alive(endpoint: &Path) -> bool {
     connect(endpoint).is_ok()
 }
 
-// ── 非 Unix（M2 未做）──────────────────────────────────────────────────────
+// ── 非 Unix（#223 M2：回环 TCP + 端点端口文件）───────────────────────────────
 
-/// 非 Unix 平台的传输：**M2 未实现**。
+/// 非 Unix 平台的传输：**回环 TCP**（`127.0.0.1:0` 临时端口），端口号写入端点文件。
 ///
-/// 这里刻意只提供「明确失败」的实现，而不是留空或让编译失败：
-/// * 调用方（同步客户端 / 服务端 / 探活）无需 `cfg`；
-/// * 失败是**显式**的（`ErrorKind::Unsupported` + 说明指向 #223 M2），不静默；
-/// * 依赖本 crate 的非 Unix 构建因此在本模块层面能编过（其余 crate 面另属 M4）。
+/// ## 为什么是回环 TCP 而不是命名管道
+///
+/// 服务端 `accept` 循环与客户端要的都是「字节流 + `set_read_timeout`」——
+/// `TcpStream` 两者天然具备，且 `tokio::net::TcpListener::accept` 的产出形状
+/// （`(stream, addr)`）与 Unix 一致，调用方一行不用改。命名管道要另写客户端
+/// 打开路径与超时语义，收益不抵复杂度。
+///
+/// ## 端点文件的角色
+///
+/// 端点路径（`<sessions_dir>/runtime.sock`）在 Windows 上**不再是 socket**，而是一个
+/// **文本文件**，内容 = `127.0.0.1:<port>`。`ENDPOINT_IS_FILE` 仍为真 —— 端口文件
+/// 同样是文件系统实体，因此「清残留 / 退出删除」的语义与 Unix 同形，
+/// `lifecycle` / `EndpointGuard` 无需分平台。
 #[cfg(not(unix))]
-pub const TRANSPORT_KIND: &str = "unsupported";
+pub const TRANSPORT_KIND: &str = "loopback-tcp";
 
-/// 非 Unix 平台上端点不是文件系统实体。
+/// 非 Unix 平台的端点也是文件（端口记录文件）。
 #[cfg(not(unix))]
-pub const ENDPOINT_IS_FILE: bool = false;
+pub const ENDPOINT_IS_FILE: bool = true;
 
-/// 非 Unix 的同步流占位（M2 换成命名管道 / 环回 TCP 的流）。
+/// 非 Unix 的同步流：回环 TCP 流（具备 `set_read_timeout`，与 `UnixStream` 同形）。
 #[cfg(not(unix))]
-pub type SyncStream = std::io::Cursor<Vec<u8>>;
+pub type SyncStream = std::net::TcpStream;
 
-/// 非 Unix 的异步流占位。
+/// 非 Unix 的异步流。
 #[cfg(not(unix))]
-pub type AsyncStream = tokio::io::DuplexStream;
+pub type AsyncStream = tokio::net::TcpStream;
 
-/// 非 Unix 的异步监听器占位。
+/// 非 Unix 的异步监听器。
 #[cfg(not(unix))]
-pub type AsyncListener = tokio::io::DuplexStream;
+pub type AsyncListener = tokio::net::TcpListener;
 
+/// 读端点文件（`127.0.0.1:<port>`）并解析出端口。
+///
+/// 文件缺失 ⇒ `NotFound`（与 Unix 上 `connect` 不存在的 socket 同一错误种类，
+/// 调用方的错误渲染不变）；内容不可解析 ⇒ `InvalidData`。
 #[cfg(not(unix))]
-fn unsupported(op: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!(
-            "soxbot: {op} on this platform is not implemented yet (#223 M2: Windows transport)"
-        ),
-    )
+fn read_port_file(endpoint: &Path) -> io::Result<u16> {
+    let text = std::fs::read_to_string(endpoint)?;
+    text.trim()
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "soxbot: endpoint file {} is not a `127.0.0.1:<port>` record",
+                    endpoint.display()
+                ),
+            )
+        })
 }
 
+/// 同步连接端点（Windows：读端口文件 → `TcpStream::connect`）。
+///
+/// # Errors
+/// 端点文件不存在 ⇒ `NotFound`；端口连不上 ⇒ 透传 `TcpStream::connect` 的错误。
 #[cfg(not(unix))]
-pub fn connect(_endpoint: &Path) -> io::Result<SyncStream> {
-    Err(unsupported("transport connect"))
+pub fn connect(endpoint: &Path) -> io::Result<SyncStream> {
+    let port = read_port_file(endpoint)?;
+    SyncStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
 }
 
+/// 异步绑定监听器（Windows：`TcpListener::bind(127.0.0.1:0)` → 端口写入端点文件）。
+///
+/// # Errors
+/// 端点文件写不了 ⇒ 透传 `std::fs::write` 的错误。
 #[cfg(not(unix))]
-pub async fn bind(_endpoint: &Path) -> io::Result<AsyncListener> {
-    Err(unsupported("transport bind"))
+pub async fn bind(endpoint: &Path) -> io::Result<AsyncListener> {
+    let listener = AsyncListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = listener.local_addr()?.port();
+    std::fs::write(endpoint, format!("127.0.0.1:{port}\n"))?;
+    Ok(listener)
 }
 
+/// 端点是否**存在**（Windows：端口文件在）。
 #[cfg(not(unix))]
-pub fn endpoint_present(_endpoint: &Path) -> bool {
-    false
+pub fn endpoint_present(endpoint: &Path) -> bool {
+    endpoint.exists()
 }
 
 #[cfg(test)]

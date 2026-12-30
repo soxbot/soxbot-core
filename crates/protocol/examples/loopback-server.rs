@@ -46,6 +46,7 @@ use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -179,6 +180,7 @@ pub struct LoopbackServer {
     serving: Option<JoinHandle<io::Result<()>>>,
 }
 
+#[cfg(unix)]
 impl LoopbackServer {
     /// 启动对端（绑定监听器 ⇒ 起后台线程）。
     pub fn start(tag: &str) -> io::Result<Self> {
@@ -243,6 +245,7 @@ fn is_transient_fd_exhaustion(err: &io::Error) -> bool {
     matches!(err.raw_os_error(), Some(24) | Some(23))
 }
 
+#[cfg(unix)]
 pub fn serve_on(listener: UnixListener, stop: &AtomicBool) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + SERVER_MAX_LIFETIME;
@@ -266,6 +269,7 @@ pub fn serve_on(listener: UnixListener, stop: &AtomicBool) -> io::Result<()> {
 ///
 /// 行为（逐条对应 AC）：握手三分支（§4.2.3）；未知事件 / 未知字段 ⇒ 忽略并继续（AC-5）；
 /// `events.resume` ⇒ `UNSUPPORTED`（非致命，AC-6）；致命帧错误 ⇒ 结构化回执后**关连接**（§4.2.2）。
+#[cfg(unix)]
 pub fn handle_connection(mut stream: UnixStream, stop: &AtomicBool) -> io::Result<()> {
     let mut decoder = FrameDecoder::new();
     let mut events = EventSeq::new();
@@ -341,6 +345,7 @@ fn local_reject_hint(error: FrameError, client_version: &str, server_version: &s
 }
 
 /// 单帧应答：`Ok(true)` = 连接继续；`Ok(false)` = 本端应关闭连接。
+#[cfg(unix)]
 fn respond(
     stream: &UnixStream,
     events: &mut EventSeq,
@@ -414,12 +419,14 @@ fn frame_error_envelope(events: &mut EventSeq, err: FrameError, detail: &str) ->
 // ───────────────────────────────────────────────────────────── 驱动侧客户端
 
 /// conformance 驱动侧客户端（长度前缀帧读写；读 / 写均**有界**）。
+#[cfg(unix)]
 pub struct PeerClient {
     stream: UnixStream,
     decoder: FrameDecoder,
     pending: VecDeque<v1::Envelope>,
 }
 
+#[cfg(unix)]
 impl PeerClient {
     /// 连接（**有界重试**：`connect` 失败即重试，超时 ⇒ `Err`；不使用"裸 `sleep` 等待就绪"）。
     pub fn connect(path: &Path, deadline: Duration) -> io::Result<Self> {
@@ -492,6 +499,7 @@ impl PeerClient {
 }
 
 /// 带**总时限**的写：非阻塞 socket 的 `WouldBlock` 即重试；超时 ⇒ `Err`（不挂起）。
+#[cfg(unix)]
 pub fn write_all_bounded(stream: &UnixStream, mut bytes: &[u8]) -> io::Result<()> {
     let deadline = Instant::now() + IO_DEADLINE;
     let mut writer: &UnixStream = stream;
@@ -524,6 +532,7 @@ pub fn write_all_bounded(stream: &UnixStream, mut bytes: &[u8]) -> io::Result<()
 
 /// `--self-test`：**真实 UDS 往返**（同进程起对端 + 客户端），覆盖
 /// 「握手 `Accept`（`runtime_id` + 能力清单）」与「`events.resume ⇒ UNSUPPORTED`（非致命）」。
+#[cfg(unix)]
 pub fn self_test() -> io::Result<()> {
     let mut server = LoopbackServer::start("self-test")?;
     let mut client = server.connect()?;
@@ -593,6 +602,7 @@ pub fn self_test() -> io::Result<()> {
 /// * `--self-test`：[`self_test`]（同进程真实 UDS 往返）；
 /// * `<socket-path>`：以该路径起真实对端（服务模式，`stop` 置起即收尾）；
 /// * 缺参数：返回**可操作**的用法错误（**不**直接 `exit` ⇒ 可被测试覆盖）。
+#[cfg(unix)]
 pub fn run_cli(args: &[String], stop: &AtomicBool) -> io::Result<()> {
     match args.first().map(String::as_str) {
         Some("--self-test") => self_test(),
@@ -607,7 +617,7 @@ pub fn run_cli(args: &[String], stop: &AtomicBool) -> io::Result<()> {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(all(unix, not(test)))]
 fn main() {
     let stop = AtomicBool::new(false);
     if let Err(err) = run_cli(&env::args().skip(1).collect::<Vec<String>>(), &stop) {
@@ -616,9 +626,18 @@ fn main() {
     }
 }
 
+
+/// #223 M3（Windows port）：本 example 的 Unix 分支在 Windows 上不编译（`UnixListener`
+/// 不存在）⇒ 留一个明确的 stub，而不是让「cargo build --examples」失败。
+#[cfg(all(not(unix), not(test)))]
+fn main() {
+    eprintln!("{BINARY_NAME}: loopback-server is Unix-only (Unix domain socket)");
+    std::process::exit(2);
+}
+
 // ───────────────────────────────────────────────────────────── 自检（`cargo test --examples`）
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod self_checks {
     use super::*;
 

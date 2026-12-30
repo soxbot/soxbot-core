@@ -1353,6 +1353,9 @@ mod tests {
 
     /// S1：`tool_search` 单次命中上限 `MAX_SEARCH_HITS`——命中超出时只加载前 12 条
     /// 并在尾部提示缩小关键词（防止一次宽泛检索把工具段拉回原点）。
+    ///
+    /// #223 M3：fixture 是 `#!/bin/sh` 脚本 + chmod 0755 ⇒ 仅 Unix。
+    #[cfg(unix)]
     #[test]
     fn s1_tool_search_caps_hits_per_call() {
         // 构造**超过上限**的命中面：native 工具数量少且 `"the"` 只命中数条，

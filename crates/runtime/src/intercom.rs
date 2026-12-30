@@ -1082,6 +1082,7 @@ mod tests2 {
 
     /// AC-M3-2c:对端接受连接但立即关闭(EOF)⇒ Unreachable「对端无应答」。
     #[test]
+    #[cfg(unix)]
     fn tell_peer_eof_is_unreachable() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("eof.sock");
@@ -1110,6 +1111,7 @@ mod tests2 {
     /// 客户端 write 必成功、read 必 Ok(0) ⇒ break ⇒「对端无应答」(与 2c 的竞态
     /// 写失败臂互斥,把两臂都钉死)。
     #[test]
+    #[cfg(unix)]
     fn tell_peer_fin_after_handshake_is_no_response() {
         use soxbot_protocol::frame::encode;
         use soxbot_protocol::v1::{Envelope, envelope};
@@ -1206,6 +1208,7 @@ mod tests2 {
 
     /// AC-M3-2d:对端回 Error 帧 ⇒ Rejected(码与详情透传)。
     #[test]
+    #[cfg(unix)]
     fn tell_peer_error_frame_is_rejected() {
         use soxbot_protocol::frame::encode;
         use soxbot_protocol::v1::{Envelope, envelope};
@@ -1284,6 +1287,7 @@ mod tests2 {
 
     /// AC-M3-2f:对端在 Ack 前插 Warning 帧 ⇒ 跳过继续等业务应答(不误判)。
     #[test]
+    #[cfg(unix)]
     fn tell_peer_skips_warning_frame() {
         use soxbot_protocol::frame::encode;
         use soxbot_protocol::v1::{Envelope, envelope};
@@ -1358,6 +1362,7 @@ mod tests2 {
 
     /// AC-M3-2g:对端回非预期 body(如 DebugTasks)⇒ Rejected「意外应答」(不 panic)。
     #[test]
+    #[cfg(unix)]
     fn tell_peer_unexpected_body_is_rejected() {
         use soxbot_protocol::frame::encode;
         use soxbot_protocol::v1::{Envelope, envelope};
@@ -1519,6 +1524,7 @@ mod tests2 {
     /// **ADR-033 M3 slice 2**：对端回非预期 body（DebugTasks）⇒ `Rejected{code:-1,
     /// 意外应答}` 臂（与 tell_peer 同款钉板——rpc_peer 共用骨架的兜底臂）。
     #[test]
+    #[cfg(unix)]
     fn m3s2_ask_peer_unexpected_body_is_rejected() {
         use soxbot_protocol::frame::encode;
         use soxbot_protocol::v1::{Envelope, envelope};
@@ -1580,6 +1586,7 @@ mod tests2 {
     /// **ADR-033 M3 slice 2**：对端接受连接但立即关 ⇒ 写入失败/无应答两臂同属
     /// `Unreachable`（EOF 竞态口径——与 tell_peer EOF 钉板同判据）。
     #[test]
+    #[cfg(unix)]
     fn m3s2_ask_peer_eof_is_unreachable() {
         let dir = tmp_root();
         let sock = dir.path().join("ask-eof.sock");
@@ -1864,6 +1871,7 @@ mod m3s3_wait_tests {
     /// wait 意外应答臂:对端回非预期 body(DebugTasks)⇒ Unreachable{意外应答}
     /// (诚实透传,不静默吞)。
     #[test]
+    #[cfg(unix)]
     fn m3s3_wait_peer_unexpected_body_is_unreachable() {
         use soxbot_protocol::frame::encode;
         use soxbot_protocol::v1::{Envelope, envelope};
@@ -1925,6 +1933,7 @@ mod m3s3_wait_tests {
     /// wait 摘要降级臂:终态已定但 GetMessages 失联(对端 accept 后立刻关)⇒
     /// Finished{state,summary=空}(终态不受摘要缺位影响——fail-open 口径钉板)。
     #[test]
+    #[cfg(unix)]
     fn m3s3_wait_peer_summary_degraded_on_rpc_fail() {
         use soxbot_protocol::frame::encode;
         use soxbot_protocol::v1::{Envelope, envelope};
@@ -2004,6 +2013,7 @@ mod m3s3_wait_tests {
     /// 一条。**rpc_call 每次调用一条新连接** ⇒ mock 按轮 accept(每轮:握手+一请求
     /// →一应答),共两轮(首查 after=0、第二查 after=2)。
     #[test]
+    #[cfg(unix)]
     fn m3s3_fetch_last_assistant_paginates() {
         use soxbot_protocol::frame::{FrameDecoder, encode};
         use soxbot_protocol::v1::{Envelope, envelope};

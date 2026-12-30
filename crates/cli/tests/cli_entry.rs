@@ -910,13 +910,13 @@ fn spawn_mode_e2e_attaches_and_reaps_daemon() {
     let mut reaped = false;
     for _ in 0..30 {
         // 进程回收判定：端口/连接已不可用（真连失败）⇒ daemon 已死。
-        match std::os::unix::net::UnixStream::connect(&socket) {
-            Err(_) => {
-                reaped = true;
-                break;
-            }
-            Ok(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
+        // #223 M3：走 `transport::probe_alive`（跨平台——Unix 是 UnixStream::connect，
+        // Windows 是回环 TCP），不直接引 UnixStream。
+        if !soxbot_runtime::transport::probe_alive(&socket) {
+            reaped = true;
+            break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
     assert!(
         reaped,

@@ -15892,19 +15892,22 @@ mod tests {
     ) {
         inject_clipboard_test_env();
         let tmp = tempfile::tempdir().expect("tempdir");
+        // #223 M3（Windows port）：路径必须按 JSON 转义——Windows 路径含反斜杠
+        // （`C:\Users\…`），手工 `format!` 直接插入会形成非法转义 ⇒ 测试夹具
+        // 自己解析失败（实测于 Windows 主机：`invalid escape at line 6 column 35`）。
         let cfg_json = format!(
             r#"{{
                 "schema_version": 1,
                 "defaultProvider": "jingyuan",
                 "defaultModel": "glm-5.3",
                 "defaultThinkingLevel": "off",
-                "sessionDir": "{}",
+                "sessionDir": {},
                 "approval": {{ "mode": "ask" }},
                 "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
-                "logging": {{ "level": "info", "dir": "{}" }}
+                "logging": {{ "level": "info", "dir": {} }}
             }}"#,
-            tmp.path().join("sessions").display(),
-            tmp.path().join("logs").display()
+            serde_json::Value::String(tmp.path().join("sessions").display().to_string()),
+            serde_json::Value::String(tmp.path().join("logs").display().to_string())
         );
         // #112-P4e：config.json 落盘（config_ops::set 读写盘上真源所需）。
         std::fs::write(tmp.path().join("config.json"), &cfg_json).unwrap();
@@ -21647,9 +21650,9 @@ mod tests {
         });
         // set 臂走 config_ops::set——盘上 config.json 必须在档（deps 的 Arc<Config> 不落盘）。
         let cfg_on_disk = format!(
-            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
-            deps_tmp.path().join("sessions").display(),
-            deps_tmp.path().join("logs").display()
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":{},"approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":{}}}}}"#,
+            serde_json::Value::String(deps_tmp.path().join("sessions").display().to_string()),
+            serde_json::Value::String(deps_tmp.path().join("logs").display().to_string())
         );
         std::fs::write(soxbot_runtime::config_ops::config_path(&paths), cfg_on_disk)
             .expect("写盘 config");
@@ -24397,9 +24400,9 @@ mod tests {
         let d = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
         let cfg_json = format!(
-            r#"{{"schema_version":1,"defaultProvider":"openrouter","defaultModel":"m","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}},"useKeychain":false}}"#,
-            d.path().join("sessions").display(),
-            d.path().join("logs").display()
+            r#"{{"schema_version":1,"defaultProvider":"openrouter","defaultModel":"m","defaultThinkingLevel":"off","sessionDir":{},"approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":{}}},"useKeychain":false}}"#,
+            serde_json::Value::String(d.path().join("sessions").display().to_string()),
+            serde_json::Value::String(d.path().join("logs").display().to_string())
         );
         std::fs::create_dir_all(d.path()).expect("root");
         std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
@@ -24426,9 +24429,9 @@ mod tests {
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
         // 先落合法 config.json（缺文件 ⇒ set 前置失败路径一并不测——cli 侧已有）。
         let cfg_json = format!(
-            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}},"net":{{"enabled":false}}}}"#,
-            d.path().join("sessions").display(),
-            d.path().join("logs").display()
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":{},"approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":{}}},"net":{{"enabled":false}}}}"#,
+            serde_json::Value::String(d.path().join("sessions").display().to_string()),
+            serde_json::Value::String(d.path().join("logs").display().to_string())
         );
         std::fs::create_dir_all(d.path()).expect("root");
         std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
@@ -24479,9 +24482,9 @@ mod tests {
         let d = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
         let cfg_json = format!(
-            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
-            d.path().join("sessions").display(),
-            d.path().join("logs").display()
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":{},"approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":{}}}}}"#,
+            serde_json::Value::String(d.path().join("sessions").display().to_string()),
+            serde_json::Value::String(d.path().join("logs").display().to_string())
         );
         std::fs::create_dir_all(d.path()).expect("root");
         std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
@@ -24655,9 +24658,9 @@ mod tests {
         let d = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
         let cfg_json = format!(
-            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"auto"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
-            d.path().join("sessions").display(),
-            d.path().join("logs").display()
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":{},"approval":{{"mode":"auto"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":{}}}}}"#,
+            serde_json::Value::String(d.path().join("sessions").display().to_string()),
+            serde_json::Value::String(d.path().join("logs").display().to_string())
         );
         std::fs::create_dir_all(d.path()).expect("root");
         std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
@@ -24694,9 +24697,9 @@ mod tests {
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
         std::fs::create_dir_all(d.path()).expect("root");
         let cfg_json = format!(
-            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","priceSource":"pricemon","approval":{{"mode":"auto"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
-            d.path().join("sessions").display(),
-            d.path().join("logs").display()
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":{},"priceSource":"pricemon","approval":{{"mode":"auto"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":{}}}}}"#,
+            serde_json::Value::String(d.path().join("sessions").display().to_string()),
+            serde_json::Value::String(d.path().join("logs").display().to_string())
         );
         std::fs::write(config_ops::config_path(&paths), &cfg_json).expect("write");
         let mut c = std::sync::Arc::new(Config::from_json_validated(&cfg_json).expect("cfg"));
@@ -24765,9 +24768,9 @@ mod tests {
         let d = tempfile::tempdir().expect("tmp");
         let paths = RuntimePaths::from_root(d.path().to_path_buf());
         let cfg = format!(
-            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":"{}","approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":"{}"}}}}"#,
-            paths.sessions_dir().display(),
-            paths.log_dir().display()
+            r#"{{"schema_version":1,"defaultProvider":"jingyuan","defaultModel":"glm-5.3","defaultThinkingLevel":"off","sessionDir":{},"approval":{{"mode":"ask"}},"concurrency":{{"max_concurrent_runs":1,"per_session_max":1,"queue_policy":"fifo"}},"logging":{{"level":"info","dir":{}}}}}"#,
+            serde_json::Value::String(paths.sessions_dir().display().to_string()),
+            serde_json::Value::String(paths.log_dir().display().to_string())
         );
         std::fs::write(config_ops::config_path(&paths), cfg).expect("write config");
 
@@ -28794,19 +28797,20 @@ mod session_cli_tests {
     fn apply_model_choice_text_full_name_switches_provider() {
         let _g = crate::tui_style::test_lock_globals(); // zh 面文案断言（切换拒绝）：防并发 set_lang(En) flake
         let tmp = tempfile::tempdir().expect("tmp");
+        // #223 M3：路径必须按 JSON 转义（Windows 路径含反斜杠）。
         let cfg = format!(
             r#"{{
                 "schema_version": 1,
                 "defaultProvider": "prA",
                 "defaultModel": "a1",
                 "defaultThinkingLevel": "off",
-                "sessionDir": "{}",
+                "sessionDir": {},
                 "approval": {{ "mode": "ask" }},
                 "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
-                "logging": {{ "level": "info", "dir": "{}" }}
+                "logging": {{ "level": "info", "dir": {} }}
             }}"#,
-            tmp.path().join("sessions").display(),
-            tmp.path().join("logs").display()
+            serde_json::Value::String(tmp.path().join("sessions").display().to_string()),
+            serde_json::Value::String(tmp.path().join("logs").display().to_string())
         );
         std::fs::write(tmp.path().join("config.json"), &cfg).expect("写配置");
         std::fs::write(
@@ -29480,19 +29484,20 @@ mod session_cli_tests {
     #[test]
     fn p2_apply_model_pick_switches_provider_and_model() {
         let tmp = tempfile::tempdir().expect("tmp");
+        // #223 M3：路径必须按 JSON 转义（Windows 路径含反斜杠）。
         let cfg = format!(
             r#"{{
             "schema_version": 1,
             "defaultProvider": "prA",
             "defaultModel": "a1",
             "defaultThinkingLevel": "off",
-            "sessionDir": "{}",
+            "sessionDir": {},
             "approval": {{ "mode": "ask" }},
             "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
-            "logging": {{ "level": "info", "dir": "{}" }}
+            "logging": {{ "level": "info", "dir": {} }}
         }}"#,
-            tmp.path().join("sessions").display(),
-            tmp.path().join("logs").display()
+            serde_json::Value::String(tmp.path().join("sessions").display().to_string()),
+            serde_json::Value::String(tmp.path().join("logs").display().to_string())
         );
         std::fs::write(tmp.path().join("config.json"), &cfg).expect("写配置");
         std::fs::write(

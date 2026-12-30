@@ -1355,6 +1355,8 @@ mod tests {
     use crate::config::ConcurrencyConfig;
     use soxbot_protocol::v1::{Handshake, SessionCreate, Warning};
     use std::time::Duration;
+    // #223 M3：UnixStream 仅 Unix（Windows 上走 transport 的回环 TCP）。
+    #[cfg(unix)]
     use tokio::net::UnixStream;
 
     fn server() -> ServerEndpoint {
@@ -1793,6 +1795,7 @@ mod tests {
     }
 
     /// #108-T8 波16：握手后路由回路（DebugTasks echo）+ 对端干净 EOF ⇒ Ok(negotiation)。
+    #[cfg(unix)]
     #[tokio::test]
     async fn t8_socket_route_loop_and_clean_eof() {
         let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("pair");
@@ -1919,6 +1922,7 @@ mod tests {
     }
 
     /// #108-T8 波16：对端先弃读 ⇒ 服务端写响应 EPIPE ⇒ Io 上抛（写臂诚实失败）。
+    #[cfg(unix)]
     #[tokio::test]
     async fn t8_socket_peer_gone_write_epipe() {
         let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("pair");
@@ -2008,6 +2012,7 @@ mod tests {
     ///
     /// ★用 `UnixStream::pair` **直测 `serve_connection`**（不经 accept 循环）：
     ///   连接级错误必须从 `serve_connection` 精确上抛，而不是被 `serve_until` 吞掉。
+    #[cfg(unix)]
     #[tokio::test]
     async fn truncated_frame_at_eof_is_fatal() {
         let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("socket pair");
@@ -2053,6 +2058,7 @@ mod tests {
     }
 
     /// #108-T8 波8：握手阶段静默 EOF（零字节即断）⇒ 握手 EOF fatal 臂。
+    #[cfg(unix)]
     #[tokio::test]
     async fn handshake_silent_eof_is_fatal() {
         let (client, mut server_stream) = tokio::net::UnixStream::pair().expect("socket pair");
@@ -2089,6 +2095,7 @@ mod tests {
     }
 
     /// #108-T8 波8：serve_connection 级「首帧非 Handshake」⇒ 握手拒绝上抛臂。
+    #[cfg(unix)]
     #[tokio::test]
     async fn real_socket_first_frame_not_handshake_rejects() {
         let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("socket pair");
@@ -2133,6 +2140,7 @@ mod tests {
     }
 
     /// 真实版本不匹配的端到端：服务端发 Rejected 后关连接（F11-1 全链路）。
+    #[cfg(unix)]
     #[tokio::test]
     async fn real_socket_version_mismatch_rejects_then_closes() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2183,6 +2191,7 @@ mod tests {
     }
 
     /// 未承接请求的端到端（RunStart ⇒ UNSUPPORTED）+ 服务端方向消息作请求 ⇒ DecodeError。
+    #[cfg(unix)]
     #[tokio::test]
     async fn real_socket_unsupported_and_wrong_direction() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3117,6 +3126,7 @@ mod tests {
     /// 全部走一遍（steer/follow_up/queue_clear/get_state/get_messages/session_fork/
     /// session_tree/thinking_switch），逐条断言应答形态 + 事件流回执可见。
     /// RunStart（run 驱动）不在本测：daemon run 执行体属 T12 欠账，另案。
+    #[cfg(unix)]
     #[tokio::test]
     async fn tc_ac6_1_all_new_message_families_over_socket() {
         let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("pair");
@@ -3929,6 +3939,7 @@ mod tests {
     /// **端到端**（真 socket + 真帧）：握手 accept → DebugTasks 请求 → 同型响应 → EOF。
     /// T7 补盖：serve_until accept 循环 + 停机 select（socket 级冒烟——覆盖 accept/spawn/
     /// shutdown 分支；既有测试只直驱 serve_connection）。
+    #[cfg(unix)]
     #[tokio::test]
     async fn serve_until_accepts_handshake_then_shuts_down() {
         let dir = tempfile::tempdir().expect("临时目录");
@@ -3981,6 +3992,7 @@ mod tests {
             .expect("serve_until Ok");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn real_socket_handshake_and_debug_tasks() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4077,6 +4089,7 @@ mod tests {
     /// CLI-8 T1（#194）：serve_until_shared_at 穿引 `run_driver=Some` ⇒ accept 路径
     /// 的 RunStart **真承接**（T2 只在 route 直测面验证过；此钉板堵「生产装配漏传」
     /// 回归——此前 accept 循环恒传 None，daemon 起了却不能跑 Run）。
+    #[cfg(unix)]
     #[tokio::test]
     async fn daemon_serve_with_driver_accepts_run_start() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4224,6 +4237,7 @@ mod m3_pipelining_tests {
     /// M3 粘包修复回归:两帧一次写入(握手+RunSteer 连发)⇒ read_frame 第一次取
     /// 首帧、第二次**从 pending 取余帧**(不丢、不重复读网络——旧实现余帧静默丢弃
     /// ⇒ 服务端死等、客户端死等)。
+    #[cfg(unix)]
     #[tokio::test]
     async fn pipelined_frames_are_queued_not_dropped() {
         let (mut client, mut server) = tokio::net::UnixStream::pair().expect("pair");
@@ -4266,6 +4280,7 @@ mod m3_pipelining_tests {
     /// M3 补测:降级握手(minor 漂移)经 serve_connection 全链 ⇒ 客户端先收
     /// **Ack(degraded=true + reason)**,再收**一条 Warning 帧**(582-591 写出臂,
     /// T1 §4.2.3「不得静默」),然后业务请求照常路由(降级不阻业务)。
+    #[cfg(unix)]
     #[tokio::test]
     async fn degraded_handshake_emits_warning_then_routes() {
         let (mut client, mut server_stream) = tokio::net::UnixStream::pair().expect("pair");
@@ -4653,11 +4668,13 @@ mod m3_pipelining_tests {
     /// **ADR-033 M3 slice 2**：`serve_until_intercom` 接线 e2e——真 socket + 注入
     /// 执行核，全链路 握手→RunAsk→AskReply（serve → route_request → intercom 注入
     /// 全通，不摆假闸）。
+    #[cfg(unix)]
     #[tokio::test]
     async fn m3s2_serve_until_intercom_e2e() {
         use soxbot_protocol::frame::FrameDecoder;
         use soxbot_protocol::v1::RunAsk;
         use std::time::Duration;
+        #[cfg(unix)]
         use tokio::net::UnixStream;
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("intercom.sock");

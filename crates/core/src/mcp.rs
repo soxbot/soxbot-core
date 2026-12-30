@@ -922,6 +922,9 @@ mod tests {
     use crate::tools::registry::{Registry, ToolContext, tool_names};
 
     /// 写 sh fixture（最小 MCP stdio server）并赋执行权（tempdir 先例同 registry 测试）。
+    ///
+    /// #223 M3：fixture 是 `#!/bin/sh` 脚本 + chmod 0755 ⇒ 仅 Unix。
+    #[cfg(unix)]
     fn sh_fixture(dir: &std::path::Path, fname: &str, body: &str) -> std::path::PathBuf {
         let p = dir.join(fname);
         std::fs::write(&p, body).expect("写 fixture");
@@ -1011,6 +1014,7 @@ done
 "#;
 
     /// #108-T2：池 spawn→defs→call 全链（真子进程）+ Registry 桥接路由。
+    #[cfg(unix)]
     #[test]
     fn t2_mcp_pool_and_registry_bridge() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1060,6 +1064,7 @@ done
     }
 
     /// #108-T2：isError:true ⇒ McpFailed 原样带对端文本（fail-closed 诚实）。
+    #[cfg(unix)]
     #[test]
     fn t2_mcp_is_error_face() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1078,6 +1083,7 @@ done
     }
 
     /// #108-T8·S7-F1：MCP IO 超时 fail-closed（TC-D3-2 条款闭环——挂死 server ⇒ ~10s Err 不永久阻塞）。
+    #[cfg(unix)]
     #[test]
     fn t8_io_timeout_hang_server() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1110,6 +1116,7 @@ done
     /// #108-T8 波16b：build_with_mcp 全链——MCP 工具以 mcp_{server}_{tool} 前缀注册，
     /// 与 native 名空间天然隔离（「与 native 冲突」警告臂为防御性不可达——
     /// 前缀化 + spawn 同名拒双保险，诚实注记不强测）。
+    #[cfg(unix)]
     #[test]
     fn t8_build_with_mcp_prefixed_no_shadow() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1128,6 +1135,7 @@ done
     }
 
     /// #108-T8 波15：tool_defs null-schema 默认 object 臂 + spawn_all 同名前缀冲突拒注册。
+    #[cfg(unix)]
     #[test]
     fn t8_null_schema_and_prefix_conflict() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1166,6 +1174,7 @@ done
     }
 
     /// #108-T8 波13：McpError Display 三变体 + tools/list 响应防御臂（缺 tools 数组/缺 name）。
+    #[cfg(unix)]
     #[test]
     fn t8_display_and_list_tool_arms() {
         assert!(
@@ -1202,6 +1211,7 @@ done
     }
 
     /// #108-T8 波11：pool.call 未知 server 臂 + shutdown 幂等。
+    #[cfg(unix)]
     #[test]
     fn t8_pool_missing_and_shutdown() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1220,6 +1230,7 @@ done
     }
 
     /// #108-T2：重复 server name ⇒ 诚实拒（S4）；秒退 server ⇒ connect 失败诚实面（已 reap）。
+    #[cfg(unix)]
     #[test]
     fn t2_mcp_dup_and_unreachable() {
         let dir = tempfile::tempdir().expect("tmpdir");

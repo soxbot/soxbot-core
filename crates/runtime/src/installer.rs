@@ -1377,6 +1377,7 @@ mod tests {
 
     /// TC-D2-3：npm 源 e2e——假 npm 脚本（fixture 根**烤进脚本**，不动进程 env）+
     /// 真 tar 解包；验证 pack→tgz→package/SKILL.md 全链。
+    #[cfg(unix)]
     #[test]
     fn t3_install_npm_fake_pack() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1412,6 +1413,7 @@ mod tests {
     }
 
     /// TC-D2-3：npm 包缺 SKILL.md——诚实拒（npm 面同样走技能标记口径）。
+    #[cfg(unix)]
     #[test]
     fn t3_install_npm_missing_marker() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1527,6 +1529,7 @@ mod tests {
     }
 
     /// #108-T8 波14：npm pack 产出坏 tgz ⇒ tar 解包失败臂。
+    #[cfg(unix)]
     #[test]
     fn t8_npm_corrupt_tar() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1610,6 +1613,9 @@ mod tests {
     ///
     /// 用**真实 symlink** 打包（`tar` 保留链接类型），不靠 Python——测试不引入新依赖。
     /// `rel` 是要额外塞进去的**相对**路径（如 `x/passwd`）。
+    ///
+    /// #223 M3：symlink 是 POSIX 语义（Windows 普通用户默认无此权限）⇒ 仅 Unix。
+    #[cfg(unix)]
     fn make_official_tgz_with_symlink(top: &str, id: &str, rel: &str, target: &str) -> Vec<u8> {
         let dir = tempfile::tempdir().expect("tmpdir");
         let skills = dir.path().join(top).join("skills");
@@ -1760,6 +1766,7 @@ mod tests {
     /// `copy_dir` 的条目级 `file_type()` 不跟随链接，但 `update_official_skills` 的
     /// 遴选循环用 `sub.is_dir()`——那**会**跟随。若不加源目录校验，指向宿主目录的链接
     /// 会让宿主里的 `SKILL.md` 原样落到 `official/<id>/SKILL.md` 并进 system prompt。
+    #[cfg(unix)]
     #[test]
     fn f1_symlinked_skill_dir_is_rejected() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1816,6 +1823,7 @@ mod tests {
     }
 
     /// **F-2（评审）**：更新失败时**旧层原封不动**（不得"先删后拷"把旧版本弄丢）。
+    #[cfg(unix)]
     #[test]
     fn f2_failed_update_keeps_previous_layer() {
         let dir = tempfile::tempdir().expect("tmpdir");
@@ -1897,6 +1905,7 @@ mod tests {
     /// 这是评审 m1 的核心面：`std::fs::copy` 会跟随链接，若放行，
     /// `~/.soxbot/skills/official/<id>/passwd` 就是 `/etc/passwd` 的副本，
     /// 并可经 `/skill` 工具进入 system prompt。
+    #[cfg(unix)]
     #[test]
     fn m1_symlink_entry_is_rejected() {
         let dir = tempfile::tempdir().expect("tmpdir");

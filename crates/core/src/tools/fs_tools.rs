@@ -699,11 +699,16 @@ mod tests {
         .expect_err("目录目标应拒");
         assert!(format!("{e}").contains("失败"), "{e}");
         // symlink 条目标签 + 空目录诚实面。
-        std::os::unix::fs::symlink("afile", d.path().join("lnk")).expect("symlink");
-        let out =
-            crate::tools::registry::execute("fs_list", &serde_json::json!({"path": "."}), &ctx)
-                .expect("list");
-        assert!(out.text.contains("link"), "symlink 标签：{out}");
+        // #223 M3：symlink 是平台相关的——Windows 上普通用户默认无建 symlink 权限
+        // ⇒ 那边只跑「空目录诚实面」，symlink 标签断言仅 Unix。
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("afile", d.path().join("lnk")).expect("symlink");
+            let out =
+                crate::tools::registry::execute("fs_list", &serde_json::json!({"path": "."}), &ctx)
+                    .expect("list");
+            assert!(out.text.contains("link"), "symlink 标签：{out}");
+        }
         let (empty, sb2) = fixture();
         let ctx2 = crate::tools::registry::ToolContext::new(
             &sb2,

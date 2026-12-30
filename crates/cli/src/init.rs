@@ -197,21 +197,30 @@ const ROLE_EXAMPLE_NAME: &str = "EXAMPLE.toml";
 
 /// 生成 config.json 内容（键名以 runtime::Config 的 serde 形状逐字为准：
 /// `schema_version` snake_case + 其余 camelCase）。
+///
+/// **#223 M3（Windows port）**：路径必须按 JSON 字符串规则转义——Windows 路径
+/// 含反斜杠（`C:\Users\…`），直接插入会形成非法转义（`\U`）⇒ `--init` 写出的
+/// config.json 自己解析失败（实测于 Windows 主机：`invalid escape at line 6
+/// column 21`）。转义走 `serde_json::to_string`，不手写转义表。
 fn config_json(paths: &RuntimePaths) -> String {
     let session_dir = paths.root().join("sessions").display().to_string();
     let log_dir = paths.root().join("logs").display().to_string();
+    // JSON 字符串转义：加引号后直接作为 JSON 字面量插入（`serde_json` 是既有依赖）。
+    let quote = |s: &str| serde_json::Value::String(s.to_string()).to_string();
     format!(
         r#"{{
   "schema_version": 1,
   "defaultProvider": "openai",
   "defaultModel": "gpt-4o",
   "defaultThinkingLevel": "off",
-  "sessionDir": "{session_dir}",
+  "sessionDir": {},
   "approval": {{ "mode": "ask" }},
   "concurrency": {{ "max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo" }},
-  "logging": {{ "level": "info", "dir": "{log_dir}" }}
+  "logging": {{ "level": "info", "dir": {} }}
 }}
-"#
+"#,
+        quote(&session_dir),
+        quote(&log_dir)
     )
 }
 
@@ -831,6 +840,37 @@ mod tests {
             Config::from_json_validated(&std::fs::read_to_string(&cfg_path).expect("读")).is_ok()
         );
         drop(dir);
+    }
+
+    /// **#223 M3 回归守卫**：路径含反斜杠（Windows 形 `C:\Users\…`）时生成的
+    /// config.json 必须仍是合法 JSON。
+    ///
+    /// 修前：`format!` 把路径直接插进 JSON 字符串 ⇒ `\U` 非法转义 ⇒ `--init`
+    /// 自己写出的 config.json 解析失败（Windows 主机实测：`invalid escape at
+    /// line 6 column 21`）。修后：路径经 JSON 字符串转义插入。
+    ///
+    /// 判据对象是**解析结果**（不是字符串包含）：只要还能 parse 成 Config，
+    /// 任何转义写法都算过；写成非法 JSON 立刻失败。
+    #[test]
+    fn config_json_escapes_backslash_paths() {
+        // 在 Unix 上造不出 `C:\` 根，但 `config_json` 只读 `paths.root()` 的
+        // display 字符串 ⇒ 用一个含反斜杠的临时根即可复现同一形状。
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let weird = dir.path().join("a\\b");
+        let paths = RuntimePaths::from_root(weird.clone());
+        let json = config_json(&paths);
+        assert!(
+            json.contains("a\\\\b"),
+            "反斜杠必须被转义成 `\\\\`，实得：{json}"
+        );
+        // 解析成功即判据达成（修前这里 Err: invalid escape）。
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json).expect("生成的 config.json 必须是合法 JSON");
+        assert_eq!(
+            parsed["sessionDir"].as_str().expect("sessionDir"),
+            weird.join("sessions").display().to_string(),
+            "转义后解析回来的路径必须与原路径逐字相同"
+        );
     }
 
     // ────────────── #169 T3 第五片：`--init` 错误体入表（AC-3 / AC-5 / AC-10） ──────────────

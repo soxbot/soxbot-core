@@ -249,6 +249,9 @@ mod tests {
         assert!(lib.errors().is_empty());
     }
 
+    // #223 M3（Windows port）：`chmod 000` 造不可读目录是 POSIX 语义（Windows 上
+    // 不生效）⇒ 该测试仅 Unix 跑；Windows 上无对应等价手段，属已知平台差异。
+    #[cfg(unix)]
     #[test]
     fn tc_ac3_11_readdir_denied_reported() {
         // is_dir 通过但 read_dir 权限拒绝（chmod 000）⇒ 错误清单 fail-loud（不崩溃）。
