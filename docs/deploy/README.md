@@ -10,11 +10,12 @@
 | 路径 | 内容 | 来源 |
 | ---- | ---- | ---- |
 | `sox.bot/install.sh` | 安装器（随网站一起发布：`website` 仓库的 `public/install.sh`，由 `web/install/install.sh` 同步） | `web/install/install.sh` |
+| `sox.bot/install.ps1` | Windows 安装器（同上：`website` 仓库的 `public/install.ps1`，由 `web/install/install.ps1` 同步） | `web/install/install.ps1` |
 | `get.sox.bot`（可选别名，**尚未配置 DNS**） | 若日后配置该子域，指向同一份 `install.sh` 即可；文档与页面当前不依赖它 | 同上 |
 
-> **同步纪律**：`web/install/install.sh` 是唯一真源。修改后须同步复制到
-> `website` 仓库的 `public/install.sh`（`cp web/install/install.sh ../www.sox.bot/public/install.sh`），
-> 否则两个地址分发的安装器会不一致。
+> **同步纪律**：`web/install/install.sh`（与 `.ps1`）是唯一真源。修改后须同步复制到
+> `website` 仓库的 `public/`（`cp web/install/install.sh ../www.sox.bot/public/install.sh`；
+> `.ps1` 同理），否则两个地址分发的安装器会不一致。
 
 > **原生 Windows 支持状态（#223，2026-12-30 更新）**：**构建 + 打包 + 安装器已打通**——
 > M1/T1 传输抽象 · M2 Windows 传输（回环 TCP + 端点端口文件）· M3 shell 选择与路径根前缀 ·
@@ -22,8 +23,15 @@
 > + `SHA256SUMS.txt`）· M5 `install.ps1` **已启用**。
 >
 > 实测（Windows 11 x64 / MSVC / Rust 1.96.0）：`cargo build --release --workspace` exit 0 ·
-> `soxbot.exe --version` → `soxbot 0.13.0` · `runtime start` + `runtime status` → `running` ·
+> `soxbot.exe --version` → `soxbot 0.13.0-8ed499c5` · `runtime start` + `runtime status` → `running` ·
 > `-p "say hi"` → 端到端跑通 · shell 工具真跑（PowerShell）· 打包两次 SHA-256 一致。
+>
+> **一键安装已端到端实测**（AC-2，ADR-130）：干净 Windows 上
+> `irm https://sox.bot/install.ps1 | iex` → 解析 latest `v0.13.0` → 下载 →
+> `checksum OK` → `%LOCALAPPDATA%\soxbot\soxbot.exe` → 用户 PATH 追加 →
+> `soxbot --version` = `soxbot 0.13.0-8ed499c5`（rc=0）。
+> 注意：该 Windows 资产的构建基线是 `8ed499c5` 而非 tag `v0.13.0`（Windows 移植落地在 tag 之后），
+> 详见 ADR-130 §3.1。
 >
 > **仍未覆盖**（如实登记）：ARM64 资产未产出 ·
 > 回环 TCP 传输**无 token 鉴权**（已把 `~/.soxbot` 收紧到 0700 ⇒ 同机其他用户进不去，ADR-129）· Windows 上有 12 个 cli 测试因平台语义差异被跳过。

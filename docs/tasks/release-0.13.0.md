@@ -172,3 +172,24 @@ RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
 
 **未覆盖（如实记录）**：本机无 Rosetta 执行环境与容器，故 `x86_64-apple-darwin` 与两个 Linux 目标
 **只做了构建与二进制形态核验**（`file` / `objdump`），未在对应架构实跑（与 v0.12.0–v0.12.3 既有口径一致）。
+## 9. 追加：Windows 资产（#223，2026-12-30）
+
+原 §8 台账为 4 个 Unix 资产。2026-12-30 追加 Windows x64 资产（Issue #223 AC-2 的验收前置），
+详见 [ADR-130](../design/decisions/adr-130-windows-ac2-release-asset-and-installer-live.md)。
+
+| 平台 | 架构 | 资产 | 构建方式 | 大小 | SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| Windows | x86_64 | `soxbot-x86_64-pc-windows-msvc.zip` | Windows 11 主机 `cargo build --release --workspace`（`SOXBOT_BUILD_HASH=8ed499c5`） | 6,977,278 | `ffd0278619c54a23889be54e49346a1d9d47bc8501f29e22c528de82d332cb45` |
+
+**基线差异（如实登记，不隐瞒）**：该资产从 `8ed499c5` 构建，**不是** tag `v0.13.0`（→ `3c6a47a6`）——
+Windows 移植（#223 M1–M5）在 v0.13.0 之后落地，该 tag 树里没有 Windows 代码
+（`crates/runtime/src/transport.rs` 不存在）。四个 Unix 资产仍从 tag 构建、未受影响。
+`SHA256SUMS.txt` 由 388 字节增为 488 字节（4 Unix 行 + 1 Windows 行）；两个安装器各按资产名取自己的行。
+
+**AC-2 验收（真机实跑）**：干净 Windows 11 x64 —— `irm https://sox.bot/install.ps1 | iex`
+→ 解析 latest `v0.13.0` → 下载 → **`checksum OK`** → 装至 `%LOCALAPPDATA%\soxbot\soxbot.exe`
+→ 用户 PATH 追加 → `soxbot --version` 输出 `soxbot 0.13.0-8ed499c5`（rc=0）。
+
+**同批顺带**：`scripts/build-windows-release.sh` 补 `SOXBOT_BUILD_HASH` 注入（commit `8ed499c5`）——
+此前产出的版本行无 hash 段，违反 AGENTS.md §5；网站侧 `public/install.ps1` 上线
+（`https://sox.bot/install.ps1` 原返回站点首页 HTML，无法安装）。

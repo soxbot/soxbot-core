@@ -11,7 +11,7 @@
 | macOS x86_64 | `x86_64-apple-darwin` | **P1（已发 v0.11.1 资产；本机交叉构建，未在 x86 macOS 实跑）** | 同上 |
 | Linux x86_64 | `x86_64-unknown-linux-gnu` | **P1（已发 v0.11.1 资产；zigbuild，glibc ≥ 2.17）** | 同上 |
 | Linux aarch64 | `aarch64-unknown-linux-gnu` | **P2（已发 v0.11.1 资产；zigbuild，glibc ≥ 2.17）** | 同上 |
-| Windows | `x86_64-pc-windows-{msvc,gnu}` | **不支持（见 §4；移植项 Issue #223）** | 无（请用 WSL 跑 Linux 安装器） |
+| Windows | `x86_64-pc-windows-msvc` | **已支持（已发 v0.13.0 资产 + 一键安装器端到端实测，ADR-130）** | 一键安装器 `irm https://sox.bot/install.ps1 \| iex`（下载释放二进制 + SHA-256 校验）/ `scripts/build-windows-release.sh`（Windows 上构建 + 打包） |
 
 产物 = **单个 bin**：`soxbot`（crates/cli `[[bin]]`；其余 crate 均为 lib，无产物面）。
 
@@ -66,7 +66,13 @@ rust-version 锁 1.96（workspace `rust-version`；install.sh 同源机械校验
 **M2**（回环 TCP 传输 + 端点端口文件，ADR-123）· **M4**（MSVC 构建 + `soxbot-x86_64-pc-windows-msvc.zip`
 + `SHA256SUMS.txt`，`scripts/build-windows-release.sh`）· **M5**（`install.ps1` 已启用）。
 实测（Windows 11 x64 / MSVC / Rust 1.96.0）：`cargo build --release --workspace` exit 0 ·
-`soxbot.exe --version` → `soxbot 0.13.0` · `runtime start` + `runtime status` → `running`。
+`soxbot.exe --version` → `soxbot 0.13.0-8ed499c5` · `runtime start` + `runtime status` → `running`。
+
+**AC-2 已达成（2026-12-30，ADR-130）**：干净 Windows 上 `irm https://sox.bot/install.ps1 | iex` →
+解析 latest `v0.13.0` → 下载 → `checksum OK` → `%LOCALAPPDATA%\soxbot\soxbot.exe` →
+用户 PATH 追加 → `soxbot --version` = `soxbot 0.13.0-8ed499c5`（rc=0）。
+**资产基线差异（如实登记）**：Windows 资产从 `8ed499c5` 构建而非 tag `v0.13.0`
+（Windows 移植落地在 tag 之后，该 tag 树里没有 Windows 代码）；下一版发版时应让 Windows 也走「从 tag 构建」。
 
 **仍未覆盖**：ARM64 资产未产出 · 回环 TCP 传输**无 token 鉴权**（已把运行时根目录收紧到 0700，同机其他用户进不去，ADR-129）·
 Windows 上有 12 个 cli 测试因平台语义差异被 `#[cfg(unix)]` 跳过 · 路径语义（大小写不敏感 /
