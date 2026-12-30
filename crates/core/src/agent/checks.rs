@@ -130,9 +130,15 @@ impl CheckLedger {
 }
 
 /// 单个路径 ⇒ L0 门禁集合。复刻 `scripts/classify-change.sh` 的 `gates_for_path`
-/// 对 `crates/*` / `tests/*` / `Cargo.toml` 的 `unit coverage i18n` 规则，再按
+/// 对 `crates/*` / `tests/*` / `Cargo.toml` 的测试面规则，再按
 /// [`L0_CHEAP_GATES`] 过滤——**非 crate 源码的改动在 L0 不触发门禁**（纯文档
 /// 改动 L0 为空集，与 classify 的「纯文档 ⇒ gates=none」一致）。
+///
+/// **与 classify 的对应（业主 2026-12 改口径）**：classify 对 `crates/*` /
+/// `tests/*` / `Cargo.toml` 现在给 `scoped`（`scripts/test-scoped.sh`，开发期只跑
+/// 改动文件 / 模块的测试），不再给全量 `unit coverage`。本模块的 `unit` 是同一
+/// 「测试面」在 L0 便宜集里的名字，语义 = 局部测试（与 `scoped` 对齐）；全量
+/// `cargo test --workspace` 与 `coverage` 留给专用测试机与发布门，不在 L0。
 #[must_use]
 pub fn l0_gates_for_path(path: &str) -> BTreeSet<&'static str> {
     let hits_unit_coverage_i18n = matches!(path, p if p.starts_with("crates/")
@@ -236,9 +242,9 @@ mod tests {
         assert!(none.is_empty());
     }
 
-    /// 对照锚点：L0 映射与 classify-change.sh 范式一致——classify 对
-    /// `crates/*` 给 `unit coverage i18n`，L0 是其「去 coverage」子集；对
-    /// `tests/*` 给 `unit coverage`，L0 是其「去 coverage」子集 = 仅 unit。
+    /// 对照锚点：L0 映射与 classify-change.sh 范式一致——classify 对 `crates/*`
+    /// 给 `scoped i18n`（局部测试 + 裸中文棘轮），L0 是其子集（`unit` 即局部测试面
+    /// + `i18n`）；对 `tests/*` 给 `scoped`，L0 = 仅 `unit`。全量 `coverage` 不在 L0。
     /// 脚本侧规则变了必须同步这里（见模块文档）。
     #[test]
     fn l0_mapping_matches_classify_paradigm() {
@@ -249,7 +255,7 @@ mod tests {
         );
         for p in ["crates/a.rs", "tests/a.rs", "proto/a.proto", "Cargo.toml"] {
             let l0 = l0_gates_for_path(p);
-            assert!(l0.contains("unit"), "{p}: classify 给 unit，L0 必含");
+            assert!(l0.contains("unit"), "{p}: classify 给 scoped（测试面），L0 必含");
             assert!(!l0.contains("coverage"), "{p}: coverage 不在便宜集");
         }
         // classify 只对 crates/* 给 i18n；L0 同款。

@@ -112,7 +112,16 @@ SENSITIVE_LIST="${SENSITIVE_CONTRACT_LIST}${SENSITIVE_GOVERN_LIST}"
 #   二者任一变更都可能让「文档 ↔ 解析器」失配。**不进** GATES_ALL（轻轨不新增门禁，
 #   沿用 i18n/negative/capability-matrix/check-lane-c 先例，全量计数维持 11）。
 #   运行：`bash scripts/check-doc-flags.sh` + `--self-negative`（负例自检，R3 必跑）。
-GATE_ORDER='unit coverage conformance locale-robust standard ci-check i18n negative capability-matrix check-lane-c doc-flags'
+# `scoped`（业主 2026-12）：**开发期局部测试**——只跑本次改动文件 / 模块对应的测试
+#   （`scripts/test-scoped.sh`）。取代 `crates/*` 原先挂的 `unit coverage`（全量
+#   `cargo test --workspace` + 全量 llvm-cov 插桩）——那是「改一行要跑几小时」的根源。
+#   裁定：开发阶段只覆盖改动的文件与模块；**全量测试交由专用测试机 24 小时跑**，
+#   发布门（`gate.sh all` / `release-gate.sh`）仍恢复全量 unit + coverage 硬阈值。
+#   `scoped` **不进** GATES_ALL（同 i18n/negative 先例，全量计数维持 11）；它只由本脚本
+#   对 `crates/*` 选中后直接调脚本（同 check-lane-c 形态：不得在 gate.sh 登记判据分支，
+#   否则 TC-G-9 的「分支数 == GATES_ALL 词数」独立对照会红）。
+#   运行：`bash scripts/test-scoped.sh`（rc=0 全绿；过滤串命中 0 测试时 fail-closed 回落整包）。
+GATE_ORDER='scoped unit coverage conformance locale-robust standard ci-check i18n negative capability-matrix check-lane-c doc-flags'
 
 PASSED=0
 FAILED=0
@@ -365,7 +374,9 @@ is_sensitive() {
 gates_for_path() {
   local path="${1}" acc=""
   case "${path}" in
-  crates/* | proto/* | tests/* | Cargo.toml | Cargo.lock) acc="${acc} unit coverage" ;;
+  # 开发期（轻轨）：只跑改动的文件 / 模块的测试（`scoped`，见 GATE_ORDER 上方注释）。
+  #   全量 unit + coverage 留给专用测试机与发布门（`gate.sh all` / `release-gate.sh`）。
+  crates/* | proto/* | tests/* | Cargo.toml | Cargo.lock) acc="${acc} scoped" ;;
   esac
   # i18n（Epic #169 T2）：crate 源码变更即扫裸中文棘轮（proto/tests/Cargo.toml 不含界面文案）。
   case "${path}" in
@@ -662,33 +673,33 @@ assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 g
 }
 
 printf 'INFO  self-test：逐例逐项比对\n'
-assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'unit,coverage,conformance,ci-check' '1'
-assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check,i18n' '1'
+assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'scoped,conformance,ci-check' '1'
+assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'scoped,ci-check,i18n' '1'
 assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check,doc-flags' '1'
 assert_case '④无改动' '' '0' 'none' '0'
 assert_case '⑤scripts 面（#89）' 'scripts/foo.sh' '0' 'locale-robust,ci-check,negative' '1'
 # ⑥⑦：**含 `*` 的敏感面模式**（Issue #127）——引号化 pattern 会使这两例全灭。
-assert_case '⑥清单内（glob 路径 crates/*/src/lib.rs）' 'crates/cli/src/lib.rs' '1' 'unit,coverage,ci-check,i18n' '1'
+assert_case '⑥清单内（glob 路径 crates/*/src/lib.rs）' 'crates/cli/src/lib.rs' '1' 'scoped,ci-check,i18n' '1'
 assert_case '⑦清单内（glob 路径 scripts/check-*.sh）' 'scripts/check-foo.sh' '1' 'locale-robust,ci-check,negative' '1'
 # ⑧⑨：check-lane-c 条件触发（#217 S6 / TC-LCC-6-1~6-2）——审批核心面选中，其他目录不扩大。
-assert_case '⑧审批核心面（tools/）选中 check-lane-c' 'crates/core/src/tools/approval.rs' '0' 'unit,coverage,ci-check,i18n,check-lane-c' '1'
-assert_case '⑨非审批面（agent/）不选 check-lane-c' 'crates/core/src/agent/run.rs' '0' 'unit,coverage,ci-check,i18n' '1'
+assert_case '⑧审批核心面（tools/）选中 check-lane-c' 'crates/core/src/tools/approval.rs' '0' 'scoped,ci-check,i18n,check-lane-c' '1'
+assert_case '⑨非审批面（agent/）不选 check-lane-c' 'crates/core/src/agent/run.rs' '0' 'scoped,ci-check,i18n' '1'
 # ⑩⑪：doc-flags 条件触发（业主 2026-12）——文档面与解析器面各选中一次，
 #      crate 源码（不碰文档/解析器）必须**不**选中（触发面不扩大）。
-assert_case '⑩解析器面（args.rs）选中 doc-flags' 'crates/cli/src/args.rs' '0' 'unit,coverage,ci-check,i18n,doc-flags' '1'
-assert_case '⑪非文档/解析器面不选 doc-flags' 'crates/core/src/agent/supervisor.rs' '0' 'unit,coverage,ci-check,i18n' '1'
+assert_case '⑩解析器面（args.rs）选中 doc-flags' 'crates/cli/src/args.rs' '0' 'scoped,ci-check,i18n,doc-flags' '1'
+assert_case '⑪非文档/解析器面不选 doc-flags' 'crates/core/src/agent/supervisor.rs' '0' 'scoped,ci-check,i18n' '1'
 # ⑫～⑭：`pub use` 重导出面（ADR-073）——子目录 `mod.rs` / 顶层 `src/mod.rs` 都算公开面；
 #   普通 `src/foo.rs` 不算（与 `lib.rs` 同一模式族的既有边界；`foo.rs` 内的 `pub use` 仍漏，见 ADR-073）。
-assert_case '⑫子目录 mod.rs 判契约面' 'crates/core/src/prompt/mod.rs' '1' 'unit,coverage,ci-check,i18n' '1'
-assert_case '⑬顶层 src/mod.rs 判契约面' 'crates/core/src/mod.rs' '1' 'unit,coverage,ci-check,i18n' '1'
-assert_case '⑭非 mod.rs 不判契约面' 'crates/core/src/prompt/skills.rs' '0' 'unit,coverage,ci-check,i18n' '1'
+assert_case '⑫子目录 mod.rs 判契约面' 'crates/core/src/prompt/mod.rs' '1' 'scoped,ci-check,i18n' '1'
+assert_case '⑬顶层 src/mod.rs 判契约面' 'crates/core/src/mod.rs' '1' 'scoped,ci-check,i18n' '1'
+assert_case '⑭非 mod.rs 不判契约面' 'crates/core/src/prompt/skills.rs' '0' 'scoped,ci-check,i18n' '1'
 
 # ⑮～⑱：`pub use` 重导出面的**内容判据**（ADR-074）——`src/foo.rs` 这类普通路径不在清单里，
 #   由「diff 里增删了顶层 `pub use`」判定。第 6 参就是给 `--files` 入口喂的命中集合；
 #   ⑯ 是反向对照（同一文件、空集合 ⇒ 不判契约面，证明 ⑮ 的红来自内容判据而非别的判据）。
-assert_case '⑮普通 src/foo.rs + pub use 命中 ⇒ 契约面' 'crates/core/src/foo.rs' '1' 'unit,coverage,ci-check,i18n' '1' 'crates/core/src/foo.rs'
-assert_case '⑯反向对照：同文件无 pub use 命中 ⇒ 非契约面' 'crates/core/src/foo.rs' '0' 'unit,coverage,ci-check,i18n' '1'
-assert_case '⑰tests/ 里的 pub use 不算公开面' 'crates/core/tests/t.rs' '0' 'unit,coverage,ci-check,i18n' '1' 'crates/core/tests/t.rs'
+assert_case '⑮普通 src/foo.rs + pub use 命中 ⇒ 契约面' 'crates/core/src/foo.rs' '1' 'scoped,ci-check,i18n' '1' 'crates/core/src/foo.rs'
+assert_case '⑯反向对照：同文件无 pub use 命中 ⇒ 非契约面' 'crates/core/src/foo.rs' '0' 'scoped,ci-check,i18n' '1'
+assert_case '⑰tests/ 里的 pub use 不算公开面' 'crates/core/tests/t.rs' '0' 'scoped,ci-check,i18n' '1' 'crates/core/tests/t.rs'
 assert_case '⑱文档里的 pub use 不算公开面' 'docs/x.md' '0' 'ci-check,doc-flags' '1' 'docs/x.md'
 
 # ⑲～㉕：`pub use` 重导出面的**语句级判据**（ADR-075）——直接喂合成的 unified diff 文本给
