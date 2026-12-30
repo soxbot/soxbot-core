@@ -60,9 +60,17 @@ rust-version 锁 1.96（workspace `rust-version`；install.sh 同源机械校验
    → **仍未解**（本机 macOS 缺 MSVC 工具链/SDK；属 M4）。
 5. **无 CI（R1）**：每发版手工跑 Windows 机器不现实。
 
-→ **现状：Windows 仍不支持**，安装器与文档均如实标注「请用 WSL」。原生移植（传输层抽象 → 命名管道/TCP → 路径与 shell → 构建发布 → `install.ps1` 重新启用）作为独立 Epic 记录在 Issue #223。
+→ **现状：Windows 已可构建 + 安装**（2026-12-30，#223 M1–M5 全部落地）。剩余未覆盖见下。
 
-**#223 进度（2026-12-30）**：**M1/T1 已落地**（transport 抽象，ADR-120）· **M3/T3 判定层已落地**（shell 选择 ADR-121 + 路径根前缀 ADR-122）· **M2 / M4 / M5 未做**（都需要 Windows 主机或 MSVC 工具链）。
+**#223 进度（2026-12-30）**：M1/T1（transport 抽象，ADR-120）· M3/T3（shell 选择 ADR-121 + 路径根前缀 ADR-122）·
+**M2**（回环 TCP 传输 + 端点端口文件，ADR-123）· **M4**（MSVC 构建 + `soxbot-x86_64-pc-windows-msvc.zip`
++ `SHA256SUMS.txt`，`scripts/build-windows-release.sh`）· **M5**（`install.ps1` 已启用）。
+实测（Windows 11 x64 / MSVC / Rust 1.96.0）：`cargo build --release --workspace` exit 0 ·
+`soxbot.exe --version` → `soxbot 0.13.0` · `runtime start` + `runtime status` → `running`。
+
+**仍未覆盖**：ARM64 资产未产出 · hooks 仍是 Unix 形态（`/bin/sh -c`）· 回环 TCP 传输无鉴权 ·
+Windows 上有 12 个 cli 测试因平台语义差异被 `#[cfg(unix)]` 跳过 · 路径语义（大小写不敏感 /
+8.3 短名 / junction）未实测。
 
 ## 5. 发版产物台账（checklist，release-gate 引用）
 

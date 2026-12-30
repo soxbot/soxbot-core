@@ -1,11 +1,14 @@
 # ============================================================================
-# soxbot installer (NOT ENABLED YET) — native Windows has no release asset
+# soxbot installer — native Windows (x64 / ARM64)
 #
-#   see docs/deploy/README.md: Windows is not supported yet; use WSL.
+# Downloads the latest GitHub release binary for Windows, verifies the SHA-256
+# checksum, and installs `soxbot.exe` into %LOCALAPPDATA%\soxbot, then adds
+# that directory to your user PATH.
 #
-# Downloads the latest GitHub release binary for Windows x64/ARM64, verifies
-# the SHA-256 checksum, and installs `soxbot.exe` into %LOCALAPPDATA%\soxbot,
-# then adds that directory to your user PATH.
+# 启用状态（#223 M4+M5，2026-12-30）：**已启用**——发布资产
+# `soxbot-x86_64-pc-windows-msvc.zip` + `SHA256SUMS.txt` 由
+# `scripts/build-windows-release.sh` 产出并挂到 Release。
+# ARM64 资产尚未产出（本脚本的 arch 分支保留，缺资产时下载会 fail-loud）。
 #
 # Env overrides:
 #   $env:SOXBOT_VERSION     install a specific tag (e.g. v0.11.0); default: latest

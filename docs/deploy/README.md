@@ -16,14 +16,16 @@
 > `website` 仓库的 `public/install.sh`（`cp web/install/install.sh ../www.sox.bot/public/install.sh`），
 > 否则两个地址分发的安装器会不一致。
 
-> **原生 Windows 暂不支持**：运行时依赖 Unix domain socket 与 POSIX shell（`sh -c`），
-> 移植是独立工作项。Windows 用户请用 WSL + Linux 安装器。
-> `install.ps1` 已随仓库发布以备后续移植，**当前未启用**（无 Windows release 资产，运行会报「no release asset for this platform」）。
+> **原生 Windows 支持状态（#223，2026-12-30 更新）**：**构建 + 打包 + 安装器已打通**——
+> M1/T1 传输抽象 · M2 Windows 传输（回环 TCP + 端点端口文件）· M3 shell 选择与路径根前缀 ·
+> M4 MSVC 构建 + 发布资产（`scripts/build-windows-release.sh` → `soxbot-x86_64-pc-windows-msvc.zip`
+> + `SHA256SUMS.txt`）· M5 `install.ps1` **已启用**。
 >
-> **移植进度（#223，2026-12-30）**：M1/T1 传输抽象已落地（`runtime::transport`）·
-> M3/T3 shell 选择与路径根前缀已落地（`core::tools::shell` / `PathSandbox`）·
-> **M2（Windows 传输）/ M4（MSVC 构建 + 发布资产）/ M5（启用 `install.ps1`）未做**
-> —— 都需要 Windows 主机或 MSVC 工具链。**所以本段「暂不支持」仍然成立。**
+> 实测（Windows 11 x64 / MSVC / Rust 1.96.0）：`cargo build --release --workspace` exit 0 ·
+> `soxbot.exe --version` → `soxbot 0.13.0` · `runtime start` + `runtime status` → `running`。
+>
+> **仍未覆盖**（如实登记）：ARM64 资产未产出 · hooks 仍是 Unix 形态（`/bin/sh -c`）·
+> 回环 TCP 传输无鉴权（Unix socket 靠目录权限）· Windows 上有 12 个 cli 测试因平台语义差异被跳过。
 
 - 安装器**下载 GitHub Release 二进制**（`soxbot-<arch>-<os>.tar.gz`），
   按 `SHA256SUMS.txt` 校验后装入 PATH——不从源码构建、不要求 Rust 工具链。
