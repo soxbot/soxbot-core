@@ -35,12 +35,17 @@ pub const KILL_GRACE: Duration = Duration::from_secs(2);
 /// 该上限只用于「极端情况（脱离进程组的后代仍握管道）」兜底，避免再次永久阻塞。
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 以**独立进程组**启动 `sh -c <cmd>`（cwd = `cwd`；stdin = null；stdout/stderr = pipe）。
+/// 以**独立进程组**启动 shell 命令（cwd = `cwd`；stdin = null；stdout/stderr = pipe）。
+///
+/// **#223 M3/T3**：程序与参数由 [`crate::tools::shell::current_shell`] 判定
+/// （Unix = `sh -c`，Windows = `powershell -NoProfile -Command`）——此前硬编码
+/// `sh -c`，在 Windows 上必然失败（AC-5）。
 ///
 /// 返回值与 `Command::spawn` 同形，调用方照旧 `try_wait` / `wait` / 取管道。
 pub fn spawn_shell(cmd: &str, cwd: &Path) -> io::Result<Child> {
-    let mut c = Command::new("sh");
-    c.arg("-c")
+    let choice = crate::tools::shell::current_shell();
+    let mut c = Command::new(&choice.program);
+    c.args(&choice.args)
         .arg(cmd)
         .current_dir(cwd)
         // stdin 置空：等输入的命令立刻拿到 EOF，而不是继承宿主终端挂死。
