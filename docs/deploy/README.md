@@ -19,6 +19,11 @@
 > **原生 Windows 暂不支持**：运行时依赖 Unix domain socket 与 POSIX shell（`sh -c`），
 > 移植是独立工作项。Windows 用户请用 WSL + Linux 安装器。
 > `install.ps1` 已随仓库发布以备后续移植，**当前未启用**（无 Windows release 资产，运行会报「no release asset for this platform」）。
+>
+> **移植进度（#223，2026-12-30）**：M1/T1 传输抽象已落地（`runtime::transport`）·
+> M3/T3 shell 选择与路径根前缀已落地（`core::tools::shell` / `PathSandbox`）·
+> **M2（Windows 传输）/ M4（MSVC 构建 + 发布资产）/ M5（启用 `install.ps1`）未做**
+> —— 都需要 Windows 主机或 MSVC 工具链。**所以本段「暂不支持」仍然成立。**
 
 - 安装器**下载 GitHub Release 二进制**（`soxbot-<arch>-<os>.tar.gz`），
   按 `SHA256SUMS.txt` 校验后装入 PATH——不从源码构建、不要求 Rust 工具链。
