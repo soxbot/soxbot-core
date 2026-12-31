@@ -31,6 +31,30 @@ pub enum BackpressurePolicy {
     Disconnect,
 }
 
+impl BackpressurePolicy {
+    /// **#232 T7（AC-6）**：配置串 → 策略（`drop-oldest` | `disconnect`）。
+    ///
+    /// 大小写不敏感（配置面宽容读）；**其余一律 `None`**（调用方 fail-closed，
+    /// 不静默回落缺省——写错的键必须让用户看见）。
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "drop-oldest" | "drop_oldest" | "dropoldest" => Some(Self::DropOldest),
+            "disconnect" => Some(Self::Disconnect),
+            _ => None,
+        }
+    }
+
+    /// 配置面/诊断面的规范名（与 [`Self::parse`] 互逆）。
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DropOldest => "drop-oldest",
+            Self::Disconnect => "disconnect",
+        }
+    }
+}
+
 /// 单客户端出口：ring（未投递）+ 有界通道（在途）双缓冲。
 #[derive(Debug)]
 struct ClientSink {

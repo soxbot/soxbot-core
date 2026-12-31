@@ -81,4 +81,4 @@
 - **M5 未做**：AC-1 相等断言 + 结构断言入 `gate.sh`。
 - **AC-2 未达**：`run_once_in_session(` 调用点仍 5 处（`run_once` 593 行与
   `run_once_in_session` 574 行是**两份平行实现**，相似度 0.435；合并属高风险重构）。
-- **事件容量未接 `BackpressurePolicy` 配置**（只接了容量；策略仍固定 DropOldest）。
+- ~~事件容量未接 `BackpressurePolicy` 配置~~（**ADR-139 已做**：`run.eventBackpressure`）。

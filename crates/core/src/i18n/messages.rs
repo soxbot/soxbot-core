@@ -4464,6 +4464,11 @@ catalog! { Key:
         en: "parent Run wall-clock budget (seconds); default 0 = disabled (cancels the run without restarting)",
         ja: "親 Run のウォールクロック予算（秒）；既定 0 = 無効（到達で実行を取消し自動再開しない）"
     },
+    SchemaDocRunEventBackpressure = {
+        zh: "事件总线背压策略（慢消费者）：drop-oldest（缺省，丢最旧）| disconnect（断开慢消费者）",
+        en: "event bus backpressure policy (slow consumer): drop-oldest (default, drop oldest) | disconnect",
+        ja: "イベントバスの背圧ポリシー（遅い消費者）：drop-oldest（既定・最古を破棄）| disconnect（切断）"
+    },
     SchemaDocRunEventCapacity = {
         zh: "事件总线每客户端容量（= EventsResume 历史窗口大小）；缺省 256",
         en: "event bus per-client capacity (= EventsResume history window); default 256",

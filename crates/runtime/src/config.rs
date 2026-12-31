@@ -227,6 +227,13 @@ pub struct RunSupervisionConfig {
     /// 运维面就能按会话规模调大，而不必改代码。
     #[serde(default)]
     pub event_capacity: Option<i64>,
+    /// **#232 T7（AC-6）**：事件总线**背压策略**（`drop-oldest` | `disconnect`）。
+    ///
+    /// `None`（缺省）= `DropOldest`（丢最旧、保留最新；丢弃计数可观测）。
+    /// `disconnect` = 断开慢消费者（其出口被摘除 ⇒ 客户端读到 EOF）。
+    /// 非法值 ⇒ `validate` fail-closed（字段定位 `run.eventBackpressure`）。
+    #[serde(default)]
+    pub event_backpressure: Option<String>,
 }
 
 impl RunSupervisionConfig {
@@ -265,6 +272,20 @@ impl RunSupervisionConfig {
                 .ok()
                 .filter(|n| *n > 0)
                 .unwrap_or(crate::dispatch::DEFAULT_EVENT_CAPACITY),
+        }
+    }
+
+    /// **#232 T7（AC-6）**：生效的事件总线背压策略（`run.eventBackpressure`）。
+    ///
+    /// 唯一折算点（同 `resolved_*` 判例）：`None` ⇒ `DropOldest`；
+    /// `Some(s)` ⇒ `BackpressurePolicy::parse(s)`，**解析不了回落 `DropOldest`**
+    /// （`validate` 已经 fail-closed 拒掉非法值；这里是绕过 validate 的兜底）。
+    #[must_use]
+    pub fn resolved_event_backpressure(&self) -> crate::dispatch::BackpressurePolicy {
+        match self.event_backpressure.as_deref() {
+            None => crate::dispatch::BackpressurePolicy::DropOldest,
+            Some(s) => crate::dispatch::BackpressurePolicy::parse(s)
+                .unwrap_or(crate::dispatch::BackpressurePolicy::DropOldest),
         }
     }
 }
@@ -1224,6 +1245,17 @@ impl Config {
                         .to_string(),
                 }));
             }
+            // **#232 T7（AC-6）**：`run.eventBackpressure` 值域 fail-closed
+            // （写错的策略名必须让用户看见，不静默回落缺省）。
+            if let Some(v) = &self.run.event_backpressure
+                && crate::dispatch::BackpressurePolicy::parse(v).is_none()
+            {
+                return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                    field: "run.eventBackpressure".to_string(),
+                    got: v.clone(),
+                    domain: "drop-oldest | disconnect".to_string(),
+                }));
+            }
             // **S5**：`approval.answerTimeoutMs` 值域 fail-closed。
             //
             // `u32` 已经排除负值，这里补「0」：0ms 超时等于「问了立刻拒」——
@@ -1378,7 +1410,7 @@ impl Config {
             "jev": {"type":"object","properties": props(&[("provider","string"),("apiKeyRef","string"),("baseUrl","string"),("intentRouting","object")])},
             "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("midThreshold","number"),("timeoutMs","integer"),("showInTui","boolean")])},
             "bgTasks": {"type":"object","properties": props(&[("maxRssMb","integer"),("maxCpuSeconds","integer")])},
-            "run": {"type":"object","properties": props(&[("idleTimeoutSecs","integer"),("maxWallSecs","integer"),("eventCapacity","integer")])}
+            "run": {"type":"object","properties": props(&[("idleTimeoutSecs","integer"),("maxWallSecs","integer"),("eventCapacity","integer"),("eventBackpressure","enum")])}
         })
         .as_object()
         .cloned()
@@ -1507,7 +1539,8 @@ impl Config {
                 "run": {"type": "object", "properties": {
                     "idleTimeoutSecs": {"type": "integer", "minimum": 0, "default": 300, "description": sdoc(Key::SchemaDocRunIdleTimeoutSecs)},
                     "maxWallSecs": {"type": "integer", "minimum": 0, "default": 0, "description": sdoc(Key::SchemaDocRunMaxWallSecs)},
-                    "eventCapacity": {"type": "integer", "minimum": 1, "default": 256, "description": sdoc(Key::SchemaDocRunEventCapacity)}}}
+                    "eventCapacity": {"type": "integer", "minimum": 1, "default": 256, "description": sdoc(Key::SchemaDocRunEventCapacity)},
+                    "eventBackpressure": {"type": "string", "enum": ["drop-oldest", "disconnect"], "default": "drop-oldest", "description": sdoc(Key::SchemaDocRunEventBackpressure)}}}
             }
         })
     }
@@ -3113,6 +3146,86 @@ mod tests {
                 .expect_err("0/负值必须拒");
             assert!(e.to_string().contains("run.eventCapacity"), "未定位字段：{e}");
         }
+    }
+
+    /// **#232 T7（AC-6）**：`run.eventBackpressure`——缺省 `drop-oldest`；显式值生效；
+    /// **非法值 fail-closed**；`parse`/`as_str` 互逆；known_keys + json_schema 双登记。
+    ///
+    /// 非恒真：同时断言「非法值**不会**被静默当缺省」——`validate` 必须拒，
+    /// 而 `resolved_event_backpressure`（绕过 validate 时）回落缺省但不 panic。
+    #[test]
+    fn t7_run_event_backpressure_default_and_validation() {
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        assert_eq!(c.run.event_backpressure, None, "缺省不写键");
+        assert_eq!(
+            c.run.resolved_event_backpressure(),
+            crate::dispatch::BackpressurePolicy::DropOldest,
+            "缺省 = drop-oldest"
+        );
+        // 登记面双写。
+        assert!(
+            Config::known_keys()
+                .get("run")
+                .and_then(|v| v.get("properties"))
+                .and_then(|p| p.get("eventBackpressure"))
+                .is_some(),
+            "known_keys 须登记 run.eventBackpressure"
+        );
+        assert_eq!(
+            Config::json_schema()["properties"]["run"]["properties"]["eventBackpressure"]["type"],
+            "string"
+        );
+
+        // 显式值生效（disconnect）。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"run\": {\"eventBackpressure\": \"disconnect\"}, \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("disconnect 合法");
+        assert_eq!(
+            c.run.resolved_event_backpressure(),
+            crate::dispatch::BackpressurePolicy::Disconnect
+        );
+
+        // 大小写不敏感（配置面宽容读）+ 非法值 fail-closed 并定位字段。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"run\": {\"eventBackpressure\": \"Disconnect\"}, \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("大小写不敏感");
+        assert_eq!(
+            c.run.resolved_event_backpressure(),
+            crate::dispatch::BackpressurePolicy::Disconnect
+        );
+        for bad in ["drop_all", "", "nope"] {
+            let json = GOLDEN.replace(
+                "\"logging\":",
+                &format!("\"run\": {{\"eventBackpressure\": \"{bad}\"}}, \"logging\":"),
+            );
+            let e = Config::from_json(&json)
+                .expect("解析应成功（校验在 validate）")
+                .validate()
+                .expect_err("非法策略名必须拒");
+            assert!(
+                e.to_string().contains("run.eventBackpressure"),
+                "未定位字段：{e}"
+            );
+        }
+    }
+
+    /// **非恒真对照**：`parse` / `as_str` 互逆（否则「写下去再读回来」会漂）。
+    #[test]
+    fn t7_backpressure_parse_and_as_str_are_inverse() {
+        use crate::dispatch::BackpressurePolicy as P;
+        for p in [P::DropOldest, P::Disconnect] {
+            assert_eq!(P::parse(p.as_str()), Some(p), "as_str → parse 必须回原值");
+        }
+        assert_eq!(P::parse("drop-oldest"), Some(P::DropOldest));
+        assert_eq!(P::parse("disconnect"), Some(P::Disconnect));
+        assert_eq!(P::parse("DROP-OLDEST"), Some(P::DropOldest), "大小写不敏感");
+        assert_eq!(P::parse("drop_oldest"), Some(P::DropOldest), "下划线别名");
+        assert_eq!(P::parse("nope"), None, "非法值必须 None（不静默回落）");
+        assert_eq!(P::parse(""), None);
     }
 
     /// **非恒真对照**：`resolved_event_capacity` 不会把坏值静默当缺省——
