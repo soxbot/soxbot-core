@@ -146,5 +146,11 @@
 ### SwitchApplied {#switchapplied}
 **H→C(resp)**。热切换生效确认：`key`（`default_model`/`default_thinking_level`）+ `value` 原样；`message` 人类可读提示（**机器判定以 key/value 为准**）。**daemon 可用**。
 
+### ArtifactsList {#artifactslist}
+**C→S**。**#234**：会话产物索引查询——`session_id`；读 `<sessions_dir>/artifacts.json` 后按 `by_session` 过滤。会话不存在 ⇒ `Error(NOT_FOUND)`；空 `session_id` ⇒ `Error(DECODE_ERROR)`；**无产物 ⇒ 空列表**（不是错误）。**daemon 可用**。
+
+### ArtifactsPage {#artifactspage}
+**H→C(resp)**。**#234**：[`ArtifactsList`](#artifactslist) 应答——`artifacts` = `ArtifactEntryInfo[]`（`reference`/`session_id`/`path`（**相对 workspace**）/`hash`/`version`/`bytes`/`missing`）。`missing` 是**读取时 live 判定**（原位文件丢失或指纹不符 ⇒ true；无 driver 时不 audit，取索引里登记的值——不猜）。**daemon 可用**。
+
 ### AskReply {#askreply}
 **H→C(resp)**，`seq=0`。**ADR-033 M3 slice 2**：[`RunAsk`](#runask)（成功 ⇔ 答复正文）/ [`RunHandover`](#runhandover)（成功 ⇔ 对端回执摘要）共用应答体：`ok=false` ⇔ 对端拒绝或执行失败（`answer` 携带原因文本，非 `Error` 帧——发起方三态文案消费）；`session_id` = 对端路由键原样回显（对端不落 journal，仅供发起方渲染）。**TUI peer 可用**。

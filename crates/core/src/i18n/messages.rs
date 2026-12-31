@@ -4085,6 +4085,12 @@ catalog! { Key:
         en: "⚠ journal: {} event(s) failed to write (session {}) — not silenced",
         ja: "⚠ journal：{} 件のイベント書き込みに失敗（セッション {}）——黙って握りつぶしません"
     },
+    /// **#234**：产物索引读写失败（附加信息，不让 run 失败；但可观测）。
+    RtRunArtifactIndexLoadFailed = {
+        zh: "⚠ 产物索引 {}：{}——run 不受影响（索引是附加信息）",
+        en: "⚠ artifact index {}: {} — the run is unaffected (the index is auxiliary)",
+        ja: "⚠ 成果物インデックス {}：{}——run には影響しません（インデックスは補助情報）"
+    },
     /// ADR-033 M4（D4 council）：council 关闭（councilMembers=0）时手动调用。
     RtCouncilDisabled = {
         zh: "council 已关闭（delegate.councilMembers=0）——先在 config 设 delegate.councilMembers ≥ 1",

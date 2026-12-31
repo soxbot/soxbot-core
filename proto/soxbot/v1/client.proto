@@ -298,3 +298,11 @@ message SessionDelete {
   bool confirm = 2;
   reserved 3 to 15; // 扩展位
 }
+
+// `artifacts.list`：会话产物索引查询（#234，ADR-156）。
+// 读 `<sessions_dir>/artifacts.json`（`ArtifactStore::load`）→ `by_session(session_id)`。
+// 自客户端扩展位 110 取号（102~109 已被 #232 M2 占用），只增不改。
+message ArtifactsList {
+  string session_id = 1;
+  reserved 2 to 15; // 扩展位
+}

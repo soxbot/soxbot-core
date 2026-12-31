@@ -61,6 +61,8 @@ message Envelope {
     DoctorGet doctor_get = 107;
     SessionRename session_rename = 108;
     SessionDelete session_delete = 109;
+    // **#234**：产物索引查询（自客户端扩展位 110 取号）。
+    ArtifactsList artifacts_list = 110;
 
     // ── 服务端 → 客户端：30..40 ──
     HandshakeAck handshake_ack = 30;
@@ -111,6 +113,8 @@ message Envelope {
     SkillsPage skills_page = 157;
     RolesPage roles_page = 158;
     DoctorReport doctor_report = 159;
+    // **#234**：产物索引查询应答（自服务端扩展位 160 取号）。
+    ArtifactsPage artifacts_page = 160;
   }
 
   // 编号分配图（只增不改；下列区间**永不复用**）：
@@ -121,7 +125,7 @@ message Envelope {
   reserved 60 to 99;  // 未来事件预留位
   // ADR-033 M3 slice 2：新客户端批 102..119（100~101 已分配；102~109 为 #232 M2 所占，
   // 后续客户端扩展自 110 取号）。
-  reserved 110 to 119;
+  reserved 111 to 119;
   // ADR-033 M3 slice 2：新服务端应答批 121..149（120 已分配）。
   // T12 T3（#193）：服务端应答扩展自 150 起（150/151 已分配；152~154 为 #232 M3 所占，
   // 后续自 155 取号）。

@@ -315,3 +315,30 @@ message DoctorReport {
   repeated DoctorCheck checks = 1;
   reserved 2 to 15; // 扩展位
 }
+
+// `artifacts.list` 应答（服务端扩展位 160 取号；159 = DoctorReport 已占用）。
+// 字段为真值的**快照**（登记时点的 path/hash/bytes/version）——`missing` 是读取时
+// 对原位文件的 live 判定（`ArtifactStore::by_session` 语义：含 missing 条目）。
+message ArtifactsPage {
+  repeated ArtifactEntryInfo artifacts = 1;
+  reserved 2 to 15; // 扩展位
+}
+
+// 一条产物索引条目（`ArtifactEntry` 的 wire 投影）。
+message ArtifactEntryInfo {
+  // 规范引用串（`artifact://{session}/{run}/{node}/{name}`）。
+  string reference = 1;
+  // 所属会话。
+  string session_id = 2;
+  // 原位路径（**相对 workspace**；文件不搬移）。
+  string path = 3;
+  // 内容指纹（64 hex）。
+  string hash = 4;
+  // 同键覆盖版本（从 1 起；重登记内容变 ⇒ 递增）。
+  uint64 version = 5;
+  // 字节数（登记时）。
+  uint64 bytes = 6;
+  // 失效标记（原位丢失 / 指纹不符 ⇒ true；live 判定）。
+  bool missing = 7;
+  reserved 8 to 15; // 扩展位
+}

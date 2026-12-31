@@ -560,7 +560,9 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::RolesList(_)
             | Body::DoctorGet(_)
             | Body::SessionRename(_)
-            | Body::SessionDelete(_),
+            | Body::SessionDelete(_)
+            // **#234**：产物索引查询（已定义请求 ⇒ 放行）。
+            | Body::ArtifactsList(_),
         ) => ClientRoute::Accepted,
         // 服务端 → 客户端方向的消息由**客户端**发来（方向不符；含 M1b 节点生命周期事件
         // `node.started`/`node.finished` —— 客户端不发送），以及 M4 预留的 `agent.*`
@@ -602,7 +604,9 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
             | Body::ModelsPage(_)
             | Body::SkillsPage(_)
             | Body::RolesPage(_)
-            | Body::DoctorReport(_),
+            | Body::DoctorReport(_)
+            // **#234**：产物索引查询应答（服务端 → 客户端方向）。
+            | Body::ArtifactsPage(_),
         ) => ClientRoute::Unsupported,
     }
 }

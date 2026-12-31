@@ -474,6 +474,57 @@ pub fn route_request(
                 })),
             }
         }
+        Some(envelope::Body::ArtifactsList(r)) => {
+            // **#234（ADR-156）**：产物索引查询——读 `<sessions_dir>/artifacts.json`
+            // （`ArtifactStore::load`），再按会话过滤（`by_session`）。
+            // 会话不存在 ⇒ `NOT_FOUND`（与读取族同口径；不静默给空列表）；
+            // 无产物 ⇒ **空列表**（不是错误——AC-4 的「无产物」与「会话不存在」要能分辨）。
+            // 索引文件不存在 ⇒ `load` 已定义为空库（首用语义，非错误）。
+            if r.session_id.is_empty() {
+                return error_response(ErrorCode::DecodeError, RpcDetail::MissingSession.zh());
+            }
+            if store.get(&r.session_id).is_err() {
+                return error_response(
+                    ErrorCode::NotFound,
+                    RpcDetail::SessionNotFound {
+                        session_id: r.session_id.clone(),
+                    }
+                    .zh(),
+                );
+            }
+            let file = paths.artifacts_file();
+            // `missing` 是**读取时**对原位文件的 live 判定（`by_session` 语义）——
+            // 需要 workspace 才能判存在性。**有 driver 才 audit**（daemon 的 workspace 是它自己的）；
+            // 无 driver（测试 / 未装配）⇒ **不猜**：直接用索引里登记的 missing 位（不谎报、
+            // 也不因为拿错根把所有产物标成 missing —— 产物路径相对 **run 时的 workspace**）。
+            match soxbot_core::session::artifact::ArtifactStore::load(&file) {
+                Ok(mut idx) => {
+                    if let Some(h) = run_driver {
+                        let _ = idx.audit(h.workspace());
+                    }
+                    let artifacts = idx
+                        .by_session(&r.session_id)
+                        .into_iter()
+                        .map(|e| soxbot_protocol::v1::ArtifactEntryInfo {
+                            reference: e.reference.clone(),
+                            session_id: e.session.clone(),
+                            path: e.path.display().to_string(),
+                            hash: e.hash.clone(),
+                            version: e.version,
+                            bytes: e.bytes,
+                            missing: e.missing,
+                        })
+                        .collect();
+                    Envelope {
+                        seq: 0,
+                        body: Some(envelope::Body::ArtifactsPage(
+                            soxbot_protocol::v1::ArtifactsPage { artifacts },
+                        )),
+                    }
+                }
+                Err(e) => error_response(ErrorCode::DecodeError, e.to_string()),
+            }
+        }
         Some(envelope::Body::SessionRename(r)) => {
             match store.rename_session(&r.session_id, &r.title) {
                 // 应答复用 `SessionMetaInfo`（与 SessionCreate/Fork 同一形态）。
@@ -1076,7 +1127,9 @@ pub fn route_request(
             | envelope::Body::ModelsPage(_)
             | envelope::Body::SkillsPage(_)
             | envelope::Body::RolesPage(_)
-            | envelope::Body::DoctorReport(_),
+            | envelope::Body::DoctorReport(_)
+            // **#234**：产物索引查询应答（服务端 → 客户端方向；客户端发来即方向不符）。
+            | envelope::Body::ArtifactsPage(_),
         ) => error_response(ErrorCode::DecodeError, RpcDetail::ServerFrameAsRequest.zh()),
         None => error_response(ErrorCode::EmptyFrame, RpcDetail::EmptyFrame.zh()),
     }
@@ -2056,6 +2109,191 @@ mod tests {
             other => panic!("期望 Error(Unsupported)，得到 {other:?}"),
         }
         assert!(store.get(&busy.id).is_ok(), "拒删时会话必须仍在");
+    }
+
+    /// **#234 TC-AC4-1 / TC-AC5-1 / TC-AC6-1**：`artifacts.list` 路由全链。
+    ///
+    /// 三条正向 + 两条反向：
+    /// ① 会话不存在 ⇒ `NOT_FOUND`（不静默给空列表）；空 session_id ⇒ `DECODE_ERROR`；
+    /// ② 无产物（索引文件不存在）⇒ **空列表**（不是错误）；
+    /// ③ 有 2 件产物 ⇒ 回 2 条，字段为真值（path / hash / bytes / version）；
+    /// ④ 会话隔离：另一个会话的产物**不出现**；
+    /// ⑤ 原位文件被删 ⇒ 该条目 `missing = true`（live 判定，不假装存在）。
+    #[test]
+    fn tc_ac4_1_artifacts_list_returns_entries_and_marks_missing() {
+        let store = test_store();
+        let mut steer = q();
+        let bus = bus_for_route_test();
+        let paths = test_paths();
+        let workspace = paths.root().join("ws");
+        std::fs::create_dir_all(&workspace).expect("mkdir ws");
+        let mut route = |body: envelope::Body| -> Envelope {
+            route_request(
+                &Envelope {
+                    seq: 0,
+                    body: Some(body),
+                },
+                0,
+                0,
+                &CancelRegistry::new(),
+                &mut steer,
+                &bus,
+                None,
+                &store,
+                &paths,
+                None,
+                None,
+            )
+        };
+        let meta = store.create_session("产物会话").expect("建会话");
+        let other = store.create_session("别的会话").expect("建会话2");
+
+        // ② 无产物（索引文件不存在）⇒ 空列表，不是错误。
+        let resp = route(envelope::Body::ArtifactsList(
+            soxbot_protocol::v1::ArtifactsList {
+                session_id: meta.id.clone(),
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::ArtifactsPage(p) => {
+                assert!(p.artifacts.is_empty(), "无产物 ⇒ 空列表");
+            }
+            other => panic!("期望 ArtifactsPage，得到 {other:?}"),
+        }
+
+        // ① 会话不存在 ⇒ NOT_FOUND；空 session_id ⇒ DECODE_ERROR。
+        let resp = route(envelope::Body::ArtifactsList(
+            soxbot_protocol::v1::ArtifactsList {
+                session_id: "ghost".into(),
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::NotFound as i32), "{}", e.message);
+            }
+            other => panic!("期望 Error(NotFound)，得到 {other:?}"),
+        }
+        let resp = route(envelope::Body::ArtifactsList(
+            soxbot_protocol::v1::ArtifactsList {
+                session_id: String::new(),
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
+            }
+            other => panic!("期望 Error(DecodeError)，得到 {other:?}"),
+        }
+
+        // ③ 写两条产物索引（模拟 run 收尾的批量登记）⇒ 回 2 条。
+        std::fs::create_dir_all(workspace.join("out")).expect("mkdir out");
+        std::fs::write(workspace.join("out/a.md"), "AAA").expect("write a");
+        std::fs::write(workspace.join("out/b.md"), "BBBB").expect("write b");
+        let file = paths.artifacts_file();
+        // 生产上 sessions_dir 由 SessionStore::open 创建；本测试的 store 用了独立临时目录，
+        // 故这里显式建一次（否则 save 报 No such file or directory）。
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir sessions");
+        let mut idx = soxbot_core::session::artifact::ArtifactStore::load(&file).expect("load");
+        let ra = soxbot_core::session::artifact::ArtifactRef::new(&meta.id, "run", "out", "a.md")
+            .expect("ref a");
+        let rb = soxbot_core::session::artifact::ArtifactRef::new(&meta.id, "run", "out", "b.md")
+            .expect("ref b");
+        idx.register(&ra, std::path::Path::new("out/a.md"), &workspace)
+            .expect("register a");
+        idx.register(&rb, std::path::Path::new("out/b.md"), &workspace)
+            .expect("register b");
+        // ④ 另一个会话各一条（隔离用）。
+        let ro = soxbot_core::session::artifact::ArtifactRef::new(&other.id, "run", "out", "a.md")
+            .expect("ref o");
+        idx.register(&ro, std::path::Path::new("out/a.md"), &workspace)
+            .expect("register o");
+        idx.save(&file).expect("save");
+
+        let resp = route(envelope::Body::ArtifactsList(
+            soxbot_protocol::v1::ArtifactsList {
+                session_id: meta.id.clone(),
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::ArtifactsPage(p) => {
+                assert_eq!(p.artifacts.len(), 2, "该会话恰 2 条");
+                assert!(
+                    p.artifacts.iter().all(|a| a.session_id == meta.id),
+                    "只返回该会话的条目（会话隔离）"
+                );
+                let a = p
+                    .artifacts
+                    .iter()
+                    .find(|a| a.path.ends_with("a.md"))
+                    .expect("有 a.md");
+                assert_eq!(a.bytes, 3);
+                assert!(!a.hash.is_empty(), "指纹必须为真值");
+                assert_eq!(a.version, 1);
+                assert!(!a.missing, "原位文件在 ⇒ 不标 missing");
+            }
+            other => panic!("期望 ArtifactsPage，得到 {other:?}"),
+        }
+        // ⑤ 删掉原位文件 ⇒ 该条目 missing=true（**live 判定**——只有知道 workspace 才 audit；
+        // 这里挂一个 workspace 指向该临时目录的 driver，模拟 daemon 的真实装配）。
+        std::fs::remove_file(workspace.join("out/a.md")).expect("删原位");
+        let handle = crate::run_driver::RunDriverHandle::new(
+            crate::run_driver::RunDriver {
+                config: std::sync::Arc::new(test_config_for_driver()),
+                paths: std::sync::Arc::new(test_paths()),
+                workspace: std::sync::Arc::new(workspace.clone()),
+                skills: std::sync::Arc::new(soxbot_core::prompt::SkillRoots::default()),
+                policy: crate::ApprovalPolicy::Ask,
+                approval_timeout_ms: Some(5_000),
+                steer_inbox: None,
+                role: None,
+                mcp_no_mcp: false,
+                mcp_servers: Vec::new(),
+            },
+            std::sync::Arc::new(RunGate::new(&ConcurrencyConfig {
+                max_concurrent_runs: 1,
+                per_session_max: 1,
+                queue_policy: crate::config::QueuePolicy::Fifo,
+            })),
+            std::sync::Arc::new(CancelRegistry::new()),
+            std::sync::Arc::new(bus_for_route_test()),
+        );
+        let resp = route_request(
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::ArtifactsList(
+                    soxbot_protocol::v1::ArtifactsList {
+                        session_id: meta.id.clone(),
+                    },
+                )),
+            },
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut steer,
+            &bus,
+            None,
+            &store,
+            &paths,
+            None,
+            Some(&handle),
+        );
+        match resp.body.expect("有 body") {
+            envelope::Body::ArtifactsPage(p) => {
+                let a = p
+                    .artifacts
+                    .iter()
+                    .find(|a| a.path.ends_with("a.md"))
+                    .expect("有 a.md");
+                assert!(a.missing, "原位文件丢了 ⇒ missing=true（不假装存在）");
+                let b = p
+                    .artifacts
+                    .iter()
+                    .find(|a| a.path.ends_with("b.md"))
+                    .expect("有 b.md");
+                assert!(!b.missing, "b.md 仍在 ⇒ 不标 missing");
+            }
+            other => panic!("期望 ArtifactsPage，得到 {other:?}"),
+        }
     }
 
     /// T12-T2（#193）：RunStart 路由直测辅助（fail-loud 三臂共用）。

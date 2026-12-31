@@ -95,6 +95,15 @@ impl RuntimePaths {
         self.root.join("logs")
     }
 
+    /// **#234**：产物索引文件（`<sessions_dir>/artifacts.json`，单文件 JSON）。
+    ///
+    /// 落 `sessions/` 下（与 `index.db` 同级）——它按 session 归属组织（`ArtifactStore::by_session`），
+    /// 天然是会话资产的邻接物。**不动 `index.db` schema**（ADR-156 §3：不进 DB）。
+    #[must_use]
+    pub fn artifacts_file(&self) -> PathBuf {
+        self.sessions_dir().join("artifacts.json")
+    }
+
     /// 确保根目录存在。
     ///
     /// # Errors

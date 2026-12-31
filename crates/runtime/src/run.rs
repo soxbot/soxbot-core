@@ -4697,7 +4697,21 @@ pub fn run_once_in_session(
     );
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut sink = make_journal_sink(store.clone(), session_id.to_string(), dropped.clone());
+    // **#234**：产物路径收集器——`ArtifactCreated` 事件里带 `path`（workspace 相对）与
+    // `bytes`；run 收尾时统一登记进 `<sessions_dir>/artifacts.json`（一次写盘、天然去重）。
+    // 用 `Mutex<Vec<String>>`（与 `dropped` 同形态：`on_event_journal` 是 `FnMut`，
+    // 而它要被 `thread::scope` 里的闭包捕获 ⇒ 共享句柄而不是可变借用）。
+    let artifacts_seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let artifacts_sink = std::sync::Arc::clone(&artifacts_seen);
     let mut on_event_journal = |ev: &soxbot_core::agent::RunEvent| {
+        if let soxbot_core::agent::RunEvent::ArtifactCreated { path, .. } = ev
+            && !path.is_empty()
+            && let Ok(mut g) = artifacts_sink.lock()
+            && !g.iter().any(|p| p == path)
+        {
+            g.push(path.clone());
+        }
         sink(ev);
         on_event(ev);
     };
@@ -4896,12 +4910,103 @@ pub fn run_once_in_session(
     }
     // 助手侧落盘（#128a）：同 `run_once` 单一真源。
     persist_turn(&store, session_id, &outcome);
+    // **#234**：产物索引落盘（`<sessions_dir>/artifacts.json`）——run 收尾批量登记。
+    // 空清单 ⇒ **不写文件**（AC-3：不造空 `artifacts.json`）；写失败 ⇒ warn 但不让 run 失败
+    // （产物索引是附加信息；可观测不静默——同 `persist_turn` 的告警口径）。
+    {
+        let seen = artifacts_seen.lock().map(|g| g.clone()).unwrap_or_default();
+        if !seen.is_empty() {
+            register_artifacts(&paths, store.as_ref(), workspace, session_id, &seen, lang);
+        }
+    }
     Ok(RunOnceOutcome {
         session_id: session_id.to_string(),
         compact_cost_tokens: compact_cost,
         effective_model,
         ..outcome
     })
+}
+
+/// **#234**：把本轮产物批量登记进 `<sessions_dir>/artifacts.json`。
+///
+/// `ArtifactRef` 四段（`session` / `run` / `node` / `name`）——`report.artifacts` 只有**相对路径**，
+/// 派生口径（裁定 Q3=A）：`name` = 文件名，`node` = 父目录（空父目录 ⇒ `"workspace"`），
+/// `run` = 当前 run（`run_id` 无真值时用 `"run"`——`ArtifactRef` 只做寻址，不假装是 DB 的 run id）。
+///
+/// **失败不 propagage**：写盘失败只 warn（索引是附加信息，不让 run 失败）；
+/// 但**不静默**——同 `persist_turn` 的告警口径。
+fn register_artifacts(
+    paths: &RuntimePaths,
+    store: &soxbot_core::session::SessionStore,
+    workspace: &Path,
+    session_id: &str,
+    rel_paths: &[String],
+    lang: Lang,
+) {
+    let file = paths.artifacts_file();
+    let mut idx = match soxbot_core::session::artifact::ArtifactStore::load(&file) {
+        Ok(s) => s,
+        Err(e) => {
+            warn_line(
+                Key::RtRunArtifactIndexLoadFailed,
+                lang,
+                &[&file.display().to_string(), &e.to_string()],
+            );
+            return;
+        }
+    };
+    let _ = store; // 预留：将来若需从 DB 取 run id，就地可用（不改签名）
+    for rel in rel_paths {
+        let p = Path::new(rel);
+        let name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let node = p
+            .parent()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("workspace")
+            .replace(['/', '\\'], "_");
+        let Ok(reference) =
+            soxbot_core::session::artifact::ArtifactRef::new(session_id, "run", &node, &name)
+        else {
+            warn_line(
+                Key::RtRunArtifactIndexLoadFailed,
+                lang,
+                &[&file.display().to_string(), &format!("bad reference segment: {rel}")],
+            );
+            continue;
+        };
+        if let Err(e) = idx.register(&reference, p, workspace) {
+            warn_line(
+                Key::RtRunArtifactIndexLoadFailed,
+                lang,
+                &[&file.display().to_string(), &e.to_string()],
+            );
+        }
+    }
+    // 父目录可能不存在（`sessions_dir` 由 `SessionStore::open` 创建；此处防御性兜底，
+    // 避免「store 指到别处 / 目录被清」时静默写不进索引）。
+    if let Some(parent) = file.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        warn_line(
+            Key::RtRunArtifactIndexLoadFailed,
+            lang,
+            &[&file.display().to_string(), &e.to_string()],
+        );
+        return;
+    }
+    if let Err(e) = idx.save(&file) {
+        warn_line(
+            Key::RtRunArtifactIndexLoadFailed,
+            lang,
+            &[&file.display().to_string(), &e.to_string()],
+        );
+    }
+    let _ = lang;
 }
 
 /// **ADR-032 M3**：手动压缩（`/compact` 接线）——与 `run_once_in_session` 中的自动触发
@@ -7081,6 +7186,68 @@ mod tests {
     use soxbot_core::provider::client::ChatStream;
     use soxbot_core::provider::config::{Api, ModelDef};
     use std::sync::atomic::AtomicUsize;
+
+    /// **#234 TC-AC1-1 / TC-AC2-1 / TC-AC3-1**：产物索引落盘（`<sessions_dir>/artifacts.json`）。
+    ///
+    /// ① 有产物 ⇒ 文件存在且条目为真值（path/hash/bytes/version）；
+    /// ② 同一文件再产一版 ⇒ `version` 递增、**条目不重复**（同键覆盖语义）；
+    /// ③ **无产物 ⇒ 不创建文件**（AC-3 反向对照：不造空 `artifacts.json`）。
+    #[test]
+    fn t234_register_artifacts_persists_and_bumps_version() {
+        let root = std::env::temp_dir().join(format!("soxbot-234-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("建临时根");
+        let paths = RuntimePaths::from_root(&root);
+        std::fs::create_dir_all(paths.sessions_dir()).expect("建 sessions");
+        let ws = root.join("ws");
+        std::fs::create_dir_all(ws.join("out")).expect("建 ws/out");
+        let store = soxbot_core::session::SessionStore::open(paths.sessions_dir(), None)
+            .expect("开库");
+
+        // ③ 空清单 ⇒ 不创建 artifacts.json（AC-3）。
+        assert!(
+            !paths.artifacts_file().exists(),
+            "空清单不得创建 artifacts.json"
+        );
+
+        // ① 有产物 ⇒ 落盘，条目为真值。
+        std::fs::write(ws.join("out/a.md"), "AAA").expect("write");
+        register_artifacts(
+            &paths,
+            &store,
+            &ws,
+            "sess-1",
+            &["out/a.md".to_string()],
+            Lang::Zh,
+        );
+        let file = paths.artifacts_file();
+        assert!(file.exists(), "有产物必须落盘");
+        let idx = soxbot_core::session::artifact::ArtifactStore::load(&file).expect("load");
+        let got = idx.by_session("sess-1");
+        assert_eq!(got.len(), 1, "一条");
+        assert_eq!(got[0].path, std::path::PathBuf::from("out/a.md"));
+        assert_eq!(got[0].bytes, 3);
+        assert_eq!(got[0].version, 1);
+        assert!(!got[0].hash.is_empty(), "指纹必须为真值");
+        assert!(got[0].reference.starts_with("artifact://sess-1/"));
+
+        // ② 同文件再产一版（内容变）⇒ version 递增，条目不重复。
+        std::fs::write(ws.join("out/a.md"), "AAAAAA").expect("rewrite");
+        register_artifacts(
+            &paths,
+            &store,
+            &ws,
+            "sess-1",
+            &["out/a.md".to_string()],
+            Lang::Zh,
+        );
+        let idx = soxbot_core::session::artifact::ArtifactStore::load(&file).expect("load2");
+        let got = idx.by_session("sess-1");
+        assert_eq!(got.len(), 1, "同键重登记不得新增条目");
+        assert_eq!(got[0].version, 2, "版本必须递增");
+        assert_eq!(got[0].bytes, 6, "字节数为新值");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// ADR-033 D5：预算状态机——累计总数 / 并发闸 / 释放语义。
     #[test]
