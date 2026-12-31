@@ -163,6 +163,8 @@ ADR-110 §3 与 ADR-114 §4 登记过：「令牌底层是 FNV-1a（48 bit），
 
 - `index.db` 版本从 v3 到 v4；旧库**自动迁移**（打开即迁，留 `.bak`）。
 - `docs/schema/database/sessions.md` 同步 v4 的 DDL 与两张新表的语义。
-- 未做（诚实登记）：TUI/CLI 接线（`/view-prompt`、`/project` 斜杠、`WakeRecord` 生成）
-  仍归 #231；`sessions` 表不加归属列（§2.2 第 3 点）；`sha256_hex` 在
-  `project::model` 里的 FNV-1a 同名函数仍未改名（ADR-114 §4 的预存问题，另开 Issue）。
+- ~~未做（诚实登记）：TUI/CLI 接线（`/view-prompt`、`/project` 斜杠、`WakeRecord` 生成）
+  仍归 #231；~~ → **已做**（#231：#231 五缝接线见 ADR-116）。
+  仍成立：`sessions` 表不加归属列（§2.2 第 3 点）；~~`sha256_hex` 在
+  `project::model` 里的 FNV-1a 同名函数仍未改名（ADR-114 §4 的预存问题，另开 Issue）。~~
+  → **已关闭（ADR-119）**：不是改名，是把函数体换成真 SHA-256（名字保留、公开面零变化）。

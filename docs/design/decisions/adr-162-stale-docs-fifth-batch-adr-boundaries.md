@@ -16,7 +16,7 @@
 
 这类缺陷比源码注释更危险：**ADR 是决策真源**，读者按它判断「这件事还没做」。
 
-## 2. 本批处置（3 份 ADR，6 处）
+## 2. 本批处置（7 份 ADR，10 处）
 
 ### 2.1 `adr-106`（Wake / Relay 切片）：「`Escalate` 与 `notify` 分类**尚未接线**」
 
@@ -38,6 +38,15 @@
 - `session.delete` → **已实现**（ADR-155：schema v5 + `SessionStore::delete_session` + 协议 `confirm` 三道闸）。
 - `artifacts.list` → **已做**（ADR-156：路由 + `<sessions_dir>/artifacts.json` 落盘）。
 - 标题与状态行改为「本 ADR 交付 5 类；余 2 类后由 ADR-155/156 补齐 ⇒ **8/8 已实现**」。
+
+### 2.4（续扫）另外 4 份 ADR 的「未做」段也过期
+
+| ADR | 旧登记 | 事实 |
+| --- | --- | --- |
+| `adr-114` | 「TUI `/project` 斜杠、`/view-prompt` 接线仍未做」+「Epic #229 仍未关」 | **已做**（ADR-116 接 `/project` 斜杠与诊断文本共用、ADR-117 层 5 provenance 入实发）；#230/#231 均已交付并关闭 Epic |
+| `adr-115` | 「未做：TUI/CLI 接线仍归 #231」+「`sha256_hex` 仍未改名」 | **已做**（#231 五缝接线，ADR-116）；`sha256_hex` **已关闭**（ADR-119：改实现不改名） |
+| `adr-118` | 「仍未做：`status`/`policy` 不按 Project 分列」 | **仍成立**（`project_cmd` 无 by-project 输出；`ProjectRegistry` 仍无落盘载体）→ **不划** |
+| `adr-135` | 「仍未做的是真 TUI 进程消费回放批次并显示」 | **已做**（ADR-140 真 TUI e2e、ADR-141 协议模式消费 `EventsResume` 回放） |
 
 ## 3. 核对后保留（准确，不动）
 

@@ -115,7 +115,9 @@ daemon 内、该 run 已被受理）；回放有缺口（`gap_from != 0`）⇒ f
 
 > **后续（ADR-136）**：真 daemon 侧的「重开客户端经 `EventsResume` 补齐」已由
 > `crates/cli/tests/ac7_events_resume_backfill.rs` 实测（真 daemon + 真 `AttachClient`）；
-> 仍未做的是**真 TUI 进程**消费回放批次并显示（M4 主体）。
+> ~~仍未做的是**真 TUI 进程**消费回放批次并显示（M4 主体）。~~
+> → **已做**：真 TUI 进程重开显示回放的 e2e 见 ADR-140（`case-tc-ac7-4`），
+> 协议模式下 TUI 消费 `EventsResume` 回放批次见 ADR-141（删本地 journal 仍见正文的断言）。
 
 ### 4.1 `EventsResume` 客户端消费（AC-7 的另一句）
 
