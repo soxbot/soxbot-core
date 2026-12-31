@@ -114,13 +114,13 @@
 **H→C**，事件流。节点生命周期结束；`ok=false` 按 `status` 细分 failed/cancelled/skipped。生产者 = run 驱动。M1a 单节点。
 
 ### AgentSpawned {#agentspawned}
-**H→C**，事件流。**只定义不产生**（M4 多 agent 编排预留 ②；M1a 只会出现单个 agent）。`parent_agent_id` 空串 = 根 agent。
+**H→C**，事件流。**M3 起已产生**（`RunEvent::SubagentStarted` → 本消息，ADR-132）。`parent_agent_id` 空串 = 根 agent；`agent_id` = 子代理 id（`sub-N`）。
 
 ### AgentMessage {#agentmessage}
-**H→C**，事件流。**只定义不产生**（M4 预留 ②，同上）。
+**H→C**，事件流。**M3 起已产生**（`RunEvent::SubagentProgress` → 本消息，`text` 形如 `tool:<name>`，ADR-132）。
 
 ### AgentCompleted {#agentcompleted}
-**H→C**，事件流。**只定义不产生**（M4 预留 ②，同上）。
+**H→C**，事件流。**M3 起已产生**（`RunEvent::SubagentFinished` → 本消息，ADR-132）。`SubagentHeartbeat` **仍不上 wire**（显式跳过，有反向断言钉住）。
 
 ### QueueUpdated {#queueupdated}
 **H→C**，事件流。[`RunSteer`](#runsteer)/[`RunFollowUp`](#runfollowup)/[`QueueClear`](#queueclear) 的回执：`steer_depth`/`follow_up_depth` 为**机器判定真值**；`action`（`steer|follow_up|clear`）仅诊断可读。**daemon 可用**。
@@ -154,3 +154,55 @@
 
 ### AskReply {#askreply}
 **H→C(resp)**，`seq=0`。**ADR-033 M3 slice 2**：[`RunAsk`](#runask)（成功 ⇔ 答复正文）/ [`RunHandover`](#runhandover)（成功 ⇔ 对端回执摘要）共用应答体：`ok=false` ⇔ 对端拒绝或执行失败（`answer` 携带原因文本，非 `Error` 帧——发起方三态文案消费）；`session_id` = 对端路由键原样回显（对端不落 journal，仅供发起方渲染）。**TUI peer 可用**。
+
+## 客户端 → 服务端（102..109，#232 M2 / #233）
+
+### ConfigGet {#configget}
+**C→H**，`seq=0`。**#232 M2**：点路径读配置（`key` 如 `approval.mode`；顶层键须在 schema `known_keys` 内）。应答 [`ConfigValue`](#configvalue)。未知键 ⇒ `Error`（fail-closed，不猜）。**daemon 可用**。
+
+### ConfigSet {#configset}
+**C→H**，`seq=0`。**#232 M2**：点路径写配置（`raw_value` 与 CLI `config set <key> <value>` 完全同域）。写入前复验 + 原子落盘。应答 [`ConfigValue`](#configvalue)。非法值/未知键 ⇒ `Error`。**daemon 可用**。
+
+### ModelsList {#modelslist}
+**C→H**，`seq=0`。**#232 M2**：列出 `models.json` 登记的模型。无入参（`reserved 1..15`）。应答 [`ModelsPage`](#modelspage)。**daemon 可用**。
+
+### SkillsList {#skillslist}
+**C→H**，`seq=0`。**#232 M2**：列出发现到的 skill。无入参。应答 [`SkillsPage`](#skillspage)。**daemon 可用**。
+
+### RolesList {#roleslist}
+**C→H**，`seq=0`。**#232 M2**：列出可用角色名。无入参。应答 [`RolesPage`](#rolespage)。**daemon 可用**。
+
+### DoctorGet {#doctorget}
+**C→H**，`seq=0`。**#232 M2**：跑一次 doctor 自检。无入参。应答 [`DoctorReport`](#doctorreport)。**daemon 可用**。
+
+### SessionRename {#sessionrename}
+**C→H**，`seq=0`。**#232 M2**：改会话标题（`session_id` + `title`）。不存在 ⇒ `Error(NOT_FOUND)`。应答 [`SessionMetaInfo`](#sessionmetainfo)。**daemon 可用**。
+
+### SessionDelete {#sessiondelete}
+**C→H**，`seq=0`。**#233**：**物理删除**（不可逆，ADR-155）。三道闸：**`confirm` 非 true ⇒ `Error(DECODE_ERROR)`（零删除）**；会话不存在 ⇒ `Error(NOT_FOUND)`；有 `queued`/`running` 的 run ⇒ `Error(UNSUPPORTED)`（先停再删，**不连带取消**）。删 `sessions` 行（`runs` 级联）+ `session_bindings` 行 + journal 文件，并写 `session_tombstones` 留痕。应答 [`SessionMetaInfo`](#sessionmetainfo)（删除前的快照）。**daemon 可用**。
+
+## 服务端 → 客户端（152..159，#232 M3 / M2）
+
+### BackgroundTaskEvent {#backgroundtaskevent}
+**H→C**，事件流。**#232 M3**（ADR-132）：后台任务**四阶段共用**一条消息，`phase ∈ {queued, started, finished, orphaned}`（未知 phase ⇒ 反投影 fail-closed）。`task_id` / `command` / `exit_code` / `reason`。**daemon 可用**。
+
+### ReasoningDelta {#reasoningdelta}
+**H→C**，事件流。**#232 M3**（ADR-132）：推理流增量（`text`）。**聚合责任在调用方**（投影器是纯函数，不做节流/合并）。**daemon 可用**。
+
+### Compacted {#compacted}
+**H→C**，事件流。**#232 M3**（ADR-132）：上下文压缩历史事件（`summary` / `kept_messages` / `dropped_messages`）。**daemon 可用**。
+
+### ConfigValue {#configvalue}
+**H→C(resp)**。**#232 M2**：[`ConfigGet`](#configget) / [`ConfigSet`](#configset) 的应答——`key` + `value`（生效值原样串）+ `source`（诊断用，机器判定以 `value` 为准）。**daemon 可用**。
+
+### ModelsPage {#modelspage}
+**H→C(resp)**。**#232 M2**：[`ModelsList`](#modelslist) 应答——`models` = `ModelInfo[]`（`provider`/`id`/`name`/`reasoning`/`context_window`/`max_tokens`/`is_decision`）+ `default_id` + `default_provider`。**daemon 可用**。
+
+### SkillsPage {#skillspage}
+**H→C(resp)**。**#232 M2**：[`SkillsList`](#skillslist) 应答——`skills` = `SkillInfo[]`（`id`/`name`/`source`（`official`/`community`/`user`/`workspace`/`extra`）/`path`）+ `roots`（技能根列表，诊断用；顺序 = 发现层序）。**daemon 可用**。
+
+### RolesPage {#rolespage}
+**H→C(resp)**。**#232 M2**：[`RolesList`](#roleslist) 应答——`roles`（角色名字符串数组）。**daemon 可用**。
+
+### DoctorReport {#doctorreport}
+**H→C(resp)**。**#232 M2**：[`DoctorGet`](#doctorget) 应答——`checks` = `DoctorCheck[]`（`ok`/`name`/`detail`）。**daemon 可用**。

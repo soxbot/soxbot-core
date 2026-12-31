@@ -2,7 +2,7 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据（四条）
+# 判据（五条）
 # ----
 # ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
 #    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
@@ -25,6 +25,12 @@
 #    命令**登记过**的二级臂内（当前 15 个：runtime 6 / config 5 / auth 2 / models 1 /
 #    update 1）；**未登记二级的顶层命令（doctor / project / onboard / install）不查**
 #    ——`soxbot doctor --export` 之类是旗标不是子命令。
+# ⑤ **协议 IDL ⇄ 契约文档锚点对齐**（2026-12 追加）：调用既有
+#    `scripts/check-protocol-docs.sh`（`Envelope.oneof body` 成员 65 个 ⇄
+#    `docs/schema/protocol/messages.md` 的 `### <Name>` 锚点，双向；ErrorCode 8 值）。
+#    理由：该脚本自 #172 起存在，但**从未被任何门禁调用**（`git log -S` 零命中）
+#    ⇒ 实测存量 **15 个 body 成员缺锚点**（#232 M2/M3 与 #233/#234 新增的消息）
+#    长期没被发现。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -250,6 +256,14 @@ print("__SUBCMD__%d__TOP__%d__SUB2__%d__" % (len(bad), len(tops), sum(len(v) for
 PYSUB
 }
 
+protocol_docs_check() { # 第五判据：IDL ↔ 协议契约文档锚点对齐（调用既有脚本）
+  local out rc
+  out="$(bash "$ROOT_DIR/scripts/check-protocol-docs.sh" 2>&1)"
+  rc=$?
+  printf '%s\n' "$out"
+  printf '__PROTODOC__%s__\n' "$rc"
+}
+
 run_check() { # $1 = args.rs 路径
   local kf tmp out rc violations nfiles nflags nhits count
   kf="$(mktemp -t docflags)"
@@ -352,11 +366,25 @@ run_check() { # $1 = args.rs 路径
       "${badsubs:-0}" "${subtop:-?}" "${sub2:-?}"
   fi
 
+  # 协议契约文档锚点对齐（第五判据，见 protocol_docs_check）——`DOC_FLAGS_SKIP_PROTO=1` 可隔离。
+  local protorc=0
+  if [ "${DOC_FLAGS_SKIP_PROTO:-0}" != "1" ]; then
+    local protoout
+    protoout="$(protocol_docs_check 2>&1)"
+    protorc="$(printf '%s\n' "$protoout" | sed -n 's/.*__PROTODOC__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${protorc:-0}" -ne 0 ]; then
+      printf 'doc-flags: 协议 IDL ⇄ messages.md 锚点不一致（见上，check-protocol-docs rc=%s）\n' "${protorc}"
+    else
+      printf 'doc-flags: 协议 IDL ⇄ messages.md 锚点对齐 OK\n'
+    fi
+  fi
+
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
   [ "${adrdead:-0}" -eq 0 ] || return 1
   [ "${mdlinks:-0}" -eq 0 ] || return 1
   [ "${badsubs:-0}" -eq 0 ] || return 1
+  [ "${protorc:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -472,7 +500,23 @@ if [ "$MODE" = "--self-negative" ]; then
     *__SUBCMD__1__*) : ;;
     *) printf 'doc-flags 负例自检失效：注入 1 条伪二级子命令但计数不是 1\n%s\n' "$sub2_neg"; exit 1 ;;
   esac
-  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 均被检出；已知旗标/合法子命令不误报）\n'
+  # ⑩ 协议文档锚点的反假：临时删掉一个锚点 ⇒ protocol_docs_check 必须非 0。
+  md_backup="$TMPD/messages.md.bak"
+  cp "$ROOT_DIR/docs/schema/protocol/messages.md" "$md_backup"
+  trap 'cp "$md_backup" "$ROOT_DIR/docs/schema/protocol/messages.md"; rm -rf "$TMPD"' EXIT
+  # 删掉 `### ArtifactsList {#artifactslist}` 这一行 → 该成员缺锚点。
+  grep -v '^### ArtifactsList ' "$md_backup" > "$ROOT_DIR/docs/schema/protocol/messages.md"
+  proto_neg="$(protocol_docs_check 2>&1 || true)"
+  cp "$md_backup" "$ROOT_DIR/docs/schema/protocol/messages.md"
+  if ! printf '%s\n' "$proto_neg" | grep -q '__PROTODOC__2__'; then
+    printf 'doc-flags 负例自检失效：删掉锚点后 protocol_docs_check 未报红\n%s\n' "$proto_neg"
+    exit 1
+  fi
+  if ! printf '%s\n' "$proto_neg" | grep -q 'ArtifactsList'; then
+    printf 'doc-flags 负例自检失效：报红但未指名缺失锚点\n%s\n' "$proto_neg"
+    exit 1
+  fi
+  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 均被检出；已知旗标/合法子命令不误报）\n'
   exit 0
 fi
 
