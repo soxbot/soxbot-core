@@ -100,7 +100,8 @@ fn render(action: &ProjectAction, sessions_dir: Option<&std::path::Path>) -> Str
                 "[binding] policy layers: {}\n",
                 layers.join(" < ")
             ));
-            // **落盘面**（#230 的 schema v4 两表）：只读快照——不建库、不迁移、不写。
+            // **落盘面**（#230 的 memory/bindings 两表；schema 现为 v5，#233 加 tombstone 表）：
+            // 只读快照——不建库、不迁移、不写。
             match sessions_dir {
                 Some(dir) => match p::ProjectStore::read_snapshot(dir) {
                     Ok(snap) if !snap.has_db => {
@@ -271,7 +272,7 @@ mod tests {
             .expect("bind unassigned");
         drop(store);
         let text = project_diagnostics_at(&ProjectAction::Status, &dir);
-        assert!(text.contains("[store] schema v4 |"), "{text}");
+        assert!(text.contains("[store] schema v5 |"), "{text}");
         assert!(text.contains("memory 1 row(s) across 1 project(s)"), "{text}");
         assert!(
             text.contains("bindings 2 row(s) (1 assigned, 1 unassigned)"),

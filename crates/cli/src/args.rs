@@ -109,7 +109,7 @@ pub struct FirstArgs {
     pub literals: Vec<String>,
 }
 
-/// 解析结果（T9 面；执行循环属 T12/T10）。
+/// 解析结果（T9 面；执行循环由 `-p` / TUI 各自承接）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// `--init [--force]`：生成/覆写配置（幂等基线不变）。

@@ -3,7 +3,7 @@
 //! 依赖方向（Issue #4 §4.2 骨架清单 → T9 #81 实际面）：**cli → protocol / runtime /
 //! shell-tui**（shell-tui 边为「默认启动 TUI」所需；core 仍不经由 cli——runtime 是组合层）。
 //!
-//! 命令面：`--init`（幂等）/ `-p "<goal>" [-a]`（装配侧，执行循环 → T12/T10）/
+//! 命令面：`--init`（幂等）/ `-p "<goal>" [-a]`（跑一轮执行循环）/
 //! `runtime <start|status|stop|restart|logs>` / 默认启动 TUI / `--version` /
 //! `--render-gallery`（渲染画廊：全部段落类 mock 直出，人眼验证 + 机械锚点，D-63）。
 
@@ -98,9 +98,6 @@ pub const ALLOWED_INTERNAL_DEPS: [&str; 4] = [
     soxbot_shell_tui::CRATE_NAME,
     soxbot_core::CRATE_NAME,
 ];
-
-/// `-p` 的退出码：装配完成但执行循环未接线（T12/T10）——不静默成功（裁定 #5）。
-pub const EXIT_RUN_NOT_WIRED: i32 = 3;
 
 /// `runtime stop/restart/logs` 的退出码：子命令语义归 T10——不静默成功（裁定 #6）。
 pub const EXIT_RUNTIME_NOT_WIRED: i32 = 3;

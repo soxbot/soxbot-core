@@ -3,7 +3,8 @@
 //! - 凭据**仅 `$ENV_VAR` 引用**（红线 R13；明文加载即拒）；缺 `apiKey` = 无鉴权头。
 //! - 能力校验双轨（TC-AC4-4/5）：超 `maxTokens`/`contextWindow` ⇒ **阻断**（不静默截断）；
 //!   要推理/工具而模型不支持 ⇒ **降级 + 明确提示**。
-//! - HTTP：ureq（同步，core 不引 tokio）；SSE 手解析；流式事件透传 delta（聚合属 T12）。
+//! - HTTP：ureq（同步，core 不引 tokio）；SSE 手解析；流式事件透传 delta
+//!   （工具调用增量聚合在 [`client::ToolCallAccumulator`]）。
 //! - e2e（真云/真 llama.cpp）属 T13；本模块由本地 mock 全链路测试覆盖（两种 api）。
 
 pub mod capability;

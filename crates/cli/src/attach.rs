@@ -746,24 +746,33 @@ mod tests {
             let (mut s, _) = listener.accept().expect("accept");
             let mut dec = FrameDecoder::new();
             let mut buf = [0u8; 4096];
+            // **帧队列**：客户端把 Handshake 与 EventsResume 连续 write 时，两者常被
+            // 合并成**一次 read**；旧写法「feed 后取第一帧就返回」会把后面的帧丢掉
+            // ⇒ 假 daemon 永久等不到 EventsResume（并发时实测挂死 >60s）。
+            let mut pending: std::collections::VecDeque<v1::Envelope> =
+                std::collections::VecDeque::new();
             let mut read_one = |s: &mut std::os::unix::net::UnixStream,
                                 dec: &mut FrameDecoder,
-                                buf: &mut [u8]|
+                                buf: &mut [u8],
+                                pending: &mut std::collections::VecDeque<v1::Envelope>|
              -> Option<v1::Envelope> {
                 loop {
+                    if let Some(e) = pending.pop_front() {
+                        return Some(e);
+                    }
                     let n = s.read(buf).ok()?;
                     if n == 0 {
                         return None;
                     }
                     for out in dec.feed(&buf[..n]) {
                         if let Ok(e) = out {
-                            return Some(e);
+                            pending.push_back(e);
                         }
                     }
                 }
             };
             // 握手
-            let _ = read_one(&mut s, &mut dec, &mut buf).expect("握手");
+            let _ = read_one(&mut s, &mut dec, &mut buf, &mut pending).expect("握手");
             let ack = v1::Envelope {
                 seq: 0,
                 body: Some(Body::HandshakeAck(v1::HandshakeAck {
@@ -776,7 +785,7 @@ mod tests {
             s.write_all(&encode(&ack)).ok();
             s.flush().ok();
             // 收 EventsResume（断言 since_seq 真的发上来了）
-            let er = read_one(&mut s, &mut dec, &mut buf).expect("EventsResume");
+            let er = read_one(&mut s, &mut dec, &mut buf, &mut pending).expect("EventsResume");
             let since = match er.body.as_ref() {
                 Some(Body::EventsResume(r)) => r.since_seq,
                 _ => 999,

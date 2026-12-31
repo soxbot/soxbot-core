@@ -8,7 +8,8 @@
 //! - `context`（T7）：Project registry、显式知识边界、上下文优先级与 provenance。
 //! - `memory`（T8）：Project Memory 主题唯一文档、来源信任边界、OCC 与冲突解决。
 //! - `binding`（T9）：Session 归属、策略继承（只收紧不放宽）、兼容迁移判定。
-//! - `store`（#230）：**落盘面**——Project Memory 与 Session 归属的 SQLite 存储（schema v4）、
+//! - `store`（#230）：**落盘面**——Project Memory 与 Session 归属的 SQLite 存储（#230 起 v4；
+//!   现随 #233 到 v5）、
 //!   OCC 落盘、旧会话登记为未归属。
 //! - 后续：T10 CLI/TUI 最小表面（接线，见 #231）。
 

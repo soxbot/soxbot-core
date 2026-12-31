@@ -6,7 +6,8 @@
 //! - `anthropic-messages`：POST `{base}/v1/messages`，`x-api-key` + `anthropic-version`；
 //!   SSE `data:` JSON 的 `type` 字段分发（content_block_delta / message_delta / …）。
 //!
-//! 流式只透传 delta（工具调用增量聚合属 T12）；非 2xx ⇒ `Api` 错误（含状态与体摘要）。
+//! 流式只透传 delta；**工具调用增量聚合**由 [`ToolCallAccumulator`] 承担（agent 层消费）。
+//! 非 2xx ⇒ `Api` 错误（含状态与体摘要）。
 
 use std::io::{BufRead, BufReader, Read as _};
 use std::sync::atomic::Ordering;

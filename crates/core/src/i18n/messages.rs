@@ -4231,9 +4231,9 @@ catalog! { Key:
         ja: "キャンセルできる実行中タスクがありません：{}"
     },
     RpcDetailUnsupportedRequests = {
-        zh: "该请求类型属后续任务（T3/T8/T12）；M1b 的 runtime 阶段提供生命周期/IPC/任务计数/取消",
-        en: "this request type belongs to follow-up work (T3/T8/T12); the M1b runtime stage provides lifecycle/IPC/task counting/cancellation",
-        ja: "このリクエスト種別は後続タスク（T3/T8/T12）です。M1b の runtime 段階ではライフサイクル/IPC/タスク数/キャンセルを提供します"
+        zh: "该请求类型当前不可用（服务端未装配对应能力，如执行核缺位）",
+        en: "this request type is currently unavailable (the server has not wired the capability, e.g. no execution core)",
+        ja: "このリクエスト種別は現在利用できません（サーバーが対応機能を未接続、例: 実行コアなし）"
     },
     RpcDetailServerFrameAsRequest = {
         zh: "服务端方向的消息不得作为请求发送",

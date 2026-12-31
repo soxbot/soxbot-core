@@ -1,9 +1,10 @@
 //! 审批提示渲染与键位（§4.12 交互三选一，T8 裁定 #5/#6）。
 //!
 //! 三态枚举**本地定义**——shell-tui 白名单（→ protocol）不依赖 core；
-//! 与 `core::tools::PromptAnswer` 的桥接属 T9/T12。真机键盘交互 → T13。
+//! 与 `core::tools::PromptAnswer` 的桥接在 cli 侧（`tui_session` / `attach` 各自做）。
+//! 真机键盘交互 → T13。
 
-/// 审批弹窗的三选一应答（与 `core::tools::PromptAnswer` 对应，桥接属 T9/T12）。
+/// 审批弹窗的三选一应答（与 `core::tools::PromptAnswer` 同构；桥接在 cli 侧）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptAnswer3 {
     /// `y`：允许一次。

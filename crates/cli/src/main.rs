@@ -1,9 +1,9 @@
 //! `soxbot` 可执行入口（T9 dispatch）。
 //!
-//! 行为矩阵（裁定 #5/#6/#7）：`--init` 幂等生成；`-p` 装配后明确「执行循环未接线
-//! （T12）」exit 3（不伪造 3 项契约、不静默成功）；`runtime start/status` 接 T2
+//! 行为矩阵（裁定 #5/#6/#7）：`--init` 幂等生成；`-p` 跑一轮执行循环（经
+//! `run_once_dispatch`，或 `--runtime attach` 交 daemon）；`runtime start/status` 接 T2
 //! lifecycle、`stop/restart/logs` 报「daemon 全功能任务」exit 3；默认进入 TUI（自动拉起
-//! Runtime）；`--version` 打印占位值。
+//! Runtime）；`--version` 打印 `x.y.z[-hash]`（见 `version_line`）。
 
 use soxbot_cli::tui_session::{
     TuiSessionArgs, pick_session_interactive, resolve_session_target, session_ref_dir,
