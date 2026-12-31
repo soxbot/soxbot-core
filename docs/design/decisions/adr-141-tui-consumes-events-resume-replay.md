@@ -63,10 +63,9 @@ ADR-136 §4 与 ADR-140 §4 都登记着同一块剩余：
 
 ## 4. 不做 / 边界（如实记）
 
-- **回放只折正文 delta**：工具块/推理/子代理/后台任务在协议回放的屏上历史里**不显示**
-  （`replay_text_lines` 只取 `SessionMessageDelta`）。本地 journal 回放（`replay_session`）
-  能显示更多结构 —— 这是本轮的**能力差**，不是 bug；要补齐得让 `decode` 的 M3 投影也
-  参与历史渲染。
+- ~~回放只折正文 delta~~（**ADR-142 已做**：`replay_text_lines` 改走 `decode` 反投影，
+  工具/推理/子代理/后台任务也进协议回放历史）。**仍未对齐**：协议回放是文本行形态，
+  不是 `TuiDocument` 富块（本地 journal 回放那一套）。
 - **回落路径仍在**：连不上 daemon / 空批次 ⇒ 本地 journal 回放（既有行为）。
 - **`-c/--continue` 对 daemon 侧会话找不到**（scope 过滤 + `cwd=NULL`，ADR-140 §2.2）——
   本轮未改，仍要裁定语义。

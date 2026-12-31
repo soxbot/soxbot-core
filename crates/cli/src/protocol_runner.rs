@@ -329,13 +329,23 @@ fn resume_after_disconnect(
 /// 那一侧的事件历史——两者不同源。把批次折成文本行，TUI 才能在协议模式下**真正
 /// 消费**服务端回放（这就是 ADR-136 §4 / ADR-140 §4 登记的那块剩余）。
 ///
-/// # 折法（只折「能看到的东西」，不编造）
+/// # 折法（**经 [`decode`] 反投影**，与实时流同一条管线）
 ///
-/// * `SessionMessageDelta{t}` ⇒ 一行正文 `t`（空串跳过，避免空行噪声）；
-/// * `RunStateChanged{status}` ⇒ 终态时不产文本（语义属于 outcome，不是正文）；
-/// * 其余（工具/审批/推理/子代理/后台任务…）⇒ **跳过**（它们不是「历史正文」，
-///   且 wire 上这些帧在协议模式下也不会被 TUI 当历史显示——与 `decode` 的
-///   `Option` 同一诚实口径：**只还原能还原的**）。
+/// | `RunEvent` | → 文本行 |
+/// | --- | --- |
+/// | `TextDelta(t)`（非空） | 一行 `t` |
+/// | `ToolStarted{name,args}` | `▸ {name}({args})`（**#232 M3 投影回报**） |
+/// | `ToolFinished{name,ok,summary,..}` | `✓ {name}: {summary}` / `✗ {name}: {summary}` |
+/// | `ReasoningDelta(t)` | `· {t}`（推理流；空串跳过） |
+/// | `SubagentStarted{id,role,goal,..}` | `↳ subagent {id}{ role} — {goal}` |
+/// | `SubagentProgress{id,tool,..}` | `  ↳ {id}: {tool}` |
+/// | `SubagentFinished{id,ok,..}` | `  ↳ {id} {ok|failed}` |
+/// | `BackgroundTask*` | `⏵ bg {task_id}: {command}` / `⏹ bg {task_id}` |
+/// | `Finished(_)` / 其余 | **跳过**（终态属 outcome，不是正文） |
+///
+/// **只还原能还原的**：wire 上不承载的 `RunEvent`（`RoundStarted` / `Retrying` /
+/// `Notices` / `LoopGuard` / `SecurityEvent` …）在协议回放里**不会出现**（`decode`
+/// 的 `Option` 就是这一类的诚实表达）。
 ///
 /// # 非恒真
 ///
@@ -344,10 +354,57 @@ fn resume_after_disconnect(
 pub fn replay_text_lines(envs: &[soxbot_protocol::v1::Envelope]) -> Vec<String> {
     let mut out = Vec::new();
     for env in envs {
-        if let Some(Body::SessionMessageDelta(d)) = env.body.as_ref()
-            && !d.text.is_empty()
-        {
-            out.push(d.text.clone());
+        let Some(ev) = decode(env) else { continue };
+        match ev {
+            RunEvent::TextDelta(t) => {
+                if !t.is_empty() {
+                    out.push(t);
+                }
+            }
+            RunEvent::ReasoningDelta(t) => {
+                if !t.is_empty() {
+                    out.push(format!("· {t}"));
+                }
+            }
+            RunEvent::ToolStarted { name, args } => {
+                out.push(format!("▸ {name}({args})"));
+            }
+            RunEvent::ToolFinished {
+                name,
+                ok,
+                summary,
+                ..
+            } => {
+                let mark = if ok { "✓" } else { "✗" };
+                out.push(format!("{mark} {name}: {summary}"));
+            }
+            RunEvent::SubagentStarted {
+                id, role, goal, ..
+            } => {
+                let role_s = role.map(|r| format!(" [{r}]")).unwrap_or_default();
+                out.push(format!("↳ subagent {id}{role_s} — {goal}"));
+            }
+            RunEvent::SubagentProgress { id, tool, .. } => {
+                out.push(format!("  ↳ {id}: {tool}"));
+            }
+            RunEvent::SubagentFinished { id, ok, .. } => {
+                let st = if ok { "ok" } else { "failed" };
+                out.push(format!("  ↳ {id} {st}"));
+            }
+            RunEvent::BackgroundTaskQueued { task_id, command }
+            | RunEvent::BackgroundTaskStarted { task_id, command } => {
+                out.push(format!("⏵ bg {task_id}: {command}"));
+            }
+            RunEvent::BackgroundTaskFinished {
+                task_id, exit_code, ..
+            } => {
+                out.push(format!("⏹ bg {task_id} (exit {exit_code})"));
+            }
+            RunEvent::BackgroundTaskOrphaned { task_id, .. } => {
+                out.push(format!("⏹ bg {task_id} (orphaned)"));
+            }
+            // 终态属 outcome、其余不在 wire 上 ⇒ 不产文本（不编造）。
+            _ => {}
         }
     }
     out
@@ -1038,6 +1095,96 @@ mod tests {
             }))])
             .is_empty(),
             "只有终态帧不得被当成正文"
+        );
+    }
+
+    /// **#232 M4**：`replay_text_lines` 经 [`decode`] 反投影 —— **M3 投影也进历史渲染**。
+    ///
+    /// 双向：
+    /// ① 顺序保持（正文 → 工具开始 → 工具结束 → 推理 → 子代理 → 后台任务）——
+    ///    回放是**历史**，顺序错了就是假历史；
+    /// ② `Finished` 不进结果；③ **未知 phase 的 `BackgroundTaskEvent` 被 `decode`
+    ///    拒掉**（不猜），因此也不产行。
+    #[test]
+    fn replay_text_lines_projects_m3_events_in_order() {
+        let e = |b: Body| v1::Envelope {
+            seq: 1,
+            body: Some(b),
+        };
+        let batch = vec![
+            e(Body::SessionMessageDelta(v1::SessionMessageDelta {
+                text: "正文一".into(),
+                ..Default::default()
+            })),
+            e(Body::ToolCallStarted(v1::ToolCallStarted {
+                run_id: "r1".into(),
+                call_id: "read_file".into(),
+                tool: "read_file".into(),
+                args_json: "{\"path\":\"a.rs\"}".into(),
+            })),
+            e(Body::ToolCallFinished(v1::ToolCallFinished {
+                call_id: "read_file".into(),
+                ok: true,
+                result_json: "42 lines".into(),
+                error: String::new(),
+                duration_ms: 12,
+            })),
+            e(Body::ReasoningDelta(v1::ReasoningDelta {
+                run_id: "r1".into(),
+                text: "想一想".into(),
+            })),
+            e(Body::AgentSpawned(v1::AgentSpawned {
+                agent_id: "a1".into(),
+                parent_agent_id: String::new(),
+                role: "worker".into(),
+                goal: "查一下".into(),
+            })),
+            e(Body::AgentCompleted(v1::AgentCompleted {
+                agent_id: "a1".into(),
+                ok: true,
+                summary: "duration_ms=7".into(),
+            })),
+            e(Body::BackgroundTaskEvent(v1::BackgroundTaskEvent {
+                run_id: "r1".into(),
+                task_id: "t1".into(),
+                phase: "started".into(),
+                command: "sleep 1".into(),
+                exit_code: 0,
+                summary: String::new(),
+                death_cause: String::new(),
+                peak_rss_kb: 0,
+                elapsed_ms: 0,
+            })),
+            e(Body::RunStateChanged(v1::RunStateChanged {
+                run_id: "r1".into(),
+                status: v1::RunStatus::Succeeded.into(),
+                detail: String::new(),
+            })),
+        ];
+        let lines = replay_text_lines(&batch);
+        assert_eq!(
+            lines,
+            vec![
+                "正文一".to_string(),
+                "▸ read_file({\"path\":\"a.rs\"})".to_string(),
+                "✓ read_file: 42 lines".to_string(),
+                "· 想一想".to_string(),
+                "↳ subagent a1 [worker] — 查一下".to_string(),
+                "  ↳ a1 ok".to_string(),
+                "⏵ bg t1: sleep 1".to_string(),
+            ],
+            "M3 投影须按原序进历史渲染；终态不进：{lines:?}"
+        );
+        // ③ 未知 phase ⇒ decode 拒 ⇒ 不产行（不猜）。
+        let bad = vec![e(Body::BackgroundTaskEvent(v1::BackgroundTaskEvent {
+            run_id: "r1".into(),
+            task_id: "t9".into(),
+            phase: "weird".into(),
+            ..Default::default()
+        }))];
+        assert!(
+            replay_text_lines(&bad).is_empty(),
+            "未知 phase 不得产出历史行（decode 已拒，replay 也不得猜）"
         );
     }
 
