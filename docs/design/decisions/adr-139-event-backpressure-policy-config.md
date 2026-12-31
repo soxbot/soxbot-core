@@ -46,8 +46,12 @@ ADR-137 §2.1 把**事件容量**接到了 config（`run.eventCapacity`），但
 
 ## 4. 不做 / 边界（如实记）
 
-- **`Disconnect` 策略在 daemon 路径的端到端行为未实测**（只有单元判据在
-  `dispatch.rs` 的既有测试里覆盖 `Disconnect` 的语义；本轮只接**配置面**）。
+- ~~**`Disconnect` 策略在 daemon 路径的端到端行为未实测**~~ → **已补（ADR-151，2026-12-31）**：
+  `config::tests::t7_config_drives_event_bus_backpressure_end_to_end` —— 从
+  `config.run.{eventCapacity,eventBackpressure}` 取值直接喂 `EventBus::with_backpressure`，
+  断言**行为**（容量 4 + `disconnect` ⇒ `disconnect_count()==1`、`client_count()==1`、
+  健康客户端全量 9 条送达；反向对照：同容量 + `drop-oldest` ⇒ `disconnect_count()==0`
+  且 `dropped_events()>0`）。
 - **`session.delete` 仍 `UNSUPPORTED`**（`SessionStore` 无 delete 语义，ADR-134 §4）。
 - **M4 主体未做**：`tui_session.rs` 主循环按协议假设重审 + 真 TUI 进程消费
   `EventsResume` 回放批次。

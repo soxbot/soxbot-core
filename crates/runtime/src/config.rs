@@ -3243,4 +3243,85 @@ mod tests {
         cfg.run.event_capacity = Some(7);
         assert_eq!(cfg.run.resolved_event_capacity(), 7);
     }
+
+    /// **#232 AC-6 端到端**：从 `config.run.{eventCapacity,eventBackpressure}` 出来的两个值
+    /// 直接喂给 `EventBus::with_backpressure`，验证**配置面真的能驱动总线行为**
+    /// （ADR-139 §4 登记的那条边界：「`Disconnect` 在 daemon 路径的端到端行为未实测」）。
+    ///
+    /// 判据取**行为**而不是取字面量：容量 4 + `disconnect` ⇒ 慢消费者被摘除（`disconnect_count()==1`、
+    /// `client_count()==1`）且健康客户端**全量**送达；反向对照：同容量 + `drop-oldest` ⇒
+    /// **不**摘除（`disconnect_count()==0`）且 `dropped_events()>0`。
+    #[tokio::test]
+    async fn t7_config_drives_event_bus_backpressure_end_to_end() {
+        use crate::dispatch::{BackpressurePolicy, EventBus};
+
+        // ① Disconnect 路径：配置 → 总线 → 慢消费者被摘除。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"run\": {\"eventCapacity\": 4, \"eventBackpressure\": \"disconnect\"}, \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("配置合法");
+        let bus = std::sync::Arc::new(EventBus::with_backpressure(
+            c.run.resolved_event_capacity(),
+            c.run.resolved_event_backpressure(),
+        ));
+        assert_eq!(
+            c.run.resolved_event_backpressure(),
+            BackpressurePolicy::Disconnect
+        );
+        let mut healthy = bus.attach();
+        let slow = bus.attach();
+        std::mem::forget(slow); // 从不消费
+        let reader = tokio::spawn(async move {
+            let mut n = 0usize;
+            while healthy.recv().await.is_some() {
+                n += 1;
+            }
+            n
+        });
+        for i in 0..9 {
+            bus.publish_body(soxbot_protocol::v1::envelope::Body::RunStateChanged(
+                soxbot_protocol::v1::RunStateChanged {
+                    run_id: format!("run-{i}"),
+                    status: soxbot_protocol::v1::RunStatus::Running as i32,
+                    detail: String::new(),
+                },
+            ))
+            .expect("发布");
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert_eq!(bus.disconnect_count(), 1, "慢消费者被摘除（Disconnect 生效）");
+        assert_eq!(bus.client_count(), 1, "摘除后仅剩健康客户端");
+        drop(bus);
+        assert_eq!(reader.await.expect("reader"), 9, "健康客户端全量送达");
+
+        // ② 反向对照：同容量 + drop-oldest ⇒ 不摘除，但丢弃计数可观测（>0）。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"run\": {\"eventCapacity\": 4, \"eventBackpressure\": \"drop-oldest\"}, \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("配置合法");
+        let bus = EventBus::with_backpressure(
+            c.run.resolved_event_capacity(),
+            c.run.resolved_event_backpressure(),
+        );
+        let slow = bus.attach();
+        std::mem::forget(slow);
+        for i in 0..9 {
+            bus.publish_body(soxbot_protocol::v1::envelope::Body::RunStateChanged(
+                soxbot_protocol::v1::RunStateChanged {
+                    run_id: format!("run-{i}"),
+                    status: soxbot_protocol::v1::RunStatus::Running as i32,
+                    detail: String::new(),
+                },
+            ))
+            .expect("发布");
+        }
+        assert_eq!(bus.disconnect_count(), 0, "drop-oldest 不摘除消费者");
+        assert!(
+            bus.dropped_events() > 0,
+            "drop-oldest ⇒ 丢弃计数必须可观测（实测 {}）",
+            bus.dropped_events()
+        );
+    }
 }
