@@ -313,8 +313,6 @@ pub(crate) fn open_index_connection(
 pub struct SessionStore {
     conn: Mutex<Connection>,
     sessions_dir: PathBuf,
-    logs_dir: Option<PathBuf>,
-    migrations: Vec<MigrationStep>,
 }
 
 impl SessionStore {
@@ -363,11 +361,11 @@ impl SessionStore {
     ) -> Result<Self, SessionError> {
         let sessions_dir = sessions_dir.into();
         let conn = open_index_connection(&sessions_dir, logs_dir, &migrations)?;
+        // `logs_dir` / `migrations` 已在 `open_index_connection` 里消费完
+        // （迁移日志与迁移链都在开库那一步用掉了）——不再存进结构体。
         let store = Self {
             conn: Mutex::new(conn),
             sessions_dir,
-            logs_dir: logs_dir.map(Path::to_path_buf),
-            migrations,
         };
         // E5：启动即恢复（unfinished ⇒ interrupted），调用方无需记得调。
         if recover {

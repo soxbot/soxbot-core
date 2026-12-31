@@ -203,17 +203,9 @@ pub(crate) fn split_segments(cmd: &str) -> Vec<&str> {
     split_on_separators(cmd, true)
 }
 
-/// 按 `;` `&&` `||` 切**管线**（`|` **不**切——管道上下游共享「写效果」：
-/// `echo '<键名…>' | tee cfg` 里键名在上游段、写在下游段，同属一条管线）。
-///
-/// 与 [`split_segments`] 共用同一份引号跳过与分隔符扫描（[`split_on_separators`]），
-/// 只差 `|` 是否算边界——两处口径不漂移。
-pub(crate) fn split_pipelines(cmd: &str) -> Vec<&str> {
-    split_on_separators(cmd, false)
-}
-
-/// [`split_segments`] / [`split_pipelines`] 的共同实现。
-/// `split_pipe = true` ⇒ `|` 也算边界（单段粒度）；`false` ⇒ 仅 `;` `&&` `||`（管线粒度）。
+/// [`split_segments`] 的实现（`split_pipe = true` ⇒ `|` 也算边界，单段粒度）。
+/// `split_pipe = false` 保留给「管线粒度」的将来调用方（当前无生产调用点 —— #232 清理时
+/// 删掉了未使用的 `split_pipelines` 包装）。
 fn split_on_separators(cmd: &str, split_pipe: bool) -> Vec<&str> {
     let mut segments = Vec::new();
     let mut start = 0;

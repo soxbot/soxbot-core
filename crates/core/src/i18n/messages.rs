@@ -210,6 +210,7 @@ pub const CATALOG_SIZE_FLOOR: usize = 590;
 ///
 /// 供「en 面不得含 CJK」守卫使用；`⇒` / `→` 这类**数学符号**不在区间内（本仓英文文案
 /// 刻意使用它们，故不得判为漏译）。
+#[cfg(test)]
 fn is_cjk(c: char) -> bool {
     matches!(c as u32,
         0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff)

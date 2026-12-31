@@ -4,7 +4,6 @@
 //!
 //! 骨架占位：五个模块目录按 Issue #4 §4.1 建立（`session/ prompt/ provider/ tools/ agent/`），
 //! 具体实现属 T3/T4/T5/T6/T12（Epic #3 §6.1），T0a 只建立结构与依赖方向。
-#![allow(dead_code)] // TODO(remove-allow): 骨架期占位豁免，M1a 收口时必须删除本属性（Issue #4 §4.5）
 
 pub mod agent;
 /// #173 多语言：语言判定链与 prompt 语种指令。

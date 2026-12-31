@@ -199,9 +199,12 @@ pub type Executor =
     std::sync::Arc<dyn Fn(&str, &serde_json::Value) -> Result<ToolOutput, ToolError>>;
 
 /// 脚本执行产物。
+///
+/// **不含 `console`**：`console.*` 是宿主侧收集面（AC-5：不进返回值）——收集在
+/// `run_script` 内完成，只用于「不进结果」这一判据；把它搬进结构体再无人读，
+/// 只是个死字段（#232 清理时删）。
 struct ScriptOutcome {
     value: Option<String>,
-    console: Vec<String>,
 }
 
 /// 嵌套执行 seam：`code` 拦截臂消费的完整执行环境（**owned**）。
@@ -345,7 +348,6 @@ fn run_script(resolved: &Resolved, executor: &Executor) -> Result<ScriptOutcome,
 
     Ok(ScriptOutcome {
         value: out_value.into_inner(),
-        console: console.lock().expect("console 锁").clone(),
     })
 }
 

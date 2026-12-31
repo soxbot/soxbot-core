@@ -1011,6 +1011,10 @@ impl BlastRadiusGate {
     }
 
     /// Lane C 拒绝决议（`None` = 非 Lane C，交内层）。
+    ///
+    /// **只在测试里用**（生产路径的 Lane C 拒绝走 `LedgerGate::approve_bash` 的另一条臂）——
+    /// 由来 `#[cfg(test)]`（此前靠 `#![allow(dead_code)]` 蒙着）。
+    #[cfg(test)]
     fn lane_c_denial(command: &str) -> Option<Decision> {
         crate::tools::blast_radius::lane_c_reason(command).map(|why| Decision::Deny {
             reason: Key::ApprLaneCDenied.render(Lang::Zh, &[&why]),

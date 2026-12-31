@@ -3,7 +3,6 @@
 //! 依赖方向（Issue #4 §4.2）：**host 无内部依赖**，是依赖图的叶节点。
 //!
 //! 骨架占位：M1a T0a 只建立「能放代码、能跑门禁」的结构，不实现任何业务逻辑。
-#![allow(dead_code)] // TODO(remove-allow): 骨架期占位豁免，M1a 收口时必须删除本属性（Issue #4 §4.5）
 
 /// 包名（取自 `Cargo.toml`，是依赖白名单断言的键）。
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

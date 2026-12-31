@@ -72,29 +72,14 @@ impl LaneCId {
     /// 用**下标取表**而非逐臂 `match`：`check-lane-c.sh` ③ 对整个文件做
     /// `grep -o 'L[1-6] [^"]*'`（注释与测试都算），逐臂写法的箭头前缀会被当成
     /// 伪锚点，导致白名单比对漂移。
+    /// **只在测试里用**（生产无调用点——`#[cfg(test)]` 取代骨架期的全局 allow）。
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn as_str(self) -> &'static str {
         const NAMES: [&str; 6] = ["L1", "L2", "L3", "L4", "L5", "L6"];
         NAMES[self as usize]
     }
 
-    /// #221：命中条目的**模式名**（白名单表的第 1 列，稳定英文标识）。
-    ///
-    /// 用途：放行留痕的**结构化**字段（`LaneCReleasedRecord::pattern`）——留痕要能
-    /// 被程序消费，不能只靠解析中文文案。`LC` 族（不占编号的补充条目）返回
-    /// `"command-substitution-body"`，与 [`LaneCHit::label`] 同源。
-    #[must_use]
-    pub(crate) fn pattern_name(self) -> &'static str {
-        const NAMES: [&str; 6] = [
-            "push-force",
-            "remote-delete",
-            "rm-rf-outside",
-            "pipe-to-shell",
-            "credential-write",
-            "kill-other",
-        ];
-        NAMES[self as usize]
-    }
 }
 
 /// 一次 Lane C 命中的**结构化**结果（#219）。
