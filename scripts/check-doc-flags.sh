@@ -2,10 +2,15 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据
+# 判据（两条）
 # ----
-# 已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标（`--x`），
-# 都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）里找到。
+# ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
+#    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
+#    里找到。
+# ② **ADR 索引覆盖率**（2026-12 追加）：`docs/design/decisions/adr-*.md` 的每个
+#    文件都必须被 `docs/design/decisions/README.md` 以 `(adr-….md)` 链接一次。
+#    理由：实测存量 41 份 ADR 未登记（adr-039/040/049/055–095）——与 ① 同族，
+#    「新增 ADR 忘了登记索引」没有错误的代码行，单测看不见。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -61,6 +66,31 @@ for m in re.findall(r'"([^"]+)"', src):
 for f in sorted(out):
     print(f)
 PY
+}
+
+# ADR 索引覆盖率（同族缺陷的机械守卫）。
+#
+# 为什么：本轮系列里反复出现「新增 ADR 却忘了在 README 索引里登记」——
+#   实测存量 41 份（adr-039/040/049/055-095）不在索引表里。
+#   它与「文档承诺不存在的能力」同族：**没有错误的代码行**，单测看不见。
+#
+# 判据：docs/design/decisions/adr-*.md 的每一个文件，都必须被
+#   docs/design/decisions/README.md 以 (adr-….md) 形态链接一次。
+#   反向不查（索引里多出来的链接 = 死链，由人工守）。
+adr_index_check() {
+  python3 - <<"PYADR"
+import glob, pathlib, re
+files = {pathlib.Path(f).name for f in glob.glob("docs/design/decisions/adr-*.md")}
+readme_p = pathlib.Path("docs/design/decisions/README.md")
+if not files or not readme_p.is_file():
+    print("__EMPTY_ADR__")
+    raise SystemExit(2)
+listed = set(re.findall(r"\((adr-[^)]+\.md)\)", readme_p.read_text(encoding="utf-8")))
+missing = sorted(files - listed)
+for m in missing:
+    print(m)
+print("__ADRMISS__%d__ADRTOTAL__%d__" % (len(missing), len(files)))
+PYADR
 }
 
 # 扫描已跟踪的 *.md（+ 可选 `DOC_FLAGS_EXTRA` 里的额外文件，供 self-negative 注入）。
@@ -135,7 +165,30 @@ run_check() { # $1 = args.rs 路径
   fi
   printf 'doc-flags: 扫描 .md=%s ｜ 已知旗标=%s ｜ soxbot <flag> 命中=%s ｜ 违规=%s\n' \
     "${nfiles:-?}" "${nflags:-?}" "${nhits:-?}" "$count"
+
+  # ADR 索引覆盖率（第二判据，见 adr_index_check）——`DOC_FLAGS_SKIP_ADR=1` 供 self-negative
+  # 单独隔离第一条判据。
+  local adrcount=0 adrtotal=?
+  if [ "${DOC_FLAGS_SKIP_ADR:-0}" != "1" ]; then
+    local adrout
+    adrout="$(adr_index_check 2>&1)"
+    case "$adrout" in
+      *__EMPTY_ADR__*) printf 'doc-flags: ADR 目录或 README 缺失 → fail-closed\n'; return 2 ;;
+    esac
+    adrcount="$(printf '%s\n' "$adrout" | sed -n 's/.*__ADRMISS__\([0-9]*\)__.*/\1/p' | head -1)"
+    adrtotal="$(printf '%s\n' "$adrout" | sed -n 's/.*__ADRTOTAL__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${adrcount:-0}" -gt 0 ]; then
+      printf 'doc-flags: 有 ADR 未登记进 README 索引（%s 份）：\n' "$adrcount"
+      printf '%s\n' "$adrout" | grep -v '^__ADRMISS__' | while IFS= read -r l; do
+        printf '  %s\n' "$l"
+      done
+    fi
+    printf 'doc-flags: ADR 索引覆盖 %s/%s（未登记=%s）\n' \
+      "$(( ${adrtotal:-0} - ${adrcount:-0} ))" "${adrtotal:-?}" "${adrcount:-0}"
+  fi
+
   [ "$count" -eq 0 ] || return 1
+  [ "${adrcount:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -167,7 +220,26 @@ if [ "$MODE" = "--self-negative" ]; then
     cat "$pos"
     exit 1
   fi
-  printf 'doc-flags 负例自检通过（注入未知旗标被检出 + 已知旗标不误报）\n'
+  # ④ ADR 索引判据的反假：注入一个未登记的 adr-*.md ⇒ 必须红且指名该文件。
+  #    用 `DOC_FLAGS_SKIP_ADR` 无关——这一臂直接测 adr_index_check，
+  #    故先在临时副本树里造一个 `adr-999-…md`（不改真树）。
+  probe="docs/design/decisions/adr-999-selfneg-probe.md"
+  trap 'rm -f "docs/design/decisions/adr-999-selfneg-probe.md"; rm -rf "$TMPD"' EXIT
+  printf '# ADR-999\n' > "$probe"
+  adr_neg="$(adr_index_check 2>&1 || true)"
+  rm -f "$probe"
+  if ! printf '%s\n' "$adr_neg" | grep -q 'adr-999-selfneg-probe.md'; then
+    printf 'doc-flags 负例自检失效：注入未登记 ADR 却未被 adr_index_check 检出\n'
+    printf '%s\n' "$adr_neg"
+    exit 1
+  fi
+  # ⑤ 正向对照：真实树 ADR 索引必须全登记（否则 §④ 的检出无意义）。
+  adr_pos="$(adr_index_check 2>&1)"
+  case "$adr_pos" in
+    *__ADRMISS__0__*) : ;;
+    *) printf 'doc-flags 负例自检失效：真实树 ADR 索引覆盖不满\n%s\n' "$adr_pos"; exit 1 ;;
+  esac
+  printf 'doc-flags 负例自检通过（注入未知旗标被检出 + 已知旗标不误报 + 未登记 ADR 被检出）\n'
   exit 0
 fi
 

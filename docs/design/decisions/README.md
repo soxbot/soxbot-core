@@ -126,6 +126,47 @@
 | [adr-146](adr-146-bgtask-dedup-and-session-create-cwd.md) | **#232 M4——`BackgroundTask` 块去重 + `SessionCreate.cwd`（wire 补宽）**：① `push_bgtask` 按 `task_id` 去重（`Queued`+`Started` 同 id ⇒ 仍 1 块，只更新 command）；② proto `SessionCreate.cwd = 3`（占扩展位，只增不改；空串 ⇒ 回落 daemon workspace）；`AttachClient::session_create_in` + `run_via_protocol` 首轮建会话带本进程 cwd；判据各加一组（去重 `n6==1` / 显式 cwd 覆盖默认） | accepted（轻轨，`contract_check=1`，2026-12-31） |
 | [adr-147](adr-147-artifact-created-native-producer.md) | **#232 M4——产物登记能力（`ArtifactCreated` 终于有生产者）**：`record_artifact` 返回（相对路径, 字节数）并在 `ok` 分支派发 `RunEvent::ArtifactCreated`；`RpcProjector` 投影到既有 `Body::ArtifactCreated`（`artifact_id`/`run_id`/`media_type` 留空，不编造）；TUI 侧 `Ignored`；**不新增产物存储**（`ArtifactIndex` 仍无生产调用点）；判据双向（成功恰一条 + 越界零条） | accepted（轻轨，`contract_check=0`，2026-12-31） |
 | [adr-148](adr-148-ac2-run-once-dispatch-single-call-site.md) | **#232 AC-2 终态——`run_once_dispatch` 唯一分派入口（调用点 5 → 1）**：新增薄分派函数（`None ⇒ run_once` 新会话 / `Some(id) ⇒ run_once_in_session` 续跑），五处调用点（run.rs 2 + run_driver.rs 1 + cli/main.rs 2）全部改为调它；**不合并两份 600 行平行实现**（AC-2 判据是调用点数，不是函数个数）；棘轮 `≤5` → 终态 `assert_eq!(total, 1)` + 逐文件钉住（run.rs 1 / 其余 0） | accepted（轻轨，`contract_check=0`，2026-12-31） |
+| [adr-039](adr-039-shell-tui-text-catalog.md) | TUI 壳层文案三语化（T6-1）——shell-tui 微文案表 + 文件级棘轮豁免 | accepted |
+| [adr-040](adr-040-i18n-scanner-unwrap-or-fix.md) | i18n 扫描判据修正——`unwrap_or*` 系移出诊断豁免名单 | accepted |
+| [adr-049](adr-049-usage-cache-tokens.md) | usage 契约扩展——StreamUsage / RunEvent::Usage / TuiEvent::Usage 增缓存分项 | accepted |
+| [adr-055](adr-055-eval-harness-journal-gap.md) | S 层判卷 harness 的三段式架构与 journal 观测面缺口修复 | accepted |
+| [adr-056](adr-056-release-0.9.0-contract-compat.md) | 0.9.0 发布批次的契约兼容说明 | accepted |
+| [adr-057](adr-057-profile-fallback-contract.md) | S5 profile/fallback 声明与 models sync 的契约兼容说明 | accepted |
+| [adr-061](adr-061-intent-route-cache.md) | intent 路由判定缓存 + `RunOnceOutcome.effective_model`（`intent-cache-echo` S1） | accepted |
+| [adr-062](adr-062-release-0.10.0-contract-compat.md) | 0.10.0 发布批次的契约兼容说明 | accepted |
+| [adr-063](adr-063-session-model-isolation.md) | 会话模型隔离（per-session model；`model.switch` 写会话行，不再写全局 config） | accepted |
+| [adr-064](adr-064-release-0.11.1-contract-compat.md) | 0.11.1 发布批次的契约兼容说明 | accepted |
+| [adr-065](adr-065-update-skills-command.md) | 新增 `/update skills` 与 `soxbot update skills` 官方技能更新面 | accepted |
+| [adr-066](adr-066-release-0.12.0-contract-compat.md) | 0.12.0 发布批次的契约兼容说明 | accepted |
+| [adr-067](adr-067-official-meta-updated-at-optional.md) | `OfficialMeta::updated_at` 改为 `Option<u64>`（时钟不可信时不落该字段） | accepted |
+| [adr-068](adr-068-release-0.12.1-contract-compat.md) | 0.12.1 发布批次的契约兼容说明 | accepted |
+| [adr-069](adr-069-upgrade-channel-and-startup-version-check.md) | 升级渠道文案修正与启动版本检查（0.12.2 契约说明） | accepted |
+| [adr-070](adr-070-release-0.12.2-contract-compat.md) | 0.12.2 发布批次的契约兼容说明 | accepted |
+| [adr-071](adr-071-repo-coord-single-predicate.md) | 仓库坐标判据收敛为单点（`prompt::official_is_repo_coord`） | accepted |
+| [adr-072](adr-072-ref-shape-and-timeout-equality.md) | ref 形状判据与两通道超时相等断言（ADR-071 剩余边界） | accepted |
+| [adr-073](adr-073-contract-surface-single-source.md) | 契约面判据收归单一真相源 + `pub use` 重导出面入清单 | accepted |
+| [adr-074](adr-074-pub-use-content-predicate.md) | `pub use` 重导出面的内容判据（`crates/*/src/*.rs` 的 diff 行判定） | accepted |
+| [adr-075](adr-075-pub-use-statement-level-predicate.md) | `pub use` 重导出判据由「行首」放宽为「语句级」 | accepted |
+| [adr-076](adr-076-release-0.12.3-contract-compat.md) | 0.12.3 发布批次的契约兼容说明 | accepted |
+| [adr-077](adr-077-allow-untracked-sources-and-gate-failure-logs.md) | `sync-standard.sh --allow-untracked-sources` 与门禁失败留痕 | accepted |
+| [adr-078](adr-078-i18n-target-exclusion-relative-root.md) | `check-i18n-hardcoded.py` 的 `target/` 排除改按「相对 root 的路径分量」 | accepted |
+| [adr-079](adr-079-negative-failure-forensics.md) | negative-tests 失败现场留痕（失败快照落 `target/neg-failures/<RUN_ID>/`） | accepted |
+| [adr-080](adr-080-fd-budget-at-gate-entry.md) | `gate.sh` 入口提升 fd 软上限（并发测试 EMFILE ⇒ ECONNREFUSED 假红的根因修复） | accepted |
+| [adr-081](adr-081-test-accept-retry-on-emfile.md) | 测试夹具的 `accept()` 瞬时 fd 耗尽有界重试（ADR-080 的夹具侧配套） | accepted |
+| [adr-082](adr-082-accept-expect-retry-in-fixtures.md) | `accept().expect("accept")` 形态的夹具也做瞬时 fd 耗尽重试（ADR-081 的收尾） | accepted |
+| [adr-083](adr-083-if-let-ok-accept-retry.md) | `if let Ok(..) = listener.accept()` 形态的夹具也做瞬时 fd 耗尽重试（ADR-082 边界的收尾） | accepted |
+| [adr-084](adr-084-match-accept-two-semantics.md) | `match listener.accept()` 两种语义的收尾（轮询型纳入 `EMFILE` 重试、一次型改 `let-else`） | accepted |
+| [adr-085](adr-085-accept-inventory-incoming-and-named-receiver.md) | `accept()` 形态全量清点（第五种形态 `incoming()` + 接收者名不定的 `match`） | accepted |
+| [adr-086](adr-086-production-accept-transient-and-single-source.md) | 三处生产 `accept()` 的瞬时 fd 耗尽语义 + 判据收归单一真源 | accepted |
+| [adr-087](adr-087-extra-modules-bidirectional-guard.md) | `EXTRA_MODULES` 补登 10 个模块 + 双向机械守卫 | accepted |
+| [adr-088](adr-088-startup-banner-three-color-half-block.md) | 启动 banner：半块字符三色 logo（大号）+ 降级小号 ASCII | accepted |
+| [adr-089](adr-089-exit-signal-flag-and-tui-startup-sweep.md) | 退出信号（SIGTERM / SIGHUP）+ TUI 启动清扫：根治孤儿 socket | accepted |
+| [adr-090](adr-090-status-tree-keeps-newest-tail-window.md) | 状态区树溢出：窗口取尾部（最新），溢出标记置顶 | accepted |
+| [adr-091](adr-091-release-0.12.4-contract-compat.md) | 0.12.4 发布批次的契约兼容说明 | accepted |
+| [adr-092](adr-092-new-session-during-run-and-session-epoch.md) | 运行中 `/new` 立即生效（会话代次守卫 + 共用 `do_new_session!`） | accepted |
+| [adr-093](adr-093-i18n-asserting-tests-must-hold-global-lock.md) | 断言中文 i18n 文案的测试必须持全局语言锁（11 条补锁） | accepted |
+| [adr-094](adr-094-run-level-guardian-three-faces.md) | 运行级守护三面统一 + 看门狗判死（`guardian_run`） | accepted |
+| [adr-095](adr-095-sensitive-artifact-boundary.md) | 安全 L1 工件边界——敏感工件门 + 会话哨兵 + 出域形态比对 | accepted |
 > **#160 / #161 补记**（2026-10-13，非 ADR 级——登记于 `docs/design/product/cli-surface.md` §11.3）：TUI 块布局 padding + 块体背景色（#160，`tui_style`/`tui_theme`/`render` 层）+ 代码块语法高亮（#161，`shell-tui/src/highlight.rs` 零依赖手写 tokenizer）。`crates/shell-tui/src/lib.rs` 新增 `pub mod highlight;`（L2 契约说明：新增模块声明，不改既有契约面）。
 
 ## 参考书目（外部）
@@ -158,3 +199,4 @@
 | [adr-160](adr-160-stale-docs-third-batch.md) | **过时表述清理（第三批）+ 删废弃 `compact_report`**：① `TuiRuntimeStartedLocal` 三语文案说「服务循环属 T10」——事实是 `StartThenEnter` 只取锁、daemon 循环由 `runtime start` 起（保留结论、换掉过期理由）；② `anthropic_role` 说「tool_result 块属 T12/M1a 简化为文本」——`anthropic_content` 的 `is_tool_output` 分支**已实现**结构化 `tool_result`；③ `smoke-host.rs` 说「CLI daemon 接线属 T12 欠账」——`runtime start` 走 `daemon::serve_forever` **已存在**；④ 删废弃 `compact_report`（标着「不再被调用」但唯一调用点是它自己的测试，且断言「未实现」）+ 其测试 + `TuiCompactUnavail` key（`/compact` 早已走 `compact_now`）。**零生产行为改动**；i18n 23 passed 含 `all_keys_are_listed` | accepted（轻轨，2026-12-31） |
 | [adr-161](adr-161-stale-docs-fourth-batch.md) | **过时表述清理（第四批）**：157 条候选里筛出 4 处真的与实现相反——① `shell-tui/layout.rs` 的 `BODY_MIN_LINES` 与 `SHELL_TASK_RETAIN_SECS` 标着「**暂未生效**」，实则 `render::build_frame` 折叠与 `ShellToolTracker` 收走都在用（且漏了在用的 `SMALL_SCREEN_MIN`）；② `shell-tui/slash.rs` 模块头写命令数 12/23（实为 `COMMANDS: [&str; 53]`）且说「M1a 未接线」（`tui_session` 里 `SA::` 分派 88 处）；③ `core/project/mod.rs` 写「后续：T10 最小表面（见 #231）」而 #231 已闭、接线面已落地。**零生产行为改动**；其余 95%+ 候选是 issue 内任务编号（出处标注，该留）或准确计划指向 | accepted（轻轨，2026-12-31） |
 | [adr-162](adr-162-stale-docs-fifth-batch-adr-boundaries.md) | **过时表述清理（第五批）——ADR 自身的「未做」段过期**：扫 `docs/`，绝大多数表述准确（产品设计草案页 / 历史对账快照 / 确实未做的 detach·stop）；过期的是 3 份 ADR 的边界段——① `adr-106` 说「`Escalate` 与 `notify` 分类尚未接线」⇒ **已接线**（#231 W3，`wake::escalate_report`）；② `adr-116`「仍未做」两条（层 5 字节无 provenance / `project status` 不读库）⇒ **ADR-117 / ADR-118 已做**（余 1 条仍成立：`EffectivePolicy.approval` 未接闸门）；③ `adr-134` 标题「5 类实现 / 3 类显式未实现」+ §4 两项未做 ⇒ `session.delete`（ADR-155）与 `artifacts.list`（ADR-156）**已实现，8/8**。**续扫**又回填 4 份：`adr-114`（`/project` 斜杠与 `/view-prompt` 已接线 + Epic 已关）· `adr-115`（接线已做、`sha256_hex` 见 ADR-119）· `adr-135`（真 TUI 消费回放见 ADR-140/141）；`adr-118`「不按 Project 分列」**仍成立不划**。**零代码改动** | accepted（轻轨，2026-12-31） |
+| [adr-163](adr-163-adr-index-guard.md) | **ADR 索引覆盖率入机械守卫（doc-flags 第二条判据）+ 补齐 41 份未登记 ADR**：实测 `adr-*.md` 162 份而索引只列 121 份——**41 份未登记**（adr-039/040/049 + 55–95 连续 38 份），与前五批缺陷同族（没有错误代码行、单测看不见）；从首行抽标题补进索引表（+41 行）。守卫挂 `check-doc-flags.sh`（**既有**门禁，不新增；`GATES_ALL`/`EXPECTED_GATE_COUNT=11` 未动）：每个 `adr-*.md` 必须被 README 以 `(adr-….md)` 链接一次；`--self-negative` 扩到 **5 臂**（新增「注入未登记 ADR 必被检出」「真实树必须全登记」）。**先试过两个不可行判据并记下**（「含未做且无指向」误报 87 处；死 ADR 引用当下 0） | accepted（轻轨，2026-12-31） |
