@@ -130,9 +130,19 @@ impl AttachClient {
 
     /// 建会话（或恢复既有），返回 `session_id`。
     pub fn session_create(&mut self, title: &str) -> Result<String, String> {
+        self.session_create_in(title, "")
+    }
+
+    /// **#232 M4（wire 补宽）**：建会话并**指定工作区**（`cwd` 空串 = 未指定 ⇒ 服务端
+    /// 默认 = daemon 的 workspace）。
+    ///
+    /// 用途：TUI 在协议模式下建会话时传**它自己的 cwd**（`scope_key` 口径的值），
+    /// 这样跨 cwd 的 TUI 也能把会话建到自己的 scope 里（`-c` 才找得到）。
+    pub fn session_create_in(&mut self, title: &str, cwd: &str) -> Result<String, String> {
         let reply = self.request(Body::SessionCreate(SessionCreate {
             session_id: String::new(),
             title: title.to_string(),
+            cwd: cwd.to_string(),
         }))?;
         session_id_of(&reply).ok_or_else(|| format!("session.create reply lacked meta: {reply:?}"))
     }

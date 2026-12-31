@@ -220,7 +220,13 @@ pub fn run_via_protocol(
     // 首轮用户消息在进程内模式下是 `run_once_in_session` 自己建会话，协议模式没有那条路）。
     // 建出的 id 会随 outcome 回去，TUI 的 `spawn_user_message_run` 据此回填 `session_cell`。
     let sid = if session_id.is_empty() {
-        client.session_create("")?
+        // **#232 M4（wire 补宽）**：建会话时带上**本进程的 cwd**（TUI 的工作区）——
+        // 否则 daemon 用它自己的 workspace 记 scope，跨 cwd 的 TUI 建出来的会话
+        // `-c` 找不到。cwd 取不到 ⇒ 空串（服务端默认 = daemon 的 workspace）。
+        let cwd = std::env::current_dir()
+            .map(|p| soxbot_core::session::scope_key(&p))
+            .unwrap_or_default();
+        client.session_create_in("", &cwd)?
     } else {
         session_id.to_string()
     };

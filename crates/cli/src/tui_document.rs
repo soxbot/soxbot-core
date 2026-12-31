@@ -487,7 +487,27 @@ impl TuiDocument {
     }
 
     /// **#232 M4**：追加后台任务块（`BackgroundTaskQueued` / `Started`）。
+    ///
+    /// **同一个 `task_id` 只建一块**（ADR-145 §4 登记的那条）：真实事件流里
+    /// `Queued`（并发满排队）与 `Started`（随后启动）会**先后到达同一个 task_id**
+    /// ——此前两次 `push` 会建两个块（历史里同一条后台任务出现两次）。
+    /// 现在：已有同 id 块 ⇒ **只更新 command**（若新串非空），不新建。
     pub fn push_bgtask(&mut self, task_id: &str, command: &str) {
+        for i in (0..self.blocks.len()).rev() {
+            if let Block::BgTask {
+                task_id: bid,
+                command: cmd,
+                ..
+            } = &mut self.blocks[i]
+                && bid == task_id
+            {
+                if !command.is_empty() && cmd != command {
+                    *cmd = command.to_string();
+                    self.touch_block(i);
+                }
+                return;
+            }
+        }
         self.blocks.push(Block::BgTask {
             task_id: task_id.to_string(),
             command: command.to_string(),
@@ -1972,7 +1992,30 @@ mod tests {
         let l4 = d4.render_lines(120, None).join("\n");
         assert!(l4.contains("⏹ 已中断"), "未收尾 ⇒ 已中断：{l4}");
 
-        // ④ 孤儿化 ⇒ 终态 Err(orhoned)；渲染含 orphaned
+        // ④ **同一个 task_id 的 Queued + Started 只建一块**（ADR-145 §4 登记的去重）。
+        let bg_queued_then_started = vec![
+            E::BackgroundTaskQueued {
+                task_id: "t4".into(),
+                command: "sleep 4".into(),
+            },
+            E::BackgroundTaskStarted {
+                task_id: "t4".into(),
+                command: "sleep 4".into(),
+            },
+        ];
+        let d6 = TuiDocument::from_run_events(&bg_queued_then_started);
+        let n6 = d6
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::BgTask { task_id, .. } if task_id == "t4"))
+            .count();
+        assert_eq!(
+            n6, 1,
+            "同 task_id 的 Queued+Started 只应建一块（去重）：{n6} blocks: {:?}",
+            d6.blocks
+        );
+
+        // ⑤ 孤儿化 ⇒ 终态 Err(orhoned)；渲染含 orphaned
         let bg_orphan = vec![
             E::BackgroundTaskStarted {
                 task_id: "t3".into(),

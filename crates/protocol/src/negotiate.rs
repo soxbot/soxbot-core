@@ -1534,6 +1534,7 @@ mod tests {
             Body::SessionCreate(v1::SessionCreate {
                 session_id: String::new(),
                 title: String::new(),
+                cwd: String::new(),
             }),
             Body::SessionList(v1::SessionList {
                 include_archived: false,

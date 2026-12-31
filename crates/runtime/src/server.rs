@@ -796,7 +796,15 @@ pub fn route_request(
             // 「本工作区没有可续的活跃会话」，ADR-140 §2.2 登记的那条）。
             // 口径：`scope_key(daemon 的 workspace)`——与 `run.rs:4095` 建会话用同一
             // 归一化（`canonicalize` 失败退回原串），同一个人一个 workspace 同一个键。
-            let scope = run_driver.map(|h| soxbot_core::session::scope_key(h.workspace()));
+            //
+            // **#232 M4（wire 补宽）**：`SessionCreate.cwd`（空串 = 未指定）优先——
+            // 客户端可显式给工作区（TUI 用它自己的 cwd 建会话 ⇒ 跨 cwd 的 TUI 也能
+            // 建到自己的 scope 里）。空串 ⇒ 回落 daemon 的 workspace（既有语义）。
+            let scope = if sc.cwd.is_empty() {
+                run_driver.map(|h| soxbot_core::session::scope_key(h.workspace()))
+            } else {
+                Some(soxbot_core::session::scope_key(std::path::Path::new(&sc.cwd)))
+            };
             // 显式 id 优先（幂等建名）；空串 ⇒ 服务端生成 UUID。
             let result = if sc.session_id.is_empty() {
                 store.create_session_in(&sc.title, scope.as_deref())
@@ -2077,6 +2085,7 @@ mod tests {
                     soxbot_protocol::v1::SessionCreate {
                         session_id: String::new(),
                         title: "带 scope 的会话".into(),
+                        cwd: String::new(),
                     },
                 )),
             },
@@ -2102,6 +2111,7 @@ mod tests {
                     soxbot_protocol::v1::SessionCreate {
                         session_id: String::new(),
                         title: "无 driver".into(),
+                        cwd: String::new(),
                     },
                 )),
             },
@@ -2124,6 +2134,32 @@ mod tests {
         assert!(
             got2.is_none(),
             "无 driver 时不得猜工作区（cwd 应仍为空）：got={got2:?}"
+        );
+
+        // ③ **#232 M4（wire 补宽）**：客户端显式给 `cwd` ⇒ 用它（覆盖 daemon 默认）。
+        let made3 = route_with_driver(
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::SessionCreate(
+                    soxbot_protocol::v1::SessionCreate {
+                        session_id: String::new(),
+                        title: "客户端指定工作区".into(),
+                        cwd: "/tmp/client-ws".into(),
+                    },
+                )),
+            },
+            &store,
+            &handle,
+        );
+        let id3 = match made3.body.expect("有 body") {
+            envelope::Body::SessionMetaInfo(info) => info.session_id,
+            other => panic!("期望 SessionMetaInfo，得到 {other:?}"),
+        };
+        let got3 = store.get(&id3).expect("get").meta.cwd.clone();
+        assert_eq!(
+            got3.as_deref(),
+            Some("/tmp/client-ws"),
+            "客户端显式 cwd 必须生效（覆盖 daemon 默认）：got={got3:?}"
         );
     }
 
@@ -2319,6 +2355,7 @@ mod tests {
             body: Some(envelope::Body::SessionCreate(SessionCreate {
                 session_id: "s".into(),
                 title: String::new(),
+                cwd: String::new(),
             })),
         };
         let resp = handshake_response(&frame, &server()).expect_err("必须被拒");
@@ -2689,6 +2726,7 @@ mod tests {
             body: Some(envelope::Body::SessionCreate(SessionCreate {
                 session_id: String::new(),
                 title: String::new(),
+                cwd: String::new(),
             })),
         };
         write_frame(&mut client, &frame).await.expect("写帧");
@@ -3026,6 +3064,7 @@ mod tests {
                     soxbot_protocol::v1::SessionCreate {
                         session_id: String::new(),
                         title: "T12 建会话".into(),
+                        cwd: String::new(),
                     },
                 )),
             },

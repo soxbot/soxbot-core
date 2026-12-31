@@ -24,7 +24,10 @@ message SessionCreate {
   // 空串 ⇒ 由服务端生成（T3 细化）。
   string session_id = 1;
   string title = 2;
-  reserved 3 to 15; // 扩展位
+  // **#232 M4**：会话所属工作区（`scope_key` 口径的值；空串 = 未指定 ⇒ 用服务端
+  // 默认：daemon 的 workspace）。**只增不改**（占扩展位 3）。
+  string cwd = 3;
+  reserved 4 to 15; // 扩展位
 }
 
 // 会话管理：`session.list`。
