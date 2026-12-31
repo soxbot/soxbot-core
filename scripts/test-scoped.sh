@@ -93,6 +93,25 @@ pkg_name_of() {
   sed -n 's/^name[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' "$1/Cargo.toml" 2>/dev/null | head -n 1
 }
 
+# $1=crates/<dir> ⇒ 若 `src/main.rs` 是该 crate 的 [[bin]] 入口，打印该 bin 名（否则空串）。
+# 用于把 `crates/*/src/main.rs` 的改动收窄到 `--bin <name>`：main.rs 是 crate 根，
+# 没有模块过滤串可用；不收窄就退化成跑**整个包**（实测 `soxbot-cli` 全包 700+ 测试，
+# 而 `main.rs` 自己只有 3 个）——这是「改一行 CLI 也要等很久」的第三个耗时来源。
+bin_name_of() {
+  [ -f "$1/Cargo.toml" ] || return 0
+  awk '
+    /^\[\[bin\]\]/ { inbin = 1; name = ""; path = ""; next }
+    /^\[/ { if (inbin) { if (path == "src/main.rs") print name; inbin = 0 } }
+    inbin && /^[[:space:]]*name[[:space:]]*=/ {
+      sub(/^[^"]*"/, ""); sub(/".*$/, ""); name = $0
+    }
+    inbin && /^[[:space:]]*path[[:space:]]*=/ {
+      sub(/^[^"]*"/, ""); sub(/".*$/, ""); path = $0
+    }
+    END { if (inbin && path == "src/main.rs") print name }
+  ' "$1/Cargo.toml" 2>/dev/null | head -n 1
+}
+
 JOBS="$(mktemp)" || exit 2
 trap 'rm -f "${JOBS}"' EXIT
 
@@ -110,11 +129,18 @@ while IFS= read -r f; do
     fi
     mod="${rel%.rs}"
     mod="${mod//\//::}"
+    bin=""
     case "${mod}" in
     *::mod) mod="${mod%::mod}" ;;
-    lib | main) mod="" ;;
+    lib) mod="" ;;
+    main)
+      mod=""
+      # `src/main.rs` 是 crate 根 ⇒ 无模块过滤串；若它是 [[bin]] 入口则收窄到该 bin，
+      # 否则只能整包（取不到 bin 名 ⇒ 空串 ⇒ 回落整包，不猜）。
+      bin="$(bin_name_of "${crate_dir}")"
+      ;;
     esac
-    printf '%s|%s\n' "${pkg}" "${mod}" >>"${JOBS}"
+    printf '%s|%s|%s\n' "${pkg}" "${mod}" "${bin}" >>"${JOBS}"
     ;;
   crates/*/tests/*.rs)
     crate_dir="${f%%/tests/*}"
@@ -123,7 +149,7 @@ while IFS= read -r f; do
       printf 'ERROR: 取不到包名（%s）→ fail-closed\n' "${crate_dir}" >&2
       exit 2
     fi
-    printf '%s|\n' "${pkg}" >>"${JOBS}"
+    printf '%s||\n' "${pkg}" >>"${JOBS}"
     ;;
   Cargo.toml | Cargo.lock)
     FULL_FALLBACK=1
@@ -152,24 +178,25 @@ PKGS="$(cut -d'|' -f1 "${JOBS}" | sort -u)"
 rc_all=0
 
 for pkg in ${PKGS}; do
-  filters="$(awk -F'|' -v p="${pkg}" '$1 == p && $2 != "" { print $2 }' "${JOBS}" | sort -u)"
-  n_filters="$(printf '%s\n' "${filters}" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
-  # ★ 可归类形态（门禁判定审计）：布尔标志 `single_filter`（0/1）⇒ 走 K4 判例，
-  #   不用 `n_filters -eq 1`（那个比较在 `gate-judgment-audit.sh --classify` 里归
-  #   不到任何族 ⇒ UNCLASSIFIED ⇒ TC-G-1 转红）。语义逐字等价。
-  single_filter=0
-  if [ "${n_filters}" = "1" ]; then
-    single_filter=1
-  fi
-
-  if [ "${single_filter}" -eq 1 ]; then
-    one_filter="$(printf '%s\n' "${filters}" | sed '/^$/d' | head -n 1)"
-    printf 'test-scoped: cargo test -p %s %s\n' "${pkg}" "${one_filter}"
+  # 第三列是 bin 名（只有 `src/main.rs` 改动且该 crate 声明了 [[bin]] 时非空）。
+  # 三元组去重后逐个跑：`--bin <name>` 只跑该 bin 的测试（不收窄就是整个包）。
+  jobs_of_pkg="$(awk -F'|' -v p="${pkg}" '$1 == p { print $2 "|" $3 }' "${JOBS}" | sort -u)"
+  while IFS='|' read -r one_filter one_bin; do
+    [ -n "${one_filter}${one_bin}" ] || continue
+    if [ -n "${one_bin}" ]; then
+      printf 'test-scoped: cargo test -p %s --bin %s\n' "${pkg}" "${one_bin}"
+    else
+      printf 'test-scoped: cargo test -p %s %s\n' "${pkg}" "${one_filter}"
+    fi
     if [ "${DRY}" -eq 1 ]; then
       continue
     fi
     log="$(mktemp)" || exit 2
-    cargo test -p "${pkg}" "${one_filter}" 2>&1 | tee "${log}"
+    if [ -n "${one_bin}" ]; then
+      cargo test -p "${pkg}" --bin "${one_bin}" 2>&1 | tee "${log}"
+    else
+      cargo test -p "${pkg}" "${one_filter}" 2>&1 | tee "${log}"
+    fi
     rc=${PIPESTATUS[0]}
     if [ "${rc}" -ne 0 ]; then
       rc_all=1
@@ -179,8 +206,13 @@ for pkg in ${PKGS}; do
       cargo test -p "${pkg}" || rc_all=1
     fi
     rm -f "${log}"
-  else
-    printf 'test-scoped: cargo test -p %s（整包；%s 个模块过滤串）\n' "${pkg}" "${n_filters}"
+  done <<EOF
+${jobs_of_pkg}
+EOF
+
+  # 整包面（`lib.rs` / `tests/*.rs` 改动：三元组第二、三列都空）⇒ 整包必须跑一次。
+  if printf '%s\n' "${jobs_of_pkg}" | grep -qx '|'; then
+    printf 'test-scoped: cargo test -p %s（整包；无模块过滤串）\n' "${pkg}"
     if [ "${DRY}" -eq 1 ]; then
       continue
     fi

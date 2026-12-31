@@ -90,9 +90,12 @@ scripts/sync-standard.sh
 SENSITIVE_LIST="${SENSITIVE_CONTRACT_LIST}${SENSITIVE_GOVERN_LIST}"
 
 # 判定器认识的**轻轨门禁**子集（release 专属的 smoke/perf/e2e 由 release-gate.sh 负责）。
-# `negative`（Issue #87 方案 C）：全量负例回放（scripts/negative-tests.sh），仅 scripts/** 变更触发
-#   （非 scripts 变更不触发）；**不进** gate.sh all 的 GATES_ALL（全量门禁计数维持 10）。
-#   运行说明：negative-tests.sh 有干净树守卫 ⇒ 触发时须在**已提交树**上跑（先提交、后复跑）。
+# `negative`（Issue #87 方案 C）：全量负例回放（scripts/negative-tests.sh），**不在轻轨集合内**
+#   （业主 2026-12 裁定「收敛测试」）：该套件内部会跑两次 `gate.sh all`（全量 cargo test +
+#   llvm-cov 插桩）与 `gate.sh unit` ⇒ 挂在轻轨上等于每次改脚本都要几小时。与 unit/coverage
+#   同口径：**全量交专用测试机**（scripts/test-machine-loop.sh 已含 negative）与发布门
+#   （release-gate.sh 第 4 步）。手工入口仍在（须干净树）：`bash scripts/negative-tests.sh`。
+#   `negative` 仍留在 GATE_ORDER 里，以便手工/显式指定时输出顺序稳定。
 # `i18n`（Epic #169 T2 / AC-5）：裸中文界面文案棘轮扫描（scripts/check-i18n-hardcoded.py），
 #   仅 `crates/*` 变更触发（只有 crate 源码会出现界面文案）；**同样不进** GATES_ALL
 #   （全量门禁计数维持 10 —— AGENTS.md §1「轻轨不新增门禁」，沿用 negative 先例）。
@@ -386,9 +389,13 @@ gates_for_path() {
   proto/* | crates/protocol/* | crates/protocol/tests/conformance/*) acc="${acc} conformance" ;;
   esac
   case "${path}" in
-  # negative（Issue #87 方案 C）：仅 scripts/** 触发（scripts 下非 .sh 文件也算触及脚本面）；
-  #   *.sh 在 scripts 外的仍只挂 locale-robust，不带 negative。
-  scripts/*) acc="${acc} locale-robust negative" ;;
+  # scripts/** 只挂 locale-robust（秒级）。**不再**挂 negative（业主 2026-12 裁定
+  #   「收敛测试」）：negative-tests.sh 是**全量负例回放**，它内部会跑两次
+  #   `gate.sh all`（全量 cargo test --workspace + llvm-cov 插桩）与 `gate.sh unit`
+  #   ⇒ 改一行脚本就要几小时。与 unit/coverage 同口径：**全量交专用测试机**
+  #   （`scripts/test-machine-loop.sh` 已含 negative）与发布门（`release-gate.sh` 第 4 步）。
+  #   手工入口仍在：`bash scripts/negative-tests.sh`（须干净树）。
+  scripts/*) acc="${acc} locale-robust" ;;
   *.sh) acc="${acc} locale-robust" ;;
   esac
   case "${path}" in
@@ -677,10 +684,10 @@ assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'scoped
 assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'scoped,ci-check,i18n' '1'
 assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check,doc-flags' '1'
 assert_case '④无改动' '' '0' 'none' '0'
-assert_case '⑤scripts 面（#89）' 'scripts/foo.sh' '0' 'locale-robust,ci-check,negative' '1'
+assert_case '⑤scripts 面（#89）' 'scripts/foo.sh' '0' 'locale-robust,ci-check' '1'
 # ⑥⑦：**含 `*` 的敏感面模式**（Issue #127）——引号化 pattern 会使这两例全灭。
 assert_case '⑥清单内（glob 路径 crates/*/src/lib.rs）' 'crates/cli/src/lib.rs' '1' 'scoped,ci-check,i18n' '1'
-assert_case '⑦清单内（glob 路径 scripts/check-*.sh）' 'scripts/check-foo.sh' '1' 'locale-robust,ci-check,negative' '1'
+assert_case '⑦清单内（glob 路径 scripts/check-*.sh）' 'scripts/check-foo.sh' '1' 'locale-robust,ci-check' '1'
 # ⑧⑨：check-lane-c 条件触发（#217 S6 / TC-LCC-6-1~6-2）——审批核心面选中，其他目录不扩大。
 assert_case '⑧审批核心面（tools/）选中 check-lane-c' 'crates/core/src/tools/approval.rs' '0' 'scoped,ci-check,i18n,check-lane-c' '1'
 assert_case '⑨非审批面（agent/）不选 check-lane-c' 'crates/core/src/agent/run.rs' '0' 'scoped,ci-check,i18n' '1'

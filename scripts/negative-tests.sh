@@ -828,13 +828,17 @@ fi
 reset_worktree
 
 # ============================================================ TC-M1（#170 M1：negative 触发面判定守卫）
-# 判据 = classify-change.sh 的 gates_for_path()（AC-1：scripts/** ⇒ 必含 negative，
-#   crates/** ⇒ 不得含）。与 TC-M2 同形态：sed 抽取函数体 + 直驱单路径（不碰真实 git
-#   状态，秒级）。★变异验证（TC-M1-3）：摘除「scripts ⇒ negative」分支 ⇒ (i) 必红——
-#   证明「不含 negative」的红来自判据而非夹具（防恒真守卫，R3）。
-#   纪律：本脚本自身改动也触发 negative（scripts/** ⇒ negative）——本组即其机械表达。
+# 判据 = classify-change.sh 的 gates_for_path()（**业主 2026-12 裁定「收敛测试」后的口径**：
+#   scripts/** ⇒ **不得**含 negative；crates/** ⇒ 不得含）。negative-tests.sh 是**全量负例回放**
+#   （内部跑两次 `gate.sh all` + `gate.sh unit`），挂轻轨等于每次改脚本几小时 ⇒ 已移出轻轨，
+#   交专用测试机（test-machine-loop.sh 已含）与发布门（release-gate.sh 第 4 步）。
+#   与 TC-M2 同形态：sed 抽取函数体 + 直驱单路径（不碰真实 git 状态，秒级）。
+#   ★变异验证（TC-M1-3）：**注入**「scripts ⇒ negative」分支 ⇒ (i) 必红——证明 (i) 的绿
+#   来自判据而非夹具（防恒真守卫，R3）。
+#   纪律：本脚本自身改动不再自动触发 negative（须手工 `bash scripts/negative-tests.sh`，
+#   或交专用测试机）——这正是本次收敛的目的。
 CASE="TC-M1"
-printf '\n===== %s：negative 触发面判定（scripts ⇒ 含 / crates ⇒ 不含 / 变异必红）=====\n' "$CASE"
+printf '\n===== %s：negative 触发面判定（scripts 不含 / crates 不含 / 变异必红）=====\n' "$CASE"
 reset_worktree
 gpf_fn="${TMP_BASE}/gpf_fn.sh"
 sed -n '/^gates_for_path() {/,/^}/p' "$WT/scripts/classify-change.sh" >"$gpf_fn"
@@ -843,13 +847,13 @@ if grep -q 'gates_for_path()' "$gpf_fn"; then
 else
   ko "$CASE 判定函数抽取失败（classify-change.sh 缺 gates_for_path 定义，负例驱动不可信）"
 fi
-# (i) scripts/** ⇒ 判定串必含 negative（TC-M1-2）
+# (i) scripts/** ⇒ 判定串**不得**含 negative（业主 2026-12「收敛测试」裁定；TC-M1-2）
 m1_out="$(sh -c ". '$gpf_fn'; gates_for_path 'scripts/gate.sh'" 2>/dev/null)"
 case " ${m1_out} " in
 *" negative "*)
-  ok "$CASE (i) scripts/** ⇒ gates 含 negative（实得 [$m1_out]）" ;;
+  ko "$CASE (i) scripts/** 的 gates 仍含 negative（实得 [$m1_out]；全量回放又挂回轻轨了）" ;;
 *)
-  ko "$CASE (i) scripts/** 的 gates 不含 negative（实得 [$m1_out]；AC-1 触发面收窄回归）" ;;
+  ok "$CASE (i) scripts/** ⇒ gates 不含 negative（实得 [$m1_out]）" ;;
 esac
 # (ii) crates/** ⇒ 判定串不得含 negative（TC-M1-1）
 m1_out="$(sh -c ". '$gpf_fn'; gates_for_path 'crates/core/src/foo.rs'" 2>/dev/null)"
@@ -892,19 +896,20 @@ case " ${m1_src} " in
 *)
   ok "$CASE (v) 非文档/解析器面不选 doc-flags（实得 [$m1_src]）" ;;
 esac
-# (iv) 变异验证（TC-M1-3）：摘除「scripts ⇒ negative」分支 ⇒ (i) 的红必须出现
-sed 's|scripts/\*) acc="${acc} locale-robust negative" ;;|scripts/*) acc="${acc} locale-robust" ;;|' \
+# (iv) 变异验证（TC-M1-3）：**注入**「scripts ⇒ negative」分支 ⇒ (i) 的绿必须转红
+#      （方向反转：新口径是「不含」，故变异要往「含」的方向注入，才证明 (i) 非恒真）
+sed 's|scripts/\*) acc="${acc} locale-robust" ;;|scripts/*) acc="${acc} locale-robust negative" ;;|' \
   "$gpf_fn" >"${gpf_fn}.mut"
-if ! grep -q 'locale-robust negative' "${gpf_fn}.mut"; then
+if grep -q 'locale-robust negative' "${gpf_fn}.mut"; then
   m1_out="$(sh -c ". '${gpf_fn}.mut'; gates_for_path 'scripts/gate.sh'" 2>/dev/null)"
   case " ${m1_out} " in
   *" negative "*)
-    ko "$CASE (iv) 变异后 scripts/** 仍含 negative（变异未生效，TC-M1-3 无从证明）" ;;
+    ok "$CASE (iv) 变异验证：注入 scripts ⇒ negative 分支后判定含 negative（TC-M1-3 ⇒ 守卫非恒真）" ;;
   *)
-    ok "$CASE (iv) 变异验证：摘除 scripts ⇒ negative 分支后判定不再含 negative（TC-M1-3 ⇒ 守卫非恒真）" ;;
+    ko "$CASE (iv) 变异后 scripts/** 仍不含 negative（变异未生效，TC-M1-3 无从证明）" ;;
   esac
 else
-  ko "$CASE (iv) 变异未生效（.mut 副本仍含目标分支，TC-M1-3 无从证明）"
+  ko "$CASE (iv) 变异未生效（.mut 副本不含注入分支，TC-M1-3 无从证明）"
 fi
 reset_worktree
 
