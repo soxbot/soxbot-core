@@ -74,11 +74,12 @@
 
 ## 4. 不做 / 边界（如实记）
 
-- **`ArtifactCreated` 仍未接**（§2.3：缺的是产物登记能力，不是接线）。
-- **`session.delete` 仍 `UNSUPPORTED`**（ADR-134 §4：`SessionStore` 无 delete 语义）。
-- **M4 主体未做**：`tui_session.rs` 主循环按协议假设重审（会话 cell 回写 / 事件呈现
-  完整映射 / 审批面板接协议 / `/new` 代次作废 / **真 TUI 进程消费回放批次**）。
-- **M5 未做**：AC-1 相等断言 + 结构断言入 `gate.sh`。
-- **AC-2 未达**：`run_once_in_session(` 调用点仍 5 处（`run_once` 593 行与
-  `run_once_in_session` 574 行是**两份平行实现**，相似度 0.435；合并属高风险重构）。
+- ~~**`ArtifactCreated` 仍未接**~~ → **已接（ADR-147）**：`RunEvent::ArtifactCreated` 有真生产者
+  （`fs_write`/`fs_edit` 成功路径）+ `RpcProjector` 投影。**存储**仍无调用点 → **#234**。
+- **`session.delete` 仍 `UNSUPPORTED`**（ADR-134 §4：`SessionStore` 无 delete 语义）→ **#233**。
+- ~~**M4 主体未做**~~ → **已做**（ADR-141/142/143/145：协议回放、`EventsResume` 补齐、
+  `TuiDocument` 富块含 `Subagent`/`BgTask` 块）。
+- ~~**M5 未做**~~ → **已做**（ADR-138：结构断言入 `unit` 门禁，棘轮形态）。
+- ~~**AC-2 未达**（调用点 5 处）~~ → **已达成（ADR-148）**：`run_once_dispatch` 唯一分派入口，
+  断言 `assert_eq!(total, 1)`。**两份平行实现仍未合并**（AC-2 不要求）。
 - ~~事件容量未接 `BackpressurePolicy` 配置~~（**ADR-139 已做**：`run.eventBackpressure`）。

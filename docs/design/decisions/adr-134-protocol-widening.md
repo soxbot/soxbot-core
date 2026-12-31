@@ -76,10 +76,11 @@ runs/artifacts）；③ 显式 `UNSUPPORTED`。
 ## 4. 不做 / 边界（诚实登记）
 
 - **`session.delete` 未实现**（§2.3）——缺的不只是协议而是 store 语义；要做得单独裁定
-  （不可逆面 + 级联清理）。
+  （不可逆面 + 级联清理）。→ **已拆出为 #233**（含 5 问裁定问卷）。
 - **`ArtifactsList` 未做**（Issue §4.4 的第 9 条）：`session::artifact` 有 `by_session`
   但**注册路径（`register`）没有生产调用点**——`ArtifactCreated` 同样未接（ADR-132 §4）。
-  空列表会谎报「没有产物」，故不做。
+  空列表会谎报「没有产物」，故不做。→ **已拆出为 #234**（`ArtifactCreated` 事件已在
+  ADR-147 接上，但**存储**仍无生产调用点）。
 - **`ConfigValue.source` 恒写 `"config.json"`**：`config_ops::get` 不返回来源
   （值来自文件还是缺省，该函数不分）。要么改 `config_ops` 签名（动既有契约面），
   要么接受这里是个不精确的字段——本轮选后者并在此登记。
@@ -87,7 +88,7 @@ runs/artifacts）；③ 显式 `UNSUPPORTED`。
   应答只带一个路径（诊断够用，但**不是**全量根清单）。
 - **`ModelsList.is_decision` 恒 `false`**：`ModelDef` 有 `role` 字段（`Execution`/`Decision`），
   但 `ModelDef` 的 `role` 类型没暴露给本 crate 的比较路径；本轮留 false 并登记。
-- **M4（TUI 迁协议客户端）/ M5（守卫入 CI）未做**。
+- ~~**M4（TUI 迁协议客户端）/ M5（守卫入 CI）未做**~~ → **已做**（ADR-135–148）。
 
 ## 5. 结果
 

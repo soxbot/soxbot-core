@@ -52,7 +52,6 @@ ADR-137 §2.1 把**事件容量**接到了 config（`run.eventCapacity`），但
   断言**行为**（容量 4 + `disconnect` ⇒ `disconnect_count()==1`、`client_count()==1`、
   健康客户端全量 9 条送达；反向对照：同容量 + `drop-oldest` ⇒ `disconnect_count()==0`
   且 `dropped_events()>0`）。
-- **`session.delete` 仍 `UNSUPPORTED`**（`SessionStore` 无 delete 语义，ADR-134 §4）。
-- **M4 主体未做**：`tui_session.rs` 主循环按协议假设重审 + 真 TUI 进程消费
-  `EventsResume` 回放批次。
-- **AC-2 终态未达**：`run_once_in_session(` 仍 5 处（棘轮锁在 ≤5，ADR-138）。
+- **`session.delete` 仍 `UNSUPPORTED`** → **#233**（不可逆面，需业主裁定）。
+- ~~**M4 主体未做**~~ → **已做**（ADR-141/142/143/145）。
+- ~~**AC-2 终态未达**（5 处）~~ → **已达成（ADR-148）**：调用点 5 → 1。

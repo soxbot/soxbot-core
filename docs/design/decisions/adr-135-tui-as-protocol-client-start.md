@@ -152,13 +152,17 @@ daemon 内、该 run 已被受理）；回放有缺口（`gap_from != 0`）⇒ f
   （执行核在 daemon），但「真取消」需要先在协议面拿到 run_id。
 - **`policy` / `attachments` 参数在协议实现里未使用**（策略在 daemon 侧定；附件属
   `RunStart` 未承载的面）——签名照收是为了与 `RunFn` 同型。
-- **M5（守卫入 CI）未做**：AC-2「`run_once_in_session(` 调用点唯一」仍未达
-  （`run_driver.rs` 1 + `run.rs` 2 + `cli/main.rs` 2）。
-- 旧账未清：`ArtifactCreated` 未接发布点 · 事件容量未接 config。
+- ~~**M5（守卫入 CI）未做**：AC-2「`run_once_in_session(` 调用点唯一」仍未达
+  （`run_driver.rs` 1 + `run.rs` 2 + `cli/main.rs` 2）~~ → **已达成**：M5 结构断言入
+  `unit` 门禁（ADR-138，棘轮形态）；AC-2 终态 **5 → 1**（`run_once_dispatch` 唯一分派入口，
+  ADR-148，断言改为 `assert_eq!(total, 1)`）。
+- ~~旧账未清：`ArtifactCreated` 未接发布点 · 事件容量未接 config~~ → **已清**：
+  `ArtifactCreated` 有真生产者（ADR-147）；容量接 `run.eventCapacity`（ADR-137）、
+  策略接 `run.eventBackpressure`（ADR-139）。
 
 ## 6. 结果
 
 M4：**AC-7 的「杀 TUI 后 run 继续到终态」达成**（三条 e2e 实测 + 7 条单元判据）。
-**仍未做**：TUI 主循环其余部分按协议假设重审（会话 cell 回写 / 事件呈现完整映射 /
-审批面板接协议 / `/new` 代次作废）· M5（守卫入 CI）· AC-2（`run_once_in_session(`
-调用点唯一，现 5 处）· AC-7 的 **e2e 形态**（重开 TUI 显示回放）⇒ **#232 仍 open**。
+~~**仍未做**~~ → **后续已做**：AC-7 的 e2e 形态（重开 TUI 显示回放，ADR-140/141）·
+协议回放走 `TuiDocument` 富块（ADR-142/143/145）· M5（ADR-138）· AC-2 终态 5→1（ADR-148）。
+**#232 已于 2026-12-31 关闭**（AC-3 6/8，两项拆出 #233/#234）。

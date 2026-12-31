@@ -91,10 +91,15 @@
   但 `EventBus::new()` 在 daemon 里仍用 `DEFAULT_EVENT_CAPACITY = 256` + `DropOldest`；
   `dropped_events()` / `disconnect_count()` 可读但**未接 `DebugTasks`**（AC-5 未做）。
   > **ADR-137 §2.1 已做**：容量接 `run.eventCapacity`（缺省 256，`<1` fail-closed）；
-  > `dropped` 已进 `DebugTasks`（ADR-133）。**`BackpressurePolicy` 仍固定 DropOldest**。
+  > `dropped` 已进 `DebugTasks`（ADR-133）。~~**`BackpressurePolicy` 仍固定 DropOldest**~~
+  > → **已做（ADR-139）**：`run.eventBackpressure`（`drop-oldest` / `disconnect`，非法值
+  > fail-closed）；config→总线的端到端判据见 ADR-151。
 - **`SubagentStarted.model` 未进 wire**（`AgentSpawned` 无该字段；要加得取新编号 + 改消息）。
-- **M2（协议补宽 6 类请求面）未做**：需先定 6 类应答体的字段形状（Issue §4.4 只给消息名）。
-- **M4/M5 未做**。
+- ~~**M2（协议补宽 6 类请求面）未做**~~ → **已做（ADR-134）**：8 类请求面里 6 实现
+  （`ConfigGet/ConfigSet/ModelsList/SkillsList/RolesList/SessionRename/DoctorGet`），
+  两项显式未达已拆出：`SessionDelete` → **#233**、`ArtifactsList` → **#234**。
+- ~~**M4/M5 未做**~~ → **已做**（ADR-135–148：TUI 迁协议客户端、`EventsResume` 补齐、
+  `TuiDocument` 富块、守卫入 CI）。
 
 ## 5. 结果
 

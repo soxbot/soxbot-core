@@ -78,11 +78,17 @@ message DebugTasks {
 - **「未知」与「真 0」不可区分**：旧服务端不回这三个字段时客户端读到 0——无法分辨
   「真的没有任务」还是「服务端不认这个请求」。消费方须配合本版服务端。
   （要可区分就得加 `optional`/`has_*`，那是另一刀。）
-- **事件容量 / 策略仍未接 config**（AC-6 的另一半，见 §2.3）。
+- ~~**事件容量 / 策略仍未接 config**（AC-6 的另一半，见 §2.3）~~ → **已做**：
+  容量接 `run.eventCapacity`（ADR-137）、策略接 `run.eventBackpressure`（ADR-139）、
+  config→总线端到端判据（ADR-151）。
 - **`disconnect` 策略下的「客户端读到 EOF」** 已有实现与 #101 T5 的测试，本轮未新增判据。
-- **M2 其余（6 类请求面）未做**；`ArtifactCreated` 仍未接发布点；M4/M5 未做。
+- ~~**M2 其余（6 类请求面）未做**~~ → **已做（ADR-134）**：6 类实现 + rename；
+  两项显式未达拆出（`SessionDelete` → #233、`ArtifactsList` → #234）。
+- ~~**`ArtifactCreated` 仍未接发布点**~~ → **已接（ADR-147）**：`RunEvent::ArtifactCreated`
+  有真生产者（`fs_write`/`fs_edit` 成功路径），`RpcProjector` 投影到 `Body::ArtifactCreated`。
+- ~~**M4/M5 未做**~~ → **已做**（ADR-135–148）。
 
 ## 5. 结果
 
 AC-5 达成（`DebugTasks` 真计数）；AC-6 的**可观测面**达成（`dropped` 可读），
-**配置面**（容量/策略接 config）未做。
+~~**配置面**（容量/策略接 config）未做~~ → **已做**（ADR-137 容量 / ADR-139 策略 / ADR-151 端到端判据）。

@@ -78,9 +78,12 @@ events.resume reply unexpected body: Some(BudgetUpdated(BudgetUpdated { … }))
 ## 4. 不做 / 边界（如实记）
 
 - 本条证的是「**重开客户端**能补齐」——用 `AttachClient` 直接驱动协议面，**没有**
-  再起一个真 TUI 进程去断言「屏上把回放显示出来」。TUI 的显示路径仍走
-  `replay_session`（读本地 journal），**不消费** `EventsResume` 的回放批次 ——
-  这是 M4 主体（`tui_session.rs` 主循环按协议假设重审）的一部分，尚未做。
+  再起一个真 TUI 进程去断言「屏上把回放显示出来」。
+  ~~TUI 的显示路径仍走 `replay_session`（读本地 journal），**不消费** `EventsResume`
+  的回放批次 —— 这是 M4 主体的一部分，尚未做~~
+  → **已做**：真 TUI 进程重开 e2e（ADR-140）；TUI 协议模式**优先**消费 `EventsResume`
+  回放批次（`fetch_replay_document`，ADR-141/143）；e2e 断言③「删掉本地 journal 后
+  重开仍见正文」把这条钉死。
 - `EventsResume` 的历史窗口是 `EventBus::capacity`（内存，容量上限由
   `EventBus::new` 决定）——**窗口滑过之后**重开就补不齐（`gap_from != 0` 的
   fail-closed 路径，已有判据）。跨重启的历史补齐不在本 ADR 范围。
@@ -88,10 +91,8 @@ events.resume reply unexpected body: Some(BudgetUpdated(BudgetUpdated { … }))
 
 ## 5. 遗留（#232 仍 open）
 
-- **M4 主体**：`tui_session.rs` 主循环按协议假设重审（会话 cell 回写 / 事件呈现
-  完整映射 / 审批面板接协议 / `/new` 代次作废 / **重开 TUI 消费回放批次**）。
-- **M5**：AC-1 相等断言 + 结构断言入 `gate.sh`。
-- **AC-2**：`run_once_in_session(` 调用点唯一（现 5 处）。
-- 旧账：`ArtifactCreated` 未接发布点（ADR-137 §2.3 查明：缺产物登记能力）·
-  ~~事件容量未接 config~~（**ADR-137 §2.1 已做**：`run.eventCapacity`）·
-  `session.delete` 无 store 语义。
+~~本节四条：M4 主体 / M5 / AC-2 / 旧账~~ → **全部已做或已拆出**（2026-12-31 复核）：
+- M4 主体 → ADR-141/142/143/145　·　M5 → ADR-138　·　AC-2 → ADR-148（5 → 1）
+- `ArtifactCreated` → ADR-147（已接）　·　事件容量 → ADR-137　·　
+  `session.delete` → **#233**（待业主裁定）　·　`ArtifactsList` → **#234**
+- **#232 已于 2026-12-31 关闭**（AC-3 6/8，两项拆出）。

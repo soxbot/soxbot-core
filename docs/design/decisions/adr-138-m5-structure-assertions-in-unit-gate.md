@@ -69,8 +69,9 @@ M5 的原文是「**源码结构断言 + 相等断言测试入 CI 门禁**」（
 - **AC-2 终态（调用点唯一）未达**：仍 5 处。要达终态须合并 `run_once` 与
   `run_once_in_session`（两份平行实现，相似度 0.435）——高风险重构，需单独裁定
   （合并后 `no_session` 语义、建会话时机、`parent_slot` late-fill 都要重排）。
-- **`CURRENT_MAX` 是棘轮不是目标值**：合并完成后应把它降到 1（并在 ADR 里记一笔）。
-- **M4 主体未做**：`tui_session.rs` 主循环按协议假设重审 / 真 TUI 进程消费
-  `EventsResume` 回放批次。
-- 旧账：`ArtifactCreated` 缺产物登记能力（ADR-137 §2.3）· `session.delete` 无
-  store 语义 · `BackpressurePolicy` 仍固定 DropOldest。
+- ~~**`CURRENT_MAX` 是棘轮不是目标值**~~ → **已到终态（ADR-148）**：调用点 5 → 1，
+  棘轮改为 `assert_eq!(total, 1)`。
+- ~~**M4 主体未做**~~ → **已做**（ADR-141/142/143/145）。
+- ~~旧账：`ArtifactCreated` 缺产物登记能力~~ → **已接**（ADR-147）；
+  `session.delete` 无 store 语义 → **#233**；
+  ~~`BackpressurePolicy` 仍固定 DropOldest~~ → **已接** config（ADR-139）。
