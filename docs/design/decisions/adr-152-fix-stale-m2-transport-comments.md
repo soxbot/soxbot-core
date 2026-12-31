@@ -10,7 +10,7 @@
 文档注释仍写着：
 
 > **M2 未做**：Windows 传输（命名管道 / 回环 TCP）**没有实现**——非 Unix 平台走
-> [`Unsupported`](std::io::ErrorKind::Unsupported)，不是「假装能用」。
+> `Unsupported`，不是「假装能用」。
 
 但 **M2 已在 ADR-123 完成**：同一文件的 `#[cfg(not(unix))]` 分支实现的是
 **回环 TCP**（`TcpListener::bind(127.0.0.1:0)` → 端口号写入端点文件），

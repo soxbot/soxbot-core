@@ -12,7 +12,7 @@ in the sub-directories below.
 | [principles/](principles/) | design principles, red lines (prohibited practices), threat matrix |
 | [schema/](schema/) | data model, database / message / config schema and migration notes |
 | [user/](user/README.md) | **end-user configuration handbook** (local docs, written to `~/.soxbot/docs/` on first run / update) |
-| [deploy/](deploy/) | deployment architecture, environment notes, operations and rollback (includes [platform-matrix.md](deploy/platform-matrix.md)) |
+| [deploy/](deploy/) | deployment architecture, environment notes, operations and rollback (includes [platform-matrix.md](design/deploy/platform-matrix.md)) |
 | [research/](research/README.md) | **competitor research**: deep dives into external products with adoption recommendations |
 
 Repository-level templates (**not** GitHub Actions): `../.github/ISSUE_TEMPLATE/` and

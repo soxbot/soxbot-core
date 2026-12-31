@@ -2,15 +2,20 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据（两条）
+# 判据（三条）
 # ----
 # ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
 #    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
 #    里找到。
 # ② **ADR 索引覆盖率**（2026-12 追加）：`docs/design/decisions/adr-*.md` 的每个
-#    文件都必须被 `docs/design/decisions/README.md` 以 `(adr-….md)` 链接一次。
+#    文件都必须被 `docs/design/decisions/README.md` 索引表链接一次（前向），
+#    且索引里的每条 `adr-…md` 链接都必须指向存在的文件（反向 = 死链）。
 #    理由：实测存量 41 份 ADR 未登记（adr-039/040/049/055–095）——与 ① 同族，
 #    「新增 ADR 忘了登记索引」没有错误的代码行，单测看不见。
+# ③ **文档相对链接可解析性**（2026-12 追加）：已跟踪 `*.md` 的 markdown 相对链接
+#    （排除 http(s):// / mailto: / 纯锚点；行内 code span 会先剥掉）目标必须存在。
+#    理由：本轮自查实测 **12 条真断链**（层级写错 `deploy/` vs `design/deploy/`、
+#    少一层 `../`、`agents/workflow.md` 实际在 `agents/templates/`）。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -127,6 +132,54 @@ print(f"__SCANNED__{len(files)}__FLAGS__{len(known)}__HITS__{hits}")
 PY
 }
 
+# 文档相对链接的可解析性（第三判据，2026-12）。
+#
+# 为什么：本轮自查发现 **12 条真断链**——顶层 README 指向 `deploy/platform-matrix.md`
+#   （应在 `design/deploy/`）、产品文档写 `decisions/adr-035…`（少一层 `../`）、
+#   schema 文档写 `../decisions/…`（应为 `../../design/decisions/…`）、
+#   ADR 指向 `../../agents/workflow.md`（实际在 `agents/templates/`）。
+#   与前两个判据同族：**没有错误的代码行**，单测看不见。
+#
+# 判据：已跟踪 `*.md` 的 markdown 相对链接（`[text](target)`，排除 http(s):// / mailto: /
+#   纯锚点 #）指向的目标必须存在。
+# 范围与诚实边界：
+#   · **行内 code span 会被剥掉**（`&#96;…&#96;` 内的 `[x](y)` 是示例，不算链接）；
+#   · 目标可以是被 `.gitignore` 忽略的本地路径（如 docs/agents/）——只要**文件存在**即算通过
+#     （判据是「链接能不能解析」，不是「目标是否入库」）；
+#   · 带 title 的 `[x](y "t")` 会剥掉 title；
+#   · **不查** reference 式链接（`[x][y]` + `[y]: path`）与外链可达性。
+md_link_check() {
+  python3 - <<"PYMD"
+import os, re, subprocess, pathlib
+files = subprocess.run(["git", "ls-files", "*.md"], capture_output=True, text=True).stdout.split()
+# 供 `--self-negative` 注入：额外文件（不碰 git index）。
+extra = [f for f in os.environ.get("DOC_FLAGS_MD_EXTRA", "").split(os.pathsep) if f]
+files = files + extra
+if not files:
+    print("__EMPTY_MDLINK__")
+    raise SystemExit(2)
+pat = re.compile(r"\[[^\]\n]*\]\(([^)#\s]+)(?:\s+\"[^\"]*\")?\)")
+bad = []
+for f in files:
+    p = pathlib.Path(f)
+    try:
+        lines = p.read_text(encoding="utf-8", errors="ignore").split("\n")
+    except OSError:
+        continue
+    for i, line in enumerate(lines, 1):
+        stripped = re.sub(r"`[^`]*`", "", line)
+        for m in pat.finditer(stripped):
+            t = m.group(1)
+            if t.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            if not (p.parent / t).resolve().exists():
+                bad.append("%s:%d: %s" % (f, i, t))
+for b in bad:
+    print("broken: " + b)
+print("__MDLINK__%d__" % len(bad))
+PYMD
+}
+
 run_check() { # $1 = args.rs 路径
   local kf tmp out rc violations nfiles nflags nhits count
   kf="$(mktemp -t docflags)"
@@ -193,9 +246,26 @@ run_check() { # $1 = args.rs 路径
       "$(( ${adrtotal:-0} - ${adrcount:-0} ))" "${adrtotal:-?}" "${adrcount:-0}" "${adrdead:-0}"
   fi
 
+  # 文档相对链接可解析性（第三判据，见 md_link_check）——`DOC_FLAGS_SKIP_MDLINK=1` 可隔离。
+  local mdlinks=0
+  if [ "${DOC_FLAGS_SKIP_MDLINK:-0}" != "1" ]; then
+    local mdout
+    mdout="$(md_link_check 2>&1)"
+    case "$mdout" in
+      *__EMPTY_MDLINK__*) printf 'doc-flags: 扫描面为空（无已跟踪 .md）→ fail-closed\n'; return 2 ;;
+    esac
+    mdlinks="$(printf '%s\n' "$mdout" | sed -n 's/.*__MDLINK__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${mdlinks:-0}" -gt 0 ]; then
+      printf 'doc-flags: 文档里的相对链接断裂（%s 条）：\n' "$mdlinks"
+      printf '%s\n' "$mdout" | grep '^broken: ' | sed 's/^broken: /  /'
+    fi
+    printf 'doc-flags: 文档相对链接断裂=%s\n' "${mdlinks:-0}"
+  fi
+
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
   [ "${adrdead:-0}" -eq 0 ] || return 1
+  [ "${mdlinks:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -262,7 +332,21 @@ if [ "$MODE" = "--self-negative" ]; then
     *__ADRDEAD__1__*) : ;;
     *) printf 'doc-flags 负例自检失效：注入死链但 ADRDEAD 计数不是 1\n%s\n' "$dead_neg"; exit 1 ;;
   esac
-  printf 'doc-flags 负例自检通过（注入未知旗标被检出 + 已知旗标不误报 + 未登记 ADR 被检出 + 死链被检出）\n'
+  # ⑦ 文档相对链接判据的反假：注入一个指向不存在文件的链接 ⇒ 必须报 broken 并指名。
+  #    用 `DOC_FLAGS_MD_EXTRA`（环境变量）注入，**不碰 git index**（避免中断后暂存区留残件）。
+  probe2="$TMPD/probe-999.md"
+  printf 'x [bad](no-such-target-xyz.md)\n' > "$probe2"
+  md_neg="$(DOC_FLAGS_MD_EXTRA="$probe2" md_link_check 2>&1 || true)"
+  if ! printf '%s\n' "$md_neg" | grep -q 'no-such-target-xyz.md'; then
+    printf 'doc-flags 负例自检失效：注入断链却未被 md_link_check 检出\n'
+    printf '%s\n' "$md_neg"
+    exit 1
+  fi
+  case "$md_neg" in
+    *__MDLINK__1__*) : ;;
+    *) printf 'doc-flags 负例自检失效：注入 1 条断链但计数不是 1\n%s\n' "$md_neg"; exit 1 ;;
+  esac
+  printf 'doc-flags 负例自检通过（注入未知旗标被检出 + 已知旗标不误报 + 未登记 ADR 被检出 + 死链被检出 + 文档断链被检出）\n'
   exit 0
 fi
 

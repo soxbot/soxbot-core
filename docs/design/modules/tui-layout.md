@@ -131,5 +131,5 @@ body_lines     = height − reserved_total（下限 1）   // ① 正文可见�
 
 ## 关联
 
-- [decisions/](decisions/README.md)：ADR-023（D-9 活动区裁剪）、ADR-033（D1 状态区树）
+- [decisions/](../decisions/README.md)：ADR-023（D-9 活动区裁剪）、ADR-033（D1 状态区树）
 - `docs/tasks/fastlane.md`：#97 / #112 / #136 TUI-2/3/5 / #149 P3 / #156 / #166 / #167 S2 各条记账

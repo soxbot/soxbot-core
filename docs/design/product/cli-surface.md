@@ -474,7 +474,7 @@
 
 **模型列表合并（S5 / D5）**：向导在认证完成后调用 `GET <baseUrl>/v1/models`（`catalog::fetch_live_models` → `sync::http_fetch_models`，按 `api` 分类鉴权头：`anthropic-messages` ⇒ `x-api-key` + `anthropic-version`，其余 ⇒ `Authorization: Bearer`；超时 8s）。**live 是增补不是必需**：失败（401/无网/无端点）⇒ 回落 catalog，向导照走。合并语义（`catalog::merge_models`，确定性）：**目录顺序为主**（命中者用目录能力字段、`capsSource=catalog`），live 新出现的按 live 顺序追加、能力给保守缺省（`contextWindow=128000` / `maxTokens=8192` / `supportsTools=true`）并标 `capsSource: assumed` 写进 `models.json`，界面上会有一行提示「这些能力是假设的，可在 models.json 修改」。离线/确定性开关 `SOXBOT_NO_LIVE_MODELS=1` ⇒ 直接回落目录（e2e 用例与无网环境用）。`--init`/`models.json` 既有文件零迁移（`capsSource` 是未知键，加载期容忍）。
 
-**语言配置（#173 / [ADR-035](decisions/adr-035-multilingual-locale-and-prompt-english.md)）**：`config.json` 的 `lang`（可 `config set lang <zh|en|ja>`）——
+**语言配置（#173 / [ADR-035](../decisions/adr-035-multilingual-locale-and-prompt-english.md)）**：`config.json` 的 `lang`（可 `config set lang <zh|en|ja>`）——
 判定链 `config.lang` > `LC_ALL` > `LC_MESSAGES` > `LANG` > 平台探测（macOS `AppleLocale` / Windows 用户默认 locale）> `en`；
 **列表外一律回落 `en`**（写入即 fail-closed，不留脏值）；`/settings` 的 `lang` 行同时给出**生效值与判定来源**。
 prompt 面（基座/能力/角色/技能/压缩模板/工具描述）**统一英文**，「按用户输入语言回答」由基座末段 `## Language` 承担；
@@ -499,7 +499,7 @@ https://api.github.com/repos/soxbot/soxbot-core/releases/latest`，6 s 超时、
 该通道**不经** `net.denyDomains` 域名策略（只作用于 `fetch`/`web` 工具）。
 
 **流活性看门狗配置（#152 回写）**：`config.json` 的 `timeoutTotalSecs`（可 `config set timeoutTotalSecs <n>`）——
-缺省 `300`（秒，单轮总预算 `T_total`；`T_first_byte` 30s / `T_idle` 60s 固定缺省，无独立键）；`n>0` 覆写 `T_total`；`0` **关闭看门狗**（回退无看门狗行为）。超时/banner/断流下自动重试至上限 `retryMaxAttempts`（缺省 10，`0` = 关闭；ADR-041 Amended）并逐次提示 `⟳ 第 N 次重试：原因`；错误细分（400 诊断/401·403·余额暂停/429-限流退避）详见 [core-usage.md §2.2.1](core-usage.md) 与 [ADR-041](decisions/adr-041-orchestrator-transient-retry.md)。
+缺省 `300`（秒，单轮总预算 `T_total`；`T_first_byte` 30s / `T_idle` 60s 固定缺省，无独立键）；`n>0` 覆写 `T_total`；`0` **关闭看门狗**（回退无看门狗行为）。超时/banner/断流下自动重试至上限 `retryMaxAttempts`（缺省 10，`0` = 关闭；ADR-041 Amended）并逐次提示 `⟳ 第 N 次重试：原因`；错误细分（400 诊断/401·403·余额暂停/429-限流退避）详见 [core-usage.md §2.2.1](core-usage.md) 与 [ADR-041](../decisions/adr-041-orchestrator-transient-retry.md)。
 
 ## 9. 映射到 roadmap
 

@@ -13,9 +13,9 @@
 | --- | --- | --- | --- |
 | v1 | 首发：`meta` / `sessions` / `runs` 三表 | — | — |
 | **v2** | `sessions` 增 **`cwd`** 列（会话所属工作区；[#149](https://github.com/soxbot/soxbot-core/issues/149) P1） | `ALTER TABLE sessions ADD COLUMN cwd TEXT`（`default_migrations()` 的 `v1→v2` 步） | **纯加列** ⇒ 旧实现读新库会忽略该列；新实现读旧库靠迁移补齐 |
-| v3 | `sessions` 增 **`model_provider` / `model_name`**（会话模型隔离，[ADR-063](../decisions/adr-063-session-model-isolation.md)） | `ALTER TABLE sessions ADD COLUMN model_provider TEXT; ALTER TABLE sessions ADD COLUMN model_name TEXT`（`v2→v3` 步） | 纯加列 |
-| **v4** | 新建 **`project_memory`** 与 **`session_bindings`** 两表（#230 Project Harness 落盘面，[ADR-115](../decisions/adr-115-project-store-schema-v4.md)） | `CREATE TABLE IF NOT EXISTS ...`（`v3→v4` 步） | **纯加表** ⇒ `sessions` / `runs` 的列与语义一字未改；旧会话照常可读、归属 = 未归属 |
-| **v5** | 新建 **`session_tombstones`** 表（`session.delete` 的删除留痕，#233，[ADR-155](../decisions/adr-155-session-delete-store-semantics.md)） | `CREATE TABLE IF NOT EXISTS ...`（`v4→v5` 步） | **纯加表** ⇒ `sessions` / `runs` 的列与语义一字未改；旧库打开即得一张空表 |
+| v3 | `sessions` 增 **`model_provider` / `model_name`**（会话模型隔离，[ADR-063](../../design/decisions/adr-063-session-model-isolation.md)） | `ALTER TABLE sessions ADD COLUMN model_provider TEXT; ALTER TABLE sessions ADD COLUMN model_name TEXT`（`v2→v3` 步） | 纯加列 |
+| **v4** | 新建 **`project_memory`** 与 **`session_bindings`** 两表（#230 Project Harness 落盘面，[ADR-115](../../design/decisions/adr-115-project-store-schema-v4.md)） | `CREATE TABLE IF NOT EXISTS ...`（`v3→v4` 步） | **纯加表** ⇒ `sessions` / `runs` 的列与语义一字未改；旧会话照常可读、归属 = 未归属 |
+| **v5** | 新建 **`session_tombstones`** 表（`session.delete` 的删除留痕，#233，[ADR-155](../../design/decisions/adr-155-session-delete-store-semantics.md)） | `CREATE TABLE IF NOT EXISTS ...`（`v4→v5` 步） | **纯加表** ⇒ `sessions` / `runs` 的列与语义一字未改；旧库打开即得一张空表 |
 | v6+ | 预留 | 必须同时补 `default_migrations()` 步骤（缺步 ⇒ `SessionError::MissingMigration`，**库打不开**） | — |
 
 **迁移机制**（`crates/core/src/session/migrate.rs`）：先 `wal_checkpoint` → 复制 `<db>.v<from>.<ts>.bak` →
