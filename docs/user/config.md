@@ -109,6 +109,7 @@
 | `theme` | 主题名 | `dark` / `light` / `system` / 自定义 |
 | `tuiMode` | `regular` `fullscreen` | 缺省 `fullscreen`；`--tui-mode regular` 可临时改 |
 | `fullscreenScrollbar` | `auto` `always` `hidden` | 全屏滚动条 |
+| `fullscreenWheelScrollLines` | `auto` 或正整数 | 全屏滚轮一次滚几行；缺省 `auto` |
 | `fullscreenCopyOnSelect` | 布尔 | 缺省 `true` |
 | `priceSource` | `pricemon` `models-dev` | footer 成本的价格源 |
 | `currency` | `CNY` `USD` `GBP` `EUR` `JPY` `SGD` `AUD` `KRW` | footer 成本币种 |
@@ -119,7 +120,8 @@
 ## 上下文压缩（`compact`）
 
 缺省启用自动压缩。可用键：`threshold`、`keepRatio`、`maxSummaryTokens`、
-`minKeepMessages`、`reserveTokens`、`keepRecentTokens`、`modelOverrides`。
+`minKeepMessages`、`reserveTokens`、`keepRecentTokens`、`modelOverrides`、
+`branchSummary`（子对象：`maxSummaryTokens`、`thinking`——分支摘要用）。
 
 ## 子代理（`delegate`）
 
@@ -133,6 +135,11 @@
 （均须是 `models.json` 里登记过的 `provider/model`）、`threshold`、`midThreshold`、
 `timeoutMs`、`showInTui`。模型本身仍走 `models.json`，不另设凭据。
 
+子段 `approvalAssist`（审批辅助）：`enabled`、`threshold`、`timeoutMs`。
+
+旧键 `jev` 段（0.8.1 形态）读到时会自动迁到 `decision` 并告警，两个版本后移除——
+新配置直接写 `decision`，不要写 `jev`（详见 [decision.md](../schema/config/decision.md)）。
+
 ## 图片（`images`）
 
 `{ "images": { "autoResize": true } }` —— `models.json` 中每个模型也可单独覆盖。
@@ -140,3 +147,17 @@
 ## 后台任务（`bgTasks`）
 
 `maxRssMb` / `maxCpuSeconds`，缺省两项都不设（不设限）。超限整组收口。
+
+## 默认角色（`role`）
+
+选填；`<home>/roles/<name>.md`。缺省无角色（与不写这个键完全一样）。
+daemon 与 TUI 读同一个值（`--role` / `/role` 仍可会话级覆盖）。未知角色名会报错并列出可用清单。
+
+## 父 Run 活性（`run`）
+
+| 键 | 缺省 | 说明 |
+| --- | --- | --- |
+| `idleTimeoutSecs` | 300 | 无进展判死阈值；`0` = 关闭 |
+| `maxWallSecs` | 0 | 墙钟总预算；`0` = 关闭 |
+| `eventCapacity` | 256 | 事件总线容量（同时是事件回放的历史窗口） |
+| `eventBackpressure` | `drop-oldest` | 队列满时：`drop-oldest` 丢最旧 / `disconnect` 摘除慢消费者 |
