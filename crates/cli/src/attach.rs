@@ -328,6 +328,12 @@ fn run_reader(
 }
 
 /// RPC 应答判定：服务端对请求面的 error / session meta / debug 计数等应答体。
+///
+/// **`BudgetUpdated` 不在其中**（#232 AC-7 实测发现）：它是**服务端→客户端的事件**
+/// （`negotiate::route_request` 的服务端方向臂），与 `SessionMessageDelta` /
+/// `RunStateChanged` 同类。此前把它列在这里 ⇒ `request()` 会把它误当应答返回
+/// （实测：重开的客户端 `EventsResume` 请求被一帧 `BudgetUpdated` 截胡，
+/// 应答体 `unexpected body` 报错）。方向真源是 `negotiate.rs`，此处与之对齐。
 fn is_rpc_reply(env: &v1::Envelope) -> bool {
     matches!(
         env.body.as_ref(),
@@ -336,7 +342,6 @@ fn is_rpc_reply(env: &v1::Envelope) -> bool {
                 | Body::SessionMetaInfo(_)
                 | Body::SessionMetaPage(_)
                 | Body::DebugTasks(_)
-                | Body::BudgetUpdated(_)
                 // **#232 AC-7**：`EventsResume` 的应答体（历史回放批次）——它也是请求-响应面。
                 | Body::EventsResumed(_)
                 // **#232 M2**：协议补宽的应答体（此前未列 ⇒ `request()` 会把它们当事件丢弃
@@ -815,6 +820,34 @@ mod tests {
             Body::SwitchApplied(v1::SwitchApplied::default()),
         ] {
             assert!(is_rpc_reply(&e(b)), "M2 应答体必须是 RPC 应答（否则 request 挂死）");
+        }
+    }
+
+    /// **#232 AC-7 实测发现的真缺陷**：`BudgetUpdated` 是**服务端事件**（`negotiate.rs`
+    /// 的服务端方向臂），不是 RPC 应答。此前它列在 `is_rpc_reply` 里 ⇒ `request()`
+    /// 会把一帧 `BudgetUpdated` 当成"应答"返回 ⇒ **真正的应答永远等不到**。
+    ///
+    /// 这条是**反向对照**（钉住"事件不是应答"），与上一条（应答都在）互补：
+    /// 只加应答不删事件 = 恒真，必须两侧都有。
+    #[test]
+    fn budget_updated_is_an_event_not_an_rpc_reply() {
+        let e = |b: Body| v1::Envelope {
+            seq: 0,
+            body: Some(b),
+        };
+        assert!(
+            !is_rpc_reply(&e(Body::BudgetUpdated(v1::BudgetUpdated::default()))),
+            "BudgetUpdated 是服务端事件，不得被 request() 当应答吞掉"
+        );
+        // 同族的其余服务端事件也不得混进应答面（防"顺手多列"）。
+        for b in [
+            Body::SessionMessageDelta(v1::SessionMessageDelta::default()),
+            Body::RunStateChanged(v1::RunStateChanged::default()),
+            Body::ToolCallStarted(v1::ToolCallStarted::default()),
+            Body::ApprovalRequested(v1::ApprovalRequested::default()),
+            Body::Warning(v1::Warning::default()),
+        ] {
+            assert!(!is_rpc_reply(&e(b)), "服务端事件不得是 RPC 应答");
         }
     }
 }

@@ -113,6 +113,10 @@ daemon 内、该 run 已被受理）；回放有缺口（`gap_from != 0`）⇒ f
 —— 本轮只做到单元判据（假 daemon 驱动 `run_via_protocol` 的重连路径）。
 **另**：被杀那一轮在 TUI 屏上显示未断言。
 
+> **后续（ADR-136）**：真 daemon 侧的「重开客户端经 `EventsResume` 补齐」已由
+> `crates/cli/tests/ac7_events_resume_backfill.rs` 实测（真 daemon + 真 `AttachClient`）；
+> 仍未做的是**真 TUI 进程**消费回放批次并显示（M4 主体）。
+
 ### 4.1 `EventsResume` 客户端消费（AC-7 的另一句）
 
 `run_via_protocol` 的泵循环里：
