@@ -48,8 +48,8 @@ pub mod subagent;
 pub mod switch;
 /// **#223 M1/T1**：daemon 端点传输抽象（连 / 听 / 探活 / 端点清理的**唯一出口**）。
 ///
-/// Unix 实现 = 既有的 `UnixStream` / `UnixListener`（行为逐字不变）；非 Unix 平台
-/// 返回 `Unsupported`（**M2 未做**——不假装能用）。
+/// Unix 实现 = 既有的 `UnixStream` / `UnixListener`（行为逐字不变）；非 Unix 平台走
+/// **回环 TCP**（`127.0.0.1:0` + 端点端口文件，**M2 已做**，ADR-123）。
 pub mod transport;
 /// 启动版本检查（`/releases/latest` 只读比对 —— 见模块文档）。
 pub mod version_check;

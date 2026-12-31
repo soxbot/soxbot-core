@@ -12,8 +12,10 @@
 //!
 //! * **只换字节流来源与端点生命周期**，不改协议、不改帧、不改语义（Unix 行为逐字不变）。
 //! * **协议面仍在 `soxbot_protocol`**：帧编解码、握手、envelope 与传输无关。
-//! * **M2 未做**：Windows 传输（命名管道 / 环回 TCP）**没有实现**——非 Unix 平台
-//!   走 [`Unsupported`](std::io::ErrorKind::Unsupported)，不是「假装能用」。
+//! * **M2 已做（ADR-123）**：非 Unix 平台走**回环 TCP**（`127.0.0.1:0` 临时端口，
+//!   端口号写入端点文件；`TRANSPORT_KIND = "loopback-tcp"`）。Windows 11 x64 上
+//!   `runtime start` + `runtime status` 实测可达（ADR-123 AC-6）。
+//!   （M1/T1 当时只做抽象、非 Unix 返回 `Unsupported`；那段历史已由 M2 取代。）
 //!
 //! ## 端点语义（`ENDPOINT_IS_FILE`）
 //!
