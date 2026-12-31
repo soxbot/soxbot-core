@@ -1,7 +1,8 @@
 //! `smoke-host` —— #172 T3 冒烟宿主（AC-2 的「真实 server 侧」）
 //!
-//! 直调生产同源的 [`soxbot_runtime::server::serve_until`]（CLI daemon 接线属 T12
-//! 欠账——冒烟**不伪造**「CLI 起的 daemon」，如实以 serve_until 为宿主并登记缺口）。
+//! 直调生产同源的 [`soxbot_runtime::server::serve_until`]（CLI 侧的 daemon 接线**已存在**：
+//! `soxbot runtime start` 走 `daemon::serve_forever`；冒烟**不伪造**「CLI 起的 daemon」，
+//! 如实以 serve_until 为宿主并登记缺口）。
 //!
 //! 用法：`SOXBOT_HOME=<隔离目录> cargo run -p soxbot-runtime --example smoke-host -- <socket_path>`
 //! * 隔离 `SOXBOT_HOME` 由**调用方（冒烟脚本）**在 shell 层设置——工作区 `unsafe_code = "forbid"`

@@ -1732,11 +1732,12 @@ catalog! { Key:
         en: "stop/restart/logs for `{}` belong to the full daemon task (no lifecycle API yet): nothing was executed.",
         ja: "`{}` の stop/restart/logs は daemon 全機能タスクです（lifecycle に対応 API がありません）——今回は実行していません。"
     },
-    /// TUI 启动：自动拉起 runtime 成功（当前本地模式）。
+    /// TUI 启动：自动拉起 runtime 成功（锁已取得；TUI 进程自身**不起** daemon 服务循环，
+    /// 只有 `runtime start` / `-p --runtime spawn` 才起 —— 见 `BootstrapAction::StartThenEnter`）。
     TuiRuntimeStartedLocal = {
-        zh: "（runtime 已自动拉起：锁已取得；服务循环属 T10，当前 TUI 以本地模式运行）",
-        en: "(runtime was started automatically: lock acquired; the service loop is T10, so the TUI runs locally for now)",
-        ja: "（runtime を自動起動しました：ロックを取得済み。サービスループは T10 のため、現在の TUI はローカルモードで動作します）"
+        zh: "（runtime 已自动拉起：锁已取得；当前 TUI 以本地模式运行——daemon 服务循环由 `soxbot runtime start` 启动）",
+        en: "(runtime was started automatically: lock acquired; this TUI runs locally — start the daemon service loop with `soxbot runtime start`)",
+        ja: "（runtime を自動起動しました：ロックを取得済み。現在の TUI はローカルモードで動作します——daemon のサービスループは `soxbot runtime start` で起動）"
     },
     /// TUI：runtime 已在运行（attach）。
     TuiRuntimeAttached = {
@@ -6172,7 +6173,6 @@ catalog! { Key:
  TuiCompactDone = { zh: "已压缩：cut_seq={} - kept_from_seq={} - 摘要 {} 字\n", en: "Compacted: cut_seq={} - kept_from_seq={} - summary {} chars\n", ja: "圧縮済み: cut_seq={} - kept_from_seq={} - 要約 {} 字\n" },
  TuiCompactNever = { zh: "未压缩过\n", en: "never compacted\n", ja: "未圧縮\n" },
  TuiCompactSnapFail = { zh: "✘ 上下文快照失败：{}\n", en: "✘ Context snapshot failed: {}\n", ja: "✘ コンテキストスナップショット失敗: {}\n" },
- TuiCompactUnavail = { zh: "会话 {}：{} 条消息（{} 字符）。\n压缩（LLM 摘要）未实现——等效裁剪：/fork n（保留前 n 条开新会话，当前会话不动）。\n", en: "Session {}: {} msgs ({} chars).\nCompaction (LLM summary) not implemented — equivalent trim: /fork n (keep first n msgs in a new session; current session untouched).\n", ja: "セッション {}: {} 件（{} 文字）。\n圧縮（LLM 要約）は未実装 — 等価な切り詰め: /fork n（先頭 n 件で新セッション; 現セッションは変更なし）。\n" },
  TuiMsgsReadFail = { zh: "✘ 消息读取失败：{}\n", en: "✘ Message read failed: {}\n", ja: "✘ メッセージ読み込み失敗: {}\n" },
  TuiPbcopySpawn = { zh: "{} 启动失败（非 macOS？）：{}", en: "{} failed to start (not macOS?): {}", ja: "{} 起動失敗（非 macOS?）: {}" },
  TuiPbcopyStdin = { zh: "{} stdin 不可用", en: "{} stdin unavailable", ja: "{} stdin 利用不可" },

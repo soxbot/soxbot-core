@@ -5566,25 +5566,6 @@ fn context_report(
     }
 }
 
-/// ADR-032 M3：`/compact` 废弃报告（保留供回退参考）。
-///
-/// M3 起 `/compact` 接真实行为（`compact_now`），本函数不再被调用。
-#[allow(dead_code)]
-fn compact_report(store: &soxbot_core::session::SessionStore, id: &str) -> String {
-    match store.load_messages(id) {
-        Ok(msgs) => soxbot_core::i18n::Key::TuiCompactUnavail.render(
-            crate::tui_style::lang(),
-            &[
-                (&id[..8.min(id.len())]) as &str,
-                &(msgs.len()).to_string(),
-                &(msgs.iter().map(|m| m.text().len()).sum::<usize>()).to_string(),
-            ],
-        ),
-        Err(e) => soxbot_core::i18n::Key::TuiMsgsReadFail
-            .render(crate::tui_style::lang(), &[&e.to_string()]),
-    }
-}
-
 /// 末条助手回复（`/copy` 数据侧；纯函数）。
 fn last_assistant(
     msgs: &[soxbot_core::provider::client::ChatMessage],
@@ -24259,20 +24240,6 @@ mod tests {
             "{amb}"
         );
         assert!(none3.is_none() || amb.contains("已切换"));
-    }
-
-    /// #111-D1 compact_report：诚实口径（现状计数 + /fork 等效替代）。
-    #[test]
-    fn t_d_compact_report() {
-        let d = tempfile::tempdir().expect("tmp");
-        let st = soxbot_core::session::SessionStore::open(d.path(), None).expect("store");
-        let meta = st.create_session("压").expect("create");
-        st.append_message(&meta.id, soxbot_core::session::model::Role::User, "问题")
-            .expect("u");
-        let r = compact_report(&st, &meta.id);
-        assert!(r.contains("1 条消息"), "{r}");
-        assert!(r.contains("/fork"), "{r}");
-        assert!(r.contains("未实现"), "{r}");
     }
 
     /// #111-D1 last_assistant：取末条助手；无助手 → None。

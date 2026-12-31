@@ -1769,8 +1769,8 @@ fn wire_role(r: Role) -> WireRole {
     }
 }
 
-/// anthropic wire：Tool 结果以 user 文本形态回传（立案裁定 #9 补充：结构化
-/// tool_result 块属 T12/T6 的工具循环；M1a 简化为文本，已在 wire 处注明）。
+/// anthropic wire：`Role::Tool` 映射为 user（工具结果以 `tool_result` 内容块回传，
+/// 见 `anthropic_content` 的 `is_tool_output` 分支——结构化块**已实现**）。
 fn anthropic_role(r: Role) -> WireRole {
     match r {
         Role::Tool => WireRole::User,

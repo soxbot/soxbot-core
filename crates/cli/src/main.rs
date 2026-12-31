@@ -2034,8 +2034,8 @@ fn cmd_tui(
                     eprintln!("{}", Key::TuiRuntimeStartedLocal.get(lang));
                     // **启动清扫（SIGTERM 孤儿 socket 的兜底）**：TUI 被 kill / 关终端标签页
                     // 时 `Drop` 不运行 ⇒ `runtime/tui-<pid>.sock` 残留。daemon 启动路径
-                    // （`serve_forever_at`）本来就有这一步清扫，但 TUI 永远不进那条路径
-                    //（`TuiRuntimeStartedLocal` 就是在说 service loop 还没接）⇒ 只用 TUI 的
+                    // （`serve_forever_at`）本来就有这一步清扫，但 TUI 走的是 `StartThenEnter`
+                    //（它只是取锁，**不起**服务循环）⇒ 只用 TUI 的
                     // 机器上一次都没执行过。放在这里正合适：本进程此时持锁（唯一正当清扫者），
                     // 且自己的 socket 还没 bind（`IntercomRuntime::start` 在下方）⇒ 不会误删自己。
                     // **探活即真相**：刚 bind 未 accept 的 socket 在 macOS 上 connect 仍成功
