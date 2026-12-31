@@ -192,7 +192,7 @@
 
 | 原路线 | 结论 | 依据 |
 |---|---|---|
-| **A 进程外扩展协议** | **不单独存在** —— 与 C 同属「声明式 + 外部执行」家族的**两端**（运行时握手 vs 配置声明） | 本仓 **A 侧握手已落地**（`McpPool`），**C 侧文件式声明未实现**（MCP 仅能由 `--mcp name=path` 声明；`mcp.json` 仍是目标态） |
+| **A 进程外扩展协议** | **不单独存在** —— 与 C 同属「声明式 + 外部执行」家族的**两端**（运行时握手 vs 配置声明） | 本仓 **A 侧握手已落地**（`McpPool`）；**C 侧文件式声明当时未实现**（MCP 仅能由 `--mcp name=path` 声明，`mcp.json` 是目标态）——**现已补齐**：`core/src/mcp_config.rs` + `assembly.rs` 读 `mcp.json` 并与 `--mcp` 合并（同名旗标覆盖），见下表 F-1 |
 | **B 内嵌脚本引擎**（Lua / Rhai / QuickJS） | **否决** —— 它要求用户**改学脚本语言**（开发成本并未下降），且脚本跑在**主进程内**、权限关不住 | 业主需求第 **2**、**4** 点 |
 | **C 声明式能力** | **即选定方向** —— 但**不以「不做扩展」为前提**：仍需补齐 hooks / 子 agent / a2a / 自定义命令 | 业主需求第 **1**、**3**、**5** 点 |
 
@@ -204,15 +204,16 @@
 
 | # | 形态 | 本仓现状 |
 |---|---|---|
-| F-1 | 工具（外部程序，MCP 即此） | 🟡 **半个**（MCP 通道已有；**配置文件式声明未实现**，`TOOL_TABLE` 为编译期常量） |
+| F-1 | 工具（外部程序，MCP 即此） | ✅ **已补全**（MCP 通道 + **`mcp.json` 文件式声明**（`core/src/mcp_config.rs`；`assembly.rs` 读它并与 `--mcp` 合并，同名旗标覆盖）） |
 | F-2 | skill（prompt 子集） | ✅ 已有 |
-| F-3 | 自定义斜杠命令 | ❌ 无（`SlashAction` 是**编译期枚举**） |
-| F-4 | hooks（事件时执行命令） | ❌ 无（**事件底座已存在**：`EventBus` / `RunEvent`） |
-| F-5 | 子 agent（能独立跑完任务） | 🟡 **半个**（role = prompt `.md` + **仅**工具组白/黑名单 `.toml`；无模型覆盖、无任务交接） |
-| F-6 | a2a（agent 间通信） | ❌ 无（四家也无通用内建形态） |
-| F-7 | 权限声明（前置围栏） | 🟡 **零件齐、未组装**（路径沙箱 + `denyDomains` + 审批 gate） |
+| F-3 | 自定义斜杠命令 | ✅ **已实现**（`core/src/custom_commands.rs`，模板目录式） |
+| F-4 | hooks（事件时执行命令） | ✅ **已实现**（`core/src/hooks.rs` + `cli/src/main.rs` 接线 5 个事件；`docs/schema/config/hooks-json.md`） |
+| F-5 | 子 agent（能独立跑完任务） | ✅ **已实现**（role = prompt `.md` + sidecar `.toml`：工具白/黑名单、`[model]` 模型覆盖与 thinking 档位；`agent::delegate` + `councilMembers`） |
+| F-6 | a2a（agent 间通信） | ✅ **已实现**（`cli/src/intercom.rs` 每 TUI 会话一 socket 的 serve 面；`/tell`、ask、handover；ADR-033 M3） |
+| F-7 | 权限声明（前置围栏） | 🟡 **零件齐、未组装**（路径沙箱 + `denyDomains` + 审批 gate；`EffectivePolicy.approval` 仍未接闸门，见 ADR-116 §4） |
 
-> **T3/T4 结论（2026-10-05）**：覆盖矩阵已采数、机械分档已完成 ——
+> **覆盖矩阵已按当前实现回填**（F-1/F-3/F-4/F-5/F-6 均已落地，见 ADR-174 §5 与表内文件指针）。
+> **原 T3/T4 结论（2026-10-05）**：覆盖矩阵已采数、机械分档已完成 ——
 > 甲（声明式直通）**F-2 / F-7**；乙（需专门机制）**F-1 / F-3 / F-4 / F-5**；丙（交业主判）**F-6**。
 > 完整矩阵与证据：`spikes/capability-forms/evidence/matrix.md`；
 > **结论（**`accepted`**，业主 2026-10-05 批准）：[ADR-020](../decisions/adr-020-capability-forms.md)** —— 「声明式 + 既有原子操作，补齐形态，不引内嵌脚本引擎」。
@@ -231,3 +232,4 @@
 | 2026-10-05 | **#123 T2～T5 收口**：spike 搭建 + 骨干实验 AC-1 达成；出 **F-1～F-7 覆盖矩阵**与机械分档（甲 F-2/F-7 · 乙 F-1/F-3/F-4/F-5 · 丙 F-6）；**F-5 描述更正**（role 无模型覆盖、无任务交接）；**ADR-020 落 `proposed`**；本节增结论段 |
 | 2026-10-05 | **ADR-020 转 `accepted`**（业主批准，T7）⇒ 本节结论段随之更新；T7 的「丢弃 `spikes/capability-forms/`」**修订为保留证据**（该 ADR 正文引用其 `evidence/*`，照原计划丢弃会使引用悬空）|
 | 2026-10-05 | [#125](https://github.com/soxbot/soxbot-core/issues/125) 开放项 O-1/O-2/O-3 业主已裁定：单图 5 MiB / >2000px 触发降采样 / 6000px 硬拒 / 20 张每请求 / 做压缩 |
+| 2026-12-31 | **覆盖矩阵按当前实现回填**（ADR-174 §5）：**F-1 / F-3 / F-4 / F-5 / F-6 已落地**（`mcp.json` 文件式声明 / `custom_commands.rs` / `hooks.rs` + `main.rs` 5 事件接线 / role `[model]` 覆盖与 thinking 档位 / `intercom.rs` a2a），§6 结论段的「C 侧文件式声明未实现」同步改为「当时未实现、现已补齐」；**F-7 仍为「零件齐、未组装」**（`EffectivePolicy.approval` 未接闸门） |
