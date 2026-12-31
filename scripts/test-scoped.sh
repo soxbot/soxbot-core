@@ -21,8 +21,13 @@
 #
 # 映射规则：
 #   crates/<d>/src/<a/b>.rs  ⇒ 包 = crates/<d> 的 package.name；过滤串 = a::b
-#                              （末段为 lib / main / mod 时取父路径；父路径为空 ⇒ 整包）
-#   crates/<d>/tests/<n>.rs  ⇒ 包 = crates/<d> 的 package.name；整包（集成测试文件整跑）
+#                              （末段为 mod 时取父路径）
+#   crates/<d>/src/lib.rs    ⇒ 包 = ...；`--lib`（只跑库测试，不跑集成测试文件）
+#   crates/<d>/src/main.rs   ⇒ 若 Cargo.toml 有 [[bin]] path="src/main.rs" ⇒ `--bin <name>`；
+#                              取不到 bin 名 ⇒ 整包（不猜）
+#   crates/<d>/tests/<n>.rs  ⇒ 包 = ...；`--test <n>`
+#   crates/<d>/tests/<dir>/main.rs ⇒ `--test <dir>`（嵌套集成测试入口）
+#   其它 tests/ 下文件（非独立 target）⇒ 整包
 #   Cargo.toml / Cargo.lock  ⇒ 依赖面变更，影响全仓 ⇒ 回落全量 `cargo test --workspace`
 #   其余（docs/ scripts/ 等）⇒ 无 Rust 测试要跑
 #
@@ -129,27 +134,59 @@ while IFS= read -r f; do
     fi
     mod="${rel%.rs}"
     mod="${mod//\//::}"
-    bin=""
+    target=""
     case "${mod}" in
     *::mod) mod="${mod%::mod}" ;;
-    lib) mod="" ;;
+    lib)
+      mod=""
+      # `src/lib.rs` 是库根 ⇒ 无模块过滤串；收窄到 `--lib`（只跑库测试，
+      # 不跑各集成测试文件）。比整包少一大截。
+      target="--lib"
+      ;;
     main)
       mod=""
       # `src/main.rs` 是 crate 根 ⇒ 无模块过滤串；若它是 [[bin]] 入口则收窄到该 bin，
       # 否则只能整包（取不到 bin 名 ⇒ 空串 ⇒ 回落整包，不猜）。
       bin="$(bin_name_of "${crate_dir}")"
+      if [ -n "${bin}" ]; then
+        target="--bin ${bin}"
+      fi
       ;;
     esac
-    printf '%s|%s|%s\n' "${pkg}" "${mod}" "${bin}" >>"${JOBS}"
+    printf '%s|%s|%s\n' "${pkg}" "${mod}" "${target}" >>"${JOBS}"
     ;;
-  crates/*/tests/*.rs)
+  crates/*/tests/*)
     crate_dir="${f%%/tests/*}"
     pkg="$(pkg_name_of "${crate_dir}")"
     if [ -z "${pkg}" ]; then
       printf 'ERROR: 取不到包名（%s）→ fail-closed\n' "${crate_dir}" >&2
       exit 2
     fi
-    printf '%s||\n' "${pkg}" >>"${JOBS}"
+    # 集成测试 target 名：`tests/<name>.rs` ⇒ `<name>`；嵌套 `tests/<dir>/main.rs` ⇒ `<dir>`。
+    # 其余（`tests/<dir>/<other>.rs`、`tests/data/*`）不是独立 target ⇒ 空串 ⇒ 整包（不猜）。
+    rel="${f#*/tests/}"
+    tname=""
+    case "${rel}" in
+    */main.rs)
+      # 嵌套目录的集成测试入口（`tests/conformance/main.rs` ⇒ target 名 `conformance`）
+      tname="${rel%/main.rs}"
+      case "${tname}" in
+      */*) tname="" ;;
+      esac
+      ;;
+    */*)
+      # 嵌套目录里的其它 .rs 属于某个集成测试 target 的模块，不是独立 target ⇒ 整包
+      tname=""
+      ;;
+    *.rs)
+      tname="${rel%.rs}"
+      ;;
+    esac
+    if [ -n "${tname}" ]; then
+      printf '%s|%s|%s\n' "${pkg}" "" "--test ${tname}" >>"${JOBS}"
+    else
+      printf '%s||\n' "${pkg}" >>"${JOBS}"
+    fi
     ;;
   Cargo.toml | Cargo.lock)
     FULL_FALLBACK=1
@@ -178,13 +215,13 @@ PKGS="$(cut -d'|' -f1 "${JOBS}" | sort -u)"
 rc_all=0
 
 for pkg in ${PKGS}; do
-  # 第三列是 bin 名（只有 `src/main.rs` 改动且该 crate 声明了 [[bin]] 时非空）。
-  # 三元组去重后逐个跑：`--bin <name>` 只跑该 bin 的测试（不收窄就是整个包）。
+  # 第三列是 cargo target 选择（`--lib` / `--bin <name>` / `--test <name>`，无则空串）。
+  # 三元组去重后逐个跑：`--bin`/`--test` 只跑那个 target 的测试（不收窄就是整个包）。
   jobs_of_pkg="$(awk -F'|' -v p="${pkg}" '$1 == p { print $2 "|" $3 }' "${JOBS}" | sort -u)"
-  while IFS='|' read -r one_filter one_bin; do
-    [ -n "${one_filter}${one_bin}" ] || continue
-    if [ -n "${one_bin}" ]; then
-      printf 'test-scoped: cargo test -p %s --bin %s\n' "${pkg}" "${one_bin}"
+  while IFS='|' read -r one_filter one_target; do
+    [ -n "${one_filter}${one_target}" ] || continue
+    if [ -n "${one_target}" ]; then
+      printf 'test-scoped: cargo test -p %s %s\n' "${pkg}" "${one_target}"
     else
       printf 'test-scoped: cargo test -p %s %s\n' "${pkg}" "${one_filter}"
     fi
@@ -192,8 +229,10 @@ for pkg in ${PKGS}; do
       continue
     fi
     log="$(mktemp)" || exit 2
-    if [ -n "${one_bin}" ]; then
-      cargo test -p "${pkg}" --bin "${one_bin}" 2>&1 | tee "${log}"
+    if [ -n "${one_target}" ]; then
+      # target 选择可能是 `--bin x`（两词）或 `--lib`（一词）⇒ 不加引号做词分割。
+      # shellcheck disable=SC2086
+      cargo test -p "${pkg}" ${one_target} 2>&1 | tee "${log}"
     else
       cargo test -p "${pkg}" "${one_filter}" 2>&1 | tee "${log}"
     fi
@@ -201,8 +240,9 @@ for pkg in ${PKGS}; do
     if [ "${rc}" -ne 0 ]; then
       rc_all=1
     elif ! grep -qE 'test result: ok\. [1-9][0-9]* passed' "${log}"; then
-      # fail-closed：过滤串命中 0 个测试 ⇒ 回落整包（不能算通过）
-      printf 'test-scoped: 过滤串 %s 命中 0 个测试 ⇒ 回落整包 cargo test -p %s\n' "${one_filter}" "${pkg}"
+      # fail-closed：过滤串/target 命中 0 个测试 ⇒ 回落整包（不能算通过）
+      printf 'test-scoped: %s 命中 0 个测试 ⇒ 回落整包 cargo test -p %s\n' \
+        "${one_target:-${one_filter}}" "${pkg}"
       cargo test -p "${pkg}" || rc_all=1
     fi
     rm -f "${log}"
@@ -210,9 +250,9 @@ for pkg in ${PKGS}; do
 ${jobs_of_pkg}
 EOF
 
-  # 整包面（`lib.rs` / `tests/*.rs` 改动：三元组第二、三列都空）⇒ 整包必须跑一次。
+  # 整包面（三元组第二、三列都空：`tests/<dir>/<other>.rs` 等非独立 target）⇒ 整包必须跑一次。
   if printf '%s\n' "${jobs_of_pkg}" | grep -qx '|'; then
-    printf 'test-scoped: cargo test -p %s（整包；无模块过滤串）\n' "${pkg}"
+    printf 'test-scoped: cargo test -p %s（整包；无可收窄的 target/过滤串）\n' "${pkg}"
     if [ "${DRY}" -eq 1 ]; then
       continue
     fi

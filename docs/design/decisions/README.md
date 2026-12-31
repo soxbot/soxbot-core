@@ -145,4 +145,4 @@
 - 设计总览：[../README.md](../README.md)
 - 标准工作流：[../../agents/workflow.md](../../agents/workflow.md)
 - 测试门禁：[../../agents/testing-gates.md](../../agents/testing-gates.md)
-| [adr-149](adr-149-test-cost-convergence.md) | **收敛测试（业主 2026-12）**：① `negative`（全量负例回放）**移出轻轨**——它内部跑两次 `gate.sh all` + `gate.sh unit`，改一行 `scripts/*.sh` 就是几小时；改 `scripts/**` 只挂 `locale-robust`（秒级），全量交专用测试机与发布门；② `scoped` **逐个过滤串跑**，不再「同包多串 ⇒ 回落整包」；③ `src/main.rs` 改动**收窄到 `--bin <name>`**（`soxbot-cli` 700+ 测试 → `--bin soxbot` 3 个测试；取不到 bin 名 ⇒ 回落整包）；④ 机械守卫同步（TC-M1 判据方向反转 + 变异由摘除改注入，classify self-test ⑤⑦ 期望更新） | accepted（轻轨，2026-12） |
+| [adr-149](adr-149-test-cost-convergence.md) | **收敛测试（业主 2026-12）**：① `negative`（全量负例回放）**移出轻轨**——它内部跑两次 `gate.sh all` + `gate.sh unit`，改一行 `scripts/*.sh` 就是几小时；改 `scripts/**` 只挂 `locale-robust`（秒级），全量交专用测试机与发布门；② `scoped` **逐个过滤串跑**，不再「同包多串 ⇒ 回落整包」；③ `src/main.rs` 改动**收窄到 `--bin <name>`**（`soxbot-cli` 700+ 测试 → `--bin soxbot` 3 个测试；取不到 bin 名 ⇒ 回落整包）；④ `src/lib.rs` → **`--lib`**、`tests/<name>.rs` → **`--test <name>`**（嵌套 `tests/<dir>/main.rs` → `--test <dir>`）；⑤ 机械守卫同步（TC-M1 判据方向反转 + 变异由摘除改注入，classify self-test ⑤⑦ 期望更新） | accepted（轻轨，2026-12） |
