@@ -37,8 +37,8 @@
 `EXPECTED_GATE_COUNT=11` 一字未改，符合 AGENTS.md §1「轻轨不新增门禁」）。
 
 - **判据**：`docs/design/decisions/adr-*.md` 的每个文件，都必须被
-  `docs/design/decisions/README.md` 以 `(adr-….md)` 形态链接一次。
-- **反向不查**（索引里多出的链接 = 死链）：INVERSE 待补，但当下无实例（0）。
+  `docs/design/decisions/README.md` 的索引表里被链接一次（markdown 链接目标）。
+- **反向（死链）已补**（ADR-164）：索引里指向不存在 `adr-*.md` 的链接也判红。补的原因是它**立刻抓到 1 例**——本 ADR 自己写的说明文字 `(adr-….md)` 被当成链接。
 - **fail-closed**：ADR 目录或 README 缺失 ⇒ `__EMPTY_ADR__` ⇒ rc=2。
 - 输出两行：`doc-flags: ADR 索引覆盖 162/162（未登记=0）` + 缺登记时逐条指名。
 

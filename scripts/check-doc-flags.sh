@@ -86,10 +86,13 @@ if not files or not readme_p.is_file():
     print("__EMPTY_ADR__")
     raise SystemExit(2)
 listed = set(re.findall(r"\((adr-[^)]+\.md)\)", readme_p.read_text(encoding="utf-8")))
-missing = sorted(files - listed)
+missing = sorted(files - listed)   # 有文件没登记（前向）
+dead = sorted(listed - files)      # 登记了但文件不存在（反向 = 死链）
 for m in missing:
-    print(m)
-print("__ADRMISS__%d__ADRTOTAL__%d__" % (len(missing), len(files)))
+    print("missing: " + m)
+for d in dead:
+    print("dead: " + d)
+print("__ADRMISS__%d__ADRDEAD__%d__ADRTOTAL__%d__" % (len(missing), len(dead), len(files)))
 PYADR
 }
 
@@ -168,7 +171,7 @@ run_check() { # $1 = args.rs 路径
 
   # ADR 索引覆盖率（第二判据，见 adr_index_check）——`DOC_FLAGS_SKIP_ADR=1` 供 self-negative
   # 单独隔离第一条判据。
-  local adrcount=0 adrtotal=?
+  local adrcount=0 adrdead=0 adrtotal=?
   if [ "${DOC_FLAGS_SKIP_ADR:-0}" != "1" ]; then
     local adrout
     adrout="$(adr_index_check 2>&1)"
@@ -176,19 +179,23 @@ run_check() { # $1 = args.rs 路径
       *__EMPTY_ADR__*) printf 'doc-flags: ADR 目录或 README 缺失 → fail-closed\n'; return 2 ;;
     esac
     adrcount="$(printf '%s\n' "$adrout" | sed -n 's/.*__ADRMISS__\([0-9]*\)__.*/\1/p' | head -1)"
+    adrdead="$(printf '%s\n' "$adrout" | sed -n 's/.*__ADRDEAD__\([0-9]*\)__.*/\1/p' | head -1)"
     adrtotal="$(printf '%s\n' "$adrout" | sed -n 's/.*__ADRTOTAL__\([0-9]*\)__.*/\1/p' | head -1)"
     if [ "${adrcount:-0}" -gt 0 ]; then
       printf 'doc-flags: 有 ADR 未登记进 README 索引（%s 份）：\n' "$adrcount"
-      printf '%s\n' "$adrout" | grep -v '^__ADRMISS__' | while IFS= read -r l; do
-        printf '  %s\n' "$l"
-      done
+      printf '%s\n' "$adrout" | grep '^missing: ' | sed 's/^missing: /  /'
     fi
-    printf 'doc-flags: ADR 索引覆盖 %s/%s（未登记=%s）\n' \
-      "$(( ${adrtotal:-0} - ${adrcount:-0} ))" "${adrtotal:-?}" "${adrcount:-0}"
+    if [ "${adrdead:-0}" -gt 0 ]; then
+      printf 'doc-flags: README 索引里有死链（指向不存在的 ADR，%s 条）：\n' "$adrdead"
+      printf '%s\n' "$adrout" | grep '^dead: ' | sed 's/^dead: /  /'
+    fi
+    printf 'doc-flags: ADR 索引覆盖 %s/%s（未登记=%s ｜ 死链=%s）\n' \
+      "$(( ${adrtotal:-0} - ${adrcount:-0} ))" "${adrtotal:-?}" "${adrcount:-0}" "${adrdead:-0}"
   fi
 
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
+  [ "${adrdead:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -239,7 +246,23 @@ if [ "$MODE" = "--self-negative" ]; then
     *__ADRMISS__0__*) : ;;
     *) printf 'doc-flags 负例自检失效：真实树 ADR 索引覆盖不满\n%s\n' "$adr_pos"; exit 1 ;;
   esac
-  printf 'doc-flags 负例自检通过（注入未知旗标被检出 + 已知旗标不误报 + 未登记 ADR 被检出）\n'
+  # ⑥ 反向（死链）判据的反假：在 README 里造一条指向不存在 ADR 的链接 ⇒ 必须报 dead 并指名。
+  readme_bak="$TMPD/README.bak"
+  cp docs/design/decisions/README.md "$readme_bak"
+  trap 'cp "$readme_bak" docs/design/decisions/README.md 2>/dev/null; rm -f "docs/design/decisions/adr-999-selfneg-probe.md"; rm -rf "$TMPD"' EXIT
+  printf '\n| x | [adr-999](adr-999-ghost.md) | ghost |\n' >> docs/design/decisions/README.md
+  dead_neg="$(adr_index_check 2>&1 || true)"
+  cp "$readme_bak" docs/design/decisions/README.md
+  if ! printf '%s\n' "$dead_neg" | grep -q 'adr-999-ghost.md'; then
+    printf 'doc-flags 负例自检失效：注入死链却未被 adr_index_check 检出\n'
+    printf '%s\n' "$dead_neg"
+    exit 1
+  fi
+  case "$dead_neg" in
+    *__ADRDEAD__1__*) : ;;
+    *) printf 'doc-flags 负例自检失效：注入死链但 ADRDEAD 计数不是 1\n%s\n' "$dead_neg"; exit 1 ;;
+  esac
+  printf 'doc-flags 负例自检通过（注入未知旗标被检出 + 已知旗标不误报 + 未登记 ADR 被检出 + 死链被检出）\n'
   exit 0
 fi
 
