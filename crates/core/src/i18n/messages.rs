@@ -4299,7 +4299,6 @@ catalog! { Key:
         en: "approval request not found or already resolved: {}",
         ja: "承認リクエストが存在しないか処理済みです: {}"
     },
-    /// **#232 M2**：`session.delete` 尚未实现（`SessionStore` 无删除语义——显式 UNSUPPORTED）。
     /// **#233**：session.delete 缺 confirm:true（Q3=B 协议面自保）。
     RpcDetailSessionDeleteNeedsConfirm = {
         zh: "session.delete 需要 confirm=true：不传或传 false 一律不删（删除不可恢复）",

@@ -4,8 +4,11 @@
 //! * 传输 = **长度前缀帧** over **Unix domain socket**（M1a；stdio/TCP 留接口位）；
 //! * 握手：首帧必须是 `Handshake` ⇒ [`negotiate`] ⇒ `HandshakeAck`（Accept/AcceptDegraded）
 //!   或 `HandshakeRejected`（**显式拒绝**，随后关连接 —— F11-1）；
-//! * 请求路由：T2 只实现 **`DebugTasks`**（活动/排队任务数，AC-2/AC-11 机械判定）；
-//!   其余请求（Session*/Run*）回**结构化 `UNSUPPORTED`**（显式拒绝，不静默、不崩 —— T3/T12 承接）；
+//! * 请求路由：**`DebugTasks`**（活动/排队任务数，AC-2/AC-11 机械判定）+ 会话管理族
+//!   （`Session*`，#193 T12）+ `RunStart` / 事件回放（`EventsResume`，ADR-047）+
+//!   `#232 M2` 的 GUI 请求面 + `#233`/`#234` 的 `session.delete` / `artifacts.list`；
+//!   **仍未装配的面**（执行核缺位、跨进程面未启用、方向不符 / M4 预留）回**结构化
+//!   `UNSUPPORTED`**（显式拒绝，不静默、不崩）；
 //! * 一帧一消息；帧错误按 T1 语义处置（fatal ⇒ 关连接；非致命 ⇒ 回 `Error` 继续读）。
 
 use std::path::PathBuf;
@@ -310,7 +313,9 @@ fn ask_reply(ok: bool, answer: impl Into<String>, session_id: &str) -> Envelope 
     }
 }
 
-/// 请求路由的**纯函数**（T2 只实现 `DebugTasks`；其余显式 `UNSUPPORTED`）。
+/// 请求路由的**纯函数**（已承接：`DebugTasks` / 会话管理族 / `RunStart` / 事件回放 /
+/// `#232 M2` GUI 请求面 / `#233`·`#234` 的 `session.delete`·`artifacts.list`；
+/// 未装配或方向不符的面显式 `UNSUPPORTED`）。
 /// `active` / `queued` 来自 [`RunGate`]（AC-2/AC-11 的机械判定依据）。
 /// `steer` / `bus` / `active_run` 为 #171 T1 注入：
 /// * `steer`：两臂队列（steer 高优先级臂 + follow_up FIFO 臂）；
@@ -963,7 +968,8 @@ pub fn route_request(
                 ),
             }
         }
-        // 以下由后续任务承接（T3/T8/T12-T2）—— 显式 UNSUPPORTED，不静默、不崩（§4.9）。
+        // 以下请求均已承接（cancel / 审批 / 事件回放 / #232 M2 GUI 面 / #233·#234）；
+        // 未装配或方向不符的面显式 UNSUPPORTED，不静默、不崩（§4.9）。
         // ★T5 交付（#101 AC-5）：cancel 路由——命中活动任务 ⇒ 回执（执行任务收到
         //   取消信号后释放 RunPermit ⇒ 活动数归零）；未知 id ⇒ 显式 Unsupported。
         Some(envelope::Body::RunCancel(rc)) => {

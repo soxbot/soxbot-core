@@ -567,7 +567,7 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
         ) => ClientRoute::Accepted,
         // 服务端 → 客户端方向的消息由**客户端**发来（方向不符；含 M1b 节点生命周期事件
         // `node.started`/`node.finished` —— 客户端不发送），以及 M4 预留的 `agent.*`
-        // 事件：均**未实现**发送方向 ⇒ 显式结构化 `UNSUPPORTED`（不静默忽略、不崩）。
+        // 事件（服务端 → 客户端方向）：客户端发来属方向不符 ⇒ 显式结构化 `UNSUPPORTED`（不静默忽略、不崩）。
         Some(
             Body::HandshakeAck(_)
             | Body::HandshakeRejected(_)
@@ -612,7 +612,7 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
     }
 }
 
-/// M1a 对**未实现消息**的结构化错误载荷（`Envelope.error`）——**非致命**
+/// 对**未实现 / 方向不符**消息的结构化错误载荷（`Envelope.error`）——**非致命**
 /// （[`FrameError::Unsupported::is_fatal`] = `false` ⇒ 发完可继续读下一帧，Issue §4.2.2）。
 #[must_use]
 pub fn unsupported_error(message: impl Into<String>, detail: impl Into<String>) -> v1::Error {

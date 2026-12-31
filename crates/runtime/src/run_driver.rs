@@ -15,7 +15,7 @@
 //!   在 **serve 循环侧**（async）拿好再传入路由（`active`/`queued` 计数已反映排队）。
 //!
 //! AC 映射（Issue #193）：AC-2 执行 / AC-4 审批 fail-closed / AC-5 RunGate 语义 /
-//! AC-7 诚实降级（无 driver ⇒ UNSUPPORTED 保持）。AC-3 的 wire 投递在 T3 接线。
+//! AC-7 诚实降级（无 driver ⇒ UNSUPPORTED 保持）。AC-3 的 wire 投递已接线（T3）。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -335,7 +335,7 @@ pub fn start_run_task(
     }
     // 取消监听端（**只登记一次**——重复 register 会顶掉旧信号端）。
     let mut cancel_watch = cancel_reg.register(&run_id);
-    // RUNNING 起始态（AC-3 状态变化语义；wire 投递 T3 接线）。
+    // RUNNING 起始态（AC-3 状态变化语义；wire 投递已接线）。
     let _ = bus.publish_body(Body::RunStateChanged(RunStateChanged {
         run_id: run_id.clone(),
         status: RunStatus::Running.into(),

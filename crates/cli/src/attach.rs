@@ -112,7 +112,8 @@ impl AttachClient {
     ///   —— 调用方必须显式处理（不能当「没有事件」）。
     ///
     /// # Errors
-    /// 写失败 / 对端回 `Error`（`EventsResume` 未实现时旧服务端会回 UNSUPPORTED）。
+    /// 写失败 / 对端回 `Error`（**旧服务端**会回 UNSUPPORTED；本仓服务端自 #193 T12-T3 已实现，
+    /// 协议层路由结论自 ADR-158 起为 `Accepted`）。
     pub fn events_resume(
         &mut self,
         since_seq: u64,

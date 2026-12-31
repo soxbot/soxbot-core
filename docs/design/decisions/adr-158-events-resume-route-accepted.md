@@ -83,3 +83,23 @@ ADR-153 当时只补了注释（把「M1a 未实现」改成「这是历史结�
   只是探针从 `events.resume` 换成方向不符的消息。
 - **未做**：`ClientRoute::Accepted` 的「业务语义」仍归后续任务解释（本层不解释，
   与既有分界一致）；旧 daemon 仍回 `UNSUPPORTED` 的情形（ADR-047 §3）不受影响。
+
+## 5. 残留过时表述的订正（本轮补，零行为改动）
+
+`events.resume` 改成 `Accepted` 之后，仍有 4 处文字沿用旧口径（把 `events.resume`
+说成「未实现 / 回 `UNSUPPORTED`」，或把「未装配的面」写成「T2 只实现 `DebugTasks`」）：
+
+| 文件 | 旧口径 | 新口径 |
+| --- | --- | --- |
+| `crates/cli/src/attach.rs` | 「`EventsResume` 未实现时旧服务端会回 UNSUPPORTED」 | 「**旧服务端**会回 UNSUPPORTED；本仓服务端自 #193 T12-T3 已实现，路由结论自 ADR-158 起为 `Accepted`」 |
+| `crates/core/src/i18n/messages.rs` | `RpcDetailSessionDeleteNeedsConfirm` 上挂着一条「`session.delete` 尚未实现」的注释（#232 M2 时期） | 删掉（#233 已实现删除语义，该注释与代码相反） |
+| `crates/protocol/src/negotiate.rs` | 「`Unsupported` 臂 = 均**未实现**发送方向」 | 「**方向不符**（服务端→客户端方向的消息由客户端发来）⇒ 显式结构化 `UNSUPPORTED`」；`unsupported_error` 文档同步为「未实现 / 方向不符」 |
+| `crates/runtime/src/server.rs` | 模块头与 `route_request` 文档写「T2 只实现 `DebugTasks`，其余请求回 `UNSUPPORTED`（T3/T12 承接）」 | 列出已承接的面（会话管理族 / `RunStart` / 事件回放 / #232 M2 GUI 面 / #233·#234），并写明「**仍未装配的面**（执行核缺位、跨进程面未启用、方向不符 / M4 预留）回结构化 `UNSUPPORTED`」 |
+| `crates/runtime/src/run_driver.rs` | 「AC-3 的 wire 投递**在 T3 接线**」「wire 投递 T3 接线」 | 「**已接线**（T3）」 |
+
+**为什么必须改**：这 5 处都会让读代码的人得到与实现相反的结论 —— 特别是
+`server.rs` 的模块头写「其余请求回 UNSUPPORTED」，而紧随其后的 `route_request`
+里 `Session*` / `RunStart` / `EventsResume` / `ArtifactsList` 全都有实现。
+
+**验证**：`scoped` ✓ · `conformance` ✓ 6/0 · `ci-check` ✓ · `i18n` ✓ 0 行 ·
+`contract-compat` ✓（3 passed）。
