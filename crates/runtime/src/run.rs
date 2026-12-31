@@ -5846,6 +5846,18 @@ impl RpcProjector {
                 ok: *ok,
                 summary: format!("duration_ms={duration_ms}"),
             }),
+            // **#232 M4**：产物登记 ⇒ 上 wire（`ArtifactCreated` 终于有生产者）。
+            // `artifact_id`/`run_id` 留空（wire 侧无真值——不编造；`path` 已是相对路径，
+            // `media_type` 未知留空，`bytes` 取登记时的真值）。
+            RunEvent::ArtifactCreated { path, bytes } => {
+                Body::ArtifactCreated(v1::ArtifactCreated {
+                    artifact_id: String::new(),
+                    run_id: String::new(),
+                    path: path.clone(),
+                    media_type: String::new(),
+                    bytes: *bytes,
+                })
+            }
             // 无对应体 ⇒ 跳过（诚实不出帧）。
             // #151：AdvisingFinished 无独立 wire 体——TUI/journal 直接消费事件流（T3）。
             // #152 T3：Retrying 决定**不上 wire**（§13 #3，仅进程内事件）⇒ 归入跳过组。

@@ -1995,7 +1995,12 @@ impl<'a> AgentLoop<'a> {
                 let ok = result.is_ok();
                 executed += 1;
                 if ok {
-                    Self::record_artifact(&call.name, &args, self.sandbox, &mut artifacts);
+                    // **#232 M4**：产物登记（判定单一真源 = `record_artifact`）⇒ 发事件。
+                    if let Some((path, bytes)) =
+                        Self::record_artifact(&call.name, &args, self.sandbox, &mut artifacts)
+                    {
+                        on_event(&RunEvent::ArtifactCreated { path, bytes });
+                    }
                 }
                 // **超时预算升级（业主 2026-12）**：本次调用若以「超时」结束 ⇒ 记进账本，
                 // 下一次对同一单元的调用用放大后的预算（或拒绝再派发）。
@@ -2147,16 +2152,25 @@ impl<'a> AgentLoop<'a> {
         args: &serde_json::Value,
         sandbox: &PathSandbox,
         artifacts: &mut Vec<PathBuf>,
-    ) {
+    ) -> Option<(String, u64)> {
         if name != "fs_write" && name != "fs_edit" {
-            return;
+            return None;
         }
-        if let Some(p) = args.get("path").and_then(|v| v.as_str())
-            && let Ok(resolved) = sandbox.ensure_inside(std::path::Path::new(p))
-            && !artifacts.contains(&resolved)
-        {
-            artifacts.push(resolved);
+        let p = args.get("path").and_then(|v| v.as_str())?;
+        let resolved = sandbox.ensure_inside(std::path::Path::new(p)).ok()?;
+        if artifacts.contains(&resolved) {
+            return None;
         }
+        artifacts.push(resolved.clone());
+        // **#232 M4**：返回「workspace 相对路径 + 字节数」给事件面（`ArtifactCreated`）。
+        // 相对路径 = `strip_prefix(sandbox.root())` 的结果（不在 root 下 ⇒ 空串，
+        // 不硬算）；字节数从磁盘取（取不到 ⇒ 0，不造数）。
+        let rel = resolved
+            .strip_prefix(sandbox.root())
+            .map(|r| r.display().to_string())
+            .unwrap_or_default();
+        let bytes = std::fs::metadata(&resolved).map(|m| m.len()).unwrap_or(0);
+        Some((rel, bytes))
     }
 
     /// #151 T2：顾问执行（D1① 拦截路径；不进 `registry::execute`）。
@@ -4043,6 +4057,69 @@ mod tests {
         assert!(
             ev.iter()
                 .any(|e| matches!(e, RunEvent::ToolFinished { ok: false, .. }))
+        );
+        // **#232 M4（反向对照）**：越界 ⇒ **不得**发 `ArtifactCreated`（没登记就没事件）。
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, RunEvent::ArtifactCreated { .. })),
+            "越界写入不得发 ArtifactCreated：{ev:?}"
+        );
+    }
+
+    /// **#232 M4**：`fs_write` 成功 ⇒ Run 循环**真的派发** `RunEvent::ArtifactCreated`
+    /// （proto 里 `ArtifactCreated` 此前「只有定义、没有生产者」，ADR-132 §4 登记的那条）。
+    ///
+    /// 双向：① `fs_write` 成功 ⇒ **恰一条** `ArtifactCreated`，且 `path` 是
+    /// **workspace 相对路径**（不是绝对）、`bytes` 是真值；② 越界失败 ⇒ 零条
+    /// （见 `tool_error_feeds_back_not_fatal` 的对照）。
+    #[test]
+    fn m4_fs_write_emits_artifact_created_event() {
+        let (_d, sandbox) = fixture();
+        let model = sel();
+        let content = "产物正文";
+        let args = serde_json::json!({"path": "out/report.md", "content": content});
+        let transport = ScriptedTransport::new(vec![
+            format!(
+                "{}{}",
+                sse_tool_call(0, Some("c1"), Some("fs_write"), &args.to_string()),
+                sse_done("tool_calls")
+            ),
+            format!("{}{}{}", sse_content("已写"), sse_content(CONTRACT_TEXT), sse_done("stop")),
+        ]);
+        let registry = Registry::build();
+        let cfg = BashConfig::default();
+        let loop_ = AgentLoop::new(
+            "系统",
+            &model,
+            &transport,
+            &registry,
+            &sandbox,
+            &AllowAllGate,
+            &cfg,
+        );
+        let cancel = AtomicBool::new(false);
+        let collector = EventCollector::new();
+        let sink = collector.clone();
+        let mut on_event = move |ev: &RunEvent| sink.push(ev);
+        let report = loop_.run("写个产物", &cancel, &mut on_event);
+        assert_eq!(report.outcome, RunOutcome::Succeeded);
+        let ev = collector.events();
+        let arts: Vec<(String, u64)> = ev
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ArtifactCreated { path, bytes } => Some((path.clone(), *bytes)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(arts.len(), 1, "恰一条 ArtifactCreated：{arts:?}");
+        assert_eq!(
+            arts[0].0, "out/report.md",
+            "path 必须是 workspace 相对路径（不是绝对）"
+        );
+        assert_eq!(
+            arts[0].1,
+            content.len() as u64,
+            "bytes 必须是真值（写入内容的字节数）"
         );
     }
 

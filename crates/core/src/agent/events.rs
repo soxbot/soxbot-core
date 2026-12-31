@@ -528,6 +528,29 @@ pub enum RunEvent {
         /// 可选：凭据形态 / 哨兵 / 对象的 SHA-256（**只留哈希，不回显原文**）。
         hash: Option<String>,
     },
+    /// **#232 M4**：产物被登记（`fs_write` / `fs_edit` 成功写到 workspace 内的文件）。
+    ///
+    /// # 谁判定「这是产物」
+    ///
+    /// **单一真源 = `AgentLoop::record_artifact`**（`core/src/agent/run.rs`）：
+    /// `name ∈ {fs_write, fs_edit}` 且 `args.path` 经沙箱解析为 workspace 内路径。
+    /// 本事件只是把该判定的**结果**告诉呈现层/协议层（含 `path` 与 `bytes`）。
+    ///
+    /// # 载荷纪律
+    ///
+    /// * `path`：**workspace 相对路径**（不是绝对 — 便于跨机/脱敏）；
+    /// * `bytes`：文件字节数（登记时）；`0` = 未取到（不造数）。
+    ///
+    /// # wire
+    ///
+    /// 上 wire（`ArtifactCreated`，proto 早已定义 —— 本轮终于**有生产者**）；
+    /// `RpcProjector::project` 有对应臂。
+    ArtifactCreated {
+        /// workspace 相对路径。
+        path: String,
+        /// 字节数（0 = 未取到）。
+        bytes: u64,
+    },
 }
 
 /// `security.event` 的 `subject` 硬上限（AC5：`subject` ≤200 字节）。

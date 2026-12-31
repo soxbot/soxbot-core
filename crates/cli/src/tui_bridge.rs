@@ -173,6 +173,9 @@ pub fn translate_run_event(ev: &RunEvent, state: &TuiState) -> UiAction {
         // `/view-prompt` 的约束段是消费面；不迁 7 态、不入 scrollback——零介入
         // 裁决要求默认静默，`/logs` 与 `/view-prompt` 可查即可）。
         RunEvent::ConstraintLifecycle { .. } => UiAction::Ignored,
+        // **#232 M4**：产物登记——TUI 不在 scrollback 里另起一行（产物已由工具块
+        // 的 `ToolFinished` 摘要呈现）；这是给协议/审计面的信号。
+        RunEvent::ArtifactCreated { .. } => UiAction::Ignored,
         // #201 S4：准入拒绝走 tui_session 瞬时行通道（同 ToolsetChanged 判例）。
         RunEvent::PreStepRejected { .. } => UiAction::Ignored,
         // #100-T6：节点生命周期 ⇒ 节点计数（不迁移 7 态——计数属旁路信息）。
