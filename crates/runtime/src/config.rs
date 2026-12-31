@@ -1411,9 +1411,9 @@ impl Config {
             "images": {"type":"object","properties": props(&[("autoResize","boolean")])},
             "tools": {"type":"object","properties": props(&[("exposure","object"),("promptCharsLimit","integer")])},
             "delegate": {"type":"object","properties": props(&[("maxSubagents","integer"),("maxConcurrent","integer"),("timeoutSecs","integer"),("maxTokens","integer"),("councilMembers","integer"),("chainMaxSteps","integer"),("enabled","boolean"),("intercom","object")])},
-            "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array")])},
+            "compact": {"type":"object","properties": props(&[("threshold","number"),("keepRatio","number"),("maxSummaryTokens","integer"),("minKeepMessages","integer"),("reserveTokens","integer"),("keepRecentTokens","integer"),("modelOverrides","array"),("branchSummary","object")])},
             "jev": {"type":"object","properties": props(&[("provider","string"),("apiKeyRef","string"),("baseUrl","string"),("intentRouting","object")])},
-            "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("midThreshold","number"),("timeoutMs","integer"),("showInTui","boolean")])},
+            "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("midThreshold","number"),("timeoutMs","integer"),("showInTui","boolean"),("approvalAssist","object")])},
             "bgTasks": {"type":"object","properties": props(&[("maxRssMb","integer"),("maxCpuSeconds","integer")])},
             "run": {"type":"object","properties": props(&[("idleTimeoutSecs","integer"),("maxWallSecs","integer"),("eventCapacity","integer"),("eventBackpressure","enum")])}
         })
@@ -1543,6 +1543,36 @@ impl Config {
                         "baseUrl": {"type": "string", "description": sdoc(Key::SchemaDocSearchBaseUrl)},
                         "apiKeyRef": {"type": "string", "description": sdoc(Key::SchemaDocApiKeyRef)},
                         "topN": {"type": "integer", "default": 5, "description": sdoc(Key::SchemaDocTopN)}}}}},
+                // **顶层键集一致性守卫**（`known_keys_and_json_schema_top_level_sets_agree`）：
+                // 下面 7 个键长期只在 `known_keys()` 里、不在 schema —— `config set/get`
+                // 认它们，`--print-config-schema` 却不列（用户照 schema 写配置写不出这些键）。
+                "timeoutTotalSecs": {"type": "integer"},
+                "timeoutFirstByteSecs": {"type": "integer"},
+                "retryMaxAttempts": {"type": "integer"},
+                "tools": {"type": "object", "properties": {
+                    "exposure": {"type": "object"},
+                    "promptCharsLimit": {"type": "integer"}}},
+                "delegate": {"type": "object", "properties": {
+                    "maxSubagents": {"type": "integer"},
+                    "maxConcurrent": {"type": "integer"},
+                    "timeoutSecs": {"type": "integer"},
+                    "maxTokens": {"type": "integer"},
+                    "councilMembers": {"type": "integer"},
+                    "chainMaxSteps": {"type": "integer"},
+                    "enabled": {"type": "boolean"},
+                    "intercom": {"type": "object"}}},
+                "compact": {"type": "object", "properties": {
+                    "threshold": {"type": "number"},
+                    "keepRatio": {"type": "number"},
+                    "maxSummaryTokens": {"type": "integer"},
+                    "minKeepMessages": {"type": "integer"},
+                    "reserveTokens": {"type": "integer"},
+                    "keepRecentTokens": {"type": "integer"},
+                    "modelOverrides": {"type": "array"},
+                    "branchSummary": {"type": "object"}}},
+                "bgTasks": {"type": "object", "properties": {
+                    "maxRssMb": {"type": "integer"},
+                    "maxCpuSeconds": {"type": "integer"}}},
                 "run": {"type": "object", "properties": {
                     "idleTimeoutSecs": {"type": "integer", "minimum": 0, "default": 300, "description": sdoc(Key::SchemaDocRunIdleTimeoutSecs)},
                     "maxWallSecs": {"type": "integer", "minimum": 0, "default": 0, "description": sdoc(Key::SchemaDocRunMaxWallSecs)},
@@ -1745,6 +1775,59 @@ mod tests {
             })
             .collect();
         assert!(unknown.is_empty(), "known_keys 漏登记（会被报未知键）：{unknown:?}");
+    }
+
+    /// 守卫：`known_keys()` 与 `json_schema()` 的**顶层键集**必须一致
+    /// （前者驱动 `config set/get` 的点路径校验，后者驱动 `--print-config-schema`）。
+    ///
+    /// 实测缺过 1 个嵌套键 `compact.branchSummary`（`CompactConfig` 真字段，
+    /// 两处清单都没登记）——故另加 `known_keys_nested_props_are_consistent`。
+    #[test]
+    fn known_keys_and_json_schema_top_level_sets_agree() {
+        let kk: std::collections::BTreeSet<String> = Config::known_keys().keys().cloned().collect();
+        let schema = Config::json_schema();
+        let props = schema["properties"].as_object().expect("properties 对象");
+        let js: std::collections::BTreeSet<String> = props.keys().cloned().collect();
+        let only_kk: Vec<&String> = kk.difference(&js).collect();
+        let only_js: Vec<&String> = js.difference(&kk).collect();
+        assert!(
+            only_kk.is_empty() && only_js.is_empty(),
+            "known_keys 与 json_schema 顶层键集不一致：仅 known_keys={only_kk:?} 仅 schema={only_js:?}"
+        );
+    }
+
+    /// 守卫：两处清单的**嵌套 `properties`** 也要一致（只查顶层会漏掉
+    /// `compact.branchSummary` 这类只在一侧登记的嵌套键）。
+    ///
+    /// 只比 `known_keys` 里标了 `type: object` 且有 `properties` 的键
+    /// （`exposure`/`intercom`/`modelOverrides` 这类自由形对象两侧都无 `properties`，跳过）。
+    #[test]
+    fn known_keys_nested_props_are_consistent() {
+        let kk = Config::known_keys();
+        let schema = Config::json_schema();
+        let mut drift: Vec<String> = Vec::new();
+        for (top, kk_val) in &kk {
+            let Some(kk_props) = kk_val.get("properties").and_then(|v| v.as_object()) else {
+                continue;
+            };
+            let Some(js_props) = schema["properties"][top]
+                .get("properties")
+                .and_then(|v| v.as_object())
+            else {
+                drift.push(format!("{top}: known_keys 有 properties 而 schema 无"));
+                continue;
+            };
+            let kk_set: std::collections::BTreeSet<&String> = kk_props.keys().collect();
+            let js_set: std::collections::BTreeSet<&String> = js_props.keys().collect();
+            let only_kk: Vec<&&String> = kk_set.difference(&js_set).collect();
+            let only_js: Vec<&&String> = js_set.difference(&kk_set).collect();
+            if !only_kk.is_empty() || !only_js.is_empty() {
+                drift.push(format!(
+                    "{top}: 仅 known_keys={only_kk:?} 仅 schema={only_js:?}"
+                ));
+            }
+        }
+        assert!(drift.is_empty(), "嵌套 properties 两侧不一致：{drift:#?}");
     }
 
     /// 反向对照：**真正的**未知键仍被报出（防上条恒真）。
