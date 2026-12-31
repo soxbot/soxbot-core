@@ -4,13 +4,13 @@
 # 场景：真 daemon（`runtime start`）+ mock provider canned；
 #   ① PTY 起 TUI（`--runtime-mode protocol`）→ 发一句 → **等 daemon 侧会话库有消息**
 #      （= run 已在 daemon 内跑完并落盘）→ **SIGKILL 整个进程组**（模拟杀 TUI）；
-#   ② **重开 TUI**（同 `SOXBOT_HOME`，`--session <id>` + `--runtime-mode protocol`）→
+#   ② **重开 TUI**（同 `SOXBOT_HOME`，`-c/--continue` + `--runtime-mode protocol`）→
 #      断言**屏上出现那一轮的正文字符串**（`E2E-VT100-OK`）。
 #
-#   ★ 为什么用 `--session <id>` 而不是 `-c/--continue`：`-c` 按**工作区 scope** 过滤
-#     （`scope_key(cwd)`），而 daemon 侧建的会话 `cwd` 是 **NULL**（daemon 的 workspace =
-#     它自己的 cwd，不是 TUI 的）⇒ `-c` 找不到它（实测报「本工作区没有可续的活跃会话」）。
-#     `--session <id>` 直指会话，不受 scope 过滤。
+#   ★ **#232 M4 修**：daemon 的 `SessionCreate` 现在记 `cwd`（`scope_key(daemon 的
+#     workspace)`）——此前 `cwd` 恒 `NULL` ⇒ `-c` 按工作区 scope 过滤时找不到它
+#     （实测报「本工作区没有可续的活跃会话」，ADR-140 §2.2 登记）。因此本用例现在
+#     让 daemon 与 TUI 用**同一个工作区**（`WS`），并用 `-c` 续。
 #
 # 断言（E2E_ASSERT_*）：
 #   E2E_ASSERT_RUN_SETTLED_BEFORE_KILL —— 杀 TUI 前 daemon 侧会话库已有消息（否则是「还没开始」）
@@ -60,7 +60,11 @@ cat > "${TMPHOME}/models.json" <<MODELS
 {"providers":{"mock":{"api":"openai-completions","baseUrl":"http://127.0.0.1:${PORT}","models":{"m1":{"reasoning":false,"contextWindow":32768,"maxTokens":4096}}}}}
 MODELS
 
-SOXBOT_HOME="${TMPHOME}" "${BIN}" runtime start > /tmp/ac7-4-daemon.log 2>&1 &
+# **#232 M4 修**：daemon 与 TUI 用**同一个工作区**（daemon 的 workspace = 启动时的
+# cwd；TUI 的 `-c` 按 `scope_key(TUI cwd)` 过滤）⇒ 两者 cwd 必须相同，否则 scope 不同。
+WS="${TMPHOME}/ws"
+mkdir -p "${WS}"
+(cd "${WS}" && SOXBOT_HOME="${TMPHOME}" "${BIN}" runtime start > /tmp/ac7-4-daemon.log 2>&1) &
 DAEMON_PID=$!
 for _ in $(seq 1 100); do [ -S "${TMPHOME}/runtime.sock" ] && break; sleep 0.1; done
 [ -S "${TMPHOME}/runtime.sock" ] || { printf 'ac7-4: daemon socket 未就绪\n'; cat /tmp/ac7-4-daemon.log; exit 1; }
@@ -69,15 +73,15 @@ DB="${TMPHOME}/sessions/index.db"
 
 # ── ① PTY 起 TUI → 发一句 → 等落盘 → SIGKILL 进程组 ─────────────────────────
 RAW1="${TMPHOME}/raw1.bin"
-SOXBOT_HOME="${TMPHOME}" bash "${TIMEOUT}" 90 python3 - "${BIN}" "${TMPHOME}" "${RAW1}" <<'DRV' 2>&1 | tail -3
+SOXBOT_HOME="${TMPHOME}" bash "${TIMEOUT}" 90 python3 - "${BIN}" "${TMPHOME}" "${RAW1}" "${WS}" <<'DRV' 2>&1 | tail -3
 import fcntl, os, pty, select, signal, sqlite3, struct, subprocess, sys, termios, time
-BIN, HOME, RAW = sys.argv[1], sys.argv[2], sys.argv[3]
+BIN, HOME, RAW, WS_DIR = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 env = dict(os.environ, SOXBOT_HOME=HOME, LC_ALL="zh_CN.UTF-8", LANG="zh_CN.UTF-8",
            TERM="xterm-256color")
 proc = subprocess.Popen([BIN, "--runtime-mode", "protocol"], stdin=slave, stdout=slave,
-                        stderr=slave, env=env, cwd="/tmp", preexec_fn=os.setsid)
+                        stderr=slave, env=env, cwd=WS_DIR, preexec_fn=os.setsid)
 os.close(slave)
 buf = bytearray(); start = time.time(); sent = False
 while time.time() - start < 30:
@@ -137,16 +141,19 @@ if [ -z "${PARENT_SID}" ]; then
 fi
 printf 'ac7-4: 重开会话 id=%s\n' "${PARENT_SID}"
 
+# **#232 M4 修**：daemon 建的会话现在带 `cwd`（scope_key(daemon workspace)）⇒
+# TUI 的 `-c/--continue` 按工作区 scope 过滤时**找得到它**。
+# 前提：TUI 与 daemon 的 cwd 相同（本用例在同一个 `cd` 目录下起两者）。
 RAW2="${TMPHOME}/raw2.bin"
-SOXBOT_HOME="${TMPHOME}" bash "${TIMEOUT}" 90 python3 - "${BIN}" "${TMPHOME}" "${RAW2}" "${PARENT_SID}" <<'DRV2' 2>&1 | tail -3
+SOXBOT_HOME="${TMPHOME}" bash "${TIMEOUT}" 90 python3 - "${BIN}" "${TMPHOME}" "${RAW2}" "${PARENT_SID}" "${WS}" <<'DRV2' 2>&1 | tail -3
 import fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
-BIN, HOME, RAW, SID = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+BIN, HOME, RAW, SID, WS_DIR = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 env = dict(os.environ, SOXBOT_HOME=HOME, LC_ALL="zh_CN.UTF-8", LANG="zh_CN.UTF-8",
            TERM="xterm-256color")
-proc = subprocess.Popen([BIN, "--runtime-mode", "protocol", "--session", SID], stdin=slave,
-                        stdout=slave, stderr=slave, env=env, cwd="/tmp",
+proc = subprocess.Popen([BIN, "--runtime-mode", "protocol", "-c"], stdin=slave,
+                        stdout=slave, stderr=slave, env=env, cwd=WS_DIR,
                         preexec_fn=os.setsid)
 os.close(slave)
 buf = bytearray(); start = time.time()
@@ -186,15 +193,15 @@ printf 'ac7-4: 断言② 重开 TUI 屏上见到那一轮正文（E2E-VT100-OK�
 #   才能在没有 journal 的情况下照样把那一轮显示出来。
 rm -f "${TMPHOME}"/sessions/*.jsonl
 RAW3="${TMPHOME}/raw3.bin"
-SOXBOT_HOME="${TMPHOME}" bash "${TIMEOUT}" 90 python3 - "${BIN}" "${TMPHOME}" "${RAW3}" "${PARENT_SID}" <<'DRV3' 2>&1 | tail -3
+SOXBOT_HOME="${TMPHOME}" bash "${TIMEOUT}" 90 python3 - "${BIN}" "${TMPHOME}" "${RAW3}" "${PARENT_SID}" "${WS}" <<'DRV3' 2>&1 | tail -3
 import fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
-BIN, HOME, RAW, SID = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+BIN, HOME, RAW, SID, WS_DIR = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 env = dict(os.environ, SOXBOT_HOME=HOME, LC_ALL="zh_CN.UTF-8", LANG="zh_CN.UTF-8",
            TERM="xterm-256color")
 proc = subprocess.Popen([BIN, "--runtime-mode", "protocol", "--session", SID], stdin=slave,
-                        stdout=slave, stderr=slave, env=env, cwd="/tmp",
+                        stdout=slave, stderr=slave, env=env, cwd=WS_DIR,
                         preexec_fn=os.setsid)
 os.close(slave)
 buf = bytearray(); start = time.time()

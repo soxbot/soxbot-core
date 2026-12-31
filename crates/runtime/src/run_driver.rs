@@ -591,6 +591,16 @@ impl RunDriverHandle {
         self.active.active_run_id()
     }
 
+    /// **#232 M4 修**：daemon 的**工作区**（`RunDriver.workspace`）。
+    ///
+    /// 用途：`SessionCreate` 要记 `cwd`（`scope_key(workspace)`）——否则 daemon 建的会话
+    /// `cwd` 恒 `NULL` ⇒ TUI 的 `-c/--continue` 按工作区 scope 过滤时**找不到它**
+    /// （实测报「本工作区没有可续的活跃会话」，ADR-140 §2.2 登记的那条）。
+    #[must_use]
+    pub fn workspace(&self) -> &std::path::Path {
+        &self.driver.workspace
+    }
+
     /// 发起 Run（同步入口——内部 spawn；spawn_blocking 承载阻塞执行核）。
     pub fn start(&self, goal: String, session_id: String) {
         crate::run_driver::start_run_task(

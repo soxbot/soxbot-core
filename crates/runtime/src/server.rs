@@ -791,11 +791,17 @@ pub fn route_request(
             }
         }
         Some(envelope::Body::SessionCreate(sc)) => {
+            // **#232 M4 修**：daemon 建的会话要记 `cwd`（工作区 scope）——否则 `cwd` 恒
+            // `NULL`，TUI 的 `-c/--continue` 按工作区 scope 过滤时**找不到它**（实测报
+            // 「本工作区没有可续的活跃会话」，ADR-140 §2.2 登记的那条）。
+            // 口径：`scope_key(daemon 的 workspace)`——与 `run.rs:4095` 建会话用同一
+            // 归一化（`canonicalize` 失败退回原串），同一个人一个 workspace 同一个键。
+            let scope = run_driver.map(|h| soxbot_core::session::scope_key(h.workspace()));
             // 显式 id 优先（幂等建名）；空串 ⇒ 服务端生成 UUID。
             let result = if sc.session_id.is_empty() {
-                store.create_session(&sc.title)
+                store.create_session_in(&sc.title, scope.as_deref())
             } else {
-                store.create_session_with_id(&sc.session_id, &sc.title)
+                store.create_session_with_id_in(&sc.session_id, &sc.title, scope.as_deref())
             };
             match result {
                 Ok(meta) => Envelope {
@@ -2049,6 +2055,76 @@ mod tests {
             }
             other => panic!("期望 Error，得到 {other:?}"),
         }
+    }
+
+    /// **#232 M4 修**：daemon 的 `SessionCreate` 必须给会话记上 `cwd`（工作区 scope）——
+    /// 否则 `cwd` 恒 `NULL`，TUI 的 `-c/--continue` 按工作区 scope 过滤时**找不到它**
+    /// （实测报「本工作区没有可续的活跃会话」，ADR-140 §2.2 登记的那条）。
+    ///
+    /// 双向：① 有 driver ⇒ `cwd == scope_key(workspace)`；② **无 driver**（未装配）
+    /// ⇒ `cwd` 仍为空（既有行为不变——不猜工作区）。
+    #[test]
+    fn tc_ac7_5_session_create_records_workspace_scope() {
+        let store = test_store();
+        let handle = test_driver_handle();
+        let ws = handle.workspace().to_path_buf();
+        let want = soxbot_core::session::scope_key(&ws);
+
+        let made = route_with_driver(
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::SessionCreate(
+                    soxbot_protocol::v1::SessionCreate {
+                        session_id: String::new(),
+                        title: "带 scope 的会话".into(),
+                    },
+                )),
+            },
+            &store,
+            &handle,
+        );
+        let id = match made.body.expect("有 body") {
+            envelope::Body::SessionMetaInfo(info) => info.session_id,
+            other => panic!("期望 SessionMetaInfo，得到 {other:?}"),
+        };
+        let got = store.get(&id).expect("get").meta.cwd.clone();
+        assert_eq!(
+            got.as_deref(),
+            Some(want.as_str()),
+            "daemon 建的会话必须带 cwd（scope_key(workspace)）：got={got:?} want={want:?}"
+        );
+
+        // ② 无 driver ⇒ cwd 仍为空（既有行为不变）。
+        let made2 = route_request(
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::SessionCreate(
+                    soxbot_protocol::v1::SessionCreate {
+                        session_id: String::new(),
+                        title: "无 driver".into(),
+                    },
+                )),
+            },
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut q(),
+            &bus_for_route_test(),
+            None,
+            &store,
+            &test_paths(),
+            None,
+            None,
+        );
+        let id2 = match made2.body.expect("有 body") {
+            envelope::Body::SessionMetaInfo(info) => info.session_id,
+            other => panic!("期望 SessionMetaInfo，得到 {other:?}"),
+        };
+        let got2 = store.get(&id2).expect("get").meta.cwd.clone();
+        assert!(
+            got2.is_none(),
+            "无 driver 时不得猜工作区（cwd 应仍为空）：got={got2:?}"
+        );
     }
 
     /// T12-T2（#193）：driver 句柄装配辅助（测试共用）。

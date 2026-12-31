@@ -56,7 +56,7 @@ ac7-4: PASS（杀 TUI 后重开 TUI，屏上能看到那一轮）
 
 - ~~TUI 主循环仍未消费 `EventsResume` 的回放批次~~（**ADR-141 已做**：协议模式下启动回放改走
   `fetch_replay_lines` → `replay_text_lines`，取不到才回落本地 journal）。
-- **`-c/--continue` 对 daemon 侧会话找不到**（scope 过滤 + `cwd=NULL`）：本轮**不改**
-  （要么 daemon 建会话时带 TUI 的 cwd，要么 `/resume --all` 面扩展——都要裁定语义）。
+- ~~`-c/--continue` 对 daemon 侧会话找不到~~（**ADR-144 已修**：daemon 的 `SessionCreate`
+  记 `cwd = scope_key(workspace)`；前提是 daemon 与 TUI 同 cwd）。
 - 其余 #232 剩余：`run_once_in_session(` 仍 5 处（棘轮锁 ≤5，ADR-138）· `session.delete`
   仍 `UNSUPPORTED` · `ArtifactCreated` 缺产物登记能力（ADR-137）。
