@@ -1,7 +1,8 @@
 //! `mcp.json` 配置文件式声明（#173 M1 / F-1 补全——ADR-020 声明式路线）。
 //!
-//! 真源：`$SOXBOT_HOME/mcp.json`；对象 map 形（server name → 定义），对齐业界惯例
-//! （claude code / pi 均为 map 形）。解析**纯函数**、fail-closed：任何非法形态报错并
+//! 真源：`$SOXBOT_HOME/mcp.json`；形态是 `{ "servers": { <server name>: <定义> } }`
+//! ——**带 `servers` 外层键**（不是裸 map；以 [`parse_mcp_json`] 的文档与
+//! `docs/schema/config/mcp-json.md` 为准）。解析**纯函数**、fail-closed：任何非法形态报错并
 //! **定位到字段**（不静默跳过——R3/§4.3）；加载成功 ⇒ [`McpFileSpec`] 列表，交
 //! [`soxbot_core::mcp::McpPool::spawn_all`]（既有原子操作——不新造执行机制）。
 //!
