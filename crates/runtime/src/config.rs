@@ -1830,6 +1830,83 @@ mod tests {
         assert!(drift.is_empty(), "嵌套 properties 两侧不一致：{drift:#?}");
     }
 
+    /// 守卫：`json_schema()["required"]` 必须**恰好**等于 `Config` 结构里**没有**
+    /// `#[serde(default)]` 的顶层字段（camelCase 归一后）。
+    ///
+    /// 为什么值得守：`required` 是给用户/工具看的「这些键不写就解析失败」承诺；
+    /// 字段加了 `#[serde(default)]` 而 `required` 没删（或反之）⇒ schema 说谎，
+    /// 照 schema 写配置的人会以为某键必填。
+    ///
+    /// 取景 = `include_str!` 读本文件，切出 `pub struct Config { … }` 体（体内无嵌套
+    /// 大括号，实测只有首尾各一个），按行抽「`pub <name>: …` 且其上最近一条属性里
+    /// 没有 `#[serde(default)]`」的字段名。
+    #[test]
+    fn json_schema_required_matches_fields_without_serde_default() {
+        let src = include_str!("config.rs");
+        let start = src.find("pub struct Config {").expect("Config 结构体");
+        let body_start = src[start..].find('{').expect("左括号") + start;
+        let body_end = src[body_start..].find("\n}").expect("右括号") + body_start;
+        let body = &src[body_start + 1..body_end];
+
+        // 逐行扫：遇到 `pub <ident>:` 就定字段名；向上回看属性块里有没有 serde(default)。
+        let mut required_by_struct: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut saw_default = false;
+        for line in body.lines() {
+            let t = line.trim();
+            if t.starts_with("#[") {
+                if t.contains("serde(default") {
+                    saw_default = true;
+                }
+                continue;
+            }
+            if t.starts_with("///") || t.starts_with("//") {
+                continue;
+            }
+            if let Some(rest) = t.strip_prefix("pub ") {
+                if let Some((ident, _)) = rest.split_once(':') {
+                    let ident = ident.trim();
+                    if !saw_default {
+                        // snake_case → camelCase（`schema_version` 例外：显式 rename）。
+                        let camel = if ident == "schema_version" {
+                            ident.to_string()
+                        } else {
+                            let mut out = String::new();
+                            let mut up = false;
+                            for ch in ident.chars() {
+                                if ch == '_' {
+                                    up = true;
+                                } else if up {
+                                    out.extend(ch.to_uppercase());
+                                    up = false;
+                                } else {
+                                    out.push(ch);
+                                }
+                            }
+                            out
+                        };
+                        required_by_struct.insert(camel);
+                    }
+                    saw_default = false;
+                }
+            }
+        }
+
+        let schema = Config::json_schema();
+        let required: std::collections::BTreeSet<String> = schema["required"]
+            .as_array()
+            .expect("required 数组")
+            .iter()
+            .map(|v| v.as_str().expect("字符串").to_string())
+            .collect();
+
+        assert!(
+            required == required_by_struct,
+            "required 与无 serde(default) 的字段不一致：仅 required={:?} 仅结构={:?}",
+            required.difference(&required_by_struct).collect::<Vec<_>>(),
+            required_by_struct.difference(&required).collect::<Vec<_>>(),
+        );
+    }
+
     /// 反向对照：**真正的**未知键仍被报出（防上条恒真）。
     #[test]
     fn truly_unknown_key_is_still_reported() {
