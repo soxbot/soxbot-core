@@ -2925,6 +2925,12 @@ pub struct TuiInfo {
     /// **backlog-model-auto-toggle S4 起退役**：状态栏改为每帧从 `config.decision` 派生
     ///（[`intent_footer_parts`]），本字段仅为兼容保留、不再参与渲染；调用方一律填 `None`。
     pub intent_model: Option<String>,
+    /// **#232 M4**：是否协议模式（`--runtime-mode protocol`）。
+    ///
+    /// 用途：启动回放时**优先消费 daemon 侧的 `EventsResume` 回放批次**（协议模式下
+    /// 执行核在 daemon 内，历史也在那一侧）；`false`（缺省）⇒ 走本地 journal 回放
+    /// （既有行为，逐字节不变）。
+    pub protocol_mode: bool,
 }
 
 /// `/eval smoke` 的子进程执行体（#204 T4）。
@@ -6863,15 +6869,50 @@ pub fn run_tui(
     // 已带会话 id（main 侧种入）⇒ 必须把历史回放进视图，否则进来看空屏 = 能力回退
     // （pi 在 resume 时同样重建 transcript）。**双模式**：全屏 = 文档替换；
     // regular = [`replay_to_stream`] 推进 scrollback（2026-10-11 业主裁定）。
-    if let Some(id) = session_cell
-        .lock()
-        .unwrap_or_else(|_| {
-            panic!(
-                "{}",
-                soxbot_core::i18n::Key::TuiLockSessCell.get(soxbot_core::i18n::Lang::Zh)
-            )
-        })
-        .clone()
+    // **#232 M4**：协议模式下**优先**消费 daemon 侧的 `EventsResume` 回放批次
+    // （执行核在 daemon ⇒ 历史也在那一侧）。取不到（连不上 / 有缺口 / 空批次）
+    // 就**回落**本地 journal 回放 —— 既有行为不变（不静默丢历史，也不假装有）。
+    let mut replayed_via_protocol = false;
+    if let Some(id) = session_cell.lock().ok().and_then(|g| g.clone())
+        && info.protocol_mode
+    {
+        match crate::protocol_runner::fetch_replay_lines(&paths.socket()) {
+            Ok((lines, 0)) if !lines.is_empty() => {
+                let id8 = &id[..8.min(id.len())];
+                sb.push(
+                    &soxbot_core::i18n::Key::TuiRestoredHdr.render(
+                        crate::tui_style::lang(),
+                        &[id8, &lines.len().to_string()],
+                    ),
+                );
+                for l in &lines {
+                    sb.push(l);
+                    sb.push("\n");
+                }
+                replayed_via_protocol = true;
+            }
+            Ok((_, gap)) if gap != 0 => {
+                // 缺口：不能把半段历史当完整语义 ⇒ 显式提示（不静默）。
+                sb.push(
+                    soxbot_core::i18n::Key::TuiReplayFailWarn
+                        .get(crate::tui_style::lang()),
+                );
+                replayed_via_protocol = true; // 已给提示，不再回落本地（避免两段历史混在一起）
+            }
+            _ => {} // 连不上 / 空批次 ⇒ 回落本地 journal 回放（既有行为）
+        }
+    }
+
+    if !replayed_via_protocol
+        && let Some(id) = session_cell
+            .lock()
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{}",
+                    soxbot_core::i18n::Key::TuiLockSessCell.get(soxbot_core::i18n::Lang::Zh)
+                )
+            })
+            .clone()
     {
         match store.as_ref() {
             Some(st) => {
@@ -16020,6 +16061,7 @@ mod tests {
                 advisor_flag: None,
                 approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
                 intent_model: None,
+            protocol_mode: false,
             },
             tmp,
         )
@@ -24077,6 +24119,7 @@ mod tests {
             advisor_flag: None,
             approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
             intent_model: None,
+            protocol_mode: false,
         };
         // 无会话。
         let none = status_snapshot(
@@ -32200,6 +32243,7 @@ mod tc_tsf_defect_tests {
                 advisor_flag: None,
                 approval_policy: soxbot_runtime::ApprovalPolicy::Ask,
                 intent_model: None,
+            protocol_mode: false,
             },
             runner,
             None,

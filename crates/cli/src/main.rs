@@ -2296,6 +2296,8 @@ fn cmd_tui(
         // #218 → backlog-model-auto-toggle S4：状态栏 intent 段改为每帧从 `config.decision`
         // 派生（`/model auto` 热切换后下一帧即生效），本字段退役、恒填 None。
         intent_model: None,
+        // **#232 M4**：协议模式 ⇒ 启动回放走 `EventsResume` 回放批次（执行核在 daemon）。
+        protocol_mode: runtime_mode == soxbot_cli::args::TuiRuntimeMode::Protocol,
     };
     // 审批桥（生产）：hook 发问 → UI 状态栏显示 → y/a/n 应答。
     let (ask_tx, ask_rx) = std::sync::mpsc::channel::<soxbot_cli::tui_session::ApprovalAsk>();

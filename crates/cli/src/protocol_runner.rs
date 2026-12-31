@@ -320,6 +320,64 @@ fn resume_after_disconnect(
     Ok((client, replayed))
 }
 
+/// **#232 M4**：把 `EventsResume` 的**回放批次**折成**可显示的文本行**（纯函数，可判）。
+///
+/// # 为什么要有它
+///
+/// 协议模式下重开 TUI 时，屏上的历史来自**本地 journal 回放**（`replay_session` 读
+/// `<sessions>/<id>.jsonl`）。而 `EventsResume` 的回放批次是**服务端**（daemon）
+/// 那一侧的事件历史——两者不同源。把批次折成文本行，TUI 才能在协议模式下**真正
+/// 消费**服务端回放（这就是 ADR-136 §4 / ADR-140 §4 登记的那块剩余）。
+///
+/// # 折法（只折「能看到的东西」，不编造）
+///
+/// * `SessionMessageDelta{t}` ⇒ 一行正文 `t`（空串跳过，避免空行噪声）；
+/// * `RunStateChanged{status}` ⇒ 终态时不产文本（语义属于 outcome，不是正文）；
+/// * 其余（工具/审批/推理/子代理/后台任务…）⇒ **跳过**（它们不是「历史正文」，
+///   且 wire 上这些帧在协议模式下也不会被 TUI 当历史显示——与 `decode` 的
+///   `Option` 同一诚实口径：**只还原能还原的**）。
+///
+/// # 非恒真
+///
+/// 反向对照：空批次 ⇒ 空表；只有终态帧 ⇒ 空表（不能把终态当正文）。
+#[must_use]
+pub fn replay_text_lines(envs: &[soxbot_protocol::v1::Envelope]) -> Vec<String> {
+    let mut out = Vec::new();
+    for env in envs {
+        if let Some(Body::SessionMessageDelta(d)) = env.body.as_ref()
+            && !d.text.is_empty()
+        {
+            out.push(d.text.clone());
+        }
+    }
+    out
+}
+
+/// **#232 M4**：协议模式下**重开 TUI** 时经 `EventsResume` 取 daemon 侧的回放批次。
+///
+/// 返回 `(lines, gap_from)`：
+/// * `lines` = 折出的文本行（[`replay_text_lines`]）；
+/// * `gap_from != 0` ⇒ **回放有缺口**（服务端历史窗口已滑过请求起点）——调用方
+///   必须显式提示（不能把半段历史当完整语义），此时 `lines` 为空。
+///
+/// # Errors
+/// 连不上 daemon / 握手失败 / `EventsResume` 被拒。
+///
+/// # 为什么 `since_seq = 0`
+///
+/// 重开 TUI 时本端**没有**任何已收序号（新进程）⇒ 从 0 起请求全部历史窗口。
+/// 这与 `run_via_protocol` 的断线重连不同（那里有 `last_seq` 只补缺的）。
+pub fn fetch_replay_lines(
+    socket: &std::path::Path,
+) -> Result<(Vec<String>, u64), String> {
+    let mut client = crate::attach::AttachClient::connect(socket)?;
+    let (replayed, _last_seq, gap_from) = client.events_resume(0)?;
+    if gap_from != 0 {
+        return Ok((Vec::new(), gap_from));
+    }
+    Ok((replay_text_lines(&replayed), 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -932,6 +990,176 @@ mod tests {
         let err = run_via_protocol(&sock, "s1", "go", &cancel, &mut |_| {}, None)
             .expect_err("有缺口必须 fail-closed");
         assert!(err.contains("gap"), "错误必须点明 gap：{err}");
+        let _ = daemon.join();
+    }
+
+    /// **#232 M4**：`replay_text_lines` 只折「能看到的正文」，**不编造**。
+    ///
+    /// 双向：① 正文 delta ⇒ 出一行；② 终态/工具/空正文 ⇒ **不进**结果
+    /// （否则会把终态当正文，或产出空行噪声——这是「只还原能还原的」那条口径）。
+    #[test]
+    fn replay_text_lines_takes_only_non_empty_text_deltas() {
+        let e = |b: Body| v1::Envelope {
+            seq: 1,
+            body: Some(b),
+        };
+        let batch = vec![
+            e(Body::SessionMessageDelta(v1::SessionMessageDelta {
+                text: "第一轮正文".into(),
+                ..Default::default()
+            })),
+            e(Body::SessionMessageDelta(v1::SessionMessageDelta {
+                text: String::new(), // 空正文 ⇒ 跳过（不产空行）
+                ..Default::default()
+            })),
+            e(Body::RunStateChanged(v1::RunStateChanged {
+                run_id: "r1".into(),
+                status: v1::RunStatus::Succeeded.into(),
+                detail: String::new(),
+            })),
+            e(Body::SessionMessageDelta(v1::SessionMessageDelta {
+                text: "第二轮正文".into(),
+                ..Default::default()
+            })),
+        ];
+        let lines = replay_text_lines(&batch);
+        assert_eq!(
+            lines,
+            vec!["第一轮正文".to_string(), "第二轮正文".to_string()],
+            "只折非空正文 delta；终态与空正文不进结果"
+        );
+        // 反向对照：空批次 ⇒ 空表；只有终态 ⇒ 空表。
+        assert!(replay_text_lines(&[]).is_empty());
+        assert!(
+            replay_text_lines(&[e(Body::RunStateChanged(v1::RunStateChanged {
+                run_id: "r1".into(),
+                status: v1::RunStatus::Failed.into(),
+                detail: "x".into(),
+            }))])
+            .is_empty(),
+            "只有终态帧不得被当成正文"
+        );
+    }
+
+    /// **#232 M4**：`fetch_replay_lines` 从 daemon 侧取回放批次（真 socket + 假 daemon）。
+    ///
+    /// 双向：① 无缺口 ⇒ 返回折出的文本行 + `gap_from == 0`；
+    /// ② **有缺口** ⇒ 返回空行 + 非 0 gap（**不**把半段历史当完整语义）。
+    #[test]
+    fn fetch_replay_lines_returns_lines_or_reports_gap() {
+        use soxbot_protocol::frame::{FrameDecoder, encode};
+        use soxbot_protocol::v1;
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("replay.sock");
+        let listener = UnixListener::bind(&sock).expect("bind");
+
+        let daemon = std::thread::spawn(move || {
+            let mut pending: std::collections::VecDeque<v1::Envelope> =
+                std::collections::VecDeque::new();
+            let mut read_one = |s: &mut std::os::unix::net::UnixStream,
+                                dec: &mut FrameDecoder,
+                                buf: &mut [u8]|
+             -> Option<v1::Envelope> {
+                loop {
+                    if let Some(e) = pending.pop_front() {
+                        return Some(e);
+                    }
+                    let n = s.read(buf).ok()?;
+                    if n == 0 {
+                        return None;
+                    }
+                    for out in dec.feed(&buf[..n]) {
+                        if let Ok(e) = out {
+                            pending.push_back(e);
+                        }
+                    }
+                }
+            };
+            let hs_ack = v1::Envelope {
+                seq: 0,
+                body: Some(Body::HandshakeAck(v1::HandshakeAck {
+                    degraded: false,
+                    reason: String::new(),
+                    runtime_id: "fake".into(),
+                    capabilities: vec!["protocol.v1".into()],
+                })),
+            };
+            // ── 连接 1：无缺口 ⇒ 回放两条正文 ──
+            let (mut s1, _) = listener.accept().expect("accept 1");
+            let mut dec = FrameDecoder::new();
+            let mut buf = [0u8; 4096];
+            let _ = read_one(&mut s1, &mut dec, &mut buf).expect("握手 1");
+            s1.write_all(&encode(&hs_ack)).ok();
+            s1.flush().ok();
+            let req = read_one(&mut s1, &mut dec, &mut buf).expect("EventsResume 1");
+            assert!(
+                matches!(req.body, Some(Body::EventsResume(er)) if er.since_seq == 0),
+                "重开取全量 ⇒ since_seq 必须 0"
+            );
+            let replay = v1::Envelope {
+                seq: 0,
+                body: Some(Body::EventsResumed(v1::EventsResumed {
+                    replayed: vec![
+                        v1::Envelope {
+                            seq: 1,
+                            body: Some(Body::SessionMessageDelta(v1::SessionMessageDelta {
+                                text: "回放一".into(),
+                                ..Default::default()
+                            })),
+                        },
+                        v1::Envelope {
+                            seq: 2,
+                            body: Some(Body::SessionMessageDelta(v1::SessionMessageDelta {
+                                text: "回放二".into(),
+                                ..Default::default()
+                            })),
+                        },
+                    ],
+                    last_seq: 2,
+                    gap_from: 0,
+                })),
+            };
+            s1.write_all(&encode(&replay)).ok();
+            s1.flush().ok();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(s1);
+
+            // ── 连接 2：有缺口 ⇒ 空 replayed + gap_from=7 ──
+            let (mut s2, _) = listener.accept().expect("accept 2");
+            let mut dec2 = FrameDecoder::new();
+            let mut buf2 = [0u8; 4096];
+            let _ = read_one(&mut s2, &mut dec2, &mut buf2).expect("握手 2");
+            s2.write_all(&encode(&hs_ack)).ok();
+            s2.flush().ok();
+            let _ = read_one(&mut s2, &mut dec2, &mut buf2).expect("EventsResume 2");
+            let gap = v1::Envelope {
+                seq: 0,
+                body: Some(Body::EventsResumed(v1::EventsResumed {
+                    replayed: Vec::new(),
+                    last_seq: 30,
+                    gap_from: 7,
+                })),
+            };
+            s2.write_all(&encode(&gap)).ok();
+            s2.flush().ok();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        });
+
+        // ① 无缺口
+        let (lines, gap) = fetch_replay_lines(&sock).expect("取回放应成功");
+        assert_eq!(gap, 0, "无缺口 ⇒ gap_from == 0");
+        assert_eq!(
+            lines,
+            vec!["回放一".to_string(), "回放二".to_string()],
+            "应折出两条正文"
+        );
+        // ② 有缺口 ⇒ 空行 + 非 0 gap
+        let (lines2, gap2) = fetch_replay_lines(&sock).expect("取回放应成功（缺口走返回值）");
+        assert_eq!(gap2, 7, "有缺口 ⇒ gap_from 透出");
+        assert!(lines2.is_empty(), "有缺口 ⇒ 不得把半段历史当完整语义");
         let _ = daemon.join();
     }
 }

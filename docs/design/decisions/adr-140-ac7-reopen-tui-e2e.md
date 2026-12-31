@@ -54,8 +54,8 @@ ac7-4: PASS（杀 TUI 后重开 TUI，屏上能看到那一轮）
 
 ## 4. 不做 / 边界（如实记）
 
-- **TUI 主循环仍未消费 `EventsResume` 的回放批次**：屏上的历史来自本地 journal 回放
-  （`replay_session`），不是协议回放。这是 M4 主体的剩余部分。
+- ~~TUI 主循环仍未消费 `EventsResume` 的回放批次~~（**ADR-141 已做**：协议模式下启动回放改走
+  `fetch_replay_lines` → `replay_text_lines`，取不到才回落本地 journal）。
 - **`-c/--continue` 对 daemon 侧会话找不到**（scope 过滤 + `cwd=NULL`）：本轮**不改**
   （要么 daemon 建会话时带 TUI 的 cwd，要么 `/resume --all` 面扩展——都要裁定语义）。
 - 其余 #232 剩余：`run_once_in_session(` 仍 5 处（棘轮锁 ≤5，ADR-138）· `session.delete`

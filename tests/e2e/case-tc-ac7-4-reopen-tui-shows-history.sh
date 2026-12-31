@@ -15,14 +15,14 @@
 # 断言（E2E_ASSERT_*）：
 #   E2E_ASSERT_RUN_SETTLED_BEFORE_KILL —— 杀 TUI 前 daemon 侧会话库已有消息（否则是「还没开始」）
 #   E2E_ASSERT_REOPEN_SHOWS_HISTORY   —— 重开 TUI 屏上出现那一轮的正文哨兵
+#   E2E_ASSERT_REOPEN_USES_PROTOCOL   —— **删掉本地 journal 后**重开仍见那一轮（⇒ 走 `EventsResume` 协议回放）
 #
 # **诚实边界（写死，不假装）**：
-#   * 本条证的是「**重开 TUI 屏上能看到那一轮**」。这条路径今天走的是**本地 journal 回放**
-#     （`replay_session` 读 `<sessions>/<id>.jsonl`）——**不是** `EventsResume` 的回放批次
-#     （TUI 主循环消费回放批次仍未接，见 ADR-136 §4 / ADR-139 §4）。
-#   * `EventsResume` 服务端回放面本身的真证据在 Rust 集成测试
-#     `crates/cli/tests/ac7_events_resume_backfill.rs`（真 daemon + 真 `AttachClient`）。
-#   * 两者合起来才是 AC-7 的「重开能补齐」：**协议面能补 + 屏上能看到**。
+#   * **#232 M4**：协议模式下重开 TUI 的历史回放**已改走 `EventsResume` 回放批次**
+#     （`fetch_replay_lines` → `replay_text_lines`）；断言③（删本地 journal 后仍见那一轮）
+#     就是钉这条的**反例**：若回落到本地 journal 读，删了就看不到。
+#   * 取不到（连不上 daemon / 空批次）时回落本地 journal —— 既有行为不变（断言②即此路径兜底）。
+#   * 协议面本身的真证据另见 `crates/cli/tests/ac7_events_resume_backfill.rs`。
 #
 # 可重复、幂等：临时 HOME + 随机端口 + cleanup trap；无真实 LLM。
 set -u -o pipefail
@@ -33,6 +33,7 @@ TIMEOUT="${ROOT_DIR}/scripts/run-with-timeout.sh"
 
 E2E_ASSERT_RUN_SETTLED_BEFORE_KILL=1
 E2E_ASSERT_REOPEN_SHOWS_HISTORY=1
+E2E_ASSERT_REOPEN_USES_PROTOCOL=1
 
 PORT=""; MOCK_PID=""; DAEMON_PID=""; TMPHOME=""
 cleanup() {
@@ -180,4 +181,48 @@ if ! LC_ALL=C grep -qF 'E2E-VT100-OK' "${RAW2}" 2>/dev/null; then
 fi
 printf 'ac7-4: 断言② 重开 TUI 屏上见到那一轮正文（E2E-VT100-OK）✓\n'
 
-printf 'ac7-4: PASS（杀 TUI 后重开 TUI，屏上能看到那一轮）\n'
+# ── ③ **协议回放真的在用**：删掉本地 journal 后重开，屏上仍应看到那一轮 ───────
+#   若是「读本地 journal」，删了就没有；只有走 `EventsResume`（daemon 侧历史）
+#   才能在没有 journal 的情况下照样把那一轮显示出来。
+rm -f "${TMPHOME}"/sessions/*.jsonl
+RAW3="${TMPHOME}/raw3.bin"
+SOXBOT_HOME="${TMPHOME}" bash "${TIMEOUT}" 90 python3 - "${BIN}" "${TMPHOME}" "${RAW3}" "${PARENT_SID}" <<'DRV3' 2>&1 | tail -3
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
+BIN, HOME, RAW, SID = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+env = dict(os.environ, SOXBOT_HOME=HOME, LC_ALL="zh_CN.UTF-8", LANG="zh_CN.UTF-8",
+           TERM="xterm-256color")
+proc = subprocess.Popen([BIN, "--runtime-mode", "protocol", "--session", SID], stdin=slave,
+                        stdout=slave, stderr=slave, env=env, cwd="/tmp",
+                        preexec_fn=os.setsid)
+os.close(slave)
+buf = bytearray(); start = time.time()
+while time.time() - start < 20:
+    r, _, _ = select.select([master], [], [], 0.2)
+    if r:
+        try:
+            c = os.read(master, 65536)
+            if not c:
+                break
+            buf.extend(c)
+        except OSError:
+            break
+    if b"E2E-VT100-OK" in bytes(buf):
+        break
+open(RAW, "wb").write(bytes(buf))
+print("nojournal_bytes=%d found=%s" % (len(buf), b"E2E-VT100-OK" in bytes(buf)))
+try:
+    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+except ProcessLookupError:
+    pass
+proc.wait()
+DRV3
+
+if ! LC_ALL=C grep -qF 'E2E-VT100-OK' "${RAW3}" 2>/dev/null; then
+  printf 'ac7-4: 断言③ 删本地 journal 后重开屏上没了那一轮 ⇒ 走的是本地回放而非协议回放 ✗\n'
+  exit 1
+fi
+printf 'ac7-4: 断言③ 删本地 journal 后重开仍见那一轮（⇒ 走 EventsResume 协议回放）✓\n'
+
+printf 'ac7-4: PASS（杀 TUI 后重开 TUI，屏上能看到那一轮；且经协议回放）\n'
