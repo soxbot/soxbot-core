@@ -54,7 +54,7 @@
 ## 6. 边界
 
 - 本轮核对手册用的是**人工逐条对**（形态 / 子命令 / 枚举 / 环境变量），没有机械守卫。
-  `doc-flags` 只管 `soxbot --flag` 形态的存在性；**子命令**（`update skills` / `install path:`）
+  `doc-flags` 当时只管长旗标形态的存在性；**子命令**（`update skills` / `install path:`）
   与**文件形状**（`servers` 外层键）都不在守卫内 ⇒ 这类仍靠人工。
 - 只核了 `docs/user/` 六篇。`docs/design/**` 与 `docs/schema/**` 前几轮已扫过一部分，
   但**没有**做过同一口径的全量对账。

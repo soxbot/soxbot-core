@@ -2,7 +2,7 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据（三条）
+# 判据（四条）
 # ----
 # ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
 #    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
@@ -16,6 +16,10 @@
 #    （排除 http(s):// / mailto: / 纯锚点；行内 code span 会先剥掉）目标必须存在。
 #    理由：本轮自查实测 **12 条真断链**（层级写错 `deploy/` vs `design/deploy/`、
 #    少一层 `../`、`agents/workflow.md` 实际在 `agents/templates/`）。
+# ④ **子命令存在性**（2026-12 追加，**只扫 `docs/user/*.md`**）：手册里 `soxbot <word>`
+#    的 word 必须是 `args.rs` 顶层子命令之一（9 个：auth/config/doctor/install/models/
+#    onboard/project/runtime/update）。理由：① 只管 `--flag`，**子命令**不在内；
+#    `docs/design/**` 有「M2+ 目标」表（`soxbot gui` 属未来）⇒ 扫它会误报，故只扫用户手册。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -180,6 +184,44 @@ print("__MDLINK__%d__" % len(bad))
 PYMD
 }
 
+# 子命令存在性（第四判据，2026-12）。
+#
+# 为什么：`doc-flags` 第一条只覆盖 `soxbot --flag`（长旗标）——**子命令不在内**。
+#   第十轮自查（ADR-168）用的是人工逐条核；本轮把它机械化为 ④。
+# 范围（**只扫 `docs/user/`**）：那是"跟着二进制走"的本地手册，承诺必须可执行；
+#   `docs/design/**` 有「目标/M2+」等计划表（如 `soxbot gui` 属未来），扫它会误报。
+# 判据：`docs/user/*.md` 里 `soxbot <word>` 形态的 word，必须是 `args.rs` **顶层子命令**
+#   （即 `^        "<name>"` 那几个 match arm 的字符串）之一。
+# 排除：以 `-` 开头的（长/短旗标，第一天判据管）、`soxbot` 后跟标点的 prose。
+subcmd_check() { # $1 = args.rs 路径
+  python3 - "$1" <<"PYSUB"
+import glob, pathlib, re, sys
+src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+tops = set(re.findall(r'^        "([a-z][a-z0-9-]*)"(?:\s*\|\s*"[^"]+")*\s*=>', src, re.M))
+if not tops:
+    print("__EMPTY_SUBCMD__")
+    raise SystemExit(2)
+import os
+files = sorted(glob.glob("docs/user/*.md"))
+files += [f for f in os.environ.get("DOC_FLAGS_USERDOC_EXTRA", "").split(os.pathsep) if f]
+if not files:
+    print("__EMPTY_USERDOC__")
+    raise SystemExit(2)
+pat = re.compile(r"soxbot\s+([A-Za-z][A-Za-z0-9_-]*)")
+bad = []
+for f in files:
+    for i, line in enumerate(pathlib.Path(f).read_text(encoding="utf-8", errors="ignore").split("\n"), 1):
+        for m in pat.findall(line):
+            if m.startswith("-"):
+                continue
+            if m not in tops:
+                bad.append("%s:%d: soxbot %s" % (f, i, m))
+for b in bad:
+    print("badsub: " + b)
+print("__SUBCMD__%d__TOP__%d__" % (len(bad), len(tops)))
+PYSUB
+}
+
 run_check() { # $1 = args.rs 路径
   local kf tmp out rc violations nfiles nflags nhits count
   kf="$(mktemp -t docflags)"
@@ -262,10 +304,30 @@ run_check() { # $1 = args.rs 路径
     printf 'doc-flags: 文档相对链接断裂=%s\n' "${mdlinks:-0}"
   fi
 
+  # 子命令存在性（第四判据，见 subcmd_check）——`DOC_FLAGS_SKIP_SUBCMD=1` 可隔离。
+  local badsubs=0 subtop=?
+  if [ "${DOC_FLAGS_SKIP_SUBCMD:-0}" != "1" ]; then
+    local subout
+    subout="$(subcmd_check "$1" 2>&1)"
+    case "$subout" in
+      *__EMPTY_SUBCMD__*) printf 'doc-flags: args.rs 顶层子命令抽取为空 → fail-closed\n'; return 2 ;;
+      *__EMPTY_USERDOC__*) printf 'doc-flags: docs/user/*.md 不存在 → fail-closed\n'; return 2 ;;
+    esac
+    badsubs="$(printf '%s\n' "$subout" | sed -n 's/.*__SUBCMD__\([0-9]*\)__.*/\1/p' | head -1)"
+    subtop="$(printf '%s\n' "$subout" | sed -n 's/.*__TOP__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${badsubs:-0}" -gt 0 ]; then
+      printf 'doc-flags: 用户手册写了不存在的子命令（%s 处）：\n' "$badsubs"
+      printf '%s\n' "$subout" | grep '^badsub: ' | sed 's/^badsub: /  /'
+    fi
+    printf 'doc-flags: 用户手册子命令越界=%s（args.rs 顶层子命令 %s 个）\n' \
+      "${badsubs:-0}" "${subtop:-?}"
+  fi
+
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
   [ "${adrdead:-0}" -eq 0 ] || return 1
   [ "${mdlinks:-0}" -eq 0 ] || return 1
+  [ "${badsubs:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -346,7 +408,26 @@ if [ "$MODE" = "--self-negative" ]; then
     *__MDLINK__1__*) : ;;
     *) printf 'doc-flags 负例自检失效：注入 1 条断链但计数不是 1\n%s\n' "$md_neg"; exit 1 ;;
   esac
-  printf 'doc-flags 负例自检通过（注入未知旗标被检出 + 已知旗标不误报 + 未登记 ADR 被检出 + 死链被检出 + 文档断链被检出）\n'
+  # ⑧ 子命令存在性判据的反假：造一份含伪子命令的手册 ⇒ 必须报 badsub 并指名。
+  #    用 `DOC_FLAGS_USERDOC_EXTRA` 注入（不碰真树）。
+  probe3="$TMPD/probe-sub.md"
+  printf 'soxbot nosuchsub --go\nsoxbot doctor\n' > "$probe3"
+  sub_neg="$(DOC_FLAGS_USERDOC_EXTRA="$probe3" subcmd_check "$ARGS_RS" 2>&1 || true)"
+  if ! printf '%s\n' "$sub_neg" | grep -q 'nosuchsub'; then
+    printf 'doc-flags 负例自检失效：注入伪子命令却未被 subcmd_check 检出\n'
+    printf '%s\n' "$sub_neg"
+    exit 1
+  fi
+  case "$sub_neg" in
+    *__SUBCMD__1__*) : ;;
+    *) printf 'doc-flags 负例自检失效：注入 1 条伪子命令但计数不是 1\n%s\n' "$sub_neg"; exit 1 ;;
+  esac
+  #    正向对照：真实 `soxbot doctor` 不误报。
+  if printf '%s\n' "$sub_neg" | grep -q 'soxbot doctor'; then
+    printf 'doc-flags 负例自检失效：真实子命令 doctor 被误报\n'
+    exit 1
+  fi
+  printf 'doc-flags 负例自检通过（注入未知旗标被检出 + 已知旗标不误报 + 未登记 ADR 被检出 + 死链被检出 + 文档断链被检出 + 伪子命令被检出）\n'
   exit 0
 fi
 
