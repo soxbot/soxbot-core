@@ -6158,6 +6158,8 @@ catalog! { Key:
  /// 回放中发现未完成 Run（E5 `interrupted`）：如实告知「上次进程退出时这轮未交付，未自动续跑」。
  TuiInterruptedResume = { zh: "⚠ 本会话有 {} 轮 Run 在上次进程退出时被中断（已标记 interrupted，未自动续跑）——如需继续，请重新发送任务。\n", en: "⚠ {} run(s) of this session were interrupted when the previous process exited (marked interrupted, not auto-resumed) — resend the task to continue.\n", ja: "⚠ このセッションには前回プロセス終了時に中断された Run が {} 件あります（interrupted とマーク済み、自動再開なし）——続けるにはタスクを再送信してください。\n" },
  /// 回放未配对的 `tool.call.started`（进程退出时工具未收尾）：渲染为「已中断」而非「执行中」。
+ TuiSubagentInterrupted = { zh: "已中断", en: "interrupted", ja: "中断" },
+ TuiSubagentRunning = { zh: "运行中", en: "running", ja: "実行中" },
  TuiToolInterrupted = { zh: "（已中断：进程退出时工具未收尾，无结果）", en: "(interrupted: process exited before the tool finished; no result)", ja: "（中断：プロセス終了時にツール未完了、結果なし）" },
  TuiThemeApplied = { zh: "✔ {}\n（已生效）\n", en: "✔ {}\n(applied)\n", ja: "✔ {}\n（反映済み）\n" },
  TuiThemeHotFail = { zh: "⚠ {}；热生效失败：{}\n（下次启动生效）\n", en: "⚠ {}; hot-reload failed: {}\n(takes effect on next start)\n", ja: "⚠ {}; ホット反映失敗: {}\n（次回起動時に反映）\n" },

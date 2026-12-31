@@ -61,9 +61,8 @@ ADR-142 §4 登记的边界：
 
 ## 4. 不做 / 边界（如实记）
 
-- **子代理 / 后台任务在协议回放里仍不显示**（`from_run_events` 不建块，与 `from_journal`
-  同口径）——要在历史里显示得另立块类型（`TuiDocument` 无 `Subagent`/`BgTask` 块）。
-  ADR-142 的**文本行版**（`replay_text_lines`）**有**这些行 —— 两条路径的取舍已登记。
+- ~~子代理 / 后台任务在协议回放里仍不显示~~（**ADR-145 已做**：`TuiDocument` 增
+  `Subagent` / `BgTask` 块，两条回放路径能力对等）。
 - **`-c/--continue` 对 daemon 侧会话找不到**（scope 过滤 + `cwd=NULL`，ADR-140 §2.2）未改。
 - 其余 #232 剩余：`run_once_in_session(` 仍 5 处（棘轮 ≤5，ADR-138）·
   `session.delete` 仍 `UNSUPPORTED` · `ArtifactCreated` 缺产物登记能力。

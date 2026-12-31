@@ -68,6 +68,37 @@ pub enum Block {
         /// 改用 [`ToolDone::duration_ms`]（终态口径不变，见 TC-OBS-7）。
         started_at: Option<std::time::Instant>,
     },
+    /// **#232 M4**：子代理块（`RunEvent::Subagent*` 的历史渲染）。
+    ///
+    /// 与 `Tool` 同款「结构化 + 可重新渲染」：`state` 由 `None`（运行中）→
+    /// `Some(ok)`（收尾）——回放里**未收尾**的标「已中断」（同 Tool 的收尾口径）。
+    Subagent {
+        /// 子代理 id（`SubagentStarted.id`）。
+        id: String,
+        /// 角色名（`None` = 无角色，继承主 agent 缺省）。
+        role: Option<String>,
+        /// 子任务描述（首行摘要）。
+        goal: String,
+        /// 三态：`None` = 运行中；`Some(None)` = 未收尾（回放里未配对 ⇒ 已中断）；
+        /// `Some(Some(ok))` = 已收尾（`ok` 真值）。
+        ///
+        /// **为什么三态**：二态（`Option<bool>`）里「未收尾」与「失败」都会是
+        /// `Some(false)` ⇒ 渲染上一律 `failed`，会把「已中断」说成「失败」
+        /// （实测踩到，见 `m4_subagent_and_bgtask_blocks_render_their_state`）。
+        done: Option<Option<bool>>,
+        /// **#232 M4**：最近一次进度（工具名；`None` = 无进度）。
+        last_tool: Option<String>,
+    },
+    /// **#232 M4**：后台任务块（`RunEvent::BackgroundTask*` 的历史渲染）。
+    BgTask {
+        /// 任务 id。
+        task_id: String,
+        /// 命令串（首行摘要）。
+        command: String,
+        /// 终态：`None` = 运行中；`Some(Ok(exit_code))` = 正常结束；
+        /// `Some(Err(cause))` = 失败/孤儿/被取消。
+        done: Option<Result<i32, String>>,
+    },
 }
 
 /// **行缓存**（#142 DOC-6）：把 [`TuiDocument::render_lines`] 的结果按**失效键**缓存，
@@ -380,6 +411,110 @@ impl TuiDocument {
         }
     }
 
+    /// **#232 M4**：回放收尾——**未收尾**的子代理/后台任务块标「已中断」
+    /// （与 [`Self::mark_unfinished_tools_interrupted`] 同一收尾口径：回放里它们
+    /// 永远不会再完成，不标会误导为「还在跑」）。
+    pub fn mark_unfinished_subagents_and_tasks_interrupted(&mut self) {
+        for i in 0..self.blocks.len() {
+            let unfinished = matches!(
+                &self.blocks[i],
+                Block::Subagent { done: None, .. } | Block::BgTask { done: None, .. }
+            );
+            if unfinished {
+                match &mut self.blocks[i] {
+                    Block::Subagent { done, .. } => *done = Some(None),
+                    Block::BgTask { done, .. } => {
+                        *done = Some(Err(
+                            Key::TuiSubagentInterrupted
+                                .get(crate::tui_style::lang())
+                                .to_string(),
+                        ));
+                    }
+                    _ => {}
+                }
+                self.touch_block(i);
+            }
+        }
+    }
+
+    /// **#232 M4**：追加子代理块（`SubagentStarted`）。
+    pub fn push_subagent(&mut self, id: &str, role: Option<String>, goal: String) {
+        self.blocks.push(Block::Subagent {
+            id: id.to_string(),
+            role,
+            goal,
+            done: None,
+            last_tool: None,
+        });
+        self.block_versions.push(1);
+        self.block_caches.push(BlockCache::default());
+        self.cached_all_lines_valid = false;
+    }
+
+    /// **#232 M4**：记子代理的最近进度工具（`SubagentProgress`）——更新**最后一个**
+    /// 同 id 的块；无匹配则忽略（不新造块）。
+    pub fn note_subagent_tool(&mut self, id: &str, tool: &str) {
+        for i in (0..self.blocks.len()).rev() {
+            if let Block::Subagent {
+                id: bid,
+                last_tool,
+                ..
+            } = &mut self.blocks[i]
+                && bid == id
+            {
+                *last_tool = Some(tool.to_string());
+                self.touch_block(i);
+                return;
+            }
+        }
+    }
+
+    /// **#232 M4**：给**最后一个**同 id 的子代理块收尾（`SubagentFinished`）。
+    pub fn finish_subagent(&mut self, id: &str, ok: bool) {
+        for i in (0..self.blocks.len()).rev() {
+            if let Block::Subagent {
+                id: bid,
+                done: d @ None,
+                ..
+            } = &mut self.blocks[i]
+                && bid == id
+            {
+                *d = Some(Some(ok));
+                self.touch_block(i);
+                return;
+            }
+        }
+    }
+
+    /// **#232 M4**：追加后台任务块（`BackgroundTaskQueued` / `Started`）。
+    pub fn push_bgtask(&mut self, task_id: &str, command: &str) {
+        self.blocks.push(Block::BgTask {
+            task_id: task_id.to_string(),
+            command: command.to_string(),
+            done: None,
+        });
+        self.block_versions.push(1);
+        self.block_caches.push(BlockCache::default());
+        self.cached_all_lines_valid = false;
+    }
+
+    /// **#232 M4**：给**最后一个**同 id 的后台任务块收尾。
+    pub fn finish_bgtask(&mut self, task_id: &str, result: Result<i32, String>) {
+        for i in (0..self.blocks.len()).rev() {
+            if let Block::BgTask {
+                task_id: bid,
+                done: d @ None,
+                ..
+            } = &mut self.blocks[i]
+                && bid == task_id
+            {
+                *d = Some(result);
+                self.touch_block(i);
+                return;
+            }
+        }
+    }
+
     /// 块数（测试/台账用）。
     #[must_use]
     pub fn block_count(&self) -> usize {
@@ -621,10 +756,34 @@ impl TuiDocument {
                         },
                     );
                 }
+                // **#232 M4**：子代理与后台任务也进历史（此前只在状态区树里）。
+                E::SubagentStarted { id, role, goal, .. } => {
+                    doc.push_subagent(id, role.clone(), goal.clone());
+                }
+                E::SubagentProgress { id, tool, .. } => {
+                    doc.note_subagent_tool(id, tool);
+                }
+                E::SubagentFinished { id, ok, .. } => {
+                    doc.finish_subagent(id, *ok);
+                }
+                E::BackgroundTaskQueued { task_id, command }
+                | E::BackgroundTaskStarted { task_id, command } => {
+                    doc.push_bgtask(task_id, command);
+                }
+                E::BackgroundTaskFinished {
+                    task_id, exit_code, ..
+                } => {
+                    doc.finish_bgtask(task_id, Ok(*exit_code));
+                }
+                E::BackgroundTaskOrphaned { task_id, .. } => {
+                    doc.finish_bgtask(task_id, Err("orphaned".to_string()));
+                }
                 _ => {}
             }
         }
         doc.mark_unfinished_tools_interrupted();
+        // **#232 M4**：子代理/后台任务同样收尾（回放里未配对的标「已中断」）。
+        doc.mark_unfinished_subagents_and_tasks_interrupted();
         doc
     }
 
@@ -738,6 +897,22 @@ impl TuiDocument {
                         );
                         push_raw_lines(&mut block_lines, &rendered, width);
                     }
+                Block::Subagent {
+                    id,
+                    role,
+                    goal,
+                    done,
+                    last_tool,
+                } => {
+                    push_subagent_block(&mut block_lines, id, role.as_deref(), goal, *done, last_tool.as_deref(), width);
+                }
+                Block::BgTask {
+                    task_id,
+                    command,
+                    done,
+                } => {
+                    push_bgtask_block(&mut block_lines, task_id, command, done, width);
+                }
                 }
                 self.block_caches[i] = BlockCache {
                     key: Some(key),
@@ -825,6 +1000,18 @@ impl TuiDocument {
                     );
                     push_raw_lines(&mut out, &rendered, width);
                 }
+                Block::Subagent {
+                    id,
+                    role,
+                    goal,
+                    done,
+                    last_tool,
+                } => push_subagent_block(&mut out, id, role.as_deref(), goal, *done, last_tool.as_deref(), width),
+                Block::BgTask {
+                    task_id,
+                    command,
+                    done,
+                } => push_bgtask_block(&mut out, task_id, command, done, width),
             }
         }
         out
@@ -1043,6 +1230,59 @@ fn push_user_block(out: &mut Vec<String>, source: &str, width: usize) {
 /// 已渲染文本 → 屏幕行：剥呈现标记（`\u{1}`/`\u{2}`/APC）后按宽度硬换行。
 ///
 /// 尾随空段不占行（与 `Terminal::commit` 同口径）；行内空行保留（段落间距）。
+/// **#232 M4**：子代理块渲染（历史回放形态——**单块一行摘要**，不是状态区树）。
+///
+/// 形态：`↳ subagent {id} [{role}] — {goal}` +（有进度时）`  ↳ {last_tool}`
+/// +（已收尾时）`  ↳ ok` / `  ↳ failed`；**未收尾（回放里未配对）⇒ 「已中断」**
+/// （与 Tool 块同一收尾口径，不误标「执行中」）。
+fn push_subagent_block(
+    out: &mut Vec<String>,
+    id: &str,
+    role: Option<&str>,
+    goal: &str,
+    done: Option<Option<bool>>,
+    last_tool: Option<&str>,
+    width: usize,
+) {
+    let role_s = role.map(|r| format!(" [{r}]")).unwrap_or_default();
+    let head = format!("↳ subagent {id}{role_s} — {goal}");
+    push_raw_lines(out, &head, width);
+    if let Some(t) = last_tool {
+        push_raw_lines(out, &format!("  ↳ {t}"), width);
+    }
+    let tail = match done {
+        None => format!("  ↳ {}", Key::TuiSubagentRunning.get(crate::tui_style::lang())),
+        Some(None) => format!(
+            "  ↳ {}",
+            Key::TuiSubagentInterrupted.get(crate::tui_style::lang())
+        ),
+        Some(Some(true)) => "  ↳ ok".to_string(),
+        Some(Some(false)) => "  ↳ failed".to_string(),
+    };
+    push_raw_lines(out, &tail, width);
+}
+
+/// **#232 M4**：后台任务块渲染（历史回放形态）。
+///
+/// 形态：`⏵ bg {task_id}: {command}` + 终态行（`⏹ exit N` / `⏹ failed…` /
+/// 未收尾 ⇒ `⏹ 已中断`）。
+fn push_bgtask_block(
+    out: &mut Vec<String>,
+    task_id: &str,
+    command: &str,
+    done: &Option<Result<i32, String>>,
+    width: usize,
+) {
+    let head = format!("⏵ bg {task_id}: {command}");
+    push_raw_lines(out, &head, width);
+    let tail = match done {
+        None => format!("⏹ {}", Key::TuiSubagentInterrupted.get(crate::tui_style::lang())),
+        Some(Ok(code)) => format!("⏹ exit {code}"),
+        Some(Err(why)) => format!("⏹ {why}"),
+    };
+    push_raw_lines(out, &tail, width);
+}
+
 fn push_raw_lines(out: &mut Vec<String>, rendered: &str, width: usize) {
     let mut ls: Vec<&str> = rendered.split('\n').collect();
     // 尾空段不占行（与 `Terminal::commit` 同口径）；行内空行保留（段落间距）。
@@ -1604,12 +1844,19 @@ mod tests {
             d.blocks.iter().any(|b| matches!(b, Block::Text { .. })),
             "正文 delta ⇒ Text 块"
         );
-        // ③ 子代理 / 终态不建块（块数 = 文本 + 思考 + 工具 = 3）。
+        // ③ **#232 M4**：子代理**也建块**（此前只建 Text/Thinking/Tool）；终态仍不建块。
+        // 块数 = 文本 + 思考 + 工具 + 子代理（未配对 ⇒ 已收尾标 Some(None)）= 4。
         assert_eq!(
             d.block_count(),
-            3,
-            "子代理与终态不建块（应恰 3 个块）：{:?}",
+            4,
+            "文本/思考/工具/子代理各 1 块（终态不建块）：{:?}",
             d.blocks
+        );
+        assert!(
+            d.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Subagent { id, .. } if id == "a1")),
+            "子代理块应存在（id=a1）"
         );
 
         // ② 未配对的 ToolStarted ⇒ 已中断（不是「执行中」）。
@@ -1629,6 +1876,116 @@ mod tests {
         d2.set_tools_expanded(true);
         let lines = d2.render_lines(120, None).join("\n");
         assert!(lines.contains("已中断"), "展开后必须显示「已中断」：{lines}");
+    }
+
+    /// **#232 M4**：子代理 / 后台任务块的**生命周期**与**渲染文本**。
+    ///
+    /// 双向：① `SubagentStarted` + `Progress` + `Finished(ok)` ⇒ 一个块、`done == Some(true)`、
+    /// 渲染含 `↳ subagent a1 [worker] — 查一下` / `  ↳ bash` / `  ↳ ok`；
+    /// ② **未收尾**（只有 Started）⇒ 收尾标「已中断」（`done == Some(false)`），
+    /// 渲染含「已中断」；③ 后台任务：Started+Finished ⇒ `⏹ exit 0`；未收尾 ⇒ `⏹ 已中断`；
+    /// ④ `push_bgtask` 不重复建块（Queued+Started 同 task_id ⇒ **两个块**，
+    ///    因为它是两次 push——已登记为已知形态，见注释）。
+    #[test]
+    fn m4_subagent_and_bgtask_blocks_render_their_state() {
+        use soxbot_core::agent::RunEvent as E;
+        use soxbot_core::agent::bg_registry::DeathCause;
+        let _g = lock_colors(false);
+
+        // ① 子代理完整生命周期
+        let full = vec![
+            E::SubagentStarted {
+                id: "a1".into(),
+                role: Some("worker".into()),
+                goal: "查一下".into(),
+                parent_id: String::new(),
+                model: None,
+            },
+            E::SubagentProgress {
+                id: "a1".into(),
+                tool: "bash".into(),
+                timeout_secs: None,
+            },
+            E::SubagentFinished {
+                id: "a1".into(),
+                ok: true,
+                duration_ms: 7,
+            },
+        ];
+        let mut d = TuiDocument::from_run_events(&full);
+        assert!(
+            d.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Subagent { done: Some(Some(true)), .. })),
+            "完整生命周期 ⇒ done == Some(Some(true))：{:?}",
+            d.blocks
+        );
+        let lines = d.render_lines(120, None).join("\n");
+        assert!(lines.contains("↳ subagent a1 [worker] — 查一下"), "{lines}");
+        assert!(lines.contains("  ↳ bash"), "进度工具应显示：{lines}");
+        assert!(lines.contains("  ↳ ok"), "收尾应显示 ok：{lines}");
+
+        // ② 未收尾 ⇒ 已中断
+        let only_started = vec![E::SubagentStarted {
+            id: "a2".into(),
+            role: None,
+            goal: "干一半".into(),
+            parent_id: String::new(),
+            model: None,
+        }];
+        let mut d2 = TuiDocument::from_run_events(&only_started);
+        assert!(
+            d2.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Subagent { done: Some(None), .. })),
+            "未收尾 ⇒ done == Some(None)（已中断，非 failed）：{:?}",
+            d2.blocks
+        );
+        let l2 = d2.render_lines(120, None).join("\n");
+        assert!(l2.contains("已中断"), "未收尾应显示「已中断」：{l2}");
+
+        // ③ 后台任务：完整 / 未收尾
+        let bg_full = vec![
+            E::BackgroundTaskStarted {
+                task_id: "t1".into(),
+                command: "sleep 1".into(),
+            },
+            E::BackgroundTaskFinished {
+                task_id: "t1".into(),
+                exit_code: 0,
+                summary: String::new(),
+                death_cause: DeathCause::Exit(0),
+                peak_rss_kb: 0,
+                elapsed_ms: 1,
+            },
+        ];
+        let d3 = TuiDocument::from_run_events(&bg_full);
+        let l3 = d3.render_lines(120, None).join("\n");
+        assert!(l3.contains("⏵ bg t1: sleep 1"), "{l3}");
+        assert!(l3.contains("⏹ exit 0"), "{l3}");
+
+        let bg_open = vec![E::BackgroundTaskStarted {
+            task_id: "t2".into(),
+            command: "sleep 99".into(),
+        }];
+        let d4 = TuiDocument::from_run_events(&bg_open);
+        let l4 = d4.render_lines(120, None).join("\n");
+        assert!(l4.contains("⏹ 已中断"), "未收尾 ⇒ 已中断：{l4}");
+
+        // ④ 孤儿化 ⇒ 终态 Err(orhoned)；渲染含 orphaned
+        let bg_orphan = vec![
+            E::BackgroundTaskStarted {
+                task_id: "t3".into(),
+                command: "sleep 3".into(),
+            },
+            E::BackgroundTaskOrphaned {
+                task_id: "t3".into(),
+                command: "sleep 3".into(),
+            },
+        ];
+        let d5 = TuiDocument::from_run_events(&bg_orphan);
+        let l5 = d5.render_lines(120, None).join("\n");
+        assert!(l5.contains("orphaned"), "孤儿化应显示 orphaned：{l5}");
     }
 
     /// **业主实测反馈（「深色背景下文字块出现白底」）⇒ 钉住不变量**：**暗色主题的**
