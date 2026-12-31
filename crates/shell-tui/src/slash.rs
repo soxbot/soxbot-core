@@ -1,11 +1,11 @@
 //! 斜杠命令解析：输入行 → `(SlashAction, args)`。
 //!
-//! M1a §4.7 子集 12 个（裁定 #6）；M1c 批 A（#106 S4）扩至 **23**（会话族/任务面/诊断面）。
-//! 带参命令（/fork /name /cancel /export /import /resume 等）以 **raw 余串** 携带参数
+//! 命令表见 [`COMMANDS`]（**53 条**，编译期常量即补全真源）。带参命令
+//!（/fork /name /cancel /export /import /resume 等）以 **raw 余串** 携带参数
 //!（`Command(action, args)`，args=trim 后余串，可空）——多词标题/路径不丢真。
 //!
-//! TUI 内建处理 `/quit`；其余 Action 交上层 handler（T9/T12 接线，M1a 未接线
-//! 命令回显提示）。未知命令 ⇒ 错误 + 可用清单。
+//! 本模块只做**解析**（无 IO）；动作由上层 handler 分派（`cli::tui_session`）。
+//! 未知命令 ⇒ 错误 + 可用清单。
 
 /// 斜杠命令动作（§4.7 子集）。
 #[derive(Debug, Clone, PartialEq, Eq)]

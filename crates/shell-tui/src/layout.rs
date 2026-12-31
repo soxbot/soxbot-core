@@ -15,8 +15,12 @@
 //! - 状态区行数 = 树实际绘制行数（**M2 起不再含上方分隔空行**——树紧贴下边框，
 //!   下边框即视觉分隔），由 [`crate::status_area::MAX_LINES`] 自封顶；
 //!   本表仅登记上限口径镜像；
-//! - 正文保底 4 行（M4 折叠规则启用，暂未生效）；
-//! - 淡出阈值 30s（M3 启用，暂未生效）。
+//! - 正文保底 4 行（[`LayoutSpec::BODY_MIN_LINES`]——**已生效**：`render::build_frame`
+//!   在 reserved 把正文挤到低于此值时折叠状态区）；
+//! - 淡出阈值 30s（[`LayoutSpec::SHELL_TASK_RETAIN_SECS`]——**已生效**：
+//!   `cli::tui_session` 的 `ShellToolTracker` 按它收走已完成节点）；
+//! - 小屏阈值 14 行（[`LayoutSpec::SMALL_SCREEN_MIN`]——**已生效**：低于此值
+//!   状态树 / events / hint 让位，只留统计行 + 输入框 + footer）。
 
 /// reserved 基数（M2 现行）：输入框上边框 1 + 下边框 1 + token 统计行 1 + footer 1。
 pub const FRAME_BASE_LINES: usize = 4;
@@ -55,7 +59,8 @@ impl FrameBudget {
 }
 
 impl LayoutSpec {
-    /// 正文活动区保底可见行数（M4 折叠规则启用；M1 仅登记——不改行为）。
+    /// 正文活动区保底可见行数（`render::build_frame` 在 reserved 挤掉正文到低于此值时
+    /// 折叠状态区——已生效）。
     pub const BODY_MIN_LINES: usize = 4;
     /// 状态区（subagent / shell 任务树）行数上限口径（**真源** =
     /// [`crate::status_area::MAX_LINES`]，此处登记镜像值供 layout 预算引用）。

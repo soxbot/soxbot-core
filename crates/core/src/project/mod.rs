@@ -11,7 +11,9 @@
 //! - `store`（#230）：**落盘面**——Project Memory 与 Session 归属的 SQLite 存储（#230 起 v4；
 //!   现随 #233 到 v5）、
 //!   OCC 落盘、旧会话登记为未归属。
-//! - 后续：T10 CLI/TUI 最小表面（接线，见 #231）。
+//! - 接线面（#231）：`soxbot project [status|policy]` 诊断子命令、`/project` 斜杠命令、
+//!   层 5 由 `plan_context` 驱动、`Hold → WakeRecord`、`sweep_wait::Escalate → classify`、
+//!   `resolve_policy` 接进 `agent::run`。**已落地**。
 
 /// 模块名（`core::lib::EXTRA_MODULES` 同款惯例）。
 pub const NAME: &str = "project";
