@@ -60,9 +60,9 @@ ADR-141 §4 登记的能力差：
 
 ## 4. 不做 / 边界（如实记）
 
-- **协议回放是「文本行」形态**，**不是** `TuiDocument` 富块（工具块可折叠、thinking
-  背景块等）——本地 journal 回放仍走 `replay_session` → `TuiDocument`。要完全对齐需
-  把 `replay_text_lines` 换成「`RunEvent` → `TuiDocument`」的两段式（本轮未做）。
+- ~~协议回放是「文本行」形态~~（**ADR-143 已做**：`TuiDocument::from_run_events` 两段式，
+  与本地 journal 回放同一套块模型）。**`replay_text_lines` 仍保留**（纯文本行版，且它
+  **有**子代理/后台任务行——`TuiDocument` 侧不建这些块）。
 - **回落路径仍在**：连不上 daemon / 空批次 ⇒ 本地 journal 回放（ADR-141 §2.3）。
 - **`-c/--continue` 对 daemon 侧会话找不到**（scope 过滤 + `cwd=NULL`，ADR-140 §2.2）未改。
 - 其余 #232 剩余：`run_once_in_session(` 仍 5 处（棘轮 ≤5，ADR-138）· `session.delete`

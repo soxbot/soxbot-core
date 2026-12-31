@@ -435,6 +435,33 @@ pub fn fetch_replay_lines(
     Ok((replay_text_lines(&replayed), 0))
 }
 
+/// **#232 M4**：协议模式下**重开 TUI** 时经 `EventsResume` 取回放批次 → **两段式**
+/// 建 [`crate::tui_document::TuiDocument`]（与本地 journal 回放**同一套块模型**）。
+///
+/// 返回 `(doc, gap_from)`：
+/// * `doc` = 由反投影的 `RunEvent` 流建的文档（工具块**可折叠**、thinking 有背景块
+///   —— 与 [`TuiDocument::from_journal`] 同一套渲染）；`gap_from != 0` 时为空文档；
+/// * `gap_from != 0` ⇒ 回放有缺口，调用方必须显式提示。
+///
+/// 与 [`fetch_replay_lines`] 的差别：那个折成**纯文本行**（轻量、无需 `TuiDocument`），
+/// 这个建**文档**（富块）。TUI 走这个；文本行版留给不持 `TuiDocument` 的调用面。
+pub fn fetch_replay_document(
+    socket: &std::path::Path,
+) -> Result<(crate::tui_document::TuiDocument, u64), String> {
+    let mut client = crate::attach::AttachClient::connect(socket)?;
+    let (replayed, _last_seq, gap_from) = client.events_resume(0)?;
+    if gap_from != 0 {
+        return Ok((crate::tui_document::TuiDocument::new(), gap_from));
+    }
+    Ok((crate::tui_document::TuiDocument::from_run_events(&replay_events(&replayed)), 0))
+}
+
+/// **#232 M4**：回放批次逐帧 `decode` 成 `RunEvent` 流（两段式的第一段；不猜）。
+#[must_use]
+pub fn replay_events(envs: &[soxbot_protocol::v1::Envelope]) -> Vec<RunEvent> {
+    envs.iter().filter_map(decode).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

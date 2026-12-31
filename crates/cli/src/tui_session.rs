@@ -6876,18 +6876,30 @@ pub fn run_tui(
     if let Some(id) = session_cell.lock().ok().and_then(|g| g.clone())
         && info.protocol_mode
     {
-        match crate::protocol_runner::fetch_replay_lines(&paths.socket()) {
-            Ok((lines, 0)) if !lines.is_empty() => {
+        // **#232 M4**：两段式 —— 回放批次 → `RunEvent` 流 → `TuiDocument`
+        // （与本地 journal 回放**同一套块模型**：工具块可折叠、thinking 有背景块）。
+        match crate::protocol_runner::fetch_replay_document(&paths.socket()) {
+            Ok((mut replayed, 0)) if !replayed.is_empty() => {
+                let blocks = replayed.block_count();
                 let id8 = &id[..8.min(id.len())];
-                sb.push(
-                    &soxbot_core::i18n::Key::TuiRestoredHdr.render(
+                if fullscreen {
+                    doc = replayed;
+                    viewport = soxbot_shell_tui::viewport::Viewport::new();
+                    sb.push(&soxbot_core::i18n::Key::TuiReplayOk.render(
                         crate::tui_style::lang(),
-                        &[id8, &lines.len().to_string()],
-                    ),
-                );
-                for l in &lines {
-                    sb.push(l);
-                    sb.push("\n");
+                        &[&(id).to_string(), &(blocks).to_string()],
+                    ));
+                } else {
+                    sb.push(
+                        &soxbot_core::i18n::Key::TuiRestoredHdr.render(
+                            crate::tui_style::lang(),
+                            &[id8, &blocks.to_string()],
+                        ),
+                    );
+                    for line in replayed.render_lines(backend.size().0, info.home.as_deref()) {
+                        sb.push(&line);
+                        sb.push("\n");
+                    }
                 }
                 replayed_via_protocol = true;
             }

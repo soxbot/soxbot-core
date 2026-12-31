@@ -574,6 +574,60 @@ impl TuiDocument {
         doc
     }
 
+    /// **#232 M4**：由**事件流**（`RunEvent`）建文档 —— 协议回放的**两段式**第一段。
+    ///
+    /// # 为什么要有它
+    ///
+    /// 本地 journal 回放走 [`Self::from_journal`]（读 `MessageRecord`/`EventRecord`）。
+    /// 协议模式下的回放拿到的是**反投影出来的 `RunEvent` 流**（[`crate::protocol_runner::decode`]）。
+    /// 两条来源**同一套块模型**（文本 / 思考 / 工具块），所以历史渲染形态一致：
+    /// 工具块**可折叠**、thinking 有背景块 —— 而不是 ADR-142 那样的纯文本行。
+    ///
+    /// # 折法（与 `from_journal` 的 `Item::Ev` 分支同一套调用）
+    ///
+    /// * `TextDelta(t)` ⇒ `push_text`（**并入末尾文本块**，与流式增量同语义）；
+    /// * `ReasoningDelta(t)` ⇒ `push_thinking(t, 0)`（耗时 wire 不承载 ⇒ 0 = 不显示）；
+    /// * `ToolStarted{name,args}` ⇒ `push_tool(name, args, None)`；
+    /// * `ToolFinished{name,ok,summary,duration_ms}` ⇒ `finish_tool(name, ToolDone{…})`；
+    /// * `SubagentStarted/Progress/Finished` 与 `BackgroundTask*` ⇒ **不建块**（它们不是
+    ///   历史正文块，`from_journal` 也不建；要显示得另立块类型 —— 本轮不做）；
+    /// * 其余（`Finished` / `RoundStarted` / `Usage` / …）⇒ 跳过。
+    ///
+    /// 收尾调 [`Self::mark_unfinished_tools_interrupted`]——回放里未配对的
+    /// `ToolStarted` 永远不会再完成（与 `from_journal` 同一收尾口径）。
+    #[must_use]
+    pub fn from_run_events(events: &[soxbot_core::agent::RunEvent]) -> Self {
+        use soxbot_core::agent::RunEvent as E;
+        let mut doc = Self::new();
+        for ev in events {
+            match ev {
+                E::TextDelta(t) => doc.push_text(t),
+                E::ReasoningDelta(t) => doc.push_thinking(t, 0),
+                E::ToolStarted { name, args } => {
+                    doc.push_tool(name, args.clone(), None);
+                }
+                E::ToolFinished {
+                    name,
+                    ok,
+                    summary,
+                    duration_ms,
+                } => {
+                    doc.finish_tool(
+                        name,
+                        ToolDone {
+                            ok: *ok,
+                            summary: summary.clone(),
+                            duration_ms: *duration_ms,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        doc.mark_unfinished_tools_interrupted();
+        doc
+    }
+
     /// 渲染为屏幕行（宽度 `width`）：文本块走 markdown 管线，工具块走 [`crate::tool_render`]。
     ///
     /// **每行可见宽度 ≤ `width`**：备用屏禁了自动换行（`?7l`），换行必须由我们做。
@@ -1498,6 +1552,83 @@ mod tests {
             !lines.contains("已运行"),
             "不得渲染为「已运行」执行中态：{lines}"
         );
+    }
+
+    /// **#232 M4**：`from_run_events`（协议回放的两段式第二段）—— 与 `from_journal`
+    /// **同一套块模型**：文本块 / 思考块 / 工具块（可折叠）。
+    ///
+    /// 双向：① 正文 → Text 块；推理 → Thinking 块；工具 started+finished → 一个
+    /// **已收尾**的 Tool 块（`done.is_some()`）；② **未配对**的 `ToolStarted` ⇒
+    /// 收尾时标「已中断」（与 `from_journal` 同一收尾口径，不是「执行中」）；
+    /// ③ 子代理/后台任务/终态 ⇒ **不建块**（不是历史正文块）。
+    #[test]
+    fn m4_from_run_events_builds_the_same_block_model() {
+        use soxbot_core::agent::RunEvent as E;
+        let _g = lock_colors(false);
+        let events = vec![
+            E::TextDelta("正文一".into()),
+            E::ReasoningDelta("想一想".into()),
+            E::ToolStarted {
+                name: "fs_read".into(),
+                args: serde_json::json!({"path": "a.rs"}),
+            },
+            E::ToolFinished {
+                name: "fs_read".into(),
+                ok: true,
+                summary: "a.rs 正文".into(),
+                duration_ms: 12,
+            },
+            E::SubagentStarted {
+                id: "a1".into(),
+                role: Some("worker".into()),
+                goal: "查一下".into(),
+                parent_id: String::new(),
+                model: None,
+            },
+            E::Finished(soxbot_core::agent::RunOutcome::Succeeded),
+        ];
+        let d = TuiDocument::from_run_events(&events);
+        assert_eq!(d.tool_count(), 1, "工具块 1 个");
+        assert!(
+            d.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Tool { done: Some(_), .. })),
+            "配对 started/finished ⇒ 已收尾的 Tool 块：{:?}",
+            d.blocks
+        );
+        assert!(
+            d.blocks.iter().any(|b| matches!(b, Block::Thinking { .. })),
+            "推理 delta ⇒ Thinking 块"
+        );
+        assert!(
+            d.blocks.iter().any(|b| matches!(b, Block::Text { .. })),
+            "正文 delta ⇒ Text 块"
+        );
+        // ③ 子代理 / 终态不建块（块数 = 文本 + 思考 + 工具 = 3）。
+        assert_eq!(
+            d.block_count(),
+            3,
+            "子代理与终态不建块（应恰 3 个块）：{:?}",
+            d.blocks
+        );
+
+        // ② 未配对的 ToolStarted ⇒ 已中断（不是「执行中」）。
+        let unpaired = vec![E::ToolStarted {
+            name: "bash".into(),
+            args: serde_json::json!({"cmd": "cargo test"}),
+        }];
+        let d2 = TuiDocument::from_run_events(&unpaired);
+        assert!(
+            d2.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Tool { done: Some(_), .. })),
+            "未配对 ⇒ 收尾标已中断：{:?}",
+            d2.blocks
+        );
+        let mut d2 = d2;
+        d2.set_tools_expanded(true);
+        let lines = d2.render_lines(120, None).join("\n");
+        assert!(lines.contains("已中断"), "展开后必须显示「已中断」：{lines}");
     }
 
     /// **业主实测反馈（「深色背景下文字块出现白底」）⇒ 钉住不变量**：**暗色主题的**
