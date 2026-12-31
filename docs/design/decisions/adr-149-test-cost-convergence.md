@@ -87,10 +87,19 @@
 ## 5. 待验证
 
 - 专用测试机是否已在跑 `test-machine-loop.sh`（脚本已就位；启动由业主定）。
-- `scoped` 的「多过滤串」路径尚未实跑验证（本轮按业主指示**不跑测试**，仅 `--dry-run` 验形）。
-  下次轻轨改两个同包文件时可确认：`--dry-run` 应打印两行 `cargo test -p <pkg> <mod>`。
-- `--lib` / `--test <name>` / `--bin <name>` 三条收窄同样只验了 `--dry-run` 形态（**未实跑**）。
-  已验的 dry-run 形态（`--files` 单文件）：
+- `scoped` 的「多过滤串」路径**已实跑验证**（2026-12-31）：
+  `bash scripts/test-scoped.sh --files "crates/host/src/lib.rs crates/core/tests/issue229_negative.rs"`
+  ⇒ 0.22s、`test-scoped: PASS`，两个 target 分别跑（`-p soxbot-host --lib` 2 passed、
+  `-p soxbot-core --test issue229_negative` 12 passed）。
+- `--lib` / `--test <name>` / `--bin <name>` 三条收窄**已实跑补齐证据**（2026-12-31，增量编译）：
+
+  | 命令 | 结果 | 墙钟 |
+  | --- | --- | --- |
+  | `cargo test -p soxbot-core --test issue229_negative` | **12 passed / 0 failed** | 4.1s |
+  | `cargo test -p soxbot-cli --bin soxbot` | **3 passed / 0 failed**（整包是 700+） | 10.7s |
+  | `cargo test -p soxbot-host --lib` | **2 passed / 0 failed**，且只跑 1 个 target（`unittests src/lib.rs`，`grep -c Running` = 1） | 6.4s |
+
+  dry-run 形态（`--files` 单文件）也已验：
   | 改动文件 | 打印的 cargo 命令 |
   | --- | --- |
   | `crates/core/src/lib.rs` | `cargo test -p soxbot-core --lib` |

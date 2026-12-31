@@ -61,6 +61,6 @@ printf: usage: printf [-v var] format [arguments]
 
 - **专用测试机现在能真正跑一轮**（脏树守卫不再被 `outbox/` 卡住），但**仍需业主在机器上启动**
   （`bash scripts/test-machine-loop.sh`；本机当前没有该循环进程，`ps` 实测无）。
-- 本轮**没有**在本机跑全量（业主裁定：不要浪费他的时间）。ADR-149 §5 的「待验证」保留：
-  `--lib`/`--test`/`--bin` 三条收窄仍只验了 `--dry-run` 形态。
+- 本轮**没有**在本机跑全量（业主裁定：不要浪费他的时间）。ADR-149 §5 的「待验证」中
+  `--lib`/`--test`/`--bin` 三条收窄**已实跑补齐**（见 ADR-149 §5 表：12 / 3 / 2 passed）。
 - 一份 12-30 的 SKIPPED 日志仍在 `target/test-machine/`（历史事实，不删）。
