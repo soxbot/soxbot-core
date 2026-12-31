@@ -415,8 +415,11 @@ gates_for_path() {
   case "${path}" in
   # doc-flags（业主 2026-12）：文档履约面——文档里 `soxbot <flag>` 的承诺必须真存在。
   #   触发面 = 文档（*.md）+ 解析器（args.rs）任一边变更（二者失配才会红）；
+  #   **proto/*** 也挂（ADR-176 第五判据：`Envelope.oneof body` 成员 ⇄
+  #   `docs/schema/protocol/messages.md` 锚点双向对齐——只改 proto 不改 md 时
+  #   正是该判据的失败面，不挂就等于判据漏掉一半触发面）。
   #   不进 GATES_ALL（同 i18n/capability-matrix 先例）。
-  *.md | crates/cli/src/args.rs) acc="${acc} doc-flags" ;;
+  *.md | crates/cli/src/args.rs | proto/*) acc="${acc} doc-flags" ;;
   esac
   printf '%s' "${acc}" | tr -s ' ' | sed 's/^ //; s/ $//'
 }
@@ -680,7 +683,7 @@ assert_case() { # $1=例名 $2=文件列表 $3=期望 contract_check $4=期望 g
 }
 
 printf 'INFO  self-test：逐例逐项比对\n'
-assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'scoped,conformance,ci-check' '1'
+assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'scoped,conformance,ci-check,doc-flags' '1'
 assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'scoped,ci-check,i18n' '1'
 assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check,doc-flags' '1'
 assert_case '④无改动' '' '0' 'none' '0'

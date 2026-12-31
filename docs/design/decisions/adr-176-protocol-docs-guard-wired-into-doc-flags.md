@@ -44,8 +44,11 @@ ADR-156 §4 也登记过「这 15 条改动前就缺锚点」，但当时只是�
 - 直接调 `scripts/check-protocol-docs.sh`，把 rc 归纳进 `run_check` 的失败条件；
 - 输出行 `doc-flags: 协议 IDL ⇄ messages.md 锚点对齐 OK`（失败时打印 rc 并点名缺失成员）；
 - 可用 `DOC_FLAGS_SKIP_PROTO=1` 隔离；
-- 触发面跟着既有 `doc-flags` 规则：**`*.md` | `crates/cli/src/args.rs`** —— 注意 `proto/*` 本身
-  不在内（改 proto 时由 `conformance` 兜），这是本轮**未扩**的一处。
+- 触发面扩到 **`*.md` | `crates/cli/src/args.rs` | `proto/*`** —— `proto/*` 原本**不在**触发面
+  （改 proto 由 `conformance` 兜），但第五判据的判定对象正是「proto 成员 ⇄ md 锚点」，
+  只改 proto 不改 md 恰是它的失败面 ⇒ 不挂等于漏掉一半触发面。已加进 `gates_for_path`，
+  并把 self-test 用例 ①（proto）的期望从 `scoped,conformance,ci-check` 改为
+  `scoped,conformance,ci-check,doc-flags`；`--self-test` **28/28** 仍全过。
 
 **反假守卫（R3）**：`--self-negative` 从 9 臂扩到 **10 臂**——新增 ⑩：临时删掉
 `### ArtifactsList` 锚点 ⇒ 断言 `protocol_docs_check` 报 `__PROTODOC__2__` 且**指名**
