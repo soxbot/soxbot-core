@@ -124,7 +124,9 @@ discovery → 项 → `plan_context`，**不再自己排版**）。因此：
 - **仍未做（诚实登记）**：
   - `EffectivePolicy.approval` / `model` / `role` **未接**进闸门或选模（只读它们的诊断面）；
     接线这些会改审批行为，按 #231 §7 的风险表属「中/高」，需单独裁定。
-  - `/view-prompt` 的**层 5 字节**仍不含 provenance（裁定 3）；带 provenance 的实发形态见
-    `ContextPlan::render_injected`，尚未接进 TUI 的 `/view-prompt` 输出。
-  - `soxbot project status` 的库面（读 `project_memory` / `session_bindings`）未接——
-    目前只报判定层阈值与枚举。
+  - ~~`/view-prompt` 的**层 5 字节**仍不含 provenance（裁定 3）；带 provenance 的实发形态见
+    `ContextPlan::render_injected`，尚未接进 TUI 的 `/view-prompt` 输出。~~
+    → **已做**（ADR-117）：层 5 改由 `render_injected` 出字节（**唯一渲染器**），provenance 行进实发。
+  - ~~`soxbot project status` 的库面（读 `project_memory` / `session_bindings`）未接——
+    目前只报判定层阈值与枚举。~~
+    → **已做**（ADR-118）：`ProjectStore::read_snapshot`（只读、不建库不迁移）+ `[store]` 分节。

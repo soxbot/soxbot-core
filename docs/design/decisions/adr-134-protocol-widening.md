@@ -1,6 +1,6 @@
-# ADR-134：#232 M2 协议补宽——GUI 所需 8 类请求面（5 类实现 / 3 类显式未实现）
+# ADR-134：#232 M2 协议补宽——GUI 所需 8 类请求面（本 ADR 交付 5 类；余 2 类后由 ADR-155/156 补齐）
 
-- **状态**：accepted（轻轨，2026-12-30）
+- **状态**：accepted（轻轨，2026-12-30）；**后续**：`session.delete` → ADR-155，`artifacts.list` → ADR-156 ⇒ **8/8 已实现**
 - **日期**：2026-12-30
 - **关联**：Epic #232（执行核统一）· ADR-131/132/133
 
@@ -75,12 +75,14 @@ runs/artifacts）；③ 显式 `UNSUPPORTED`。
 
 ## 4. 不做 / 边界（诚实登记）
 
-- **`session.delete` 未实现**（§2.3）——缺的不只是协议而是 store 语义；要做得单独裁定
-  （不可逆面 + 级联清理）。→ **已拆出为 #233**（含 5 问裁定问卷）。
-- **`ArtifactsList` 未做**（Issue §4.4 的第 9 条）：`session::artifact` 有 `by_session`
+- ~~**`session.delete` 未实现**（§2.3）——缺的不只是协议而是 store 语义；要做得单独裁定
+  （不可逆面 + 级联清理）。→ **已拆出为 #233**（含 5 问裁定问卷）。~~
+  → **已实现**（ADR-155，schema v5 + `SessionStore::delete_session` + 协议 `confirm` 三道闸）。
+- ~~**`ArtifactsList` 未做**（Issue §4.4 的第 9 条）：`session::artifact` 有 `by_session`
   但**注册路径（`register`）没有生产调用点**——`ArtifactCreated` 同样未接（ADR-132 §4）。
   空列表会谎报「没有产物」，故不做。→ **已拆出为 #234**（`ArtifactCreated` 事件已在
-  ADR-147 接上，但**存储**仍无生产调用点）。
+  ADR-147 接上，但**存储**仍无生产调用点）。~~
+  → **已做**（ADR-156）：`artifacts.list` 路由 + `<sessions_dir>/artifacts.json` 落盘。
 - **`ConfigValue.source` 恒写 `"config.json"`**：`config_ops::get` 不返回来源
   （值来自文件还是缺省，该函数不分）。要么改 `config_ops` 签名（动既有契约面），
   要么接受这里是个不精确的字段——本轮选后者并在此登记。

@@ -63,4 +63,6 @@ Thread 状态迁移仍由 Turn 终局 / 结果回传驱动。
   ADR-108 §6），但真正安排 `WakeRecord` 的接线归 T9/T10。
 - 不接 T6 通知分类：`Escalate` 只是巡检信号，通知决策已由 T6 落成纯判定层
   （`project/notify.rs`，见 [adr-108](adr-108-notification-classification-and-presence.md)）；
-  `sweep_wait` 的 `Escalate` 与 `notify` 的分类**尚未接线**，接线归 T9/T10。
+  ~~`sweep_wait` 的 `Escalate` 与 `notify` 的分类**尚未接线**，接线归 T9/T10。~~
+  → **已接线**（#231 W3，ADR-116）：`wake::escalate_report` 把 `SweepAction` 折成
+  `NotificationKind`（`Escalate⇒NeedsYou` / `FailThread⇒Failed` / `Orphaned⇒Failed` / `Healthy⇒None`）。
