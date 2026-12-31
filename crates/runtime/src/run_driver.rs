@@ -478,14 +478,14 @@ pub fn start_run_task(
             cancel.as_ref(),
             &mut guardian,
             |on_event, attempt_cancel| {
-                crate::run::run_once_in_session(
+                crate::run::run_once_dispatch(
                     &driver.config,
                     &driver.paths,
                     &driver.workspace,
                     &goal,
                     driver.policy,
                     attempt_cancel,
-                    &session_ev,
+                    Some(&session_ev),
                     on_event,
                     hook.clone(),
                     // **#232 M1**：走共享装配函数的结果（此前三个恒 None ⇒ 与 TUI 不同源）。
@@ -849,31 +849,28 @@ mod m1_assembly_tests {
         assert_eq!(cfg.role, None, "缺省无角色（零行为变化）");
     }
 
-    /// **TC-AC2-1（#232 AC-2 结构断言·棘轮形态）**：`run_once_in_session(` 的**生产
-    /// 调用点数**不得增加。
+    /// **TC-AC2-1（#232 AC-2 结构断言·终态形态）**：`run_once_in_session(` 的**生产
+    /// 调用点必须恰好 1 处**（在 `run.rs::run_once_dispatch` 内）。
     ///
-    /// AC-2 的终态是「全仓只有 1 处调用点（在共享装配函数内）」。**现状 = 5 处**
-    /// （`run.rs` 2 + `run_driver.rs` 1 + `cli/main.rs` 2）——AC-2 的终态要先把
-    /// `run_once`（593 行）与 `run_once_in_session`（574 行）这两份**平行实现**
-    /// （相似度 0.435）合并成一份，那是高风险重构（ADR-137 §4 已登记）。
+    /// AC-2 的判据原文：「调用点只有 1 处（在共享装配函数内）；TUI 与 daemon 都从它进」。
+    /// **达成方式**：新增 [`crate::run::run_once_dispatch`] 作为唯一分派入口
+    /// （`None ⇒ 新会话` 走 `run_once`，`Some(id) ⇒ 续跑` 走 `run_once_in_session`），
+    /// 五处调用点（`run.rs` 2 + `run_driver.rs` 1 + `cli/main.rs` 2）全部改为调它。
     ///
-    /// 在它完成之前，本断言锁住「**不许再多**」：任何人新增第 6 个调用点立刻红。
+    /// 本断言锁住终态：任何人新增第二个调用点立刻红；且唯一的那个必须在 `run.rs`。
     ///
     /// # 取景口径（容易踩的两个坑）
     ///
     /// * **必须按括号配对剥 `#[cfg(test)]` 模块**——`run.rs` 的第一个 `#[cfg(test)]`
-    ///   在第 285 行（`policy_tests` 小模块），而真正的生产调用点在第 2025/2052 行。
-    ///   若照 `run_driver.rs` 里那个「截断到第一个 `#[cfg(test)]`」的 `prod` 口径，
-    ///   会把这两处**误判成测试段**（实测：那样数出来是 3 而不是 5）。
+    ///   在第 285 行（`policy_tests` 小模块），而真正的生产调用点在其后。
+    ///   若照「截断到第一个 `#[cfg(test)]`」的 `prod` 口径，会把生产调用点**误判成测试段**。
     /// * **定义处也要排除**——`pub fn run_once_in_session(` 也匹配 `run_once_in_session(`，
     ///   所以统计时按「前面不是 `fn `」排除（否则 `run.rs` 会多算 1）。
     ///
     /// **非恒真**：反向对照断言「数出来的数 > 0」——若取景失效（把文件剥空），
-    /// 计数会变 0 而棘轮「≤5」照样通过 ⇒ 必须同时断言 > 0。
+    /// 计数会变 0 而「恰好 1」的断言照样红 ⇒ 两条一起才排除「取景失效 + 计数为 0」的假绿。
     #[test]
     fn tc_ac2_1_run_once_in_session_call_sites_ratchet() {
-        const CURRENT_MAX: usize = 5;
-
         /// 剥掉 `#[cfg(test)]` 模块（按括号配对）——生产段取景口径。
         fn strip_test_modules(src: &str) -> String {
             let mut out = String::new();
@@ -942,13 +939,14 @@ mod m1_assembly_tests {
             "取景失效：生产段里数不到 run_once_in_session( 调用点（剥测试段把文件剥空了？）\
              per_file={per_file:?}"
         );
-        assert!(
-            total <= CURRENT_MAX,
-            "**AC-2 棘轮**：run_once_in_session( 的生产调用点数从 {CURRENT_MAX} 增到 {total}\
-             （per_file={per_file:?}）——新增调用点必须先进共享装配函数，不得各写一份"
+        assert_eq!(
+            total, 1,
+            "**AC-2 终态**：run_once_in_session( 的生产调用点必须**恰好 1 处**\
+             （在 `run.rs::run_once_dispatch` 内）——所有调用方一律走 `run_once_dispatch`\
+             per_file={per_file:?}"
         );
-        // 逐文件钉住现状（新增/挪动都会红，防「换个文件写」绕过总数棘轮）。
-        let want = [("run.rs", 2usize), ("run_driver.rs", 1), ("cli/main.rs", 2)];
+        // 逐文件钉住终态：唯一的调用点必须在 run.rs（其余两文件必须为 0）。
+        let want = [("run.rs", 1usize), ("run_driver.rs", 0), ("cli/main.rs", 0)];
         for (name, w) in want {
             let got = per_file
                 .iter()

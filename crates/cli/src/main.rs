@@ -1242,31 +1242,15 @@ fn cmd_run_print(
         config.run.resolved_max_wall_secs(),
         &cancel,
         &mut guardian,
-        |on_ev, attempt_cancel| match &resume_id {
-            Some(id) => soxbot_runtime::run::run_once_in_session(
+        |on_ev, attempt_cancel| {
+            soxbot_runtime::run::run_once_dispatch(
                 &config,
                 &paths,
                 &workspace,
                 goal,
                 policy,
                 attempt_cancel,
-                id,
-                on_ev,
-                None,
-                role_prompt.as_deref(),
-                role_policy.as_ref(),
-                &skill_roots,
-                mcp_pool.as_ref(),
-                &overrides,
-                role.as_deref(), // #173 M4：can_delegate 门控（续跑面同源）
-            ),
-            None => soxbot_runtime::run::run_once(
-                &config,
-                &paths,
-                &workspace,
-                goal,
-                policy,
-                attempt_cancel,
+                resume_id.as_deref(), // Some ⇒ 续跑既有会话；None ⇒ 开新会话
                 on_ev,
                 None,
                 role_prompt.as_deref(),
@@ -1275,7 +1259,7 @@ fn cmd_run_print(
                 mcp_pool.as_ref(),
                 &overrides,
                 role.as_deref(), // #173 M4（AC-5）：can_delegate 门控与派生链用
-            ),
+            )
         },
         &mut on_event,
     );
@@ -1952,41 +1936,23 @@ fn run_tui_round(
     )?;
     let role_prompt = role_assembly.prompt;
     let role_policy = role_assembly.policy;
-    let out = match cur {
-        Some(id) => soxbot_runtime::run::run_once_in_session(
-            &config_r,
-            paths_r,
-            workspace_r,
-            goal,
-            policy,
-            cancel,
-            &id,
-            on_event,
-            on_ask,
-            role_prompt.as_deref(),
-            role_policy.as_ref(),
-            skill_roots_r,
-            mcp_pool_r,
-            &overrides,
-            role_name.as_deref(), // #173 M4：can_delegate 门控（续跑面同源）
-        ),
-        None => soxbot_runtime::run::run_once(
-            &config_r,
-            paths_r,
-            workspace_r,
-            goal,
-            policy,
-            cancel,
-            on_event,
-            on_ask,
-            role_prompt.as_deref(),
-            role_policy.as_ref(),
-            skill_roots_r,
-            mcp_pool_r,
-            &overrides,
-            role_name.as_deref(), // #173 M4（AC-5）：can_delegate 门控与派生链用
-        ),
-    }?;
+    let out = soxbot_runtime::run::run_once_dispatch(
+        &config_r,
+        paths_r,
+        workspace_r,
+        goal,
+        policy,
+        cancel,
+        cur.as_deref(), // Some ⇒ 续跑既有会话；None ⇒ 开新会话
+        on_event,
+        on_ask,
+        role_prompt.as_deref(),
+        role_policy.as_ref(),
+        skill_roots_r,
+        mcp_pool_r,
+        &overrides,
+        role_name.as_deref(), // #173 M4（AC-5）：can_delegate 门控与派生链用
+    )?;
     if !out.session_id.is_empty() {
         *cell_r.lock().expect("会话 cell") = Some(out.session_id.clone());
     }

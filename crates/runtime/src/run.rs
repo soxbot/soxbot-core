@@ -2057,14 +2057,14 @@ pub fn run_delegate_resume(
                 }
             });
             child_result = Some(crate::guardian_run::contain_panic(|| {
-                run_once_in_session(
+                run_once_dispatch(
                     config,
                     paths,
                     workspace,
                     message,
                     policy,
                     &child_cancel,
-                    child_session_id,
+                    Some(child_session_id),
                     &mut child_on_event,
                     on_ask,
                     child_role_prompt.as_deref(),
@@ -2084,14 +2084,14 @@ pub fn run_delegate_resume(
         }
     } else {
         crate::guardian_run::contain_panic(|| {
-            run_once_in_session(
+            run_once_dispatch(
                 config,
                 paths,
                 workspace,
                 message,
                 policy,
                 cancel,
-                child_session_id,
+                Some(child_session_id),
                 &mut child_on_event,
                 on_ask,
                 child_role_prompt.as_deref(),
@@ -3664,6 +3664,71 @@ pub fn timeout_budget(config: &Config) -> TimeoutBudget {
         }
     }
     b
+}
+
+/// **#232 AC-2**：`run_once` / `run_once_in_session` 的**唯一分派入口**。
+///
+/// `session_id`：
+/// * `None` ⇒ 开**新会话**（走 [`run_once`]）；
+/// * `Some(id)` ⇒ **续跑既有会话**（走 [`run_once_in_session`]）。
+///
+/// 两个被调方的形参表除 `session_id` 的位置外**逐参数相同**，所以分派只需一个
+/// `Option<&str>`。**全仓这个函数的生产调用点只有本函数内这一处**
+/// （`run_driver.rs::tc_ac2_1_...` 结构断言钉住）——新增调用方一律从这里进，
+/// 不得各写一份 match。
+#[allow(clippy::too_many_arguments)]
+pub fn run_once_dispatch(
+    config: &Config,
+    paths: &RuntimePaths,
+    workspace: &Path,
+    goal: &str,
+    policy: ApprovalPolicy,
+    cancel: &AtomicBool,
+    session_id: Option<&str>,
+    on_event: &mut dyn FnMut(&RunEvent),
+    on_ask: Option<soxbot_core::tools::approval::PromptHook>,
+    role_prompt: Option<&str>,
+    role_policy: Option<&soxbot_core::tools::registry::RolePolicy>,
+    skills: &SkillRoots,
+    mcp: Option<&std::sync::Arc<McpPool>>,
+    overrides: &RunOverrides,
+    role_name: Option<&str>,
+) -> Result<RunOnceOutcome, String> {
+    match session_id {
+        Some(id) => run_once_in_session(
+            config,
+            paths,
+            workspace,
+            goal,
+            policy,
+            cancel,
+            id,
+            on_event,
+            on_ask,
+            role_prompt,
+            role_policy,
+            skills,
+            mcp,
+            overrides,
+            role_name,
+        ),
+        None => run_once(
+            config,
+            paths,
+            workspace,
+            goal,
+            policy,
+            cancel,
+            on_event,
+            on_ask,
+            role_prompt,
+            role_policy,
+            skills,
+            mcp,
+            overrides,
+            role_name,
+        ),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
