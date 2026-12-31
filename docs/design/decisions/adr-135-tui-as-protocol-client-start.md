@@ -106,9 +106,36 @@ TUI 屏上显示。
 | **杀 TUI 后 run 在 daemon 内继续到终态** | `case-tc-ac7-3-kill-tui-run-continues.sh` | ✅（`message_count=2`） |
 
 **AC-7 的「杀 TUI 后 run 继续到终态」—— 达成**（`case-tc-ac7-3` 实测）。
-**仍未证明**（AC-7 的另一句）：重开 TUI 能 `EventsResume` 补齐 —— 要再起一个 TUI 并断言回放
-（服务端 `EventsResume` 已由 #193 T12-T3 实现，但**客户端侧的回放消费**未接）。
+**客户端侧的 `EventsResume` 消费 —— 已接**（见 §4.1）：协议 runner 在读端断线时
+重连 + `EventsResume{since_seq: last_seq}` 回放补齐，**不重发 `RunStart`**（执行核在
+daemon 内、该 run 已被受理）；回放有缺口（`gap_from != 0`）⇒ fail-closed 报错。
+**仍未证明**（AC-7 那一句的 **e2e** 形态）：**再起一个 TUI 进程**并断言它把回放显示出来
+—— 本轮只做到单元判据（假 daemon 驱动 `run_via_protocol` 的重连路径）。
 **另**：被杀那一轮在 TUI 屏上显示未断言。
+
+### 4.1 `EventsResume` 客户端消费（AC-7 的另一句）
+
+`run_via_protocol` 的泵循环里：
+
+- 维护 `last_seq`（已收到的最大服务端事件序号；RPC 应答帧 `seq=0` 不参与序号空间）；
+- `try_recv_event()` 返回 `Err`（读端 EOF / 连接断）⇒ 重连 + `events_resume(last_seq)`
+  —— **重连上限 `MAX_RECONNECTS = 3`**（daemon 真死了不能无限自旋，到限返回原错误）；
+- 回放的帧进 `replayed` 队列，**优先于**实时流消费（同一 seq 序）；
+- `gap_from != 0` ⇒ **fail-closed**（返回错误并点明 gap）：把半段历史当完整语义比报错更危险
+  （与 `EventBus::replay_since` 的判例同一口径）。
+
+**为什么「不重发 `RunStart`」是硬要求**：执行核在 daemon 内，该 run 已被受理；再发一次会被
+拒（单槽 `ActiveRuns`）或起第二个 run。本端只是**重新挂上事件流**。
+
+判据 2 条（`crates/cli/src/protocol_runner.rs`）：
+`events_resume_reconnects_and_backfills_after_disconnect`（断言假 daemon 收到的
+`since_seq == 1`、断线前后两条正文都到达 `on_event`、outcome ok）与
+`events_resume_gap_is_fail_closed`（`gap_from=9` ⇒ `Err` 且文案点明 gap）。
+
+> 修测试时发现的一类**测试夹具缺陷**（四处 `read_one` 都中）：客户端握手后紧接
+> `RunStart`/`EventsResume`，两帧在 Unix socket 上常被合并成**一次 read**；夹具只取
+> `dec.feed()` 的第一个帧就返回 ⇒ 后续帧被丢 ⇒ 假 daemon 永久挂等（实测挂起 >60s）。
+> 四处统一改为**带帧队列**的读取器后，9 条判据 0.08s 全过。
 
 ## 5. 不做 / 边界（如实记）
 
@@ -128,5 +155,6 @@ TUI 屏上显示。
 ## 6. 结果
 
 M4：**AC-7 的「杀 TUI 后 run 继续到终态」达成**（三条 e2e 实测 + 7 条单元判据）。
-**仍未做**：`EventsResume` 的客户端消费 · TUI 主循环其余部分按协议假设重审 ·
-M5（守卫入 CI）· AC-2（`run_once_in_session(` 调用点唯一，现 5 处）⇒ **#232 仍 open**。
+**仍未做**：TUI 主循环其余部分按协议假设重审（会话 cell 回写 / 事件呈现完整映射 /
+审批面板接协议 / `/new` 代次作废）· M5（守卫入 CI）· AC-2（`run_once_in_session(`
+调用点唯一，现 5 处）· AC-7 的 **e2e 形态**（重开 TUI 显示回放）⇒ **#232 仍 open**。

@@ -227,18 +227,45 @@ pub fn run_via_protocol(
     // RunStart：daemon 侧 `route_request` 要求 session_id 非空且会话存在。
     client.send_run_start(goal, &sid)?;
 
+    // **#232 AC-7**：已收到的最大事件序号（`EventsResume{since_seq}` 的起点 ⇒ 只补缺的）。
+    let mut last_seq: u64 = 0;
+    // 断线重连次数（有界——daemon 真死了不能无限自旋）。
+    let mut reconnects: u32 = 0;
+    // 回放批次（`EventsResume` 补齐的事件），优先于实时帧消费（同一 seq 序）。
+    let mut replayed: std::collections::VecDeque<v1::Envelope> = std::collections::VecDeque::new();
+
     loop {
         if cancel.load(Ordering::SeqCst) {
             // 本端取消：停泵。执行核在 daemon —— 该 run 会跑到终态（M4 语义）。
             return Err("cancelled (local)".to_string());
         }
-        let env = match client.try_recv_event()? {
+        // 先消费回放批次（重连后补齐的历史事件），再读实时流。
+        let env = match replayed.pop_front() {
             Some(e) => e,
-            None => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                continue;
-            }
+            None => match client.try_recv_event() {
+                Ok(Some(e)) => e,
+                Ok(None) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                }
+                Err(e) => {
+                    // **#232 AC-7**：读端 EOF / 连接断 ⇒ 重连 + `EventsResume` 补齐。
+                    // 执行核在 daemon 内，本端断线不影响该 run（ADR-135 §4 语义）。
+                    if reconnects >= MAX_RECONNECTS {
+                        return Err(e);
+                    }
+                    reconnects += 1;
+                    let (c, batch) = resume_after_disconnect(socket, last_seq)?;
+                    client = c;
+                    replayed.extend(batch);
+                    continue;
+                }
+            },
         };
+        // 服务端事件帧带单调序号；RPC 应答帧 seq=0（不参与序号空间）。
+        if env.seq > last_seq {
+            last_seq = env.seq;
+        }
         // 审批问询：不是 RunEvent，走钩子。
         if let Some(Body::ApprovalRequested(a)) = env.body.as_ref() {
             let kind = soxbot_core::tools::approval::ApprovalKind::Bash;
@@ -261,6 +288,36 @@ pub fn run_via_protocol(
             on_event(&ev);
         }
     }
+}
+
+/// 断线后的重连上限（**有界**：daemon 真死了不能无限自旋）。
+const MAX_RECONNECTS: u32 = 3;
+
+/// **#232 AC-7**：断线后重连，并用 `EventsResume{since_seq}` 把缺的事件补齐。
+///
+/// # 关键语义（容易接错的两点）
+///
+/// * **不重发 `RunStart`** —— 执行核在 daemon 内，该 run 已被受理；再发一次会被
+///   拒（单槽 `ActiveRuns`）或起第二个 run。本端只是**重新挂上事件流**。
+/// * **缺口 fail-closed** —— `gap_from != 0` 表示请求起点已滑出服务端历史窗口
+///   （回放不完整）。此时**不能**把半段历史当完整语义（`EventBus::replay_since`
+///   的判例）⇒ 返回错误，让上层显式感知「丢了中间的帧」。
+///
+/// # Errors
+/// 重连失败 / 握手失败 / `EventsResume` 被拒 / 回放有缺口（`gap_from != 0`）。
+fn resume_after_disconnect(
+    socket: &std::path::Path,
+    since_seq: u64,
+) -> Result<(crate::attach::AttachClient, Vec<soxbot_protocol::v1::Envelope>), String> {
+    let mut client = crate::attach::AttachClient::connect(socket)?;
+    let (replayed, _last_seq, gap_from) = client.events_resume(since_seq)?;
+    if gap_from != 0 {
+        return Err(format!(
+            "events.resume gap: since_seq={since_seq}, gap_from={gap_from} \
+             (server history window already slid past the requested start; replay incomplete)"
+        ));
+    }
+    Ok((client, replayed))
 }
 
 #[cfg(test)]
@@ -300,18 +357,25 @@ mod tests {
             let mut dec = FrameDecoder::new();
             let mut buf = [0u8; 4096];
             let mut saw_approval_answer = false;
+            // 帧队列：客户端握手后紧接 RunStart/EventsResume，两帧可能被合并成一次
+            // read —— 只取第一帧会丢掉后面的帧 ⇒ 假 daemon 永久挂等。
+            let mut pending: std::collections::VecDeque<v1::Envelope> =
+                std::collections::VecDeque::new();
             let mut read_one = |s: &mut std::os::unix::net::UnixStream,
                                 dec: &mut FrameDecoder,
                                 buf: &mut [u8]|
              -> Option<v1::Envelope> {
                 loop {
+                    if let Some(e) = pending.pop_front() {
+                        return Some(e);
+                    }
                     let n = s.read(buf).ok()?;
                     if n == 0 {
                         return None;
                     }
                     for out in dec.feed(&buf[..n]) {
                         if let Ok(e) = out {
-                            return Some(e);
+                            pending.push_back(e);
                         }
                     }
                 }
@@ -428,18 +492,25 @@ mod tests {
             let (mut s, _) = listener.accept().expect("accept");
             let mut dec = FrameDecoder::new();
             let mut buf = [0u8; 4096];
+            // 帧队列：客户端握手后紧接 RunStart/EventsResume，两帧可能被合并成一次
+            // read —— 只取第一帧会丢掉后面的帧 ⇒ 假 daemon 永久挂等。
+            let mut pending: std::collections::VecDeque<v1::Envelope> =
+                std::collections::VecDeque::new();
             let mut read_one = |s: &mut std::os::unix::net::UnixStream,
                                 dec: &mut FrameDecoder,
                                 buf: &mut [u8]|
              -> Option<v1::Envelope> {
                 loop {
+                    if let Some(e) = pending.pop_front() {
+                        return Some(e);
+                    }
                     let n = s.read(buf).ok()?;
                     if n == 0 {
                         return None;
                     }
                     for out in dec.feed(&buf[..n]) {
                         if let Ok(e) = out {
-                            return Some(e);
+                            pending.push_back(e);
                         }
                     }
                 }
@@ -625,5 +696,242 @@ mod tests {
         let c = outcome_of(&RunOutcome::Cancelled, "s1");
         assert!(!c.ok);
         assert!(c.contract.contains("cancelled"));
+    }
+
+    /// **#232 AC-7**：断线重连后 `EventsResume{since_seq}` **补齐**缺的事件。
+    ///
+    /// 场景（假 daemon）：第一条连接上推 `seq=1` 后**断开**；客户端重连并发
+    /// `EventsResume{since_seq=1}`，服务端回放 `seq=2`（正文 "after-reconnect"）+
+    /// 终态 —— 断言：① 客户端确实发了 `EventsResume` 且 `since_seq == 1`；
+    /// ② 断线后的那条正文**到达了** `on_event`；③ outcome ok。
+    ///
+    /// 这条钉住「重连后**不重发 `RunStart`**」（执行核在 daemon 内，run 已被受理）。
+    #[test]
+    fn events_resume_reconnects_and_backfills_after_disconnect() {
+        use soxbot_protocol::frame::{FrameDecoder, encode};
+        use soxbot_protocol::v1;
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("resume.sock");
+        let listener = UnixListener::bind(&sock).expect("bind");
+
+        let daemon = std::thread::spawn(move || {
+            // 帧队列：一次 read 可能解出**多帧**（客户端握手后紧接 RunStart / EventsResume，
+            // 两帧在 Unix socket 上常被合并成一次 read）——只取第一帧会丢掉后面的帧 ⇒
+            // 假 daemon 永久挂等。队列把未消费的帧留给下次 `read_one`。
+            let mut pending: std::collections::VecDeque<v1::Envelope> =
+                std::collections::VecDeque::new();
+            let mut read_one = |s: &mut std::os::unix::net::UnixStream,
+                                dec: &mut FrameDecoder,
+                                buf: &mut [u8]|
+             -> Option<v1::Envelope> {
+                loop {
+                    if let Some(e) = pending.pop_front() {
+                        return Some(e);
+                    }
+                    let n = s.read(buf).ok()?;
+                    if n == 0 {
+                        return None;
+                    }
+                    for out in dec.feed(&buf[..n]) {
+                        if let Ok(e) = out {
+                            pending.push_back(e);
+                        }
+                    }
+                }
+            };
+            let hs_ack = v1::Envelope {
+                seq: 0,
+                body: Some(Body::HandshakeAck(v1::HandshakeAck {
+                    degraded: false,
+                    reason: String::new(),
+                    runtime_id: "fake".into(),
+                    capabilities: vec!["protocol.v1".into()],
+                })),
+            };
+            // ── 第一条连接：握手 → 收 RunStart → 推 seq=1 的正文 → **断开** ──
+            let (mut s1, _) = listener.accept().expect("accept 1");
+            let mut dec = FrameDecoder::new();
+            let mut buf = [0u8; 4096];
+            let _hs = read_one(&mut s1, &mut dec, &mut buf).expect("握手 1");
+            s1.write_all(&encode(&hs_ack)).ok();
+            s1.flush().ok();
+            let rs = read_one(&mut s1, &mut dec, &mut buf).expect("RunStart");
+            assert!(matches!(rs.body, Some(Body::RunStart(_))), "应收到 RunStart");
+            let first = v1::Envelope {
+                seq: 1,
+                body: Some(Body::SessionMessageDelta(v1::SessionMessageDelta {
+                    text: "before-drop".into(),
+                    ..Default::default()
+                })),
+            };
+            s1.write_all(&encode(&first)).ok();
+            s1.flush().ok();
+            drop(s1); // ← 断线（执行核仍在 daemon 内）
+
+            // ── 第二条连接（重连）：握手 → 收 **EventsResume**（不是 RunStart）→ 回放 ──
+            let (mut s2, _) = listener.accept().expect("accept 2");
+            let mut dec2 = FrameDecoder::new();
+            let mut buf2 = [0u8; 4096];
+            let _hs = read_one(&mut s2, &mut dec2, &mut buf2).expect("握手 2");
+            s2.write_all(&encode(&hs_ack)).ok();
+            s2.flush().ok();
+            let req = read_one(&mut s2, &mut dec2, &mut buf2).expect("request 2");
+            let since = match req.body.as_ref() {
+                Some(Body::EventsResume(er)) => Some(er.since_seq),
+                _ => None,
+            };
+            let replay = v1::Envelope {
+                seq: 0,
+                body: Some(Body::EventsResumed(v1::EventsResumed {
+                    replayed: vec![v1::Envelope {
+                        seq: 2,
+                        body: Some(Body::SessionMessageDelta(v1::SessionMessageDelta {
+                            text: "after-reconnect".into(),
+                            ..Default::default()
+                        })),
+                    }],
+                    last_seq: 2,
+                    gap_from: 0,
+                })),
+            };
+            s2.write_all(&encode(&replay)).ok();
+            s2.flush().ok();
+            // 紧接着推终态（实时流）。
+            let fin = v1::Envelope {
+                seq: 3,
+                body: Some(Body::RunStateChanged(v1::RunStateChanged {
+                    run_id: "r1".into(),
+                    status: v1::RunStatus::Succeeded.into(),
+                    detail: String::new(),
+                })),
+            };
+            s2.write_all(&encode(&fin)).ok();
+            s2.flush().ok();
+            since
+        });
+
+        let mut texts: Vec<String> = Vec::new();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let out = run_via_protocol(
+            &sock,
+            "s1",
+            "go",
+            &cancel,
+            &mut |ev| {
+                if let soxbot_runtime::run::RunEvent::TextDelta(t) = ev {
+                    texts.push(t.clone());
+                }
+            },
+            None,
+        )
+        .expect("重连补齐应成功");
+
+        let since = daemon.join().expect("daemon join");
+        assert_eq!(since, Some(1), "EventsResume 的 since_seq 必须是已收到的最大 seq");
+        assert!(
+            texts.iter().any(|t| t == "before-drop"),
+            "断线前的事件必须到达：{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "after-reconnect"),
+            "**回放补齐的事件必须到达**：{texts:?}"
+        );
+        assert!(out.ok, "终态 Succeeded ⇒ ok");
+    }
+
+    /// **#232 AC-7**：`EventsResume` 回**有缺口**（`gap_from != 0`）⇒ **fail-closed 报错**。
+    ///
+    /// 判例：`EventBus::replay_since` 的「缺口不可静默跨越」同一口径——把半段历史
+    /// 当完整语义比报错更危险。断言：返回 `Err` 且文案点明 gap（不是静默 Ok）。
+    #[test]
+    fn events_resume_gap_is_fail_closed() {
+        use soxbot_protocol::frame::{FrameDecoder, encode};
+        use soxbot_protocol::v1;
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("gap.sock");
+        let listener = UnixListener::bind(&sock).expect("bind");
+
+        let daemon = std::thread::spawn(move || {
+            // 帧队列（同前一条测试的理由）：一次 read 可能解出多帧，只取第一帧会丢帧挂等。
+            let mut pending: std::collections::VecDeque<v1::Envelope> =
+                std::collections::VecDeque::new();
+            let mut read_one = |s: &mut std::os::unix::net::UnixStream,
+                                dec: &mut FrameDecoder,
+                                buf: &mut [u8]|
+             -> Option<v1::Envelope> {
+                loop {
+                    if let Some(e) = pending.pop_front() {
+                        return Some(e);
+                    }
+                    let n = s.read(buf).ok()?;
+                    if n == 0 {
+                        return None;
+                    }
+                    for out in dec.feed(&buf[..n]) {
+                        if let Ok(e) = out {
+                            pending.push_back(e);
+                        }
+                    }
+                }
+            };
+            let hs_ack = v1::Envelope {
+                seq: 0,
+                body: Some(Body::HandshakeAck(v1::HandshakeAck {
+                    degraded: false,
+                    reason: String::new(),
+                    runtime_id: "fake".into(),
+                    capabilities: vec!["protocol.v1".into()],
+                })),
+            };
+            let (mut s1, _) = listener.accept().expect("accept 1");
+            let mut dec = FrameDecoder::new();
+            let mut buf = [0u8; 4096];
+            let _ = read_one(&mut s1, &mut dec, &mut buf).expect("握手 1");
+            s1.write_all(&encode(&hs_ack)).ok();
+            s1.flush().ok();
+            let _rs = read_one(&mut s1, &mut dec, &mut buf).expect("RunStart");
+            let first = v1::Envelope {
+                seq: 1,
+                body: Some(Body::SessionMessageDelta(v1::SessionMessageDelta {
+                    text: "x".into(),
+                    ..Default::default()
+                })),
+            };
+            s1.write_all(&encode(&first)).ok();
+            s1.flush().ok();
+            drop(s1);
+
+            let (mut s2, _) = listener.accept().expect("accept 2");
+            let mut dec2 = FrameDecoder::new();
+            let mut buf2 = [0u8; 4096];
+            let _ = read_one(&mut s2, &mut dec2, &mut buf2).expect("握手 2");
+            s2.write_all(&encode(&hs_ack)).ok();
+            s2.flush().ok();
+            let _ = read_one(&mut s2, &mut dec2, &mut buf2).expect("EventsResume");
+            // 缺口：请求起点已滑出历史窗口 ⇒ replayed 空 + gap_from=9
+            let gap = v1::Envelope {
+                seq: 0,
+                body: Some(Body::EventsResumed(v1::EventsResumed {
+                    replayed: Vec::new(),
+                    last_seq: 20,
+                    gap_from: 9,
+                })),
+            };
+            s2.write_all(&encode(&gap)).ok();
+            s2.flush().ok();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        });
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let err = run_via_protocol(&sock, "s1", "go", &cancel, &mut |_| {}, None)
+            .expect_err("有缺口必须 fail-closed");
+        assert!(err.contains("gap"), "错误必须点明 gap：{err}");
+        let _ = daemon.join();
     }
 }
