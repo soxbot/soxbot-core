@@ -17,9 +17,14 @@
 #    理由：本轮自查实测 **12 条真断链**（层级写错 `deploy/` vs `design/deploy/`、
 #    少一层 `../`、`agents/workflow.md` 实际在 `agents/templates/`）。
 # ④ **子命令存在性**（2026-12 追加，**只扫 `docs/user/*.md`**）：手册里 `soxbot <word>`
-#    的 word 必须是 `args.rs` 顶层子命令之一（9 个：auth/config/doctor/install/models/
-#    onboard/project/runtime/update）。理由：① 只管 `--flag`，**子命令**不在内；
-#    `docs/design/**` 有「M2+ 目标」表（`soxbot gui` 属未来）⇒ 扫它会误报，故只扫用户手册。
+#    的 word 必须是 `args.rs` 顶层子命令之一（当前 9 个：auth/config/doctor/install/models/
+#    onboard/project/runtime/update）。
+#    理由：① 只管长旗标，**子命令**不在内；`docs/design/**` 有「M2+ 目标」表
+#    （`soxbot gui` 属未来）⇒ 扫它会误报，故只扫用户手册。
+#    **二级子命令也在内**（2026-12 追加）：`soxbot <top> <sub>` 里的 sub 必须在该顶层
+#    命令**登记过**的二级臂内（当前 15 个：runtime 6 / config 5 / auth 2 / models 1 /
+#    update 1）；**未登记二级的顶层命令（doctor / project / onboard / install）不查**
+#    ——`soxbot doctor --export` 之类是旗标不是子命令。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -195,30 +200,53 @@ PYMD
 # 排除：以 `-` 开头的（长/短旗标，第一天判据管）、`soxbot` 后跟标点的 prose。
 subcmd_check() { # $1 = args.rs 路径
   python3 - "$1" <<"PYSUB"
-import glob, pathlib, re, sys
+import glob, os, pathlib, re, sys
 src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+lines = src.split("\n")
+# ── 顶层子命令（缩进 8 的 match arm 键）──
 tops = set(re.findall(r'^        "([a-z][a-z0-9-]*)"(?:\s*\|\s*"[^"]+")*\s*=>', src, re.M))
 if not tops:
     print("__EMPTY_SUBCMD__")
     raise SystemExit(2)
-import os
+# ── 二级子命令（每个顶层臂内、缩进 12~16 的 match arm 键）──
+start = next((i for i, l in enumerate(lines) if l.startswith("pub fn parse_args")), None)
+end = next((i for i in range(start or 0, len(lines)) if lines[i].startswith("#[cfg(test)]")), len(lines))
+if start is None:
+    print("__EMPTY_SUBCMD__")
+    raise SystemExit(2)
+arm_starts = [(m.group(1), i) for i in range(start, end)
+              for m in [re.match(r'^        "([a-z][a-z0-9-]*)"(?:\s*\|\s*"[^"]+")*\s*=>', lines[i])] if m]
+subs = {}
+for k, (name, a) in enumerate(arm_starts):
+    b = arm_starts[k + 1][1] if k + 1 < len(arm_starts) else end
+    found = set()
+    for l in lines[a:b]:
+        m = re.match(r'^\s{12,16}"([a-z][a-z0-9-]*)"\s*=>', l)
+        if m:
+            found.add(m.group(1))
+    if found:
+        subs[name] = found
 files = sorted(glob.glob("docs/user/*.md"))
 files += [f for f in os.environ.get("DOC_FLAGS_USERDOC_EXTRA", "").split(os.pathsep) if f]
 if not files:
     print("__EMPTY_USERDOC__")
     raise SystemExit(2)
-pat = re.compile(r"soxbot\s+([A-Za-z][A-Za-z0-9_-]*)")
+pat = re.compile(r"soxbot\s+([A-Za-z][A-Za-z0-9_-]*)(?:\s+([a-z][a-z0-9-]*))?")
 bad = []
 for f in files:
     for i, line in enumerate(pathlib.Path(f).read_text(encoding="utf-8", errors="ignore").split("\n"), 1):
-        for m in pat.findall(line):
-            if m.startswith("-"):
+        for top, second in pat.findall(line):
+            if top.startswith("-"):
                 continue
-            if m not in tops:
-                bad.append("%s:%d: soxbot %s" % (f, i, m))
+            if top not in tops:
+                bad.append("%s:%d: soxbot %s" % (f, i, top))
+                continue
+            # 二级：只有该顶层命令**登记过**二级子命令时才查（无二级的如 doctor/project 不查）
+            if second and top in subs and second not in subs[top]:
+                bad.append("%s:%d: soxbot %s %s" % (f, i, top, second))
 for b in bad:
     print("badsub: " + b)
-print("__SUBCMD__%d__TOP__%d__" % (len(bad), len(tops)))
+print("__SUBCMD__%d__TOP__%d__SUB2__%d__" % (len(bad), len(tops), sum(len(v) for v in subs.values())))
 PYSUB
 }
 
@@ -315,12 +343,13 @@ run_check() { # $1 = args.rs 路径
     esac
     badsubs="$(printf '%s\n' "$subout" | sed -n 's/.*__SUBCMD__\([0-9]*\)__.*/\1/p' | head -1)"
     subtop="$(printf '%s\n' "$subout" | sed -n 's/.*__TOP__\([0-9]*\)__.*/\1/p' | head -1)"
+    sub2="$(printf '%s\n' "$subout" | sed -n 's/.*__SUB2__\([0-9]*\)__.*/\1/p' | head -1)"
     if [ "${badsubs:-0}" -gt 0 ]; then
       printf 'doc-flags: 用户手册写了不存在的子命令（%s 处）：\n' "$badsubs"
       printf '%s\n' "$subout" | grep '^badsub: ' | sed 's/^badsub: /  /'
     fi
-    printf 'doc-flags: 用户手册子命令越界=%s（args.rs 顶层子命令 %s 个）\n' \
-      "${badsubs:-0}" "${subtop:-?}"
+    printf 'doc-flags: 用户手册子命令越界=%s（args.rs 顶层子命令 %s 个 ｜ 二级 %s 个）\n' \
+      "${badsubs:-0}" "${subtop:-?}" "${sub2:-?}"
   fi
 
   [ "$count" -eq 0 ] || return 1
@@ -427,7 +456,23 @@ if [ "$MODE" = "--self-negative" ]; then
     printf 'doc-flags 负例自检失效：真实子命令 doctor 被误报\n'
     exit 1
   fi
-  printf 'doc-flags 负例自检通过（注入未知旗标被检出 + 已知旗标不误报 + 未登记 ADR 被检出 + 死链被检出 + 文档断链被检出 + 伪子命令被检出）\n'
+  # ⑨ 二级子命令的反假：`soxbot config bogus` ⇒ 必须报 badsub；`soxbot config get` 不误报。
+  probe4="$TMPD/probe-sub2.md"
+  printf 'soxbot config bogus\nsoxbot config get\n' > "$probe4"
+  sub2_neg="$(DOC_FLAGS_USERDOC_EXTRA="$probe4" subcmd_check "$ARGS_RS" 2>&1 || true)"
+  if ! printf '%s\n' "$sub2_neg" | grep -q 'config bogus'; then
+    printf 'doc-flags 负例自检失效：伪二级子命令未被 subcmd_check 检出\n%s\n' "$sub2_neg"
+    exit 1
+  fi
+  if printf '%s\n' "$sub2_neg" | grep -q 'config get'; then
+    printf 'doc-flags 负例自检失效：合法二级子命令 config get 被误报\n%s\n' "$sub2_neg"
+    exit 1
+  fi
+  case "$sub2_neg" in
+    *__SUBCMD__1__*) : ;;
+    *) printf 'doc-flags 负例自检失效：注入 1 条伪二级子命令但计数不是 1\n%s\n' "$sub2_neg"; exit 1 ;;
+  esac
+  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 均被检出；已知旗标/合法子命令不误报）\n'
   exit 0
 fi
 
