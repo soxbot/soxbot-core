@@ -43,6 +43,8 @@ self_check() {
   [ -f "${CASES_DIR}/case-tc-ac7-3-kill-tui-run-continues.sh" ] || { printf 'e2e: 缺 TC-AC7-3 用例（杀 TUI run 继续）\n'; fails=1; }
   # **#232 AC-7 第三句**：重开客户端经 `EventsResume` 补齐（真 daemon 集成测试，非 shell 用例）
   [ -f "${ROOT_DIR}/crates/cli/tests/ac7_events_resume_backfill.rs" ] || { printf 'e2e: 缺 TC-AC7-4 用例（重开客户端 EventsResume 补齐）\n'; fails=1; }
+  # **#232 AC-7 第三句的 e2e 形态**：杀 TUI 后重开 TUI，屏上能看到那一轮
+  [ -f "${CASES_DIR}/case-tc-ac7-4-reopen-tui-shows-history.sh" ] || { printf 'e2e: 缺 TC-AC7-4 e2e 用例（重开 TUI 显示那一轮）\n'; fails=1; }
   # diff 断言结构：文件委托用例必须含「目标文件 diff」断言标记
   if [ -f "${CASES_DIR}/case-file-edit-diff.sh" ] && ! grep -q 'E2E_ASSERT_FILE_DIFF' "${CASES_DIR}/case-file-edit-diff.sh"; then
     printf 'e2e: case-file-edit-diff.sh 缺 E2E_ASSERT_FILE_DIFF 断言\n'
