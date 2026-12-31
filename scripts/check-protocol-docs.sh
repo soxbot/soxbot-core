@@ -10,8 +10,12 @@
 #   · 文档有锚点、IDL 无该成员          ⇒ exit 2（拦「文档残留已删成员」）
 #   · 枚举值清单（common.proto ErrorCode）⇄ errors.md 表行 同理双向
 # 退出码：0 = 一致；2 = 不一致 / 前置缺失
-# 门禁登记：scripts/classify-change.sh 对 proto/ 与 docs/schema/ 变更已挂
-#   unit/coverage/conformance；本脚本由受影响门禁调用方显式执行（Issue #172 AC-1）。
+# 门禁登记（**2026-12 起真挂在门禁里**，ADR-176）：`scripts/check-doc-flags.sh` 的
+#   **第五判据** `protocol_docs_check` 直接调用本脚本；触发面 = `*.md` | `args.rs` |
+#   `proto/*`（`scripts/classify-change.sh::gates_for_path`）。`doc-flags` 不进
+#   `GATES_ALL`（轻轨门禁，`--self-negative` 第 ⑩ 臂守本脚本的非恒真）。
+#   ★ 历史：本脚本自 #172 T2（2026-11）存在，但**当时从未被任何门禁调用** ——
+#     实测存量 15 个 `Envelope.oneof body` 成员缺 messages.md 锚点长期未发现。
 # ============================================================================
 set -u -o pipefail
 
