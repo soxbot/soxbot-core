@@ -485,7 +485,18 @@ pub enum ClientRoute {
     Handshake,
     /// M1a **已定义**的客户端请求（其余 10..19）⇒ 交后续任务解释（本层放行）。
     Accepted,
-    /// M1a **未实现**的消息（`events.resume` 及方向不符 / M4 预留事件）⇒ **非致命** `UNSUPPORTED`。
+    /// M1a 时期**未实现**的消息（`events.resume` 及方向不符 / M4 预留事件）⇒ **非致命** `UNSUPPORTED`。
+    ///
+    /// ⚠️ **本判定是 M1a 时期的历史结论，与 runtime 现状已不完全一致**：
+    /// `events.resume` 的**服务端实现**在 #193 T12-T3 已落地
+    /// （`crates/runtime/src/server.rs::route_request` 的 `Body::EventsResume` 臂，
+    /// 客户端 `AttachClient::events_resume()` 真在发——ADR-136/141 实测通过）。
+    /// 但 service 的 `route_request` **不走本函数**（它有自己那份 match），所以
+    /// 生产无影响；本函数只在**测试与 `examples/loopback-server.rs`** 里用。
+    /// 保留成 `Unsupported` 是因为 **TC-T1-14 与 6 处 conformance 把 `events.resume`
+    /// 当作「非致命 UNSUPPORTED 活性探针」**（见 `negotiate.rs::tests::tc_t1_14_*`、
+    /// `crates/protocol/tests/conformance/c-{1,3,4,5}-*.rs`）——改它属协议层契约判断。
+    /// 待裁定（`docs/tasks/plan-232-remaining-decisions.md` §5）。
     Unsupported,
     /// `body` **未设置**（未知 `oneof` 成员，AC-5 预留 ③）⇒ **忽略该帧并继续**（**不**报错）。
     Ignored,
