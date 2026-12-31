@@ -290,8 +290,11 @@ message SessionRename {
   reserved 3 to 15; // 扩展位
 }
 
-// `session.delete`：会话侧栏删除。
+// `session.delete`：会话侧栏删除（**不可逆**——物理删 + tombstone 留痕，ADR-155）。
 message SessionDelete {
   string session_id = 1;
-  reserved 2 to 15; // 扩展位
+  // **Q3=B（#233 裁定）**：必须显式为 `true` 才执行删除——不传/传 false ⇒ `INVALID_ARGUMENT`。
+  // 防「误删一条 RPC 就把会话删了」；客户端（TUI/GUI）负责交互确认后再置 true。
+  bool confirm = 2;
+  reserved 3 to 15; // 扩展位
 }

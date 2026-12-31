@@ -4293,10 +4293,17 @@ catalog! { Key:
         ja: "承認リクエストが存在しないか処理済みです: {}"
     },
     /// **#232 M2**：`session.delete` 尚未实现（`SessionStore` 无删除语义——显式 UNSUPPORTED）。
-    RpcDetailSessionDeleteUnsupported = {
-        zh: "session.delete 尚未实现：SessionStore 无删除语义（不假装删成功）",
-        en: "session.delete is not implemented: SessionStore has no delete semantics (it does not pretend to succeed)",
-        ja: "session.delete は未実装です：SessionStore に削除の意味論がありません（成功したふりはしません）"
+    /// **#233**：session.delete 缺 confirm:true（Q3=B 协议面自保）。
+    RpcDetailSessionDeleteNeedsConfirm = {
+        zh: "session.delete 需要 confirm=true：不传或传 false 一律不删（删除不可恢复）",
+        en: "session.delete requires confirm=true: omission or false deletes nothing (deletion is irreversible)",
+        ja: "session.delete には confirm=true が必要です：未指定または false では何も削除しません（削除は復元できません）"
+    },
+    /// **#233**：session.delete 目标会话有活动 run（Q5=A 先停再删）。
+    RpcDetailSessionDeleteWhileRunning = {
+        zh: "session.delete 被拒：该会话还有 {} 个活动的 run，先停掉 run 再删除",
+        en: "session.delete rejected: the session still has {} active run(s); stop the run before deleting",
+        ja: "session.delete は拒否されました：このセッションにはまだ {} 件のアクティブな run があります。run を停止してから削除してください"
     },
     /// 会话模型隔离：model.switch 缺会话上下文。
     RpcDetailMissingSessionForSwitch = {
@@ -5616,6 +5623,8 @@ catalog! { Key:
     SesErrMigrationGap = { zh: "迁移注册表缺少 schema v{}→v{} 的步骤（实现缺口，数据未被触碰）；请报告此错误并升级 soxbot", en: "migration registry lacks the v{}→v{} step (implementation gap, data untouched); report this error and upgrade soxbot", ja: "移行レジストリに schema v{}→v{} の手順がない（実装漏れ，データ未接触）；このエラーを報告し soxbot をアップグレードしてください" },
     /// NotFound（entity/id）。
     SesErrNotFound = { zh: "{}不存在：{}；请用会话列表核对 ID（恢复最近会话可省略 ID）", en: "{} not found: {}; verify the ID in the session list (omit ID to resume the latest session)", ja: "{} が存在しません：{}；セッション一覧で ID を確認（ID 省略で最新セッションを再開）" },
+    /// session error：还有活动 run 时拒删（#233 Q5=A）。
+    SesErrDeleteWhileRunning = { zh: "会话 {} 还有 {} 个活动的 run，先停掉 run 再删除；删除不可恢复", en: "session {} still has {} active run(s); stop the run before deleting (deletion is irreversible)", ja: "セッション {} にはまだ {} 件のアクティブな run があります。run を停止してから削除してください（削除は復元できません）" },
     /// journal 撕裂判定。
     SesJrEmptyOrTorn = { zh: "文件为空或首行即撕裂（连头都不完整）", en: "file empty or first line torn (header incomplete)", ja: "ファイルが空か先頭行が破損（ヘッダすら不完全）" },
     /// journal JSON（e）。
@@ -5644,6 +5653,18 @@ catalog! { Key:
     SesMgV2toV3 = { zh: "v2→v3：sessions 增 model_provider/model_name（会话自选模型，切换不再污染全局）", en: "v2→v3: sessions gains model_provider/model_name (per-session model, switching no longer touches global config)", ja: "v2→v3：sessions に model_provider/model_name を追加（セッションごとのモデル選択）" },
     /// Project Harness 落盘迁移（e）。
     SesMgV3toV4 = { zh: "v3→v4：新建 project_memory 与 session_bindings 两表（不触碰既有行）", en: "v3→v4: add project_memory and session_bindings tables (existing rows untouched)", ja: "v3→v4：project_memory と session_bindings テーブルを追加（既存行は不変）" },
+    /// session.delete tombstone 迁移（e）。
+    SesMgV4toV5 = { zh: "v4→v5：新建 session_tombstones 表（删除留痕；不触碰既有行）", en: "v4→v5: add session_tombstones table (delete audit trail; existing rows untouched)", ja: "v4→v5：session_tombstones テーブルを追加（削除の痕跡；既存行は不変）" },
+    /// session op：物理删除会话。
+    SesOpDeleteSession = { zh: "删除会话行", en: "delete session row", ja: "セッション行の削除" },
+    /// session op：写删除留痕。
+    SesOpInsertTombstone = { zh: "写入删除留痕", en: "insert tombstone row", ja: "削除の痕跡を書き込む" },
+    /// session op：删除会话归属行。
+    SesOpDeleteBinding = { zh: "删除会话归属行", en: "delete session binding row", ja: "セッション所属行の削除" },
+    /// session op：查询删除留痕。
+    SesOpQueryTombstone = { zh: "查询删除留痕", en: "query tombstone rows", ja: "削除の痕跡の照会" },
+    /// session op：删除会话 journal 文件。
+    SesOpDeleteJournal = { zh: "删除会话 journal 文件", en: "delete session journal file", ja: "セッションの journal ファイルを削除" },
     /// session op：Project Harness 落盘读写。
     SesOpProjectStore = { zh: "Project 落盘读写", en: "read/write project store", ja: "Project ストアの読み書き" },
     /// artifact（s）。

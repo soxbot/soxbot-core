@@ -30,7 +30,10 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 /// `4` = **#230 Project Harness 落盘面**（新建 `project_memory` 与 `session_bindings`
 /// 两张表；**不触碰 `sessions` 行**——旧库打开即得两张空表 + 旧会话原样可读）。
 /// 纯加表（可读 N-1）：`sessions` / `runs` 的列与语义一字未改。
-pub const CURRENT_DB_SCHEMA_VERSION: u32 = 4;
+/// `5` = **#233 `session.delete` 的 tombstone 留痕**（新建 `session_tombstones` 表；
+/// **不触碰 `sessions` 行**——删除是物理删 + 留痕，旧库打开即得一张空表 + 旧会话原样可读）。
+/// 纯加表（可读 N-1）：`sessions` / `runs` 的列与语义一字未改。
+pub const CURRENT_DB_SCHEMA_VERSION: u32 = 5;
 
 /// 消息角色（JSONL/DB 统一小写序列化）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +239,26 @@ pub struct RunRecord {
     pub created_at_ms: i64,
     /// 最近状态变更时间（Unix 毫秒）。
     pub updated_at_ms: i64,
+}
+
+/// **#233 `session.delete`**：删除留痕行（`session_tombstones` 表）。
+///
+/// 只记「曾有过哪个会话、删了它什么元数据、谁在何时删的」——**不含会话内容**
+/// （内容已随物理删消失，留痕不承担恢复语义）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TombstoneRecord {
+    /// 被删会话 ID。
+    pub session_id: String,
+    /// 删除时点的标题快照。
+    pub title: String,
+    /// 删除时点的消息数快照。
+    pub message_count: i64,
+    /// 删除时点的工作区快照（`None` = 位置未知）。
+    pub cwd: Option<String>,
+    /// 删除时间（Unix 毫秒）。
+    pub deleted_at_ms: i64,
+    /// 删除来源标签（`rpc` / `cli` / …——调用面给，不猜）。
+    pub deleted_by: String,
 }
 
 /// 消息中的图像引用（#125 MM-1 / ADR-021 §7：**落盘不内联字节**）。

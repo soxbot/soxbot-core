@@ -14,7 +14,7 @@ use std::sync::Arc;
 use soxbot_protocol::frame::{self, FrameDecoder};
 use soxbot_protocol::negotiate::{self, Negotiation, ServerEndpoint};
 use soxbot_protocol::v1::{
-    DebugTasks, Envelope, Error, ErrorCode, HandshakeAck, HandshakeRejected, envelope,
+    DebugTasks, Envelope, Error, ErrorCode, HandshakeAck, HandshakeRejected, SessionMetaInfo, envelope,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -197,10 +197,13 @@ pub(crate) enum RpcDetail {
     /// **会话模型隔离**：model.switch 未带会话上下文（`session_id` 空串——切换
     /// 归属不明；不再落全局 config，协议错误 fail-loud）。
     MissingSessionForSwitch,
-    /// **#232 M2**：`session.delete` 尚未实现（`SessionStore` 无删除语义）。
-    ///
-    /// 显式 `UNSUPPORTED`（诚实降级）：不是缺消息而是缺 store 语义，且删除是**不可逆面**。
-    SessionDeleteUnsupported,
+    /// **#233**：`session.delete` 缺 `confirm:true`（Q3=B 的协议面自保——不传不删）。
+    SessionDeleteNeedsConfirm,
+    /// **#233**：`session.delete` 目标会话有活动 run（Q5=A——先停 run 再删）。
+    SessionDeleteWhileRunning {
+        /// 活动 run 条数（诊断可读）。
+        active: i64,
+    },
 }
 
 impl RpcDetail {
@@ -250,8 +253,13 @@ impl RpcDetail {
             Self::MissingSessionForSwitch => {
                 Key::RpcDetailMissingSessionForSwitch.render(soxbot_core::i18n::Lang::Zh, &[])
             }
-            Self::SessionDeleteUnsupported => Key::RpcDetailSessionDeleteUnsupported
-                .render(soxbot_core::i18n::Lang::Zh, &[]),
+            Self::SessionDeleteNeedsConfirm => {
+                Key::RpcDetailSessionDeleteNeedsConfirm.render(soxbot_core::i18n::Lang::Zh, &[])
+            }
+            Self::SessionDeleteWhileRunning { active } => {
+                Key::RpcDetailSessionDeleteWhileRunning
+                    .render(soxbot_core::i18n::Lang::Zh, &[&active.to_string()])
+            }
         }
     }
 }
@@ -483,10 +491,54 @@ pub fn route_request(
             }
         }
         Some(envelope::Body::SessionDelete(d)) => {
-            // `SessionStore` 没有 `delete_session`：以 **rename 成空标题 + 标记** 不可行，
-            // 故本请求**显式 NOT_IMPLEMENTED**（诚实降级——不静默成功、不假装删了）。
-            let _ = &d.session_id;
-            error_response(ErrorCode::Unsupported, RpcDetail::SessionDeleteUnsupported.zh())
+            // **#233（ADR-155）**：`session.delete` 现在有 store 语义（物理删 + tombstone 留痕）。
+            // 三道闸（顺序固定，均 fail-closed）：
+            // ① **Q3=B**：`confirm` 必须显式为 true ⇒ 否则拒，**一条都没删**（反向对照）；
+            // ② 会话不存在 ⇒ `NOT_FOUND`（不静默成功）；
+            // ③ 有活动 run（queued/running）⇒ 拒（Q5=A：先停再删，不连带取消）。
+            // 成功 ⇒ 回被删会话的 `SessionMetaInfo`（与 create/rename/fork 同一应答形态）。
+            //
+            // ⚠️ **错误码口径**：`ErrorCode` 是**闭合枚举**（`0..=7`，有判据锁死），
+            // 没有 `INVALID_ARGUMENT` / `FAILED_PRECONDITION`。本臂复用既有码：
+            // ① 缺 `confirm` ⇒ `DECODE_ERROR`（**缺必填字段 = 协议错误**，与 EmptyText /
+            //    MissingSession / EmptyPath 完全同判例）+ detail 点名缺 confirm；
+            // ③ 活动 run ⇒ `UNSUPPORTED` + detail 说清「先停 run 再删」。
+            if !d.confirm {
+                return error_response(
+                    ErrorCode::DecodeError,
+                    RpcDetail::SessionDeleteNeedsConfirm.zh(),
+                );
+            }
+            if d.session_id.is_empty() {
+                return error_response(ErrorCode::DecodeError, RpcDetail::MissingSession.zh());
+            }
+            match store.delete_session(&d.session_id, "rpc", None) {
+                Ok(meta) => Envelope {
+                    seq: 0,
+                    body: Some(envelope::Body::SessionMetaInfo(SessionMetaInfo {
+                        session_id: meta.id,
+                        title: meta.title,
+                        session_status: "deleted".into(),
+                        created_at_ms: meta.created_at_ms,
+                        updated_at_ms: meta.updated_at_ms,
+                        message_count: meta.message_count,
+                    })),
+                },
+                Err(soxbot_core::session::SessionError::NotFound { .. }) => error_response(
+                    ErrorCode::NotFound,
+                    RpcDetail::SessionNotFound {
+                        session_id: d.session_id.clone(),
+                    }
+                    .zh(),
+                ),
+                Err(soxbot_core::session::SessionError::DeleteWhileRunning { active, .. }) => {
+                    error_response(
+                        ErrorCode::Unsupported,
+                        RpcDetail::SessionDeleteWhileRunning { active }.zh(),
+                    )
+                }
+                Err(e) => error_response(ErrorCode::DecodeError, e.to_string()),
+            }
         }
         // ── #171 T1：steer / follow_up / 队列族（AC-1/AC-2）──
         // 回执双路径：请求方收**同步 ack**（请求-响应面）；`QueueUpdated` 另行走**事件流**
@@ -1822,21 +1874,28 @@ mod tests {
         ));
         assert!(matches!(resp.body, Some(envelope::Body::Error(_))));
 
-        // ⑨ session.delete ⇒ **显式 UNSUPPORTED**（诚实降级：无删除语义）。
+        // ⑨ session.delete ⇒ **#233**：缺 `confirm` 被拒（`DECODE_ERROR` + detail 点名）——
+        //    不是 UNSUPPORTED（store 语义已实现，ADR-155）；且**一条都没删**。
         let resp = route(envelope::Body::SessionDelete(
             soxbot_protocol::v1::SessionDelete {
                 session_id: "x".into(),
+                confirm: false,
             },
         ));
         match resp.body.expect("有 body") {
             envelope::Body::Error(e) => {
                 assert_eq!(
                     e.code,
-                    Some(ErrorCode::Unsupported as i32),
-                    "session.delete 必须显式 UNSUPPORTED（不静默成功）"
+                    Some(ErrorCode::DecodeError as i32),
+                    "缺 confirm ⇒ DECODE_ERROR（不静默成功、不删）"
+                );
+                assert!(
+                    e.message.contains("confirm"),
+                    "detail 必须点名缺 confirm：{}",
+                    e.message
                 );
             }
-            other => panic!("期望 Error(Unsupported)，得到 {other:?}"),
+            other => panic!("期望 Error(DecodeError)，得到 {other:?}"),
         }
     }
 
@@ -1863,6 +1922,7 @@ mod tests {
             }),
             envelope::Body::SessionDelete(soxbot_protocol::v1::SessionDelete {
                 session_id: "s".into(),
+                confirm: true,
             }),
         ];
         for body in cases {
@@ -1876,6 +1936,126 @@ mod tests {
                 "新请求面必须在协商层被接受"
             );
         }
+    }
+
+    /// **#233 TC-AC1-1 / TC-AC3-1 / TC-AC4-1 / TC-AC5-1**：`session.delete` 协议面全链。
+    ///
+    /// 四个断言面：
+    /// ① 缺 `confirm` ⇒ `DECODE_ERROR` 且 **一条都没删**（反向对照：会话仍在列表、jsonl 还在）；
+    /// ② `confirm:true` + 不存在的 id ⇒ `NOT_FOUND`；
+    /// ③ `confirm:true` 成功 ⇒ `SessionMetaInfo`（`session_status="deleted"`）+ 会话从 `list` 消失
+    ///    + tombstone 有留痕；
+    /// ④ 有活动 run ⇒ 拒（`UNSUPPORTED` + detail 说清先停 run），且会话仍在。
+    #[test]
+    fn tc_ac1_1_session_delete_confirm_gate_and_store_semantics() {
+        let store = test_store();
+        let mut steer = q();
+        let bus = bus_for_route_test();
+        let paths = test_paths();
+        let mut route = |body: envelope::Body| -> Envelope {
+            route_request(
+                &Envelope {
+                    seq: 0,
+                    body: Some(body),
+                },
+                0,
+                0,
+                &CancelRegistry::new(),
+                &mut steer,
+                &bus,
+                None,
+                &store,
+                &paths,
+                None,
+                None,
+            )
+        };
+        let meta = store.create_session("待删会话").expect("建会话");
+        store
+            .append_message(&meta.id, soxbot_core::session::Role::User, "内容")
+            .expect("追加");
+        let journal = store.journal_path(&meta.id);
+
+        // ① 缺 confirm ⇒ DECODE_ERROR，且**一条都没删**。
+        let resp = route(envelope::Body::SessionDelete(
+            soxbot_protocol::v1::SessionDelete {
+                session_id: meta.id.clone(),
+                confirm: false,
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::DecodeError as i32));
+                assert!(e.message.contains("confirm"), "{}", e.message);
+            }
+            other => panic!("期望 Error(DecodeError)，得到 {other:?}"),
+        }
+        assert!(store.get(&meta.id).is_ok(), "缺 confirm 时不得删");
+        assert!(journal.exists(), "缺 confirm 时 journal 不得删");
+
+        // ② 不存在的 id ⇒ NOT_FOUND（不静默成功）。
+        let resp = route(envelope::Body::SessionDelete(
+            soxbot_protocol::v1::SessionDelete {
+                session_id: "nope".into(),
+                confirm: true,
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::NotFound as i32), "{}", e.message);
+            }
+            other => panic!("期望 Error(NotFound)，得到 {other:?}"),
+        }
+
+        // ③ 成功路径 ⇒ SessionMetaInfo(deleted) + 从 list 消失 + tombstone 留痕。
+        let resp = route(envelope::Body::SessionDelete(
+            soxbot_protocol::v1::SessionDelete {
+                session_id: meta.id.clone(),
+                confirm: true,
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::SessionMetaInfo(m) => {
+                assert_eq!(m.session_id, meta.id);
+                assert_eq!(m.title, "待删会话");
+                assert_eq!(m.session_status, "deleted", "应答标明已删");
+                assert_eq!(m.message_count, 1, "元数据快照仍可读");
+            }
+            other => panic!("期望 SessionMetaInfo，得到 {other:?}"),
+        }
+        assert!(
+            !store.list().expect("列表").iter().any(|m| m.id == meta.id),
+            "list 必须不含已删会话"
+        );
+        assert!(!journal.exists(), "jsonl 必须已删");
+        let t = store.list_tombstones().expect("留痕");
+        let rec = t.iter().find(|r| r.session_id == meta.id).expect("有留痕");
+        assert_eq!(rec.deleted_by, "rpc", "协议面删除来源标签 = rpc");
+
+        // ④ 有活动 run ⇒ 拒（先停再删），且会话仍在。
+        let busy = store.create_session("忙会话").expect("建忙会话");
+        let run = store.start_run(&busy.id).expect("起 run");
+        store
+            .mark_run(&run.id, soxbot_core::session::RunState::Running)
+            .expect("running");
+        let resp = route(envelope::Body::SessionDelete(
+            soxbot_protocol::v1::SessionDelete {
+                session_id: busy.id.clone(),
+                confirm: true,
+            },
+        ));
+        match resp.body.expect("有 body") {
+            envelope::Body::Error(e) => {
+                assert_eq!(e.code, Some(ErrorCode::Unsupported as i32));
+                assert!(
+                    e.message.contains("run"),
+                    "detail 必须说清「先停 run 再删」：{}",
+                    e.message
+                );
+            }
+            other => panic!("期望 Error(Unsupported)，得到 {other:?}"),
+        }
+        assert!(store.get(&busy.id).is_ok(), "拒删时会话必须仍在");
     }
 
     /// T12-T2（#193）：RunStart 路由直测辅助（fail-loud 三臂共用）。

@@ -19,7 +19,8 @@ use super::journal::SessionJournal;
 use super::migrate::MigrationStep;
 use super::model::{
     CURRENT_DB_SCHEMA_VERSION, EventRecord, ImageRef, JournalLine, MessageBlock, MessageRecord,
-    Role, RunRecord, RunState, SessionMeta, SessionStatus, SessionView, now_ms,
+    Role, RunRecord, RunState, SessionMeta, SessionStatus, SessionView, TombstoneRecord,
+    now_ms,
 };
 use crate::encoding::{base64_decode, base64_encode, sha256_hex};
 use crate::provider::client::{ChatMessage, ContentBlock, ImageBlock};
@@ -205,6 +206,14 @@ pub fn default_migrations() -> Vec<MigrationStep> {
                 .into(),
             apply: |conn| conn.execute_batch(PROJECT_TABLES_DDL).map_err(|e| e.to_string()),
         },
+        MigrationStep {
+            from: 4,
+            to: 5,
+            name: crate::i18n::Key::SesMgV4toV5
+                .get(crate::i18n::Lang::Zh)
+                .into(),
+            apply: |conn| conn.execute_batch(TOMBSTONE_TABLE_DDL).map_err(|e| e.to_string()),
+        },
     ]
 }
 
@@ -242,6 +251,30 @@ CREATE TABLE IF NOT EXISTS session_bindings(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_session_bindings_primary
   ON session_bindings(thread_id) WHERE role = 'primary' AND thread_id IS NOT NULL;
+";
+
+/// **#233 `session.delete`**：tombstone 表 DDL（**纯加表**，不触碰 `sessions` / `runs`）。
+///
+/// 建库（全新库）与 `v4 → v5` 迁移**共用这一段**——两处各写一份 DDL 会漂。
+///
+/// 删除是**物理删**（`DELETE FROM sessions` + 删 `<id>.jsonl`）⇒ 不可逆；
+/// 本表只留「曾有过这个会话、谁在何时因为什么删了它」——**不含会话内容**
+/// （内容已删，留痕表不承担恢复语义）。
+///
+/// 列：
+/// - `session_id` 主键（被删会话 id；uuid 不复用）；
+/// - `title` / `message_count` / `cwd`：删除时点的元数据快照（审计可读）；
+/// - `deleted_at_ms`：删除时间（毫秒）；
+/// - `deleted_by`：删除来源标签（调用面给；协议面 = `"rpc"`，CLI 面 = `"cli"`）。
+pub(crate) const TOMBSTONE_TABLE_DDL: &str = "
+CREATE TABLE IF NOT EXISTS session_tombstones(
+  session_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  message_count INTEGER NOT NULL,
+  cwd TEXT,
+  deleted_at_ms INTEGER NOT NULL,
+  deleted_by TEXT NOT NULL
+);
 ";
 
 /// 打开索引库连接：建目录 → 首开互斥 → `Connection::open` → WAL 配置 → ensure_schema（含迁移）。
@@ -465,7 +498,8 @@ impl SessionStore {
                  );
                  CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id);
                  {PROJECT_TABLES_DDL}
-                 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', 4);
+                 {TOMBSTONE_TABLE_DDL}
+                 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', 5);
                  COMMIT;"
             ))
             .map_err(|e| {
@@ -1275,6 +1309,156 @@ impl SessionStore {
         Ok(())
     }
 
+    /// **#233**：物理删除会话（**不可逆**）+ tombstone 留痕。
+    ///
+    /// 裁定（`docs/tasks/plan-232-remaining-decisions.md` 推荐组合 + Issue #233 Q1–Q5）：
+    /// - **Q1=C**：物理删 + 写一份 tombstone 行（`session_tombstones`，**不含会话内容**）；
+    /// - **Q2=A**：**不可恢复**（内容已删；留痕只记账不承担恢复语义）；
+    /// - **Q4=A**：`session_bindings` 的归属行**一起删**（否则该 id 永远 `AlreadyBound`）；
+    /// - **Q5=A**：有 run 正在执行 ⇒ **先拒**（见 [`SessionError::DeleteWhileRunning`]）——
+    ///   「先停 run 再删」比「连带取消」保守：连带取消会杀掉正在产生副作用的执行体。
+    ///
+    /// 顺序（失败语义写清）：
+    /// 1. **事务内** `DELETE FROM sessions WHERE id=?`（`runs` 经 FK `ON DELETE CASCADE` 级联）
+    ///    + `DELETE FROM session_bindings WHERE session_id=?` + `INSERT INTO session_tombstones`；
+    /// 2. **事务提交后**删 `<sessions_dir>/<id>.jsonl`（不存在不算错）。
+    ///
+    /// ⚠️ `jsonl` 删不掉（权限 / 被占用）⇒ **不回滚 DB 行**，但返回可诊断错误
+    /// （`SessionError::Io { op: SesOpDeleteJournal, .. }`）——不留「DB 说删了、文件还在」的静默假象。
+    ///
+    /// # Errors
+    /// - [`SessionError::NotFound`]：`session_id` 不存在（fail-closed，不静默成功）；
+    /// - [`SessionError::DeleteWhileRunning`]：该会话有 `queued` / `running` 的 run；
+    /// - DB / IO 失败。
+    pub fn delete_session(
+        &self,
+        session_id: &str,
+        deleted_by: &str,
+        workspace: Option<&Path>,
+    ) -> Result<SessionMeta, SessionError> {
+        let meta = self.meta_of(session_id)?;
+        // Q5=A：有活动 run ⇒ 先拒（不连带取消——「先停再删」由调用面决策）。
+        let active_runs: i64 = {
+            let conn = self.lock()?;
+            conn.query_row(
+                "SELECT COUNT(*) FROM runs WHERE session_id = ?1 AND state IN ('queued', 'running')",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| {
+                SessionError::db(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpQuerySessionRuns),
+                    e,
+                )
+            })?
+        };
+        if active_runs > 0 {
+            return Err(SessionError::DeleteWhileRunning {
+                session_id: session_id.to_string(),
+                active: active_runs,
+            });
+        }
+        let now = now_ms();
+        {
+            let conn = self.lock()?;
+            conn.execute_batch("BEGIN IMMEDIATE;")
+                .map_err(|e| SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpDeleteSession), e))?;
+            let outcome = (|| -> Result<(), SessionError> {
+                conn.execute(
+                    "DELETE FROM sessions WHERE id=?1",
+                    params![session_id],
+                )
+                .map_err(|e| {
+                    SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpDeleteSession), e)
+                })?;
+                conn.execute(
+                    "DELETE FROM session_bindings WHERE session_id=?1",
+                    params![session_id],
+                )
+                .map_err(|e| {
+                    SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpDeleteBinding), e)
+                })?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO session_tombstones
+                       (session_id, title, message_count, cwd, deleted_at_ms, deleted_by)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        session_id,
+                        meta.title,
+                        i64::try_from(meta.message_count).unwrap_or(i64::MAX),
+                        meta.cwd,
+                        now,
+                        deleted_by,
+                    ],
+                )
+                .map_err(|e| {
+                    SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpInsertTombstone), e)
+                })?;
+                Ok(())
+            })();
+            match outcome {
+                Ok(()) => conn.execute_batch("COMMIT;").map_err(|e| {
+                    SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpDeleteSession), e)
+                })?,
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                    return Err(e);
+                }
+            }
+        }
+        // 事务提交后删 journal（不存在不算错——如从未落盘的会话）。
+        let journal = self.journal_path(session_id);
+        if journal.exists() {
+            let _guard = journal_write_lock(&journal)?;
+            std::fs::remove_file(&journal).map_err(|e| {
+                SessionError::io(
+                    SessionIoOp::Store(&crate::i18n::Key::SesOpDeleteJournal),
+                    &journal,
+                    e,
+                )
+            })?;
+        }
+        let _ = workspace; // 预留：将来若需 workspace 相对路径审计，就地取用（不改签名）
+        Ok(meta)
+    }
+
+    /// **#233**：读 tombstone 留痕（按 `deleted_at_ms` 降序；审计/测试可读）。
+    ///
+    /// # Errors
+    /// DB 失败。
+    pub fn list_tombstones(&self) -> Result<Vec<TombstoneRecord>, SessionError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id, title, message_count, cwd, deleted_at_ms, deleted_by
+                   FROM session_tombstones ORDER BY deleted_at_ms DESC, session_id",
+            )
+            .map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQueryTombstone), e)
+            })?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(TombstoneRecord {
+                    session_id: r.get::<_, String>(0)?,
+                    title: r.get::<_, String>(1)?,
+                    message_count: r.get::<_, i64>(2)?,
+                    cwd: r.get::<_, Option<String>>(3)?,
+                    deleted_at_ms: r.get::<_, i64>(4)?,
+                    deleted_by: r.get::<_, String>(5)?,
+                })
+            })
+            .map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQueryTombstone), e)
+            })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| {
+                SessionError::db(SessionIoOp::Store(&crate::i18n::Key::SesOpQueryTombstone), e)
+            })?);
+        }
+        Ok(out)
+    }
+
     /// **会话模型隔离**：写会话自选模型（`/model` 与 `model.switch` RPC 的落点）。
     ///
     /// `provider = None` ⇒ 写入当前生效 provider 快照（调用面已复验，`models.select`
@@ -2073,6 +2257,18 @@ mod tests {
         }
     }
 
+    fn step_v4_to_v5() -> MigrationStep {
+        MigrationStep {
+            from: 4,
+            to: 5,
+            name: "test:v4→v5 加标记表".into(),
+            apply: |conn| {
+                conn.execute_batch("CREATE TABLE IF NOT EXISTS migrated_marker_v5(x INTEGER);")
+                    .map_err(|e| e.to_string())
+            },
+        }
+    }
+
     fn step_v0_to_v1() -> MigrationStep {
         MigrationStep {
             from: 0,
@@ -2113,7 +2309,7 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("读版本");
-        assert_eq!(v, "4", "全新库直接建当前版本（含 cwd / 模型隔离列 / Project 落盘两表）");
+        assert_eq!(v, "5", "全新库直接建当前版本（含 cwd / 模型隔离列 / Project 落盘两表 / tombstone 表）");
         drop(store);
     }
 
@@ -2370,6 +2566,7 @@ mod tests {
                 step_v1_to_v2(),
                 step_v2_to_v3(),
                 step_v3_to_v4(),
+                step_v4_to_v5(),
             ],
         )
         .expect("带注册表重开");
@@ -2394,7 +2591,7 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("读版本");
-        assert_eq!(v, "4", "版本必须写回 CURRENT");
+        assert_eq!(v, "5", "版本必须写回 CURRENT");
         // 备份存在。
         let backups: Vec<_> = std::fs::read_dir(&dir)
             .expect("列目录")
@@ -2436,13 +2633,13 @@ mod tests {
         let err = SessionStore::open_with_migrations(
             &dir,
             Some(&logs),
-            vec![bad, step_v1_to_v2(), step_v2_to_v3(), step_v3_to_v4()],
+            vec![bad, step_v1_to_v2(), step_v2_to_v3(), step_v3_to_v4(), step_v4_to_v5()],
         )
         .expect_err("必须失败");
         match &err {
             SessionError::MigrationFailed {
                 from: 0,
-                to: 4,
+                to: CURRENT_DB_SCHEMA_VERSION,
                 detail,
                 ..
             } => {
@@ -2492,6 +2689,7 @@ mod tests {
                 step_v1_to_v2(),
                 step_v2_to_v3(),
                 step_v3_to_v4(),
+                step_v4_to_v5(),
             ],
         )
         .expect("带注册表重开成功");
@@ -2546,7 +2744,7 @@ mod tests {
             )
             .expect("读版本")
         };
-        assert_eq!(v, "4", "生产注册表必须把 v1 库链式迁到当前版本（v4）");
+        assert_eq!(v, "5", "生产注册表必须把 v1 库链式迁到当前版本（v5）");
         // 旧行走迁后**原样保留**，`cwd` 为空（不回填、不猜）。
         let all = store.list().expect("全局列表");
         assert_eq!(all.len(), 1, "旧行不得丢失");
@@ -3152,6 +3350,107 @@ mod i165_tests {
         assert_eq!(hist.len(), 1);
         assert!(hist[0].text_ref() == "旧消息");
         assert!(!hist[0].is_tool_output, "旧文件无键 ⇒ default false");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **#233 AC-1/AC-2**：删除成功 ⇒ 4 类载体全清（含 `runs` 级联）+ tombstone 留痕。
+    #[test]
+    fn i233_delete_session_clears_all_carriers_and_leaves_tombstone() {
+        let root = tmp_root("del1");
+        let store = SessionStore::open(root.join("sessions"), None).expect("开库");
+        let keep = store.create_session("留着").expect("建 keep");
+        let meta = store.create_session("要删").expect("建 meta");
+        store.append_message(&meta.id, Role::User, "一条").expect("追加");
+        let run = store.start_run(&meta.id).expect("起 run");
+        store
+            .mark_run(&run.id, RunState::Completed)
+            .expect("收尾 run");
+        let journal = store.journal_path(&meta.id);
+        assert!(journal.exists(), "删除前 journal 在位");
+
+        let deleted = store
+            .delete_session(&meta.id, "test", None)
+            .expect("删除成功");
+        assert_eq!(deleted.id, meta.id);
+        assert_eq!(deleted.title, "要删");
+
+        // AC-2：4 类载体全清（sessions 行 / runs 级联 / jsonl / session_bindings）。
+        assert!(
+            matches!(
+                store.get(&meta.id).expect_err("删后 get 必须 NotFound"),
+                SessionError::NotFound { .. }
+            ),
+            "get 必须 NotFound"
+        );
+        assert!(
+            !store.list().expect("列表").iter().any(|m| m.id == meta.id),
+            "list 不含它"
+        );
+        assert!(!journal.exists(), "jsonl 已删");
+        {
+            let conn = store.lock().expect("锁");
+            let runs: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM runs WHERE session_id=?1",
+                    params![meta.id],
+                    |r| r.get(0),
+                )
+                .expect("查 runs");
+            assert_eq!(runs, 0, "runs 行必须级联消失");
+            let bindings: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM session_bindings WHERE session_id=?1",
+                    params![meta.id],
+                    |r| r.get(0),
+                )
+                .expect("查 bindings");
+            assert_eq!(bindings, 0, "session_bindings 行必须一起删（Q4=A）");
+        }
+        // AC-5：tombstone 留痕有记录（id / 标题 / 时间 / 谁）。
+        let t = store.list_tombstones().expect("查留痕");
+        let rec = t.iter().find(|r| r.session_id == meta.id).expect("有留痕");
+        assert_eq!(rec.title, "要删");
+        assert_eq!(rec.deleted_by, "test");
+        assert_eq!(rec.message_count, 1);
+        assert!(rec.deleted_at_ms > 0, "删除时间戳必须为真值");
+        // AC-6：其余会话逐字节不变（反向对照——删除不是「清库」）。
+        let got = store.get(&keep.id).expect("keep 仍在");
+        assert_eq!(got.meta.title, "留着");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **#233 AC-4**：不存在的 id ⇒ NotFound（不静默成功）；**AC-3 反向对照**由 server 层测。
+    #[test]
+    fn i233_delete_missing_session_is_not_found() {
+        let root = tmp_root("del2");
+        let store = SessionStore::open(root.join("sessions"), None).expect("开库");
+        let e = store
+            .delete_session("no-such-id", "test", None)
+            .expect_err("未知 id 必须报错");
+        assert!(matches!(e, SessionError::NotFound { .. }), "{e:?}");
+        assert!(store.list_tombstones().expect("留痕").is_empty(), "不得留痕");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// **#233 Q5=A**：有活动 run（queued/running）⇒ 拒删，且**一处都没动**。
+    #[test]
+    fn i233_delete_refused_while_run_active() {
+        let root = tmp_root("del3");
+        let store = SessionStore::open(root.join("sessions"), None).expect("开库");
+        let meta = store.create_session("跑着").expect("建");
+        let run = store.start_run(&meta.id).expect("起 run");
+        store.mark_run(&run.id, RunState::Running).expect("running");
+        let e = store
+            .delete_session(&meta.id, "test", None)
+            .expect_err("活动 run 必须拒删");
+        match e {
+            SessionError::DeleteWhileRunning { active, .. } => assert_eq!(active, 1),
+            other => panic!("期望 DeleteWhileRunning，得到 {other:?}"),
+        }
+        // 反向对照：一条都没动。
+        assert!(store.get(&meta.id).is_ok(), "会话仍在");
+        assert!(store.journal_path(&meta.id).exists(), "journal 仍在");
+        assert!(store.list_tombstones().expect("留痕").is_empty());
         std::fs::remove_dir_all(&root).ok();
     }
 }

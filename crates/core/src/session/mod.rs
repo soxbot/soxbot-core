@@ -24,7 +24,7 @@ pub use migrate::MigrationStep;
 pub use model::{
     CURRENT_DB_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, EventRecord, ImageRef, JournalLine,
     MessageBlock, MessageRecord, Role, RunRecord, RunState, SessionMeta, SessionStatus,
-    SessionView, run_state_names,
+    SessionView, TombstoneRecord, run_state_names,
 };
 pub use store::{CompactInfo, SessionStore, scope_key};
 
@@ -45,7 +45,7 @@ mod tests {
     #[test]
     fn reexports_are_stable() {
         assert_eq!(CURRENT_SCHEMA_VERSION, 4);
-        assert_eq!(CURRENT_DB_SCHEMA_VERSION, 4);
+        assert_eq!(CURRENT_DB_SCHEMA_VERSION, 5);
         assert_eq!(
             run_state_names(),
             [

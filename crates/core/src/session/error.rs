@@ -151,6 +151,13 @@ pub enum SessionError {
         /// 所查 ID。
         id: String,
     },
+    /// **#233**：会话还有活动的 run（`queued` / `running`）⇒ 拒绝删除（Q5=A：先停再删）。
+    DeleteWhileRunning {
+        /// 会话 ID。
+        session_id: String,
+        /// 活动 run 条数（诊断可读）。
+        active: i64,
+    },
 }
 
 impl SessionError {
@@ -250,6 +257,10 @@ impl SessionError {
             Self::NotFound { entity, id } => {
                 Key::SesErrNotFound.render(lang, &[&entity.message(lang), id])
             }
+            Self::DeleteWhileRunning {
+                session_id,
+                active,
+            } => Key::SesErrDeleteWhileRunning.render(lang, &[session_id, &active.to_string()]),
         }
     }
 }

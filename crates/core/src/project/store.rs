@@ -787,7 +787,7 @@ mod tests {
             )
             .expect("read version")
         };
-        assert_eq!(v, "4", "v3 库必须链式迁到 v4");
+        assert_eq!(v, "5", "v3 库必须链式迁到 v5（经 v4）");
         // 旧会话照常可读（sessions 表一字未改）。
         let sessions = SessionStore::open(&dir, None).expect("session store");
         let meta = sessions.meta("legacy-1").expect("旧会话可读");
@@ -851,14 +851,25 @@ mod tests {
         // **#223 M3**：不在此处另开一条 `Connection` ——Windows 上「已打开的文件」会锁住
         // `rename`（回滚把 .bak 还原成 index.db 时报 `PermissionDenied`），而 Unix 允许
         // rename 已打开文件 ⇒ macOS 上碰巧过。`open_index_connection` 自己开会话连接。
-        let err = crate::session::store::open_index_connection(&dir, None, &[bad])
+        // **#233**：链完整性先于任何写动作 ⇒ 注册表必须能链到 CURRENT（v5）；
+        // 这里补一条 4→5 的空步，让「3→4 必败」成为真正的失败点（否则报 MissingMigration{4}）。
+        let step_4_to_5 = crate::session::MigrationStep {
+            from: 4,
+            to: 5,
+            name: "test:4→5 占位".into(),
+            apply: |conn| {
+                conn.execute_batch("CREATE TABLE IF NOT EXISTS m45(x INTEGER);")
+                    .map_err(|e| e.to_string())
+            },
+        };
+        let err = crate::session::store::open_index_connection(&dir, None, &[bad, step_4_to_5])
             .expect_err("必须失败");
         assert!(
             matches!(
                 err,
                 SessionError::MigrationFailed {
                     from: 3,
-                    to: 4,
+                    to: crate::session::CURRENT_DB_SCHEMA_VERSION,
                     ..
                 }
             ),
@@ -1432,7 +1443,7 @@ mod tests {
 
         let snap = ProjectStore::read_snapshot(&dir).expect("snapshot");
         assert!(snap.has_db);
-        assert_eq!(snap.schema_version, Some(4), "schema v4");
+        assert_eq!(snap.schema_version, Some(5), "schema v5");
         assert_eq!(snap.memory_rows, 3);
         assert_eq!(snap.memory_projects, 2, "两个 Project 各若干主题");
         assert_eq!(snap.binding_rows, 2);

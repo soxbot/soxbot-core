@@ -15,7 +15,8 @@
 | **v2** | `sessions` 增 **`cwd`** 列（会话所属工作区；[#149](https://github.com/soxbot/soxbot-core/issues/149) P1） | `ALTER TABLE sessions ADD COLUMN cwd TEXT`（`default_migrations()` 的 `v1→v2` 步） | **纯加列** ⇒ 旧实现读新库会忽略该列；新实现读旧库靠迁移补齐 |
 | v3 | `sessions` 增 **`model_provider` / `model_name`**（会话模型隔离，[ADR-063](../decisions/adr-063-session-model-isolation.md)） | `ALTER TABLE sessions ADD COLUMN model_provider TEXT; ALTER TABLE sessions ADD COLUMN model_name TEXT`（`v2→v3` 步） | 纯加列 |
 | **v4** | 新建 **`project_memory`** 与 **`session_bindings`** 两表（#230 Project Harness 落盘面，[ADR-115](../decisions/adr-115-project-store-schema-v4.md)） | `CREATE TABLE IF NOT EXISTS ...`（`v3→v4` 步） | **纯加表** ⇒ `sessions` / `runs` 的列与语义一字未改；旧会话照常可读、归属 = 未归属 |
-| v5+ | 预留 | 必须同时补 `default_migrations()` 步骤（缺步 ⇒ `SessionError::MissingMigration`，**库打不开**） | — |
+| **v5** | 新建 **`session_tombstones`** 表（`session.delete` 的删除留痕，#233，[ADR-155](../decisions/adr-155-session-delete-store-semantics.md)） | `CREATE TABLE IF NOT EXISTS ...`（`v4→v5` 步） | **纯加表** ⇒ `sessions` / `runs` 的列与语义一字未改；旧库打开即得一张空表 |
+| v6+ | 预留 | 必须同时补 `default_migrations()` 步骤（缺步 ⇒ `SessionError::MissingMigration`，**库打不开**） | — |
 
 **迁移机制**（`crates/core/src/session/migrate.rs`）：先 `wal_checkpoint` → 复制 `<db>.v<from>.<ts>.bak` →
 事务内逐步 `apply` → 写回 `meta.schema_version` → 记 `logs/migrations.jsonl`；**任一步失败**
@@ -25,7 +26,7 @@
 ## 2. DDL（v4）
 
 ```sql
-CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);          -- 'schema_version' = '4'
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);          -- 'schema_version' = '5'
 
 CREATE TABLE sessions(
   id            TEXT PRIMARY KEY,                    -- UUID v4；= journal 文件名主干
@@ -75,7 +76,28 @@ CREATE TABLE session_bindings(
 );
 CREATE UNIQUE INDEX idx_session_bindings_primary
   ON session_bindings(thread_id) WHERE role = 'primary' AND thread_id IS NOT NULL;
+
+-- ★ v5（#233 session.delete 留痕，ADR-155）---
+CREATE TABLE session_tombstones(
+  session_id     TEXT PRIMARY KEY,                   -- 被删会话 id（uuid 不复用）
+  title          TEXT NOT NULL,                      -- 删除时点标题快照
+  message_count  INTEGER NOT NULL,                   -- 删除时点消息数快照
+  cwd            TEXT,                               -- 删除时点工作区快照（NULL = 位置未知）
+  deleted_at_ms  INTEGER NOT NULL,                   -- 删除时间（Unix 毫秒）
+  deleted_by     TEXT NOT NULL                       -- 删除来源标签（rpc / cli / …）
+);
 ```
+
+## 2.2 `session_tombstones`（v5）语义
+
+| 点 | 语义 |
+| --- | --- |
+| 为什么有这张表 | 删除是**物理删**（不可逆，Q2=A）⇒ 需要留痕（Q1=C）；表里**不含会话内容**（留痕不承担恢复语义） |
+| 谁写 | `SessionStore::delete_session(id, deleted_by, ..)`——与 `DELETE FROM sessions` **同一事务** |
+| 谁读 | `SessionStore::list_tombstones()`（审计 / 诊断；**无**协议面暴露，当前只是库内留痕） |
+| `session_bindings` | 同事务一起删（Q4=A；否则该 id 永远 `AlreadyBound`） |
+| `runs` | 经既有 `ON DELETE CASCADE` 级联删（**先拒**活动 run：`queued`/`running` 在则 `DeleteWhileRunning`，Q5=A） |
+| 出问题怎么办 | `jsonl` 删不掉 ⇒ **不回滚 DB 行**，返回 `Io{SesOpDeleteJournal}`（可诊断，不静默） |
 
 ## 2.1 `project_memory` / `session_bindings`（v4）语义
 
