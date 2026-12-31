@@ -93,7 +93,7 @@ CREATE TABLE session_tombstones(
 | 点 | 语义 |
 | --- | --- |
 | 为什么有这张表 | 删除是**物理删**（不可逆，Q2=A）⇒ 需要留痕（Q1=C）；表里**不含会话内容**（留痕不承担恢复语义） |
-| 谁写 | `SessionStore::delete_session(id, deleted_by, ..)`——与 `DELETE FROM sessions` **同一事务** |
+| 谁写 | `SessionStore::delete_session(id, deleted_by)`——与 `DELETE FROM sessions` **同一事务** |
 | 谁读 | `SessionStore::list_tombstones()`（审计 / 诊断；**无**协议面暴露，当前只是库内留痕） |
 | `session_bindings` | 同事务一起删（Q4=A；否则该 id 永远 `AlreadyBound`） |
 | `runs` | 经既有 `ON DELETE CASCADE` 级联删（**先拒**活动 run：`queued`/`running` 在则 `DeleteWhileRunning`，Q5=A） |

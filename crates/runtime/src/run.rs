@@ -4916,7 +4916,7 @@ pub fn run_once_in_session(
     {
         let seen = artifacts_seen.lock().map(|g| g.clone()).unwrap_or_default();
         if !seen.is_empty() {
-            register_artifacts(&paths, store.as_ref(), workspace, session_id, &seen, lang);
+            register_artifacts(&paths, workspace, session_id, &seen, lang);
         }
     }
     Ok(RunOnceOutcome {
@@ -4937,7 +4937,6 @@ pub fn run_once_in_session(
 /// 但**不静默**——同 `persist_turn` 的告警口径。
 fn register_artifacts(
     paths: &RuntimePaths,
-    store: &soxbot_core::session::SessionStore,
     workspace: &Path,
     session_id: &str,
     rel_paths: &[String],
@@ -4955,7 +4954,6 @@ fn register_artifacts(
             return;
         }
     };
-    let _ = store; // 预留：将来若需从 DB 取 run id，就地可用（不改签名）
     for rel in rel_paths {
         let p = Path::new(rel);
         let name = p
@@ -5006,7 +5004,6 @@ fn register_artifacts(
             &[&file.display().to_string(), &e.to_string()],
         );
     }
-    let _ = lang;
 }
 
 /// **ADR-032 M3**：手动压缩（`/compact` 接线）——与 `run_once_in_session` 中的自动触发
@@ -7211,14 +7208,7 @@ mod tests {
 
         // ① 有产物 ⇒ 落盘，条目为真值。
         std::fs::write(ws.join("out/a.md"), "AAA").expect("write");
-        register_artifacts(
-            &paths,
-            &store,
-            &ws,
-            "sess-1",
-            &["out/a.md".to_string()],
-            Lang::Zh,
-        );
+        register_artifacts(&paths, &ws, "sess-1", &["out/a.md".to_string()], Lang::Zh);
         let file = paths.artifacts_file();
         assert!(file.exists(), "有产物必须落盘");
         let idx = soxbot_core::session::artifact::ArtifactStore::load(&file).expect("load");
@@ -7232,14 +7222,7 @@ mod tests {
 
         // ② 同文件再产一版（内容变）⇒ version 递增，条目不重复。
         std::fs::write(ws.join("out/a.md"), "AAAAAA").expect("rewrite");
-        register_artifacts(
-            &paths,
-            &store,
-            &ws,
-            "sess-1",
-            &["out/a.md".to_string()],
-            Lang::Zh,
-        );
+        register_artifacts(&paths, &ws, "sess-1", &["out/a.md".to_string()], Lang::Zh);
         let idx = soxbot_core::session::artifact::ArtifactStore::load(&file).expect("load2");
         let got = idx.by_session("sess-1");
         assert_eq!(got.len(), 1, "同键重登记不得新增条目");

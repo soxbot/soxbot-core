@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS session_tombstones(
   该步的 `to` 会随版本常量漂 ⇒ 链断 `MissingMigration`，ADR-115 §3 已登记过这个坑）。
 - 建库（全新库）与迁移**共用同一段 `TOMBSTONE_TABLE_DDL`**（两处各写一份 DDL 会漂）。
 
-### 3.2 `SessionStore::delete_session(session_id, deleted_by, workspace)`
+### 3.2 `SessionStore::delete_session(session_id, deleted_by)`
 
 顺序（失败语义与顺序绑定）：
 
@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS session_tombstones(
 4. **提交后**删 `<sessions_dir>/<id>.jsonl`（经 `journal_write_lock`；不存在不算错）。
    删不掉 ⇒ **不回滚 DB 行**，返回 `Io { op: SesOpDeleteJournal }` —— 避免「DB 说删了、文件还在」的静默假象。
 
-`workspace` 参数当前**未使用**（保留给将来的 workspace 相对路径审计；写进签名不猜它）。
+
 
 配套：`SessionStore::list_tombstones() -> Vec<TombstoneRecord>`（按 `deleted_at_ms DESC`）。
 
@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS session_tombstones(
 - **产物索引不联动**：删除会话**不清** `ArtifactStore` 里该 session 的条目（#234 的 `ArtifactIndex` 落盘也未做，两边都无索引时可忽略；落盘后需补）。
 - **并发**：删除与 `append_message` 竞争 ⇒ 事务先删行，后续 append 因会话不存在（不静默写孤儿）。
 - **Q2 不可恢复**：失败/成功文案均不提「可恢复」；tombstone 表**不含内容**。
-- **`workspace` 参数当前未使用**（保留给将来的审计面）。
+
 
 ## 6. 来源
 

@@ -1334,7 +1334,6 @@ impl SessionStore {
         &self,
         session_id: &str,
         deleted_by: &str,
-        workspace: Option<&Path>,
     ) -> Result<SessionMeta, SessionError> {
         let meta = self.meta_of(session_id)?;
         // Q5=A：有活动 run ⇒ 先拒（不连带取消——「先停再删」由调用面决策）。
@@ -1418,7 +1417,6 @@ impl SessionStore {
                 )
             })?;
         }
-        let _ = workspace; // 预留：将来若需 workspace 相对路径审计，就地取用（不改签名）
         Ok(meta)
     }
 
@@ -3369,7 +3367,7 @@ mod i165_tests {
         assert!(journal.exists(), "删除前 journal 在位");
 
         let deleted = store
-            .delete_session(&meta.id, "test", None)
+            .delete_session(&meta.id, "test")
             .expect("删除成功");
         assert_eq!(deleted.id, meta.id);
         assert_eq!(deleted.title, "要删");
@@ -3425,7 +3423,7 @@ mod i165_tests {
         let root = tmp_root("del2");
         let store = SessionStore::open(root.join("sessions"), None).expect("开库");
         let e = store
-            .delete_session("no-such-id", "test", None)
+            .delete_session("no-such-id", "test")
             .expect_err("未知 id 必须报错");
         assert!(matches!(e, SessionError::NotFound { .. }), "{e:?}");
         assert!(store.list_tombstones().expect("留痕").is_empty(), "不得留痕");
@@ -3441,7 +3439,7 @@ mod i165_tests {
         let run = store.start_run(&meta.id).expect("起 run");
         store.mark_run(&run.id, RunState::Running).expect("running");
         let e = store
-            .delete_session(&meta.id, "test", None)
+            .delete_session(&meta.id, "test")
             .expect_err("活动 run 必须拒删");
         match e {
             SessionError::DeleteWhileRunning { active, .. } => assert_eq!(active, 1),

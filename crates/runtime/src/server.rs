@@ -563,7 +563,7 @@ pub fn route_request(
             if d.session_id.is_empty() {
                 return error_response(ErrorCode::DecodeError, RpcDetail::MissingSession.zh());
             }
-            match store.delete_session(&d.session_id, "rpc", None) {
+            match store.delete_session(&d.session_id, "rpc") {
                 Ok(meta) => Envelope {
                     seq: 0,
                     body: Some(envelope::Body::SessionMetaInfo(SessionMetaInfo {
