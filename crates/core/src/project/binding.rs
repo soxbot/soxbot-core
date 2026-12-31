@@ -516,7 +516,8 @@ pub fn resolve_policy(stack: &PolicyStack) -> EffectivePolicy {
 
 // ── resume / fork 的归属判定 ────────────────────────────────────────────────
 
-/// 归属表：`session_id → SessionBinding`（内存索引；落盘归 T9 之后的存储面）。
+/// 归属表：`session_id → SessionBinding`（内存索引；落盘在 `project::store` 的
+/// `session_bindings` 表，见 #230）。
 #[derive(Debug, Default, Clone)]
 pub struct BindingRegistry {
     bindings: Vec<SessionBinding>,

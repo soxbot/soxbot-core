@@ -1,7 +1,8 @@
 //! TUI 事件输入（裁定 #2）：状态机的唯一驱动源。
 //!
 //! protocol 只有 frame/negotiate 无领域事件——**桥接（runtime/protocol 事件 →
-//! `TuiEvent`）属 T9/T12**；本枚举是 shell-tui 本地的渲染输入契约。
+//! `TuiEvent`）在 cli 侧 `tui_bridge::translate_run_event`**（本 crate 不依赖 core/protocol）；
+//! 本枚举是 shell-tui 本地的渲染输入契约。
 
 /// 状态机输入事件。
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -764,7 +764,8 @@ fn validate_write(write: &MemoryWrite, limits: &MemoryLimits) -> Result<(), Memo
 
 /// Project Memory 的内存索引：`(project_id, topic)` 唯一。
 ///
-/// 本类型**不做 I/O**：磁盘格式与持久化归 T9；它只把判定规则落成可测的纯逻辑。
+/// 本类型**不做 I/O**：它只把判定规则落成可测的纯逻辑；落盘在 `project::store`
+/// （#230 的 SQLite 两表，schema 现为 v5）。
 #[derive(Debug, Default, Clone)]
 pub struct MemoryStore {
     entries: Vec<MemoryEntry>,

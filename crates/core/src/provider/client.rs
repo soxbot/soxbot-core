@@ -335,7 +335,7 @@ pub struct ChatRequest {
     pub thinking: ThinkingLevel,
 }
 
-/// 流式事件（透传 delta；聚合属 T12）。
+/// 流式事件（透传 delta；工具调用增量聚合见 [`ToolCallAccumulator`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamEvent {
     /// 正文增量。

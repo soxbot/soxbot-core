@@ -866,7 +866,8 @@ pub fn route_request(
             }
         }
         // ── T12 T1（#193）：会话管理族（Session* 四请求承接；store 直调——与 fork/tree
-        //    同库同语义。RunStart 仍 UNSUPPORTED：执行核属 T2）。
+        //    同库同语义）。RunStart 的执行核在下方（`run_driver` 为 `None` 时才回
+        //    结构化 `UNSUPPORTED`——见 T12 T2 段）。
         Some(envelope::Body::SessionList(sl)) => {
             let metas = if sl.include_archived {
                 store.list()
@@ -4151,7 +4152,8 @@ mod tests {
     /// AC-6（T5 汇总）：**全消息族 rpc e2e**——真实 socket 上把 #171 新增 8 条消息
     /// 全部走一遍（steer/follow_up/queue_clear/get_state/get_messages/session_fork/
     /// session_tree/thinking_switch），逐条断言应答形态 + 事件流回执可见。
-    /// RunStart（run 驱动）不在本测：daemon run 执行体属 T12 欠账，另案。
+    /// RunStart（run 驱动）不在本测：本条只覆盖 #171 那 8 条消息族；RunStart 的
+    /// 「带 driver 真承接」另有钉板（见本文件 `daemon_serve_with_driver_accepts_run_start`）。
     #[cfg(unix)]
     #[tokio::test]
     async fn tc_ac6_1_all_new_message_families_over_socket() {

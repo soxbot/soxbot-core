@@ -71,3 +71,26 @@ AGENTS.md §7 的判例（「文档承诺与代码不一致」）在这一侧同
   无判据或 conformance 断言旧文本；文案改为中性描述「服务端未装配对应能力」。
 - **仍未做**：`T12/T10` 这类阶段编号在代码注释里还有若干处（`shell-tui/src/lib.rs`
   的「真机走查属 T13」等）——那些是**计划指向**而非「未实现」声明，本轮未动。
+
+## 6. 第二批同型残留（同一轮自查，零行为改动）
+
+第一轮清了 9 处后，再扫一遍（`grep` 找「未实现 / 未接线 / 属 T<NN> / 落盘归 T9 / 欠账」）
+又发现 6 处**与实现相反**的表述：
+
+| 位置 | 旧口径 | 与事实的冲突 |
+| --- | --- | --- |
+| `runtime/server.rs`（会话管理族段注释） | 「**RunStart 仍 UNSUPPORTED**：执行核属 T2」 | 紧跟其后的 `RunStart` 分支有 `Some(handle)` 真承接（`run_driver` 装配时）；只有 `None` 才回 `UNSUPPORTED` |
+| `runtime/server.rs`（`tc_ac6_1` 的文档） | 「daemon run 执行体**属 T12 欠账**，另案」 | 已实现且**有钉板**：`daemon_serve_with_driver_accepts_run_start`（本文件） |
+| `core/project/memory.rs` | 「磁盘格式与持久化**归 T9**」 | 落盘已由 **#230** 完成（`project::store` 的 SQLite 两表，schema 现 v5） |
+| `core/project/binding.rs` | 「落盘**归 T9 之后的存储面**」 | 同上：`session_bindings` 表（#230） |
+| `core/lib.rs` | 「骨架占位……**具体实现属 T3/T4/T5/T6/T12**，T0a 只建立结构」 | 五个模块早已逐个落地 |
+| `core/provider/client.rs`（`StreamEvent` 文档） | 「透传 delta；**聚合属 T12**」 | 聚合已实现（`ToolCallAccumulator`，同文件） |
+| `shell-tui/event.rs` | 「桥接……**属 T9/T12**」 | 桥接已在 cli 侧 `tui_bridge::translate_run_event` |
+
+**保留未改的**：`docs/schema/config/models-api.md` 的「bedrock/vertex 已识别未实现」（**准确**，
+`ProviderApi::is_implemented()` 为假且加载期 fail-loud）、`runtime/config.rs` 的
+「落盘实现属 T3 / 语义属 T8」（描述**配置层**自己的分工，成立）、`shell-tui/lib.rs` 的
+「真机走查属 T13」（**计划指向**，不是「未实现」声明）。
+
+**验证**：`scoped` **PASS**（覆盖 `project::binding` / `project::memory` /
+`provider::client` / `runtime server` / `shell-tui event`）· `i18n` 0 行 · `ci-check` PASS。
