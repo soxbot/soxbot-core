@@ -838,4 +838,118 @@ mod m1_assembly_tests {
         .expect("最小合法配置");
         assert_eq!(cfg.role, None, "缺省无角色（零行为变化）");
     }
+
+    /// **TC-AC2-1（#232 AC-2 结构断言·棘轮形态）**：`run_once_in_session(` 的**生产
+    /// 调用点数**不得增加。
+    ///
+    /// AC-2 的终态是「全仓只有 1 处调用点（在共享装配函数内）」。**现状 = 5 处**
+    /// （`run.rs` 2 + `run_driver.rs` 1 + `cli/main.rs` 2）——AC-2 的终态要先把
+    /// `run_once`（593 行）与 `run_once_in_session`（574 行）这两份**平行实现**
+    /// （相似度 0.435）合并成一份，那是高风险重构（ADR-137 §4 已登记）。
+    ///
+    /// 在它完成之前，本断言锁住「**不许再多**」：任何人新增第 6 个调用点立刻红。
+    ///
+    /// # 取景口径（容易踩的两个坑）
+    ///
+    /// * **必须按括号配对剥 `#[cfg(test)]` 模块**——`run.rs` 的第一个 `#[cfg(test)]`
+    ///   在第 285 行（`policy_tests` 小模块），而真正的生产调用点在第 2025/2052 行。
+    ///   若照 `run_driver.rs` 里那个「截断到第一个 `#[cfg(test)]`」的 `prod` 口径，
+    ///   会把这两处**误判成测试段**（实测：那样数出来是 3 而不是 5）。
+    /// * **定义处也要排除**——`pub fn run_once_in_session(` 也匹配 `run_once_in_session(`，
+    ///   所以统计时按「前面不是 `fn `」排除（否则 `run.rs` 会多算 1）。
+    ///
+    /// **非恒真**：反向对照断言「数出来的数 > 0」——若取景失效（把文件剥空），
+    /// 计数会变 0 而棘轮「≤5」照样通过 ⇒ 必须同时断言 > 0。
+    #[test]
+    fn tc_ac2_1_run_once_in_session_call_sites_ratchet() {
+        const CURRENT_MAX: usize = 5;
+
+        /// 剥掉 `#[cfg(test)]` 模块（按括号配对）——生产段取景口径。
+        fn strip_test_modules(src: &str) -> String {
+            let mut out = String::new();
+            let mut i = 0usize;
+            let n = src.len();
+            while i < n {
+                let Some(j) = src[i..].find("#[cfg(test)]").map(|k| i + k) else {
+                    out.push_str(&src[i..]);
+                    break;
+                };
+                out.push_str(&src[i..j]);
+                let Some(k) = src[j..].find('{').map(|x| j + x) else {
+                    break;
+                };
+                let mut depth = 0i32;
+                let mut m = k;
+                while m < n {
+                    match src.as_bytes()[m] {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    m += 1;
+                }
+                i = m + 1;
+            }
+            out
+        }
+
+        /// 数生产段里的**调用**（排除 `fn run_once_in_session(` 定义处）。
+        fn count_calls(prod: &str) -> usize {
+            let needle = "run_once_in_session(";
+            let mut n = 0usize;
+            let mut from = 0usize;
+            while let Some(k) = prod[from..].find(needle).map(|x| from + x) {
+                let pre = &prod[..k];
+                let is_def = pre.trim_end().ends_with("fn");
+                if !is_def {
+                    n += 1;
+                }
+                from = k + needle.len();
+            }
+            n
+        }
+
+        let mut total = 0usize;
+        let mut per_file: Vec<(String, usize)> = Vec::new();
+        for (name, src) in [
+            ("run.rs", include_str!("run.rs")),
+            ("run_driver.rs", include_str!("run_driver.rs")),
+            ("cli/main.rs", include_str!("../../cli/src/main.rs")),
+        ] {
+            let prod = strip_test_modules(src);
+            let n = count_calls(&prod);
+            per_file.push((name.to_string(), n));
+            total += n;
+        }
+
+        assert!(
+            total > 0,
+            "取景失效：生产段里数不到 run_once_in_session( 调用点（剥测试段把文件剥空了？）\
+             per_file={per_file:?}"
+        );
+        assert!(
+            total <= CURRENT_MAX,
+            "**AC-2 棘轮**：run_once_in_session( 的生产调用点数从 {CURRENT_MAX} 增到 {total}\
+             （per_file={per_file:?}）——新增调用点必须先进共享装配函数，不得各写一份"
+        );
+        // 逐文件钉住现状（新增/挪动都会红，防「换个文件写」绕过总数棘轮）。
+        let want = [("run.rs", 2usize), ("run_driver.rs", 1), ("cli/main.rs", 2)];
+        for (name, w) in want {
+            let got = per_file
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, c)| *c)
+                .unwrap_or(usize::MAX);
+            assert_eq!(
+                got, w,
+                "{name} 的 run_once_in_session( 生产调用点数应为 {w}（得到 {got}）\
+                 per_file={per_file:?}"
+            );
+        }
+    }
 }
