@@ -32,7 +32,7 @@
 //! # 本层与 IDL / 后续任务的分界（如实登记，避免"已实现"误读）
 //!
 //! * 本层产出**载荷**（[`Negotiation::response`] / [`Negotiation::warning_event`] /
-//!   [`events_resume_reply`]），**不碰 socket**（socket 收发归 T2/T4 的最小对端）。
+//!   [`unsupported_error_envelope`]），**不碰 socket**（socket 收发归 T2/T4 的最小对端）。
 //! * `runtime_id` 由调用方（T2）注入；本层不生成、不校验其内容。
 //! * [`route_client_message`] 只给出**路由结论**（"已定义 / 未实现 / 未知"），
 //!   M1a 已定义请求的**业务语义**归 T2/T3/T8（Issue §4.2.4），本层不解释。
@@ -483,20 +483,20 @@ pub const fn is_continuous(expected: u64, actual: u64) -> bool {
 pub enum ClientRoute {
     /// `handshake` ⇒ 协商入口（[`negotiate`]）。
     Handshake,
-    /// M1a **已定义**的客户端请求（其余 10..19）⇒ 交后续任务解释（本层放行）。
-    Accepted,
-    /// M1a 时期**未实现**的消息（`events.resume` 及方向不符 / M4 预留事件）⇒ **非致命** `UNSUPPORTED`。
+    /// **已定义**的客户端请求（`session.*` / `run.*` / `events.resume` / 队列族 /
+    /// 热切换族 / 跨进程 ask·handover / #232 M2 的 GUI 请求面 / #234 产物查询）
+    /// ⇒ 交后续任务解释（本层放行）。
     ///
-    /// ⚠️ **本判定是 M1a 时期的历史结论，与 runtime 现状已不完全一致**：
-    /// `events.resume` 的**服务端实现**在 #193 T12-T3 已落地
-    /// （`crates/runtime/src/server.rs::route_request` 的 `Body::EventsResume` 臂，
-    /// 客户端 `AttachClient::events_resume()` 真在发——ADR-136/141 实测通过）。
-    /// 但 service 的 `route_request` **不走本函数**（它有自己那份 match），所以
-    /// 生产无影响；本函数只在**测试与 `examples/loopback-server.rs`** 里用。
-    /// 保留成 `Unsupported` 是因为 **TC-T1-14 与 6 处 conformance 把 `events.resume`
-    /// 当作「非致命 UNSUPPORTED 活性探针」**（见 `negotiate.rs::tests::tc_t1_14_*`、
-    /// `crates/protocol/tests/conformance/c-{1,3,4,5}-*.rs`）——改它属协议层契约判断。
-    /// 待裁定（`docs/tasks/plan-232-remaining-decisions.md` §5）。
+    /// `events.resume` 自 **ADR-158** 起归入本臂（此前是 `Unsupported`——那是 M1a 时期
+    /// 的结论，而服务端实现在 #193 T12-T3 已落地、客户端 `AttachClient::events_resume()`
+    /// 真在发，ADR-136/141 实测通过）。判据：`negotiate.rs::tests::tc_t1_14_*`。
+    Accepted,
+    /// **未实现 / 不可由客户端发送**的消息 ⇒ **非致命** `UNSUPPORTED`（结构化拒绝，连接继续）。
+    ///
+    /// 本臂现在**只含两类**（`events.resume` 已移入 [`ClientRoute::Accepted`]，ADR-158）：
+    /// * **方向不符**——服务端 → 客户端方向的消息（`handshake.ack` / `error` /
+    ///   `run.state_changed` / `events.resumed` / #232 M2·M3 的应答与事件体…）被客户端发来；
+    /// * **M4 预留事件**（`agent.*`：M1a 只定义、不实现）。
     Unsupported,
     /// `body` **未设置**（未知 `oneof` 成员，AC-5 预留 ③）⇒ **忽略该帧并继续**（**不**报错）。
     Ignored,
@@ -523,9 +523,10 @@ pub fn route_client_message(envelope: &v1::Envelope) -> ClientRoute {
     match &envelope.body {
         None => ClientRoute::Ignored,
         Some(Body::Handshake(_)) => ClientRoute::Handshake,
-        Some(Body::EventsResume(_)) => ClientRoute::Unsupported,
         Some(
-            Body::SessionCreate(_)
+            // **ADR-158**：`events.resume` 自本裁定起归入 Accepted（此前是 Unsupported）。
+            Body::EventsResume(_)
+            | Body::SessionCreate(_)
             | Body::SessionList(_)
             | Body::SessionGet(_)
             | Body::SessionResume(_)
@@ -635,21 +636,6 @@ pub fn unsupported_error_envelope(
     }
 }
 
-/// `events.resume { since_seq }` 的 M1a 应答：**结构化 `UNSUPPORTED`**（**非致命**，连接可继续）。
-///
-/// 预留 ④（Epic §4.2 / Issue §4.2.5 第 ④ 行）：**断线续传**计划在 **M7** 落地；
-/// M1a 收到即**显式拒绝**（不静默忽略、不崩）。
-///
-/// **T5-G**：`message` / `detail` 由**调用方**提供（协议层不持界面文案——叶子约束）；
-/// runtime / loopback 各传入自己的 zh 文案（与迁移前逐字节一致，conformance 语言无关断言不受影响）。
-#[must_use]
-pub fn events_resume_reply(
-    seq: u64,
-    message: impl Into<String>,
-    detail: impl Into<String>,
-) -> v1::Envelope {
-    unsupported_error_envelope(seq, message, detail)
-}
 
 #[cfg(test)]
 mod tests {
@@ -1472,27 +1458,44 @@ mod tests {
         assert_eq!(max_receiver.next_expected(), u64::MAX);
     }
 
-    /// **TC-T1-14（AC-6）**：收到 `events.resume { since_seq }` ⇒ 返回 **`UNSUPPORTED`** 结构化错误
-    /// （**非致命**：连接可继续）；**不静默忽略、不崩**。
+    /// **TC-T1-14（AC-6，ADR-158 修订）**：`events.resume` 现为**已定义请求**（`Accepted`）；
+    /// 「`Unsupported` 臂」由**方向不符 / M4 预留**的消息承载（`UNSUPPORTED` 结构化错误，非致命、连接可继续）。
+    ///
+    /// 修订来历（ADR-158）：TC-T1-14 原判据是「`events.resume` ⇒ `Unsupported`」——那是 M1a 时期的
+    /// 结论（当时协议层无实现）；#193 T12-T3 之后服务端实现已落地、客户端真在发（ADR-136/141 实测），
+    /// 路由表却仍判 `Unsupported` ⇒ 判据与代码现状相反。业主裁定 `§5=A`：改 `Accepted` + 同步判据。
     #[test]
-    fn tc_t1_14_events_resume_returns_unsupported_and_connection_continues() {
-        // ① 路由：`events.resume` 必须被显式判为"未实现"（**不得**静默归入忽略）。
+    fn tc_t1_14_events_resume_is_accepted_and_unsupported_family_rejects_non_fatally() {
+        // ① 路由：`events.resume` 现在是**已定义请求** ⇒ `Accepted`（不再是 Unsupported）。
         let resume = v1::Envelope {
             seq: 0,
             body: Some(Body::EventsResume(v1::EventsResume { since_seq: 42 })),
         };
         assert_eq!(
             route_client_message(&resume),
-            ClientRoute::Unsupported,
-            "events.resume 必须显式拒绝（不静默忽略）"
+            ClientRoute::Accepted,
+            "events.resume 已是已定义请求（ADR-158）：必须放行，不得再判 Unsupported"
         );
 
-        // ② 结构化错误载荷：code = UNSUPPORTED（经 D-1 的 `resolve_error_code` 可判定）。
+        // ② `Unsupported` 臂仍存在，由**方向不符**的消息承载：`warning`（服务端 → 客户端）。
+        let wrong_direction = v1::Envelope {
+            seq: 0,
+            body: Some(Body::Warning(v1::Warning {
+                message: "w".to_string(),
+            })),
+        };
+        assert_eq!(
+            route_client_message(&wrong_direction),
+            ClientRoute::Unsupported,
+            "方向不符的消息必须显式拒绝（不静默忽略）"
+        );
+
+        // ③ 结构化错误载荷：code = UNSUPPORTED（经 D-1 的 `resolve_error_code` 可判定）。
         // **T5-G**：文案面由调用方给（协议层不持界面文案）；本测试传本地副本。
-        let reply = events_resume_reply(
+        let reply = unsupported_error_envelope(
             7,
-            "events.resume 在 M1a 未实现（显式结构化拒绍，非致命，连接继续）",
-            "since_seq = 42；断线续传计划在 M7 落地。",
+            "该消息不能由客户端发送（显式结构化拒绝，非致命，连接继续）",
+            "方向不符：warning 属服务端 → 客户端方向。",
         );
         assert_eq!(reply.seq, 7, "错误事件占事件流序号（由调用方盖章）");
         let error = match &reply.body {
@@ -1506,8 +1509,8 @@ mod tests {
         );
         assert!(!error.message.is_empty(), "message 必须可读（非空）");
         assert!(
-            error.detail.contains("42"),
-            "detail 必须登记 since_seq（便于客户端定位）：{}",
+            error.detail.contains("warning"),
+            "detail 必须点明是哪条消息（便于客户端定位）：{}",
             error.detail
         );
         assert_eq!(
@@ -1516,7 +1519,7 @@ mod tests {
             "载荷码必须与本层 FrameError 单一真源一致"
         );
 
-        // ③ **非致命**：`UNSUPPORTED` 非致命 ⇒ 连接可继续（发完错误后仍能处理后继消息）。
+        // ④ **非致命**：`UNSUPPORTED` 非致命 ⇒ 连接可继续。
         assert!(
             !FrameError::Unsupported.is_fatal(),
             "§4.2.2：UNSUPPORTED 非致命"
@@ -1533,7 +1536,7 @@ mod tests {
             "错误事件之后连接必须可继续处理后继消息"
         );
 
-        // ④ **不崩**：`body` 未设置的帧（未知 oneof 成员）⇒ 忽略并继续（不 panic、不报错）。
+        // ⑤ **不崩**：`body` 未设置的帧（未知 oneof 成员）⇒ 忽略并继续（不 panic、不报错）。
         let unknown = v1::Envelope { seq: 9, body: None };
         assert_eq!(route_client_message(&unknown), ClientRoute::Ignored);
 
@@ -1560,6 +1563,8 @@ mod tests {
             Body::SessionResume(v1::SessionResume {
                 session_id: "s".to_string(),
             }),
+            // **ADR-158**：`events.resume` 已是已定义请求（服务端实现 #193 T12-T3）。
+            Body::EventsResume(v1::EventsResume { since_seq: 42 }),
             Body::RunStart(v1::RunStart {
                 goal: "g".to_string(),
                 session_id: "s".to_string(),

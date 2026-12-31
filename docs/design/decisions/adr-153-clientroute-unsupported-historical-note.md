@@ -54,3 +54,8 @@ conformance（探针要换成别的 `Unsupported` 消息）。那是**改协议�
 - **A** 改判定为 `Accepted` + 改 TC-T1-14 + 改 6 处 conformance 探针；
 - **B** 本次已做（只补注释说明现状）；
 - **C** 先不动。
+
+**已裁定：`§5=A`（业主）⇒ 由 [ADR-158](adr-158-events-resume-route-accepted.md) 取代本 ADR 的
+处置**（本 ADR 的注释现已由 ADR-158 改写为「`events.resume` 归入 `Accepted`，`Unsupported`
+臂只管方向不符 / M4 预留」）。本 ADR 保留仅作**查证记录**（那张「服务端已实现 / 客户端真在发 /
+路由仍判 Unsupported」的事实表仍是解读 ADR-158 的入口）。

@@ -102,7 +102,7 @@ pub fn run() -> Result<(), String> {
         .send_bytes(&unknown_event_frame())
         .map_err(|err| format!("C-4：发送未知事件帧失败：{err}"))?;
     client
-        .send(&loopback::events_resume_envelope(42))
+        .send(&loopback::unsupported_probe_envelope(42))
         .map_err(|err| format!("C-4：发送后继消息失败：{err}"))?;
     let reply = client
         .next_frame()
@@ -115,12 +115,12 @@ pub fn run() -> Result<(), String> {
     check_eq(
         &soxbot_protocol::resolve_error_code(error.code),
         &v1::ErrorCode::Unsupported,
-        "C-4：连接未断 ⇒ 后继 `events.resume` 仍被处理（非致命 UNSUPPORTED）",
+        "C-4：连接未断 ⇒ 后继 Unsupported 探针仍被处理（非致命 UNSUPPORTED）",
     )?;
     check(
         error.detail.contains("42"),
         format!(
-            "C-4：后继消息的应答必须对应**它自己**（`since_seq = 42`），实际 detail = {:?}",
+            "C-4：后继消息的应答必须对应**它自己**（探针 tag = 42），实际 detail = {:?}",
             error.detail
         ),
     )?;

@@ -4,7 +4,8 @@
 //!
 //! 实现进度：TT-1 = `.proto` 唯一 IDL + 生成链；TT-2 = 帧层（[`frame`]）+ D-1（`optional` 错误码规则）；
 //! TT-3 = 版本协商（[`negotiate`]：判定表 / `capabilities` 交集 / `degraded` 语义 / 畸形串唯一响应
-//! + 事件流 `seq` 严格 +1 与 `events.resume` ⇒ `UNSUPPORTED`）。
+//! + 事件流 `seq` 严格 +1）。`events.resume` 的路由结论自 ADR-158 起为 `Accepted`
+//! （服务端实现 #193 T12-T3）；`UNSUPPORTED` 臂现在承载**方向不符 / M4 预留**的消息。
 //!
 //! 注：T0a 骨架期的 `#![allow(dead_code)]` 已按 Issue #4 §4.5（M1a 收口）**删除**（TT-2）。
 
@@ -22,8 +23,9 @@ pub mod frame;
 
 /// 版本协商（**判定表 + `capabilities` 交集 + `degraded` 语义 + 畸形串唯一响应**）——Issue #67 · TT-3。
 ///
-/// 另含 AC-6 的两项运行时契约：事件流 `seq` **严格 +1**（缺口可机械检出）与
-/// `events.resume` ⇒ **非致命** `UNSUPPORTED`。
+/// 另含 AC-6 的运行时契约：事件流 `seq` **严格 +1**（缺口可机械检出）；
+/// `events.resume` 为已定义请求（`Accepted`，ADR-158），`Unsupported` 臂承载
+/// **方向不符 / M4 预留**的消息（非致命结构化拒绝）。
 pub mod negotiate;
 
 /// 支持语言类型 [`lang::Lang`]（`zh` / `en` / `ja` 值域与解析；**纯类型零依赖**）——Epic #169 T5-F。
@@ -203,7 +205,7 @@ mod tests {
         assert_eq!(decoded.seq, 7, "已知字段 seq 丢失");
         assert!(decoded.body.is_none(), "未知成员不应落入任何已定义分支");
 
-        // ④ `events.resume { since_seq }`（M1a 收到即回 UNSUPPORTED —— 语义在 TT-3/TT-4）。
+        // ④ `events.resume { since_seq }`（已定义请求；路由结论见 negotiate::tests::tc_t1_14_*）。
         let resume = v1::Envelope {
             seq: 0,
             body: Some(Body::EventsResume(v1::EventsResume { since_seq: 42 })),

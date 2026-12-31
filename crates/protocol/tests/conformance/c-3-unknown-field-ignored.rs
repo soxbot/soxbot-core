@@ -107,7 +107,7 @@ pub fn run() -> Result<(), String> {
             .send_bytes(&bytes)
             .map_err(|err| format!("C-3（{tag}）：发送未知字段帧失败：{err}"))?;
         client
-            .send(&loopback::events_resume_envelope(3))
+            .send(&loopback::unsupported_probe_envelope(3))
             .map_err(|err| format!("C-3（{tag}）：发送后继消息失败：{err}"))?;
         let reply = client
             .next_frame()
@@ -126,7 +126,7 @@ pub fn run() -> Result<(), String> {
         check_eq(
             &code,
             &v1::ErrorCode::Unsupported,
-            &format!("C-3（{tag}）：连接未断 ⇒ 后继 `events.resume` 仍被处理（回 UNSUPPORTED）"),
+            &format!("C-3（{tag}）：连接未断 ⇒ 后继 Unsupported 探针仍被处理（回 UNSUPPORTED）"),
         )?;
         drop(client);
         server

@@ -10,7 +10,8 @@
 //! 1. **握手三分支**（§4.2.3 判定表 + 图 4-2）：`Accept` / `AcceptDegraded`（另发**一条** `warning`）
 //!    / `Reject`（`handshake.rejected` 之后**关连接**）；
 //! 2. **未知事件类型被忽略并继续**（AC-5 / C-4：`body` 未设置 ⇒ 不报错、连接不断）；
-//! 3. **`events.resume ⇒ 结构化 `UNSUPPORTED`**（AC-6 预留 ④：**非致命** ⇒ 连接继续）。
+//! 3. **`Unsupported` 臂 ⇒ 结构化 `UNSUPPORTED`**（AC-6：**非致命** ⇒ 连接继续；
+//!    ADR-158 起探针用**方向不符**的 `warning`，`events.resume` 已是已定义请求）。
 //!
 //! # 确定性（禁止 flaky）
 //!
@@ -117,12 +118,19 @@ pub fn handshake_envelope(
     }
 }
 
-/// `events.resume { since_seq }` 帧（驱动侧构造）。
+/// **`Unsupported` 臂的活性探针**（ADR-158 起）：`warning` 是**服务端 → 客户端**方向的消息，
+/// 客户端发来即「方向不符」⇒ 对端回**结构化 `UNSUPPORTED`**（非致命，连接继续）。
+///
+/// 为什么不是 `events.resume`：自 ADR-158 起它是**已定义请求**（`Accepted`），对端 P-3
+/// 「已定义请求不应答」⇒ 它不再能当探针。`tag` 会进回执 `detail`，用于断言
+/// 「应答必须对应**它自己**那帧」（C-4 / C-5 的粘包与自对应判据）。
 #[must_use]
-pub fn events_resume_envelope(since_seq: u64) -> v1::Envelope {
+pub fn unsupported_probe_envelope(tag: u64) -> v1::Envelope {
     v1::Envelope {
         seq: 0,
-        body: Some(Body::EventsResume(v1::EventsResume { since_seq })),
+        body: Some(Body::Warning(v1::Warning {
+            message: format!("probe-{tag}"),
+        })),
     }
 }
 
@@ -268,7 +276,8 @@ pub fn serve_on(listener: UnixListener, stop: &AtomicBool) -> io::Result<()> {
 /// 单连接处理：**每连接一个解码器**（§4.5：解码器非共享；本 Issue 无跨线程共享状态）。
 ///
 /// 行为（逐条对应 AC）：握手三分支（§4.2.3）；未知事件 / 未知字段 ⇒ 忽略并继续（AC-5）；
-/// `events.resume` ⇒ `UNSUPPORTED`（非致命，AC-6）；致命帧错误 ⇒ 结构化回执后**关连接**（§4.2.2）。
+/// `Unsupported` 臂（方向不符 / M4 预留）⇒ `UNSUPPORTED`（非致命，AC-6）；
+/// 致命帧错误 ⇒ 结构化回执后**关连接**（§4.2.2）。
 #[cfg(unix)]
 pub fn handle_connection(mut stream: UnixStream, stop: &AtomicBool) -> io::Result<()> {
     let mut decoder = FrameDecoder::new();
@@ -371,21 +380,20 @@ fn respond(
             Ok(!negotiation.must_close_connection())
         }
         ClientRoute::Unsupported => {
-            let mut reply = match &envelope.body {
-                Some(Body::EventsResume(resume)) => {
-                    // **T5-G**：文案面由对端自持（examples 在棘轮扫描面外，与迁移前逐字节一致）。
-                    negotiate::events_resume_reply(
-                        0,
-                        "events.resume 在 M1a 未实现（显式结构化拒绍，非致命，连接继续）",
-                        format!("since_seq = {}；断线续传计划在 M7 落地。", resume.since_seq),
-                    )
+            // **ADR-158**：`events.resume` 已是已定义请求（`Accepted`，对端 P-3 不应答），
+            // 所以探针改用方向不符的 `warning`；`message` 里带 `tag`（`probe-<tag>`）⇒
+            // 回执 `detail` 能对应**它自己**那帧（C-4 / C-5 的自对应与粘包判据依靠它）。
+            let detail = match &envelope.body {
+                Some(Body::Warning(warning)) => {
+                    format!("方向不符：该消息属服务端 → 客户端方向（tag = {}）。", warning.message)
                 }
-                _ => negotiate::unsupported_error_envelope(
-                    0,
-                    "M1a 未实现该消息（显式结构化拒绝，非致命）",
-                    "Issue #67 §4.2.2：UNSUPPORTED 非致命 ⇒ 连接继续",
-                ),
+                _ => "Issue #67 §4.2.2：UNSUPPORTED 非致命 ⇒ 连接继续".to_string(),
             };
+            let mut reply = negotiate::unsupported_error_envelope(
+                0,
+                "M1a 未实现该消息（显式结构化拒绝，非致命）",
+                detail,
+            );
             events.stamp(&mut reply);
             write_all_bounded(stream, &frame::encode(&reply))?;
             Ok(true)
@@ -559,21 +567,21 @@ pub fn self_test() -> io::Result<()> {
     if degraded {
         return Err(io::Error::other("自检：版本完全匹配，不得降级"));
     }
-    client.send(&events_resume_envelope(42))?;
+    client.send(&unsupported_probe_envelope(42))?;
     let reply = client
         .next_frame()?
-        .ok_or_else(|| io::Error::other("自检：对端未应答 events.resume"))?;
+        .ok_or_else(|| io::Error::other("自检：对端未应答 Unsupported 探针"))?;
     let code = match &reply.body {
         Some(Body::Error(error)) => soxbot_protocol::resolve_error_code(error.code),
         other => {
             return Err(io::Error::other(format!(
-                "自检：events.resume 应回结构化 error，实际 = {other:?}"
+                "自检：探针应回结构化 error，实际 = {other:?}"
             )));
         }
     };
     if code != v1::ErrorCode::Unsupported {
         return Err(io::Error::other(format!(
-            "自检：events.resume 应回 UNSUPPORTED，实际 = {code:?}"
+            "自检：探针应回 UNSUPPORTED，实际 = {code:?}"
         )));
     }
     let mut lines = String::new();
@@ -588,7 +596,7 @@ pub fn self_test() -> io::Result<()> {
     );
     let _ = writeln!(
         lines,
-        "[self-test] events.resume{{since_seq=42}} ⇒ UNSUPPORTED（非致命，连接继续）"
+        "[self-test] Unsupported 探针（warning, tag=42）⇒ UNSUPPORTED（非致命，连接继续）"
     );
     let _ = writeln!(lines, "[self-test] LOOPBACK SELF-TEST passed=1 failed=0");
     print!("{lines}");

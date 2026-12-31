@@ -249,12 +249,12 @@ pub fn run() -> Result<(), String> {
     }
 
     // ③-b 粘包写：一次写 2 帧 ⇒ 对端必须解出 2 条并按**事件流**序号严格 +1 应答
-    let mut sticky = frame::encode(&loopback::events_resume_envelope(5));
-    sticky.extend_from_slice(&frame::encode(&loopback::events_resume_envelope(6)));
+    let mut sticky = frame::encode(&loopback::unsupported_probe_envelope(5));
+    sticky.extend_from_slice(&frame::encode(&loopback::unsupported_probe_envelope(6)));
     client
         .send_bytes(&sticky)
         .map_err(|err| format!("C-5：粘包写失败：{err}"))?;
-    for (index, since_seq) in [(0usize, 5u64), (1, 6)] {
+    for (index, tag) in [(0usize, 5u64), (1, 6)] {
         let reply = client
             .next_frame()
             .map_err(|err| format!("C-5：读粘包第 {} 条应答失败：{err}", index + 1))?
@@ -279,9 +279,9 @@ pub fn run() -> Result<(), String> {
             "C-5：粘包的两帧分别被处理（各回 UNSUPPORTED）",
         )?;
         check(
-            error.detail.contains(&since_seq.to_string()),
+            error.detail.contains(&tag.to_string()),
             format!(
-                "C-5：第 {} 条应答必须对应**它自己**那帧（since_seq = {since_seq}），实际 detail = {:?}",
+                "C-5：第 {} 条应答必须对应**它自己**那帧（探针 tag = {tag}），实际 detail = {:?}",
                 index + 1,
                 error.detail
             ),

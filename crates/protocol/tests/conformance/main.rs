@@ -170,7 +170,7 @@ fn tc_t1_16_conformance_summary() {
 #[test]
 fn tc_t1_16_minimal_peer_cli_branches_over_uds() {
     let idle = std::sync::atomic::AtomicBool::new(false);
-    // ① 自检模式（含 `events.resume ⇒ UNSUPPORTED`）
+    // ① 自检模式（含 Unsupported 探针 ⇒ UNSUPPORTED）
     loopback::run_cli(&["--self-test".to_string()], &idle)
         .expect("--self-test 必须在真实 UDS 往返上通过");
     // ② 服务模式（路径分支）：独立线程起对端 ⇒ 本进程作为**客户端**往返

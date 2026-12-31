@@ -65,9 +65,10 @@ pub fn run() -> Result<(), String> {
         "C-1：能力清单 = 客户端声明 ∩ 服务端支持（排序去重）",
     )?;
 
-    // `Accept` **非致命** ⇒ 连接仍可用：`events.resume` 有 M1a 定义好的结构化应答，可作"活性探针"。
+    // `Accept` **非致命** ⇒ 连接仍可用：用**方向不符**的消息作活性探针（ADR-158：`events.resume`
+    // 已是已定义请求、对端不应答，不再能当探针）。
     client
-        .send(&loopback::events_resume_envelope(7))
+        .send(&loopback::unsupported_probe_envelope(7))
         .map_err(|err| format!("C-1：发送活性探针失败：{err}"))?;
     let probe = client
         .next_frame()
@@ -80,7 +81,7 @@ pub fn run() -> Result<(), String> {
     check_eq(
         &code,
         &v1::ErrorCode::Unsupported,
-        "C-1：活性探针（events.resume）⇒ UNSUPPORTED（非致命 ⇒ 连接未断）",
+        "C-1：活性探针（方向不符的 warning）⇒ UNSUPPORTED（非致命 ⇒ 连接未断）",
     )?;
 
     drop(client);
