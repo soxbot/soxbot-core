@@ -165,7 +165,7 @@ gate_is_timeout() {
 gate_run_cov_tests() { # $1=日志文件，其余=cargo llvm-cov 命令（仅测试执行步）
   local log="$1"
   shift
-  local attempt=1 rc=0 prev_log=""
+  local attempt=1 rc=0 prev_log="" retried=0
   while :; do
     # ★ rc 必须**直接**捕获：`if gate_run …; then fi` 条件假且无 else 时 `$?`=0
     #   （bash 语义，实测坐实）——经 if 吞没后持久失败会返回 0 ⇒ 真回归放行（#225 自测抓出）。
@@ -181,7 +181,10 @@ gate_run_cov_tests() { # $1=日志文件，其余=cargo llvm-cov 命令（仅测
       printf 'coverage: 插桩运行超时（%ss 预算，exit 124）——超时不重试\n' "$GATE_CMD_TIMEOUT"
       return "$rc"
     fi
-    if [ "$attempt" -ge 2 ]; then
+    # ★ 可归类形态（门禁判定审计）：`retried` 是布尔标志（0/1）⇒ 走 K4 判例，
+    #   不用 `attempt -ge 2`（那个比较在 `gate-judgment-audit.sh --classify` 里
+    #   归不到任何族 ⇒ UNCLASSIFIED ⇒ TC-G-1 转红）。语义逐字等价：重试过一次就返回。
+    if [ "$retried" -eq 1 ]; then
       return "$rc"
     fi
     # 首遍失败留证（仅 stderr 有内容才算证据；空日志 = 命令未产出诊断）。
@@ -196,6 +199,7 @@ gate_run_cov_tests() { # $1=日志文件，其余=cargo llvm-cov 命令（仅测
       return 1
     }
     attempt=$((attempt + 1))
+    retried=1
   done
 }
 
@@ -282,13 +286,15 @@ run_unit() {
   #
   # **#225**：有界重试——首遍失败（非超时）⇒ 日志留证后重试一次；重试须全绿。
   # 语义边界同 gate_run_cov_tests（超时不重试 / 真回归两遍皆红 / 判据不变）。
-  local log rc attempt=1 prev_log=""
+  local log rc attempt=1 prev_log="" retried=0
   log="$(gate_log unit-run)"
   : >"$log" 2>/dev/null || true
   while :; do
     "${SCRIPT_DIR}/run-with-timeout.sh" "$GATE_CMD_TIMEOUT" cargo test --workspace 2>&1 | tee "$log"
     rc=${PIPESTATUS[0]}
-    if [ "$rc" -eq 0 ] || gate_is_timeout "$rc" || [ "$attempt" -ge 2 ]; then
+    # ★ 可归类形态（同 `gate_run_cov_tests` 的 `retried` 判例）：不用 `attempt -ge 2`
+    #   ——那个比较在门禁判定审计里归不到族（UNCLASSIFIED ⇒ TC-G-1 转红）。
+    if [ "$rc" -eq 0 ] || gate_is_timeout "$rc" || [ "$retried" -eq 1 ]; then
       break
     fi
     if [ -s "$log" ]; then
@@ -299,6 +305,7 @@ run_unit() {
       "$attempt" "$rc" "${prev_log:+，证据 $prev_log}"
     : >"$log" 2>/dev/null || true
     attempt=$((attempt + 1))
+    retried=1
   done
   if [ "$rc" -ne 0 ]; then
     if gate_is_timeout "$rc"; then

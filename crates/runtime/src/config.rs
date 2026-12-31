@@ -216,6 +216,17 @@ pub struct RunSupervisionConfig {
     /// 而 idle 判据已经能抓「真卡住」。负值 ⇒ `validate` fail-closed。
     #[serde(default)]
     pub max_wall_secs: Option<i64>,
+    /// **#232 T7（AC-6）**：事件总线**每客户端容量**（`EventsResume` 历史窗口同此值）。
+    ///
+    /// `None`（缺省）= [`crate::dispatch::DEFAULT_EVENT_CAPACITY`]（256）；
+    /// `Some(n)` = `n`（下限 1，由 [`EventBus::with_backpressure`] 钳制）。
+    /// 非正数 ⇒ `validate` fail-closed（同 `idleTimeoutSecs` 判例）。
+    ///
+    /// 用途：`EventsResume` 的**历史窗口**就是这个容量——窗口滑过之后重开的客户端
+    /// 补不齐（`gap_from != 0`，ADR-136 §4 已登记的边界）。把容量做成可配置键，
+    /// 运维面就能按会话规模调大，而不必改代码。
+    #[serde(default)]
+    pub event_capacity: Option<i64>,
 }
 
 impl RunSupervisionConfig {
@@ -239,6 +250,21 @@ impl RunSupervisionConfig {
         match self.max_wall_secs {
             None => 0,
             Some(v) => u64::try_from(v).unwrap_or(0),
+        }
+    }
+
+    /// **#232 T7（AC-6）**：生效的事件总线容量（`EventsResume` 历史窗口同此值）。
+    ///
+    /// 唯一折算点（同 `resolved_*` 判例）：`None` ⇒ 缺省 256；`Some(n)` ⇒ `n`
+    /// （`validate` 已保证正数；`usize` 溢出时回落缺省——不 panic）。
+    #[must_use]
+    pub fn resolved_event_capacity(&self) -> usize {
+        match self.event_capacity {
+            None => crate::dispatch::DEFAULT_EVENT_CAPACITY,
+            Some(v) => usize::try_from(v)
+                .ok()
+                .filter(|n| *n > 0)
+                .unwrap_or(crate::dispatch::DEFAULT_EVENT_CAPACITY),
         }
     }
 }
@@ -1186,6 +1212,18 @@ impl Config {
                     domain: ">= 0 (0 disables the wall-clock budget)".to_string(),
                 }));
             }
+            // **#232 T7（AC-6）**：`run.eventCapacity` 值域（必须 >= 1；容量 0 会让
+            // 历史窗口恒空 ⇒ `EventsResume` 永远补不齐）。负值 / 0 都 fail-closed。
+            if let Some(v) = self.run.event_capacity
+                && v < 1
+            {
+                return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
+                    field: "run.eventCapacity".to_string(),
+                    got: v.to_string(),
+                    domain: ">= 1 (event bus capacity / EventsResume history window)"
+                        .to_string(),
+                }));
+            }
             // **S5**：`approval.answerTimeoutMs` 值域 fail-closed。
             //
             // `u32` 已经排除负值，这里补「0」：0ms 超时等于「问了立刻拒」——
@@ -1340,7 +1378,7 @@ impl Config {
             "jev": {"type":"object","properties": props(&[("provider","string"),("apiKeyRef","string"),("baseUrl","string"),("intentRouting","object")])},
             "decision": {"type":"object","properties": props(&[("model","string"),("high","string"),("mid","string"),("low","string"),("enabled","boolean"),("threshold","number"),("midThreshold","number"),("timeoutMs","integer"),("showInTui","boolean")])},
             "bgTasks": {"type":"object","properties": props(&[("maxRssMb","integer"),("maxCpuSeconds","integer")])},
-            "run": {"type":"object","properties": props(&[("idleTimeoutSecs","integer"),("maxWallSecs","integer")])}
+            "run": {"type":"object","properties": props(&[("idleTimeoutSecs","integer"),("maxWallSecs","integer"),("eventCapacity","integer")])}
         })
         .as_object()
         .cloned()
@@ -1468,7 +1506,8 @@ impl Config {
                         "topN": {"type": "integer", "default": 5, "description": sdoc(Key::SchemaDocTopN)}}}}},
                 "run": {"type": "object", "properties": {
                     "idleTimeoutSecs": {"type": "integer", "minimum": 0, "default": 300, "description": sdoc(Key::SchemaDocRunIdleTimeoutSecs)},
-                    "maxWallSecs": {"type": "integer", "minimum": 0, "default": 0, "description": sdoc(Key::SchemaDocRunMaxWallSecs)}}}
+                    "maxWallSecs": {"type": "integer", "minimum": 0, "default": 0, "description": sdoc(Key::SchemaDocRunMaxWallSecs)},
+                    "eventCapacity": {"type": "integer", "minimum": 1, "default": 256, "description": sdoc(Key::SchemaDocRunEventCapacity)}}}
             }
         })
     }
@@ -3021,5 +3060,74 @@ mod tests {
                 .expect_err("负值必须拒");
             assert!(e.to_string().contains("run.maxWallSecs"), "未定位字段：{e}");
         }
+    }
+
+    // ══ #232 T7（AC-6）：`run.eventCapacity`（事件总线容量 / EventsResume 历史窗口）══
+
+    /// **#232 T7 判据**：缺省 = `DEFAULT_EVENT_CAPACITY`；显式值生效；
+    /// **0 / 负值 fail-closed**；known_keys 与 json_schema 都登记。
+    ///
+    /// 为什么 `0` 必须拒：容量 0 ⇒ 历史窗口恒空 ⇒ `EventsResume` 永远补不齐
+    /// （ADR-136 §4 的边界会从「窗口滑过才补不齐」退化为「永远补不齐」）。
+    #[test]
+    fn t7_run_event_capacity_default_and_validation() {
+        let c = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        assert_eq!(c.run.event_capacity, None, "缺省不写键");
+        assert_eq!(
+            c.run.resolved_event_capacity(),
+            crate::dispatch::DEFAULT_EVENT_CAPACITY,
+            "缺省 = 256"
+        );
+        // 登记面（known_keys + json_schema 双登记）。
+        assert!(
+            Config::known_keys()
+                .get("run")
+                .and_then(|v| v.get("properties"))
+                .and_then(|p| p.get("eventCapacity"))
+                .is_some(),
+            "known_keys 须登记 run.eventCapacity"
+        );
+        assert_eq!(
+            Config::json_schema()["properties"]["run"]["properties"]["eventCapacity"]["type"],
+            "integer"
+        );
+
+        // 显式值生效（含同段并存）。
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            "\"run\": {\"idleTimeoutSecs\": 120, \"eventCapacity\": 1024}, \"logging\":",
+        );
+        let c = Config::from_json_validated(&json).expect("容量正整数合法");
+        assert_eq!(c.run.resolved_event_capacity(), 1024);
+        assert_eq!(c.run.resolved_idle_timeout_secs(), 120, "同段其他键不受影响");
+
+        // 0 与负值都 fail-closed 并定位字段。
+        for bad in ["0", "-1"] {
+            let json = GOLDEN.replace(
+                "\"logging\":",
+                &format!("\"run\": {{\"eventCapacity\": {bad}}}, \"logging\":"),
+            );
+            let e = Config::from_json(&json)
+                .expect("解析应成功（校验在 validate）")
+                .validate()
+                .expect_err("0/负值必须拒");
+            assert!(e.to_string().contains("run.eventCapacity"), "未定位字段：{e}");
+        }
+    }
+
+    /// **非恒真对照**：`resolved_event_capacity` 不会把坏值静默当缺省——
+    /// 若有人绕过 `validate` 直接构造 `Some(0)`，折算点是**缺省 256**（不是 0），
+    /// 因为容量 0 会让历史窗口恒空。
+    #[test]
+    fn t7_resolved_event_capacity_never_returns_zero() {
+        let mut cfg = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        cfg.run.event_capacity = Some(0);
+        assert_eq!(
+            cfg.run.resolved_event_capacity(),
+            crate::dispatch::DEFAULT_EVENT_CAPACITY,
+            "绕过 validate 的 0 也必须折算成缺省（不得产出 0 容量）"
+        );
+        cfg.run.event_capacity = Some(7);
+        assert_eq!(cfg.run.resolved_event_capacity(), 7);
     }
 }

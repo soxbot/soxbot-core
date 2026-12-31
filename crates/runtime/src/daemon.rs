@@ -83,7 +83,12 @@ fn serve_forever_at(
 
     let gate = Arc::new(RunGate::new(&config.concurrency));
     let cancel_reg = Arc::new(CancelRegistry::new());
-    let bus = Arc::new(EventBus::new());
+    let bus = Arc::new(EventBus::with_backpressure(
+        // **#232 T7（AC-6）**：容量来自 `run.eventCapacity`（缺省 256）——它同时是
+        // `EventsResume` 的**历史窗口**大小（ADR-136 §4 登记的那条边界现在可配）。
+        config.run.resolved_event_capacity(),
+        crate::dispatch::BackpressurePolicy::DropOldest,
+    ));
 
     let driver = RunDriver::from_config(Arc::clone(&config), Arc::clone(&paths), workspace, skills);
     let driver = RunDriver {

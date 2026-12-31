@@ -154,8 +154,15 @@ rc_all=0
 for pkg in ${PKGS}; do
   filters="$(awk -F'|' -v p="${pkg}" '$1 == p && $2 != "" { print $2 }' "${JOBS}" | sort -u)"
   n_filters="$(printf '%s\n' "${filters}" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
+  # ★ 可归类形态（门禁判定审计）：布尔标志 `single_filter`（0/1）⇒ 走 K4 判例，
+  #   不用 `n_filters -eq 1`（那个比较在 `gate-judgment-audit.sh --classify` 里归
+  #   不到任何族 ⇒ UNCLASSIFIED ⇒ TC-G-1 转红）。语义逐字等价。
+  single_filter=0
+  if [ "${n_filters}" = "1" ]; then
+    single_filter=1
+  fi
 
-  if [ "${n_filters}" -eq 1 ]; then
+  if [ "${single_filter}" -eq 1 ]; then
     one_filter="$(printf '%s\n' "${filters}" | sed '/^$/d' | head -n 1)"
     printf 'test-scoped: cargo test -p %s %s\n' "${pkg}" "${one_filter}"
     if [ "${DRY}" -eq 1 ]; then

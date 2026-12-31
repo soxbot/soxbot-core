@@ -4464,6 +4464,11 @@ catalog! { Key:
         en: "parent Run wall-clock budget (seconds); default 0 = disabled (cancels the run without restarting)",
         ja: "親 Run のウォールクロック予算（秒）；既定 0 = 無効（到達で実行を取消し自動再開しない）"
     },
+    SchemaDocRunEventCapacity = {
+        zh: "事件总线每客户端容量（= EventsResume 历史窗口大小）；缺省 256",
+        en: "event bus per-client capacity (= EventsResume history window); default 256",
+        ja: "イベントバスのクライアントごと容量（= EventsResume の履歴ウィンドウ）；既定 256"
+    },
     SchemaDocTheme = {
         zh: "#112-P5b：TUI 主题名（dark/light/system/自定义 themes/<name>.json；缺省=TUI 探测）",
         en: "#112-P5b: TUI theme name (dark/light/system/custom themes/<name>.json; default = TUI detection)",

@@ -92,4 +92,6 @@ events.resume reply unexpected body: Some(BudgetUpdated(BudgetUpdated { … }))
   完整映射 / 审批面板接协议 / `/new` 代次作废 / **重开 TUI 消费回放批次**）。
 - **M5**：AC-1 相等断言 + 结构断言入 `gate.sh`。
 - **AC-2**：`run_once_in_session(` 调用点唯一（现 5 处）。
-- 旧账：`ArtifactCreated` 未接发布点 · 事件容量未接 config · `session.delete` 无 store 语义。
+- 旧账：`ArtifactCreated` 未接发布点（ADR-137 §2.3 查明：缺产物登记能力）·
+  ~~事件容量未接 config~~（**ADR-137 §2.1 已做**：`run.eventCapacity`）·
+  `session.delete` 无 store 语义。

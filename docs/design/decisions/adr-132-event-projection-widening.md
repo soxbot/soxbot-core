@@ -82,11 +82,16 @@
 
 - **`ArtifactCreated` 仍未产生**（Epic §4.3 D5 的另一半）：待查 `session::artifact::register`
   的落盘调用点——本轮**未接**（没有产物写盘的真实路径可挂；不能挂在一个不存在的调用点上装样子）。
+  > **ADR-137 §2.3 查明**：`register` **全仓无生产调用点**、`ArtifactIndex` 在
+  > `run.rs` / `run_driver.rs` **从未被构造** ⇒ 缺的是**产物登记能力**（谁产生产物、
+  > 判定标准），不是协议补宽 ⇒ 维持不接。
 - **`ReasoningDelta` 无聚合器**：投影器不出帧之前不做聚合（§2.2），调用方要上 wire 需自备
   节流窗——本批未提供（`dispatch` 的容量/策略也仍未接 `config`）。
 - **事件容量未接 config**（Epic §4.3 D6 的另一半）：`EventBus::with_backpressure` 存在，
   但 `EventBus::new()` 在 daemon 里仍用 `DEFAULT_EVENT_CAPACITY = 256` + `DropOldest`；
   `dropped_events()` / `disconnect_count()` 可读但**未接 `DebugTasks`**（AC-5 未做）。
+  > **ADR-137 §2.1 已做**：容量接 `run.eventCapacity`（缺省 256，`<1` fail-closed）；
+  > `dropped` 已进 `DebugTasks`（ADR-133）。**`BackpressurePolicy` 仍固定 DropOldest**。
 - **`SubagentStarted.model` 未进 wire**（`AgentSpawned` 无该字段；要加得取新编号 + 改消息）。
 - **M2（协议补宽 6 类请求面）未做**：需先定 6 类应答体的字段形状（Issue §4.4 只给消息名）。
 - **M4/M5 未做**。
