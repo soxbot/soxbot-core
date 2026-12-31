@@ -4553,6 +4553,16 @@ catalog! { Key:
         en: "#178: fullscreen scrollbar (auto|always|hidden; default auto)",
         ja: "#178：全画面スクロールバー（auto|always|hidden；既定 auto）"
     },
+    SchemaDocFullscreenWheelScrollLines = {
+        zh: "全屏滚轮行数（auto 或正整数）",
+        en: "fullscreen wheel scroll lines (auto or a positive integer)",
+        ja: "全画面ホイールのスクロール行数（auto または正の整数）"
+    },
+    SchemaDocFullscreenCopyOnSelect = {
+        zh: "全屏选中即复制（缺省 true）",
+        en: "fullscreen copy-on-select (default true)",
+        ja: "全画面で選択時にコピー（既定 true）"
+    },
     SchemaDocLang = {
         zh: "#173：语言覆盖（最高优先级，覆盖 LC_ALL/LC_MESSAGES/LANG/平台探测）；缺省=不覆盖；列表外一律回落 en",
         en: "#173: language override (highest priority, overrides LC_ALL/LC_MESSAGES/LANG/platform detection); default = no override; anything outside the list falls back to en",

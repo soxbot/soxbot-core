@@ -1392,6 +1392,11 @@ impl Config {
             "defaultModel": {"type":"string"}, "defaultThinkingLevel": {"type":"string"},
             "sessionDir": {"type":"string"}, "useKeychain": {"type":"boolean"},
             "theme": {"type":"string"}, "advisorModel": {"type":"string"},
+            "tuiMode": {"type":"string"},
+            "fullscreenScrollbar": {"type":"string"},
+            "fullscreenWheelScrollLines": {"type":["string","integer"]},
+            "fullscreenCopyOnSelect": {"type":"boolean"},
+            "classifierModel": {"type":"string"},
             "role": {"type":"string"},
             "lang": {"type":"string"},
             "priceSource": {"type":"string"},
@@ -1481,6 +1486,8 @@ impl Config {
                 "theme": {"type": "string", "description": sdoc(Key::SchemaDocTheme)},
                 "tuiMode": {"enum": ["regular", "fullscreen"], "default": "fullscreen", "description": sdoc(Key::SchemaDocTuiMode)},
                 "fullscreenScrollbar": {"enum": ["auto", "always", "hidden"], "default": "auto", "description": sdoc(Key::SchemaDocFullscreenScrollbar)},
+                "fullscreenWheelScrollLines": {"type": ["string", "integer"], "default": "auto", "description": sdoc(Key::SchemaDocFullscreenWheelScrollLines)},
+                "fullscreenCopyOnSelect": {"type": "boolean", "default": true, "description": sdoc(Key::SchemaDocFullscreenCopyOnSelect)},
                 "advisorModel": {"type": "string", "description": sdoc(Key::SchemaDocAdvisorModel)},
                 "role": {"type": "string", "description": sdoc(Key::SchemaDocRole)},
                 "classifierModel": {"type": "string", "description": sdoc(Key::SchemaDocClassifierModel)},
@@ -1699,6 +1706,62 @@ mod tests {
         assert!(
             Config::known_keys().contains_key("delegate"),
             "delegate 必须在 known_keys"
+        );
+    }
+
+    /// 守卫：`known_keys()` 必须覆盖 `Config` 的**全部顶层字段**（否则用户写
+    /// 合法键会被误报 `ConfigUnknownKey`）。
+    ///
+    /// 实测缺过 5 个：`tuiMode` / `fullscreenScrollbar` / `fullscreenWheelScrollLines` /
+    /// `fullscreenCopyOnSelect` / `classifierModel`——它们在 `Config` 结构里真存在，
+    /// 却不在 `known_keys`（`tuiMode`/`fullscreenScrollbar`/`classifierModel` 只在
+    /// `json_schema` 里）⇒ 写这几个键会得到「未知键」告警。
+    #[test]
+    fn known_keys_covers_all_config_fields() {
+        let json = r#"{
+            "schema_version": 1, "defaultProvider": "p", "defaultModel": "m",
+            "defaultThinkingLevel": "off", "sessionDir": "/tmp/s",
+            "approval": {"mode": "ask"},
+            "concurrency": {"max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo"},
+            "logging": {"level": "info", "dir": "/tmp/l"},
+            "tuiMode": "fullscreen", "fullscreenScrollbar": "auto",
+            "fullscreenWheelScrollLines": "auto", "fullscreenCopyOnSelect": true,
+            "classifierModel": "p/m", "role": "r", "theme": "dark",
+            "advisorModel": "p/m", "lang": "zh", "priceSource": "pricemon",
+            "currency": "USD", "timeoutTotalSecs": 300, "timeoutFirstByteSecs": 120,
+            "retryMaxAttempts": 10, "useKeychain": false, "images": {"autoResize": true},
+            "tools": {"exposure": {}, "promptCharsLimit": 20000},
+            "delegate": {"enabled": false}, "compact": {"threshold": 0.8},
+            "decision": {"enabled": false}, "bgTasks": {}, "jev": {},
+            "run": {"eventCapacity": 256, "eventBackpressure": "drop-oldest"},
+            "net": {"enabled": true}
+        }"#;
+        let (_c, ws) = Config::from_json_with_warnings(json).expect("应可解析");
+        let unknown: Vec<&str> = ws
+            .iter()
+            .filter_map(|w| match w {
+                crate::error::RuntimeWarning::ConfigUnknownKey { key } => Some(key.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(unknown.is_empty(), "known_keys 漏登记（会被报未知键）：{unknown:?}");
+    }
+
+    /// 反向对照：**真正的**未知键仍被报出（防上条恒真）。
+    #[test]
+    fn truly_unknown_key_is_still_reported() {
+        let json = r#"{
+            "schema_version": 1, "defaultProvider": "p", "defaultModel": "m",
+            "defaultThinkingLevel": "off", "sessionDir": "/tmp/s",
+            "approval": {"mode": "ask"},
+            "concurrency": {"max_concurrent_runs": 1, "per_session_max": 1, "queue_policy": "fifo"},
+            "logging": {"level": "info", "dir": "/tmp/l"},
+            "noSuchKeyXyz": 1
+        }"#;
+        let (_c, ws) = Config::from_json_with_warnings(json).expect("应可解析");
+        assert!(
+            ws.iter().any(|w| matches!(w, crate::error::RuntimeWarning::ConfigUnknownKey { key } if key == "noSuchKeyXyz")),
+            "真未知键必须被报出，否则守卫恒真：{ws:?}"
         );
     }
 
