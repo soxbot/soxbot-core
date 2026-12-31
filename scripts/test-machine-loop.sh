@@ -122,11 +122,13 @@ run_round() { # $1=轮次号
 
     bash "${SCRIPT_DIR}/gate.sh" all 2>&1
     rc_gate=$?
-    printf '--- gate.sh all rc=%s ---\n' "${rc_gate}"
+    # ★ `--` 终止选项解析：`---` 开头的格式串会被 bash 当成选项（实测
+    #   `printf: --: invalid option` ⇒ 两行 rc 都没打出来，日志里看不见门禁结果）。
+    printf -- '--- gate.sh all rc=%s ---\n' "${rc_gate}"
 
     bash "${SCRIPT_DIR}/negative-tests.sh" 2>&1
     rc_neg=$?
-    printf '--- negative-tests rc=%s ---\n' "${rc_neg}"
+    printf -- '--- negative-tests rc=%s ---\n' "${rc_neg}"
 
     if [ "${rc_gate}" -eq 0 ] && [ "${rc_neg}" -eq 0 ]; then
       verdict="PASS"
