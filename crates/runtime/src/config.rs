@@ -1830,6 +1830,47 @@ mod tests {
         assert!(drift.is_empty(), "嵌套 properties 两侧不一致：{drift:#?}");
     }
 
+    /// 守卫：同一键在两份清单里的**类型**不能漂移（ADR-171 §4 的第三条边界）。
+    ///
+    /// 归一规则（JSON Schema 的合法简写）：
+    /// - schema 侧只写 `enum` 不写 `type` ⇒ 视作 `string`（枚举值都是字符串，实测 5 键如此）；
+    /// - schema 侧 `type` 可以是字符串或**数组**（如 `["string","integer"]`）⇒ 折成集合；
+    /// - `known_keys` 侧的 `type` 也可能是数组 ⇒ 同样折成集合。
+    ///
+    /// 只比**顶层**（嵌套段同型检查见 `known_keys_nested_props_are_consistent` 的键集部分）。
+    #[test]
+    fn known_keys_and_json_schema_types_agree() {
+        fn type_set(v: &serde_json::Value) -> std::collections::BTreeSet<String> {
+            match v.get("type") {
+                Some(serde_json::Value::String(s)) => [s.clone()].into_iter().collect(),
+                Some(serde_json::Value::Array(a)) => a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect(),
+                _ => {
+                    // 只写 enum 的简写 ⇒ 值都是字符串 ⇒ 视作 string。
+                    if v.get("enum").is_some() {
+                        ["string".to_string()].into_iter().collect()
+                    } else {
+                        std::collections::BTreeSet::new()
+                    }
+                }
+            }
+        }
+
+        let kk = Config::known_keys();
+        let schema = Config::json_schema();
+        let mut drift: Vec<String> = Vec::new();
+        for (top, kk_val) in &kk {
+            let a = type_set(kk_val);
+            let b = type_set(&schema["properties"][top]);
+            if a != b {
+                drift.push(format!("{top}: known_keys={a:?} schema={b:?}"));
+            }
+        }
+        assert!(drift.is_empty(), "两份清单的类型漂移：{drift:#?}");
+    }
+
     /// 守卫：`json_schema()["required"]` 必须**恰好**等于 `Config` 结构里**没有**
     /// `#[serde(default)]` 的顶层字段（camelCase 归一后）。
     ///
