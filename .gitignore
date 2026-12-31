@@ -56,6 +56,12 @@ spikes/media-render/assets/
 *.profraw
 .task/
 
+# 本地草稿出件箱（`skill:draft` 写出的、待业主发出/未发件；永不入库）。
+# 同 *.profraw 的理由：它会让 `git status --porcelain` 非空 ⇒ 卡住
+# negative-tests.sh 的干净树守卫，以及专用测试机循环（test-machine-loop.sh）
+# 的脏树守卫（实测：两轮全被 SKIPPED 就是因为这个目录）。
+outbox/
+
 # ── 开源清理：以下文件已从 git 跟踪移出（本地保留，永不进开源仓库）──
 # 内部流程文档（业主工作流，非产品内容）
 docs/agents/
