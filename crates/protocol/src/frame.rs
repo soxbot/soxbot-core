@@ -89,7 +89,7 @@ pub enum FrameError {
     ProtocolVersionMalformed,
     /// `major` 不等（**致命**；由协商层产生 → TT-3）。
     ProtocolVersionMismatch,
-    /// 收到 M1a 未实现的消息（**非致命**：显式拒绝，不静默忽略）。
+    /// 收到**不能由客户端发送**的消息（方向不符 / 未实现；**非致命**：显式拒绝，不静默忽略）。
     Unsupported,
 }
 

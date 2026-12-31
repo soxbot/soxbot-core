@@ -179,7 +179,7 @@ erDiagram
 | 未知**事件类型** | 客户端**忽略并继续**，连接不断（conformance C-4） |
 | 破坏性变更 | **仅 `major` 变更时允许**（ADR-005：移动端不可强推升级） |
 | JSON 可读回退 | **不在 M1a**（ADR-005 决策 5；`--mode json` 属 **M1c**，Epic §2.3） |
-| 事件流落盘/回放 | 事件带单调序号（§2）；落盘（`logs/events-<runtime_id>.jsonl`，脱敏）与 `events.resume` **断线续传 → M7**（M1a 回 `UNSUPPORTED`） |
+| 事件流落盘/回放 | 事件带单调序号（§2）；落盘（`logs/events-<runtime_id>.jsonl`，脱敏）与 `events.resume` **断线续传**（**已实现**，ADR-047：EventBus 历史环形缓冲 + `EventsResumed` 扩帧 + 缺口 fail-closed；路由结论 `Accepted`，ADR-158） |
 
 ## 8. 敏感字段与日志（与 Epic §4.13 联动）
 

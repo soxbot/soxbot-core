@@ -37,7 +37,7 @@
 //! |---|------|------|
 //! | P-1 | 致命帧错误（如 `FRAME_TOO_LARGE`）时**先回一帧结构化 `error`，再关连接** | §4.2.2 只要求"致命 ⇒ 必须关连接"，未禁止回执；回执使 C-6 的"给出结构化错误"可经 socket **机械判读**（备选：不回执直接关；未采用） |
 //! | P-2 | 对端**串行**处理连接（同时一条），accept / 连接处理均非阻塞轮询 1ms | §4.5 明确本 Issue 无并发 / 共享状态面；串行 + 停止位 ⇒ 测试收尾确定、无线程泄漏 |
-//! | P-3 | 已定义请求（`session.*` / `run.*`）**不应答** | 业务语义归 T2/T3/T8（§2.2 硬边界）；本对端只保证连接不断 —— C-3 / C-4 的"连接不断"由 `events.resume` 回执机械判读 |
+//! | P-3 | 已定义请求（`session.*` / `run.*` / `events.resume`）**不应答** | 业务语义归 T2/T3/T8（§2.2 硬边界）；本对端只保证连接不断 —— C-3 / C-4 的"连接不断"由**方向不符的 `warning` 探针**回执机械判读（ADR-158） |
 //! | P-4 | 连接级 IO 错误（对端提前关闭等）**不终止**监听循环 | 监听循环的终止条件只有停止位 / 最长存活；线程 **panic** 仍经 `JoinHandle::join` 上报（测试会失败） |
 
 #![deny(clippy::wildcard_enum_match_arm)] // 闭合枚举：禁 `_ =>` 兜底（Issue §4.2.2）
@@ -391,7 +391,7 @@ fn respond(
             };
             let mut reply = negotiate::unsupported_error_envelope(
                 0,
-                "M1a 未实现该消息（显式结构化拒绝，非致命）",
+                "该消息不能由客户端发送（显式结构化拒绝，非致命）",
                 detail,
             );
             events.stamp(&mut reply);
@@ -539,7 +539,7 @@ pub fn write_all_bounded(stream: &UnixStream, mut bytes: &[u8]) -> io::Result<()
 // ───────────────────────────────────────────────────────────── CLI / 自检
 
 /// `--self-test`：**真实 UDS 往返**（同进程起对端 + 客户端），覆盖
-/// 「握手 `Accept`（`runtime_id` + 能力清单）」与「`events.resume ⇒ UNSUPPORTED`（非致命）」。
+/// 「握手 `Accept`（`runtime_id` + 能力清单）」与「Unsupported 探针 ⇒ `UNSUPPORTED`（非致命）」。
 #[cfg(unix)]
 pub fn self_test() -> io::Result<()> {
     let mut server = LoopbackServer::start("self-test")?;
@@ -656,7 +656,7 @@ mod self_checks {
     fn loopback_server_cli_branches_are_green() {
         let idle = AtomicBool::new(false);
 
-        // ① 自检模式（含 events.resume ⇒ UNSUPPORTED）
+        // ① 自检模式（含 Unsupported 探针 ⇒ UNSUPPORTED）
         self_test().expect("--self-test 必须在真实 UDS 往返上通过");
 
         // ② 服务模式：以路径起对端（独立线程），客户端在**同一进程**真实往返
