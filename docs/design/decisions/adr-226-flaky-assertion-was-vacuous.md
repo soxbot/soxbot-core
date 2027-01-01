@@ -1,7 +1,11 @@
-# ADR-226：那条 flaky 测试的断言是**恒真**的（`frames_contain` 含 dump）
+# ADR-226：那条 flaky 测试的断言改用 `frames_only_contain`（原判定「恒真」已撤回，见 §5）
 
 - 状态：accepted（轻轨，`contract_check=1`，2027-01-01）
 - 关联：ADR-223（`pending_exit` 修法）· ADR-225（确定性回归测试）· `crates/cli/src/tui_session.rs`
+
+> ⚠️ **本文的「恒真」判定已撤回**（见 §5 更正）。原判认为「`frames_contain` 会查 `dump`
+> ⇒ 断言恒真」，**实测不成立**：regular 模式下 `docs`/`dump` 都为空，`frames_contain`
+> 与 `frames_only_contain` **等价**。**改动保留**（语义更准），但 §1 的机制解释作废。
 
 ## 1. 问题
 
