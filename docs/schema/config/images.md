@@ -10,7 +10,7 @@
 | 层级 | 位置 | 键 | 类型 | 缺省 |
 |------|------|----|------|------|
 | 全局 | `~/.soxbot/config.json` | `images.autoResize` | `bool` | `true` |
-| 每模型 | `~/.soxbot/models.json` 的 `models[]` | `imageAutoResize` | `bool?`（可缺省） | 继承全局 |
+| 每模型 | `~/.soxbot/models.json` 的 `providers.<名>.models.<id>` | `images.autoResize` | `bool?`（可缺省） | 继承全局 |
 | 代码缺省 | — | — | — | `true` |
 
 - 解析实现：`ModelDef::image_auto_resize_or`（每模型优先）→ `ImagesConfig`（全局）→ 缺省 `true`；
@@ -40,7 +40,9 @@
 ```
 ```jsonc
 // ~/.soxbot/models.json —— 仅该模型关闭降采样
-{ "models": [ { "id": "some-vision-model", "imageAutoResize": false } ] }
+{ "providers": { "<provider>": { "api": "openai-completions", "baseUrl": "…",
+  "models": { "some-vision-model": { "contextWindow": 200000, "maxTokens": 8192,
+    "images": { "autoResize": false } } } } } }
 ```
 
 ## 4. 降采样 ≠ 降级

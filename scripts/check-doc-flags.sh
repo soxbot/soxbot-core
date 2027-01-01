@@ -2,7 +2,7 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据（五条）
+# 判据（六条）
 # ----
 # ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
 #    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
@@ -31,6 +31,12 @@
 #    理由：该脚本自 #172 起存在，但**从未被任何门禁调用**（`git log -S` 零命中）
 #    ⇒ 实测存量 **15 个 body 成员缺锚点**（#232 M2/M3 与 #233/#234 新增的消息）
 #    长期没被发现。
+# ⑥ **schema 标识符存在性**（2027-01 追加，**只扫 `docs/schema/**/*.md`**）：反引号里的
+#    camelCase / snake_case 标识符必须在 `crates/**/*.rs` ∪ `proto/**/*.proto` 里存在。
+#    理由：第 12 轮自查实测 3 处**照文档写会静默失效**——`images.md` 的每模型键
+#    `imageAutoResize`（实际是嵌套 `images.autoResize`）、`messages.md` 的 `Compacted`
+#    列了 `dropped_messages`（proto 无此字段）、`journal-message-v1.md` 的 `dataB64`
+#    （实际 `data_b64`）。白名单 `erDiagram`（mermaid 语法）。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -264,6 +270,68 @@ protocol_docs_check() { # 第五判据：IDL ↔ 协议契约文档锚点对齐�
   printf '__PROTODOC__%s__\n' "$rc"
 }
 
+# ⑥ `docs/schema/**` 反引号标识符存在性（2027-01 追加）。
+#
+# 为什么：前五条判据都只查「某种特定形态」（旗标 / ADR 索引 / 链接 / 子命令 / 协议锚点）。
+#   第 12 轮自查抓到两例**照文档写会静默失效**的字段名：
+#     · `docs/schema/config/images.md` 写每模型键 `imageAutoResize`，实际是嵌套
+#       `images.autoResize`（`provider/config.rs::ModelDe.images`）—— 代码容忍未知键
+#       ⇒ 照文档写不报错也不生效；
+#     · `docs/schema/protocol/messages.md` 的 `Compacted` 列了不存在的 `dropped_messages`
+#       （proto 只有 `kept_messages`）。
+#   两者都是「文档提到的标识符 ∉ 代码」。
+# 判据：`docs/schema/**/*.md` 里**反引号内**的标识符（只取 camelCase 或含下划线的
+#   形如 `fooBar` / `foo_bar`），必须能在 `crates/**/*.rs` ∪ `proto/**/*.proto` 里找到字面。
+# 排除：白名单（第三方/通用术语，如 mermaid 的 `erDiagram`）；纯小写单词（`text`/`path`
+#   之类太容易误报）。
+# 取景：**只扫 docs/schema/**（契约镜像面）**——用户手册与设计文档的语言更自由。
+schema_ident_check() {
+  python3 - <<"PYIDENT"
+import glob, os, re
+blob = []
+for root, _, fs in os.walk("crates"):
+    for f in fs:
+        if f.endswith(".rs"):
+            try:
+                blob.append(open(os.path.join(root, f), encoding="utf-8", errors="ignore").read())
+            except OSError:
+                pass
+for p in glob.glob("proto/**/*.proto", recursive=True):
+    try:
+        blob.append(open(p, encoding="utf-8", errors="ignore").read())
+    except OSError:
+        pass
+blob = "\n".join(blob)
+if not blob.strip():
+    print("__EMPTY_IDENT__")
+    raise SystemExit(2)
+files = sorted(glob.glob("docs/schema/**/*.md", recursive=True))
+if not files:
+    print("__EMPTY_SCHEMADOC__")
+    raise SystemExit(2)
+extra = [f for f in os.environ.get("DOC_FLAGS_SCHEMA_EXTRA", "").split(os.pathsep) if f]
+files = files + extra
+# 只取 camelCase（aB…）或含下划线的标识符。
+pat = re.compile(r"`([a-z][A-Za-z0-9_]*[A-Z][A-Za-z0-9_]*|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)`")
+# 白名单：通用术语 / 第三方，不是本项目标识符。
+allow = {"erDiagram"}
+bad = []
+for f in files:
+    try:
+        txt = open(f, encoding="utf-8", errors="ignore").read()
+    except OSError:
+        continue
+    for t in sorted(set(pat.findall(txt))):
+        if t in allow:
+            continue
+        if t not in blob:
+            bad.append(t)
+for t in bad:
+    print("badident: " + t)
+print("__IDENT__%d__FILES__%d__" % (len(bad), len(files)))
+PYIDENT
+}
+
 run_check() { # $1 = args.rs 路径
   local kf tmp out rc violations nfiles nflags nhits count
   kf="$(mktemp -t docflags)"
@@ -379,12 +447,31 @@ run_check() { # $1 = args.rs 路径
     fi
   fi
 
+  # schema 标识符存在性（第六判据，见 schema_ident_check）——`DOC_FLAGS_SKIP_IDENT=1` 可隔离。
+  local badidents=0 schemafiles=?
+  if [ "${DOC_FLAGS_SKIP_IDENT:-0}" != "1" ]; then
+    local identout
+    identout="$(schema_ident_check 2>&1)"
+    case "$identout" in
+      *__EMPTY_IDENT__*) printf 'doc-flags: 代码/IDL 扫描面为空 → fail-closed\n'; return 2 ;;
+      *__EMPTY_SCHEMADOC__*) printf 'doc-flags: docs/schema/** 不存在 → fail-closed\n'; return 2 ;;
+    esac
+    badidents="$(printf '%s\n' "$identout" | sed -n 's/.*__IDENT__\([0-9]*\)__.*/\1/p' | head -1)"
+    schemafiles="$(printf '%s\n' "$identout" | sed -n 's/.*__FILES__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${badidents:-0}" -gt 0 ]; then
+      printf 'doc-flags: docs/schema 提到了代码里不存在的标识符（%s 个）：\n' "$badidents"
+      printf '%s\n' "$identout" | grep '^badident: ' | sed 's/^badident: /  /'
+    fi
+    printf 'doc-flags: schema 文档标识符越界=%s（扫 %s 篇）\n' "${badidents:-0}" "${schemafiles:-?}"
+  fi
+
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
   [ "${adrdead:-0}" -eq 0 ] || return 1
   [ "${mdlinks:-0}" -eq 0 ] || return 1
   [ "${badsubs:-0}" -eq 0 ] || return 1
   [ "${protorc:-0}" -eq 0 ] || return 1
+  [ "${badidents:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -516,7 +603,20 @@ if [ "$MODE" = "--self-negative" ]; then
     printf 'doc-flags 负例自检失效：报红但未指名缺失锚点\n%s\n' "$proto_neg"
     exit 1
   fi
-  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 均被检出；已知旗标/合法子命令不误报）\n'
+  # ⑪ schema 标识符判据的反假：注入一个代码里不存在的 camelCase 标识符 ⇒ 必须报 badident。
+  #    用 `DOC_FLAGS_SCHEMA_EXTRA` 注入（不碰真树）。
+  probe5="$TMPD/probe-ident.md"
+  printf 'x `noSuchFieldXyz` y `eventCapacity` z\n' > "$probe5"
+  ident_neg="$(DOC_FLAGS_SCHEMA_EXTRA="$probe5" schema_ident_check 2>&1 || true)"
+  if ! printf '%s\n' "$ident_neg" | grep -q 'noSuchFieldXyz'; then
+    printf 'doc-flags 负例自检失效：注入不存在的标识符却未被 schema_ident_check 检出\n%s\n' "$ident_neg"
+    exit 1
+  fi
+  if printf '%s\n' "$ident_neg" | grep -q 'eventCapacity'; then
+    printf 'doc-flags 负例自检失效：真实标识符 eventCapacity 被误报\n%s\n' "$ident_neg"
+    exit 1
+  fi
+  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 均被检出；已知旗标/合法子命令/真实标识符不误报）\n'
   exit 0
 fi
 

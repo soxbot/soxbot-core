@@ -28,13 +28,13 @@ journal 每行一条 `JournalLine`（JSON Lines）。消息行：
 {"kind": "text", "text": "…"}
 // 图像块
 {"kind": "image", "mime": "image/png", "path": "/abs/path/a.png",
- "dataB64": "…" /* 仅在无 path 时内联 */,
+ "data_b64": "…" /* 仅在无 path 时内联 */,
  "sha256": "…", "width": 1024, "height": 768}
 ```
 
 **落盘形态 = 引用工作区路径 + `sha256`**（默认不内联 base64）；`path` 在落盘前经
 `canonicalize` ⇒ **journal 不可跨机器搬运**（ADR-021 §7 已写明这一限制）。
-`dataB64` 仅用于**无路径**的内联图像（如程序内构造）。
+`data_b64` 仅用于**无路径**的内联图像（如程序内构造）。
 
 ## 2. 版本与兼容策略
 

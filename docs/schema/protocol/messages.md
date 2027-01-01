@@ -190,7 +190,7 @@
 **H→C**，事件流。**#232 M3**（ADR-132）：推理流增量（`text`）。**聚合责任在调用方**（投影器是纯函数，不做节流/合并）。**daemon 可用**。
 
 ### Compacted {#compacted}
-**H→C**，事件流。**#232 M3**（ADR-132）：上下文压缩历史事件（`summary` / `kept_messages` / `dropped_messages`）。**daemon 可用**。
+**H→C**，事件流。**#232 M3**（ADR-132）：上下文压缩历史事件，字段同 `proto/soxbot/v1/server.proto::Compacted`——`run_id` / `est_before` / `est_after` / `kept_messages` / `compact_cost_tokens`。**daemon 可用**。
 
 ### ConfigValue {#configvalue}
 **H→C(resp)**。**#232 M2**：[`ConfigGet`](#configget) / [`ConfigSet`](#configset) 的应答——`key` + `value`（生效值原样串）+ `source`（诊断用，机器判定以 `value` 为准）。**daemon 可用**。
