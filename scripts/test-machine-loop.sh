@@ -263,8 +263,35 @@ fi
 
 printf 'test-machine: 循环启动（ref=%s interval=%ss 日志 %s）\n' "${REF}" "${INTERVAL}" "${LOG_DIR}"
 round=1
+
+# 收尾（ADR-216）：循环被 `kill -TERM $(cat pidfile)` 停掉时，**正在跑的那一轮也要带走**。
+#
+# 【为什么】实测：`kill -TERM` 掉循环体后，它派生的 `run_round` 子壳（正在跑 `gate.sh all`）
+#   变成 **ppid=1 的孤儿继续跑**（实测 pid 84355：被杀后仍在跑 round 29 的 `gate.sh all`
+#   + `cargo test --workspace`，占着 CPU 与 target/ 锁）⇒ 运维「停了循环」以为没事了，
+#   实际上机器还在满负荷跑全量。
+#   修法：`trap` 收到 TERM/INT 时，把**当前那一轮的子壳**（`$!`，若有）一并 TERM → KILL，
+#   并删 pidfile（否则下次 `--daemon` 会因 pidfile 指向死 pid 而… 其实 kill -0 失败会允许
+#   启动，但留着脏 pidfile 会误导运维）。
+ROUND_CHILD=""
+cleanup_loop() {
+  if [ -n "${ROUND_CHILD}" ] && kill -0 "${ROUND_CHILD}" 2>/dev/null; then
+    kill -TERM "${ROUND_CHILD}" 2>/dev/null || true
+    sleep 1
+    kill -KILL "${ROUND_CHILD}" 2>/dev/null || true
+  fi
+  rm -f "${LOG_DIR}/test-machine.pid" 2>/dev/null || true
+  printf 'test-machine: 收到终止信号 ⇒ 已停当前轮并清理 pidfile\n'
+  exit 0
+}
+trap cleanup_loop TERM INT
+
 while :; do
-  run_round "${round}" || true
+  # 后台起一轮 + 记下 pid ⇒ 被 TERM 时 cleanup_loop 能带走它。
+  run_round "${round}" &
+  ROUND_CHILD=$!
+  wait "${ROUND_CHILD}" 2>/dev/null || true
+  ROUND_CHILD=""
   round=$((round + 1))
   sleep "${INTERVAL}"
 done
