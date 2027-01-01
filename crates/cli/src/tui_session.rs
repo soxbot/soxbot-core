@@ -28161,9 +28161,12 @@ data: [DONE]\n\n";
             None,
         );
         assert_eq!(exit, TuiExit::Quit, "退出门最终应放行退出");
+        // ★ `frames_only_contain`（只看**活动区帧**），不是 `frames_contain`：
+        //   后者还查 `docs` 与 `dump`（退出转写），而 dump 在收尾时会把 sb 冲出来
+        //   ⇒ 断言**恒真**（ADR-225 实测：回退 pending_exit 后 frames_contain 仍通过）。
         assert!(
-            backend.frames_contain("正在为锚定的 task"),
-            "退出应被拦截并提示生成中；frames={:?}",
+            backend.frames_only_contain("正在为锚定的 task"),
+            "退出应被拦截并提示生成中（活动区帧）；frames={:?}",
             backend.frames.lock().unwrap().len()
         );
         let body = store.load(&t.id).expect("reload").body;
