@@ -68,3 +68,18 @@ break 'outer;                      // ← 同上
   保持原样。
 - 「测试机那轮到底是不是这个 bug」：不能 100% 断言（`frames=7` 只是与这条路径一致；
   也可能是同测的其它并发因素）。但这条路径**确实是缺陷**，与判据无关。
+
+## 6. 同类第三处（同轮补齐，ADR-225）
+
+上轮只修了 `break 'outer` 的**两处**（`is_exit` 那处与 `ExitDecision::Abandon`）。
+本轮用机械扫描找同类（`sb.push` 之后 6 行内有 `break 'outer`）⇒ **又发现一处**：
+
+| 位置 | 场景 |
+| --- | --- |
+| `tui_session.rs:8450`（`Key::Esc`） | 退出交接失败态下按 Esc 放弃 ⇒ `sb.push(TaskExitHandoffNone)` 后**立刻 `break 'outer`** |
+
+⇒ 那行「已放弃退出交接」提示同样**永不上屏**。改法与上轮一致
+（`pending_exit = true; frame_dirty = true;`）。
+
+**新的机械扫描结果：0 处剩余**（`sb.push` + 6 行内 `break 'outer` 只有这三处，
+已全部改为 `pending_exit`）。

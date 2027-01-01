@@ -8450,7 +8450,9 @@ pub fn run_tui(
                         &soxbot_core::i18n::Key::TaskExitHandoffNone
                             .render(crate::tui_style::lang(), &[&tid]),
                     );
-                    break 'outer;
+                    // 提示要先上屏 ⇒ 不在此处 break（见 pending_exit 注释）。
+                    pending_exit = true;
+                    frame_dirty = true;
                 }
                 _ => {}
             }
