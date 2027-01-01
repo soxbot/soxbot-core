@@ -52,6 +52,7 @@ fail-loud）：
 | `low` | string | 无 | 低档执行模型 = 意图路由命中后的目标（原 cheapModel），**须 `supportsTools=true`** |
 | `enabled` | bool | `false` | 路由总开关；`false` 与缺段等价 |
 | `threshold` | number | `0.7` | choice 概率下限（值域 `0.0 ..= 1.0`） |
+| `midThreshold` | number | `0.85` | 3tier（**3tier D4**）mid 档置信带下限：`light` 判档要求更高置信度，否则取高档。值域 `0.0 ..= 1.0`，且**必须 `>= threshold`**（序错 ⇒ 拒载） |
 | `timeoutMs` | integer | `800` | 判定超时（毫秒，≥1；超时 ⇒ fail-open 回落主力） |
 | `showInTui` | bool | `true` | TUI 瞬时行显示开关（**显示开关 ≠ 路由开关**） |
 | `approvalAssist` | object | 无 | **#211 审批辅助子段**（缺段即关）。复用 `decision.model`；`ask` 档提问旁路给出 allow/escalate 建议，**不拦截不等待**（裁决仍在人） |
