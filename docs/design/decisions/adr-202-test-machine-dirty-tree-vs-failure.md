@@ -32,12 +32,19 @@ negative-tests: ERROR 工作区不干净 → 先提交（worktree 从 HEAD 建�
 ⇒ 记 `SKIPPED`（不是 FAIL），日志写明原因：
 
 ```sh
-if [ "${rc_neg}" -eq 2 ] && [ "$(git status --porcelain …)" != "0" ]; then
-  printf 'NOTE: 本轮 negative 因工作区变脏被拒（rc=2）⇒ 记 SKIPPED 而非 FAIL（ADR-202）\n'
+if [ "${rc_neg}" -eq 2 ] \
+  && grep -q '工作区不干净' "${neg_out}" \
+  && [ "$(git status --porcelain …)" != "0" ]; then
+  printf 'NOTE: 本轮 negative 因工作区变脏被拒（rc=2 + 干净树守卫）⇒ 记 SKIPPED 而非 FAIL（ADR-202）\n'
   printf 'TEST-MACHINE SUMMARY round=%s head=%s gate_all=%s negative=SKIPPED verdict=SKIPPED\n' …
   return 0
 fi
 ```
+
+**三合一判据**（缺一不可）：① `rc_neg = 2`　② 输出含「工作区不干净」　③ 此刻工作区确实脏。
+（第一版只看 ①③，复核时 `grep -n 'exit 2' scripts/negative-tests.sh` 发现**共 9 处**
+`exit 2`（mktemp / worktree add / profraw 清理 / standard-map 等）⇒ 只凭 rc=2 会把
+「worktree 创建失败」也降级成 SKIPPED，故收紧为三合一。）
 
 **不改**「轮次开始时的脏树守卫」（那是对的）；也不把 rc=2 无条件降级 ——
 **只有在工作区此刻确实脏时**才记 SKIPPED。
@@ -47,16 +54,17 @@ fi
 | 场景 | 结果 |
 | --- | --- |
 | 轮次开始即脏 | `SKIPPED: 工作区有 N 项未提交改动` · `verdict=SKIPPED` |
-| 开始干净 → `gate.sh` 弄脏工作区 → `negative` rc=2 | `NOTE: …因工作区变脏被拒…` · **`negative=SKIPPED verdict=SKIPPED`** · loop rc=0 |
-| 工作区**干净** + `negative` rc=2（不是脏树） | `negative=2 verdict=FAIL` · loop rc=1（**不降级**） |
-| 工作区干净 + `negative` rc=1（真失败） | `verdict=FAIL` · loop rc=1 |
+| 开始干净 → `gate.sh` 弄脏工作区 → `negative` rc=2 + 「工作区不干净」 | `NOTE: …因工作区变脏被拒…` · **`negative=SKIPPED verdict=SKIPPED`** |
+| 工作区**干净** + `negative` rc=2（其他前置失败，输出无「工作区不干净」） | `negative=2 verdict=FAIL`（**不降级**） |
+| 工作区**脏** + `negative` rc=2 但输出是「无法创建临时 git worktree」 | `negative=2 verdict=FAIL`（**不降级**：② 不满足） |
+| 工作区干净 + `negative` rc=1（真失败） | `verdict=FAIL` |
 
 （桩仓库：`git init` + `.gitignore` 含 `target/` + 桩 `gate.sh` / `negative-tests.sh`。）
 
 ## 4. 边界
 
-- 判据是「**跑完 gate 后**工作区是否脏」，不是「negative 为什么 rc=2」——若将来
-  `negative-tests.sh` 因**别的**前置不满足也返回 2 且工作区恰好脏，会被记成 SKIPPED。
-  当前 `negative-tests.sh` 的 rc=2 只有干净树守卫一处（`grep` 确认）。
+- 判据是三合一（rc=2 + 输出含「工作区不干净」+ 此刻脏），但仍依赖**日志文案**：
+  若将来 `negative-tests.sh` 改掉「工作区不干净」这句话，降级会静默失效
+  （届时表现为 FAIL 而非 SKIPPED——**是可见的**，不是静默假绿）。
 - 这只修**摘要语义**，不改变「测试机跑一轮要几十分钟、期间别改仓库」这个事实：
-  真正避免的办法是让测试机跑在自己的 clone 上（当前就是——脏树来自**本机同一工作树**）。
+  真正避免的办法是让测试机跑在自己的 clone 上（当前不是——它与开发共用同一工作树）。
