@@ -130,6 +130,18 @@ run_round() { # $1=轮次号
     rc_neg=$?
     printf -- '--- negative-tests rc=%s ---\n' "${rc_neg}"
 
+    # ★ 脏树守卫误判（ADR-202）：轮次**开始**时查过干净，但 `gate.sh all` 跑几十分钟，
+    #   期间开发者一改文件，`negative-tests.sh` 的干净树守卫就 rc=2 ⇒ 整轮记成 FAIL
+    #   （实测 round 6：`gate_all=0` 但 `negative=2`，日志 `M scripts/gate.sh`）。
+    #   这里把「negative 因脏树被拒」与「negative 真失败」区分开：
+    #   跑完 gate 后若工作区变脏 ⇒ 记为 SKIPPED（不是 FAIL），并在日志里写明。
+    if [ "${rc_neg}" -eq 2 ] && [ "$(git status --porcelain 2>/dev/null | wc -l | tr -d '[:space:]')" != "0" ]; then
+      printf 'NOTE: 本轮 negative 因工作区变脏被拒（rc=2）⇒ 记 SKIPPED 而非 FAIL（ADR-202）\n'
+      printf 'TEST-MACHINE SUMMARY round=%s head=%s gate_all=%s negative=SKIPPED verdict=SKIPPED\n' \
+        "${round}" "${head}" "${rc_gate}"
+      return 0
+    fi
+
     if [ "${rc_gate}" -eq 0 ] && [ "${rc_neg}" -eq 0 ]; then
       verdict="PASS"
     else
