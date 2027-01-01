@@ -36,7 +36,7 @@
 | `unicode-segmentation` | `=1.13.3`（crates/shell-tui） | UAX#29 词边界——编辑器「按词移动 / 删词」（backlog#8/#9，D-57 变更，对齐 pi `Intl.Segmenter`） | ① ASCII 面手写即可（实测等价），但 CJK/组合字符的正确边界必须走 UAX#29；② 自写 UAX#29 表：复杂度与维护成本高；③ 不引 ⇒ 按词移动对日文/中文/emoji 组合字会切错。已在本仓（`b992bf25`）引入并带注释，本次补登记 |
 | （未引入）HTML 解析库 | — | DDG 结果抽取 | 手写解析 + 「0 条 ⇒ 明确错误」兜底已满足当前鲁棒性要求 |
 
-既有外部依赖（供对照，非本 ADR 引入）：`rusqlite`（bundled）、`serde`/`serde_json`、`uuid`、`ureq`（rustls，core 异步零引入）、`tempfile`（dev）。
+既有外部依赖（供对照，非本 ADR 引入）：`rusqlite`（bundled）、`serde`/`serde_json`、`uuid`、`ureq`（rustls，core 异步零引入）、`tempfile`（dev）、`tokio`、`crossterm`、`crossterm_winapi`（crossterm 传递依赖显式化）、`unicode-width`、`prost`、`prost-build`、`rquickjs`、`rustix`。
 
 ## 理由
 

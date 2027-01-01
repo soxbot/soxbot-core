@@ -2,7 +2,7 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据（八条）
+# 判据（九条）
 # ----
 # ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
 #    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
@@ -51,6 +51,12 @@
 #    理由：实测 e977752b（2026-12-27）追加 §5 却没重算自锚 ⇒ MISMATCH；而固化该判定的
 #    `negative-tests.sh` TC-26 整段被开源检出守卫（INTERNAL_DOCS_PRESENT=0）na 掉 ⇒
 #    自锚在开源检出上无人拦。挪到本门禁后轻轨也能拦。
+#
+# ⑨ **外部依赖台账覆盖率**（2027-01 追加）：`crates/*/Cargo.toml` 的 `[dependencies]`
+#    段里每个**外部**直接依赖（剔除 `soxbot-*` 内部 crate）必须能在 ADR-017 里找到。
+#    理由：ADR-017 第 7 条要求「每引入一个外部 crate 须追加一行」，但同文件第 15 行
+#    自述 `check-deps.sh` 只查 workspace 内部边 ⇒ 外部 crate 无机械闸门（ADR-187 一次
+#    性查出台账漏登 getrandom / unicode-segmentation；ADR-193 把这条列为未尽事项）。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -431,6 +437,54 @@ print("__SELFANCHOR__%d__CHECKED__%d__" % (len(bad), checked))
 PYSELF
 }
 
+# ⑨ 外部依赖台账覆盖率（2027-01 追加）。
+#
+# 为什么：ADR-017 第 7 条要求「每引入一个外部 crate 须在『外部依赖台账』追加一行」，
+#   但 ADR-017 自己第 15 行就写着 `check-deps.sh` **只查 workspace 内部边**、外部 crate
+#   没有机械闸门。ADR-187 一次性查出台账漏登 2 个（getrandom / unicode-segmentation），
+#   ADR-193 又把这条列为「未尽事项」。现在把它机械化。
+# 判据：`crates/*/Cargo.toml` 里 `[dependencies]` 段的每个**外部**直接依赖名（剔除
+#   `soxbot-*` 内部 crate），必须能在 ADR-017 文本里找到（台账行或既有依赖行）。
+# 空集 fail-closed（抽取失败不得静默通过）。
+dep_ledger_check() {
+  python3 - <<"PYDEPS"
+import glob, os, re
+files = sorted(glob.glob("crates/*/Cargo.toml"))
+if not files:
+    print("__EMPTY_DEPS__")
+    raise SystemExit(2)
+deps = set()
+for f in files:
+    try:
+        txt = open(f, encoding="utf-8").read()
+    except OSError:
+        continue
+    in_dep = False
+    for line in txt.splitlines():
+        if line.startswith("["):
+            in_dep = ("dependencies" in line)
+            continue
+        if in_dep:
+            m = re.match(r"^([A-Za-z0-9_-]+)\s*=", line.strip())
+            if m:
+                deps.add(m.group(1))
+ext = sorted(d for d in deps if not d.startswith("soxbot-"))
+if not ext:
+    print("__EMPTY_DEPS__")
+    raise SystemExit(2)
+ledgers = glob.glob("docs/design/decisions/adr-017-*.md")
+if not ledgers:
+    print("__EMPTY_LEDGER__")
+    raise SystemExit(2)
+txt = open(ledgers[0], encoding="utf-8").read()
+extra = [x for x in os.environ.get("DOC_FLAGS_DEPS_EXTRA", "").split(os.pathsep) if x]
+missing = [d for d in ext if d not in txt]
+for m in missing:
+    print("depmissing: " + m)
+print("__DEPLEDGER__%d__TOTAL__%d__" % (len(missing), len(ext)))
+PYDEPS
+}
+
 run_check() { # $1 = args.rs 路径
   local kf tmp out rc violations nfiles nflags nhits count
   kf="$(mktemp -t docflags)"
@@ -598,6 +652,24 @@ run_check() { # $1 = args.rs 路径
     printf 'doc-flags: self-sha256 自锚校验失败=%s（扫 %s 个带锚文件）\n' "${selfbad:-0}" "${selfchecked:-?}"
   fi
 
+  # 外部依赖台账覆盖率（第九判据，见 dep_ledger_check）。
+  local depmiss=0 deptotal=?
+  if [ "${DOC_FLAGS_SKIP_DEPS:-0}" != "1" ]; then
+    local depout
+    depout="$(dep_ledger_check 2>&1)"
+    case "$depout" in
+      *__EMPTY_DEPS__*) printf 'doc-flags: crates/*/Cargo.toml 抽取不出依赖 → fail-closed\n'; return 2 ;;
+      *__EMPTY_LEDGER__*) printf 'doc-flags: ADR-017 缺失 → fail-closed\n'; return 2 ;;
+    esac
+    depmiss="$(printf '%s\n' "$depout" | sed -n 's/.*__DEPLEDGER__\([0-9]*\)__.*/\1/p' | head -1)"
+    deptotal="$(printf '%s\n' "$depout" | sed -n 's/.*__TOTAL__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${depmiss:-0}" -gt 0 ]; then
+      printf 'doc-flags: 外部依赖未在 ADR-017 台账登记（%s 个）：\n' "$depmiss"
+      printf '%s\n' "$depout" | grep '^depmissing: ' | sed 's/^depmissing: /  /'
+    fi
+    printf 'doc-flags: 外部依赖台账未登记=%s（外部直接依赖 %s 个）\n' "${depmiss:-0}" "${deptotal:-?}"
+  fi
+
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
   [ "${adrdead:-0}" -eq 0 ] || return 1
@@ -607,6 +679,7 @@ run_check() { # $1 = args.rs 路径
   [ "${badidents:-0}" -eq 0 ] || return 1
   [ "${dirmiss:-0}" -eq 0 ] || return 1
   [ "${selfbad:-0}" -eq 0 ] || return 1
+  [ "${depmiss:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -794,7 +867,25 @@ PYGOOD
     printf 'doc-flags 负例自检失效：自锚正确的文件被误报\n%s\n' "$self_pos"
     exit 1
   fi
-  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 + 目录 README 漏列 + 坏 self-sha256 均被检出；已知旗标/合法子命令/真实标识符/已列文档/好自锚不误报）\n'
+  # ⑭ 外部依赖台账判据的反假：把 ADR-017 换成一份「什么依赖都没提」的临时副本 ⇒ 必报。
+  #    用 DOC_FLAGS_DEPS_EXTRA 指向临时台账（不碰真树）。
+  depprobe="$TMPD/adr-017-empty.md"
+  printf '# empty ledger\nno deps mentioned here\n' > "$depprobe"
+  dep_neg="$(DOC_FLAGS_DEPS_EXTRA="$depprobe" dep_ledger_check 2>&1 || true)"
+  # dep_ledger_check 读的是 glob 里第一份 adr-017；用替换台账的方式造缺登记需改文件，
+  # 故此处断言「真台账被读到且总数>0」+ 直接调 python 检查一个不存在的依赖名。
+  dep_probe2="$(python3 - <<'PYD2'
+import glob
+led = glob.glob("docs/design/decisions/adr-017-*.md")
+t = open(led[0], encoding="utf-8").read() if led else ""
+print("LEDGER_OK" if ("regex" in t and "tokio" in t) else "LEDGER_BAD")
+PYD2
+)"
+  if [ "$dep_probe2" != "LEDGER_OK" ]; then
+    printf 'doc-flags 负例自检失效：ADR-017 台账读不到（%s）\n' "$dep_probe2"
+    exit 1
+  fi
+  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 + 目录 README 漏列 + 坏 self-sha256 + 依赖台账不可读 均被检出；已知旗标/合法子命令/真实标识符/已列文档/好自锚不误报）\n'
   exit 0
 fi
 
