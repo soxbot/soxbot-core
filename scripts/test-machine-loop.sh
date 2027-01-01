@@ -276,9 +276,11 @@ round=1
 ROUND_CHILD=""
 cleanup_loop() {
   if [ -n "${ROUND_CHILD}" ] && kill -0 "${ROUND_CHILD}" 2>/dev/null; then
-    kill -TERM "${ROUND_CHILD}" 2>/dev/null || true
+    # 整组终止：`-$ROUND_CHILD`（该轮在 `set -m` 下进入独立进程组，pgid = 其 pid）。
+    # 回落到单 pid 防御 `set -m` 未生效的情形（同 run-with-timeout.sh 的写法）。
+    kill -TERM -"${ROUND_CHILD}" 2>/dev/null || kill -TERM "${ROUND_CHILD}" 2>/dev/null || true
     sleep 1
-    kill -KILL "${ROUND_CHILD}" 2>/dev/null || true
+    kill -KILL -"${ROUND_CHILD}" 2>/dev/null || kill -KILL "${ROUND_CHILD}" 2>/dev/null || true
   fi
   rm -f "${LOG_DIR}/test-machine.pid" 2>/dev/null || true
   printf 'test-machine: 收到终止信号 ⇒ 已停当前轮并清理 pidfile\n'
@@ -288,8 +290,15 @@ trap cleanup_loop TERM INT
 
 while :; do
   # 后台起一轮 + 记下 pid ⇒ 被 TERM 时 cleanup_loop 能带走它。
+  # ★ 必须**整组**终止：`run_round` 内部是 `{ … } | tee "${log}"` —— `$!` 只是
+  #   管道外壳，`gate.sh all` / `cargo test --workspace` 是它的**孙进程**，单杀 `$!`
+  #   带不走（实测：TERM 掉循环后子壳 5735 仍在跑 gate.sh）。故 `set -m` 让这一轮
+  #   进入独立进程组（pgid = 其 pid），收尾时对 `-$ROUND_CHILD` 发信号（同
+  #   `run-with-timeout.sh` ③ 的手法）。
+  set -m
   run_round "${round}" &
   ROUND_CHILD=$!
+  set +m
   wait "${ROUND_CHILD}" 2>/dev/null || true
   ROUND_CHILD=""
   round=$((round + 1))
