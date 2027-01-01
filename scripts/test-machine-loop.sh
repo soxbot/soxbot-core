@@ -274,6 +274,7 @@ round=1
 #   并删 pidfile（否则下次 `--daemon` 会因 pidfile 指向死 pid 而… 其实 kill -0 失败会允许
 #   启动，但留着脏 pidfile 会误导运维）。
 ROUND_CHILD=""
+SLEEP_CHILD=""
 cleanup_loop() {
   if [ -n "${ROUND_CHILD}" ] && kill -0 "${ROUND_CHILD}" 2>/dev/null; then
     # 整组终止：`-$ROUND_CHILD`（该轮在 `set -m` 下进入独立进程组，pgid = 其 pid）。
@@ -281,6 +282,9 @@ cleanup_loop() {
     kill -TERM -"${ROUND_CHILD}" 2>/dev/null || kill -TERM "${ROUND_CHILD}" 2>/dev/null || true
     sleep 1
     kill -KILL -"${ROUND_CHILD}" 2>/dev/null || kill -KILL "${ROUND_CHILD}" 2>/dev/null || true
+  fi
+  if [ -n "${SLEEP_CHILD}" ] && kill -0 "${SLEEP_CHILD}" 2>/dev/null; then
+    kill -TERM "${SLEEP_CHILD}" 2>/dev/null || true
   fi
   rm -f "${LOG_DIR}/test-machine.pid" 2>/dev/null || true
   printf 'test-machine: 收到终止信号 ⇒ 已停当前轮并清理 pidfile\n'
@@ -302,5 +306,11 @@ while :; do
   wait "${ROUND_CHILD}" 2>/dev/null || true
   ROUND_CHILD=""
   round=$((round + 1))
-  sleep "${INTERVAL}"
+  # ★ 休眠必须**可中断**（ADR-216）：前台 `sleep 600` 期间 bash 的 `trap` **不执行**
+  #   （bash 要等前台命令返回才跑 trap handler）⇒ 实测 `kill -TERM` 后进程还在睡、
+  #   pidfile 也没删。改为后台 sleep + `wait`：`wait` 是可中断的，收到 TERM 立刻跑 trap。
+  sleep "${INTERVAL}" &
+  SLEEP_CHILD=$!
+  wait "${SLEEP_CHILD}" 2>/dev/null || true
+  SLEEP_CHILD=""
 done
