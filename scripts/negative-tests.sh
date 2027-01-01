@@ -1173,6 +1173,25 @@ PY
   else
     ko "${CASE} ⑤失败：noexec_has=${m7_noexec_has} hasexec_has=${m7_hasexec_has}（probe: $(head -3 "${M7_T}/probe.txt")）"
   fi
+  # ⑦ `is_test_only_module` 双向（2027-01：`assembly_tests.rs` 是只有 `#[cfg(test)]`
+  #   才编的测试文件、LLVM 无 region ⇒ 也在期望面外；它有 `#[test] fn` 所以 ⑤ 的
+  #   has_executable_code 拦不住）。防恒真：普通源文件必须返回 False。
+  python3 - <<'PYSYM' >"${M7_T}/probe2.txt" 2>&1 || true
+import os
+src = open("scripts/coverage-debt-report.py", encoding="utf-8").read()
+head = src.split("def main(")[0].replace('os.path.dirname(os.path.dirname(os.path.abspath(__file__)))', 'os.getcwd()')
+ns = {"__name__": "cdr", "__file__": os.path.abspath("scripts/coverage-debt-report.py")}
+exec(compile(head, "cdr", "exec"), ns)
+print("TESTONLY_FILE", ns["is_test_only_module"]("crates/runtime/src/assembly_tests.rs"))
+print("NORMAL_FILE", ns["is_test_only_module"]("crates/runtime/src/assembly.rs"))
+PYSYM
+  m7_t1="$(grep -c '^TESTONLY_FILE True$' "${M7_T}/probe2.txt" || true)"
+  m7_t2="$(grep -c '^NORMAL_FILE False$' "${M7_T}/probe2.txt" || true)"
+  if [ "${m7_t1}" = "1" ] && [ "${m7_t2}" = "1" ]; then
+    ok "${CASE}：⑦ 纯测试模块判据双向（assembly_tests.rs ⇒ 跳过；assembly.rs ⇒ 留期望面）"
+  else
+    ko "${CASE} ⑦失败：t1=${m7_t1} t2=${m7_t2}（probe: $(head -3 "${M7_T}/probe2.txt")）"
+  fi
   # ⑥ 跳过时打印文件名（可诊断，非静默）—— 仅真 profdata 存在时跑
   if [ -n "${M7_PROF}" ] && [ -s "${M7_PROF}" ]; then
     m7_skip_ok="$(grep -c '期望面跳过无可执行代码的文件' "${M7_T}/real.err" || true)"

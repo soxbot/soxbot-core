@@ -94,6 +94,20 @@ def has_executable_code(rel_path: str) -> bool:
     return False
 
 
+def is_test_only_module(rel_path: str) -> bool:
+    """该文件是否**纯测试模块**（只被 `#[cfg(test)]` 通过 `#[path]` 引入）？
+
+    判据取**文件名以 `_tests.rs` 结尾**——这是本仓 `#[path = "<name>_tests.rs"]`
+    + `#[cfg(test)] mod tests;` 的约定（如 `runtime/src/assembly_tests.rs`）。
+    这类文件在非测试构建里根本不编译 ⇒ LLVM 不生成 region ⇒ 永远不在 SF 集。
+
+    与 `has_executable_code` 的分工：那个看「有没有 fn」（纯重导出/`mod.rs`），
+    这个看「是不是只有 `#[cfg(test)]` 才编的测试文件」——它有 `fn`（`#[test] fn`）
+    ⇒ 前一条判据拦不住它（实测 `assembly_tests.rs` 因此被判整段漏报）。
+    """
+    return os.path.basename(rel_path).endswith("_tests.rs")
+
+
 def expect_face():
     regex = load_ignore_regex()
     files = git_tracked_sources()
@@ -105,7 +119,12 @@ def expect_face():
     for f in skipped:
         print(f"coverage-debt: 期望面跳过无可执行代码的文件（LLVM 无 region）：{f}",
               file=sys.stderr)
-    files = [f for f in files if f not in set(skipped)]
+    # 纯测试模块（`*_tests.rs`，只被 `#[cfg(test)] #[path]` 引入）同理不进期望面。
+    testonly = [f for f in files if f not in set(skipped) and is_test_only_module(f)]
+    for f in testonly:
+        print(f"coverage-debt: 期望面跳过纯测试模块（#[cfg(test)] 才编，LLVM 无 region）：{f}",
+              file=sys.stderr)
+    files = [f for f in files if f not in set(skipped) and f not in set(testonly)]
     if not files:
         fail("期望文件面为空（git ls-files crates/*/src/*.rs 过滤后）")
     return None, files
