@@ -64,3 +64,20 @@ run_cargo() { local log="$1"; shift
   `setpgid` 后按组发信号** ⇒ 无需额外处理（脚本注释已写明）。
 - 若某环境既无 `timeout` 又无 `gtimeout`，走纯 bash 回退（已由 TC-13-9 钉住整组回收）。
 - 超时预算 1800s 是「永不无限挂起」的兜底，**不是**性能阈值；`SCOPED_CMD_TIMEOUT` 可调。
+
+## 5. 同族补完（本轮后续）
+
+全仓 `grep` 找出**其余 3 处裸跑 `cargo test`**（同族、同样会留孤儿），一并接上：
+
+| 位置 | 门禁 | 改法 |
+| --- | --- | --- |
+| `gate.sh::run_conformance` | `conformance`（`gate.sh all` 的一员） | `run-with-timeout.sh $GATE_CMD_TIMEOUT cargo test --workspace --test conformance` |
+| `perf.sh::perf_guard` | `perf`（`gate.sh all` 的一员） | `perf_guard` 内改为经包装执行（`GATE_CMD_TIMEOUT`，缺省 1800） |
+| `check-lane-c.sh` ④ | `check-lane-c`（条件门禁） | 经 `${ROOT_DIR}/scripts/run-with-timeout.sh` |
+
+实测三处行为不变：`gate.sh conformance` PASS · `check-lane-c.sh` 全绿（含 self-negative）·
+`perf.sh` 全部通过。
+
+**未接的两处（经核属合理）**：`gate.sh` 的 `cargo llvm-cov report --json/--html`
+（纯报告生成，不起测试二进制）· `load-flake-repro.sh`（人工诊断脚本，非门禁）。
+

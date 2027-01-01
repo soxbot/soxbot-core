@@ -21,7 +21,9 @@ perf_guard() {
   shift
   local log
   log="$(mktemp)"
-  if ! "$@" >"$log" 2>&1; then
+  # 超时包装（ADR-214 同族）：perf 是 `gate.sh all` 的一员，此前**裸跑** cargo
+  # ⇒ 调用方被强杀时测试二进制会孤儿化。预算与 gate.sh 同口径（GATE_CMD_TIMEOUT，缺省 1800s）。
+  if ! "${SCRIPT_DIR}/run-with-timeout.sh" "${GATE_CMD_TIMEOUT:-1800}" "$@" >"$log" 2>&1; then
     cat "$log" >&2
     rm -f "$log"
     exit 1

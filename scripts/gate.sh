@@ -908,7 +908,9 @@ probe_conformance() {
 }
 
 run_conformance() {
-  cargo test --workspace --test conformance
+  # 超时包装（ADR-214 同族）：conformance 也是 `gate.sh all` 的一员，此前**裸跑** cargo
+  # ⇒ 调用方被强杀时测试二进制会孤儿化。与 `run_unit` 同口径（run-with-timeout + 整组回收）。
+  "${SCRIPT_DIR}/run-with-timeout.sh" "$GATE_CMD_TIMEOUT" cargo test --workspace --test conformance
 }
 
 probe_smoke() {

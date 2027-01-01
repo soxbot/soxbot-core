@@ -85,7 +85,10 @@ pass "③ Lane C 白名单 L1–L6 与批准清单一致"
 # ④ AC-1 行为断言单测在册
 grep -q "fn t206_ac1_lane_c_denied_in_all_modes" crates/core/src/tools/approval.rs \
   || fail "④ AC-1 行为断言单测缺失"
-cargo test -p soxbot-core --lib t206_ --quiet 2>/dev/null \
+# 超时包装（ADR-214 同族）：check-lane-c 也是条件门禁，此前**裸跑** cargo
+# ⇒ 调用方被强杀时测试二进制会孤儿化。预算与 gate.sh 同口径（GATE_CMD_TIMEOUT，缺省 1800s）。
+"${ROOT_DIR}/scripts/run-with-timeout.sh" "${GATE_CMD_TIMEOUT:-1800}" \
+  cargo test -p soxbot-core --lib t206_ --quiet 2>/dev/null \
   || fail "④ t206_ 行为断言未通过"
 pass "④ AC-1 行为断言（六档 × 白名单）通过"
 
