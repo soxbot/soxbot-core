@@ -421,7 +421,9 @@ gates_for_path() {
   #   不进 GATES_ALL（同 i18n/capability-matrix 先例）。
   #   **scripts/sync-standard.sh** 也挂（ADR-195 第十判据：威胁矩阵语义锚 ⇄ 该脚本；
   #   只改脚本不改矩阵时正是该判据的失败面）。
-  *.md | crates/cli/src/args.rs | proto/* | scripts/sync-standard.sh) acc="${acc} doc-flags" ;;
+  #   **crates/*/Cargo.toml + 根 Cargo.toml** 也挂（ADR-194 第九判据：外部依赖台账
+  #   ⇄ crates/*/Cargo.toml 的 [dependencies]；加依赖不改台账时正是该判据的失败面）。
+  *.md | crates/cli/src/args.rs | proto/* | scripts/sync-standard.sh | crates/*/Cargo.toml | Cargo.toml) acc="${acc} doc-flags" ;;
   esac
   printf '%s' "${acc}" | tr -s ' ' | sed 's/^ //; s/ $//'
 }
@@ -701,6 +703,7 @@ assert_case '⑨非审批面（agent/）不选 check-lane-c' 'crates/core/src/ag
 assert_case '⑩解析器面（args.rs）选中 doc-flags' 'crates/cli/src/args.rs' '0' 'scoped,ci-check,i18n,doc-flags' '1'
 assert_case '⑪非文档/解析器面不选 doc-flags' 'crates/core/src/agent/supervisor.rs' '0' 'scoped,ci-check,i18n' '1'
 assert_case '⑪b sync-standard.sh 选中 doc-flags（ADR-195 第十判据）' 'scripts/sync-standard.sh' '1' 'locale-robust,ci-check,doc-flags' '1'
+assert_case '⑪c crates/*/Cargo.toml 选中 doc-flags（ADR-194 第九判据）' 'crates/core/Cargo.toml' '0' 'scoped,ci-check,i18n,doc-flags' '1'
 # ⑫～⑭：`pub use` 重导出面（ADR-073）——子目录 `mod.rs` / 顶层 `src/mod.rs` 都算公开面；
 #   普通 `src/foo.rs` 不算（与 `lib.rs` 同一模式族的既有边界；`foo.rs` 内的 `pub use` 仍漏，见 ADR-073）。
 assert_case '⑫子目录 mod.rs 判契约面' 'crates/core/src/prompt/mod.rs' '1' 'scoped,ci-check,i18n' '1'
