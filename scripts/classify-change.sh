@@ -419,7 +419,9 @@ gates_for_path() {
   #   `docs/schema/protocol/messages.md` 锚点双向对齐——只改 proto 不改 md 时
   #   正是该判据的失败面，不挂就等于判据漏掉一半触发面）。
   #   不进 GATES_ALL（同 i18n/capability-matrix 先例）。
-  *.md | crates/cli/src/args.rs | proto/*) acc="${acc} doc-flags" ;;
+  #   **scripts/sync-standard.sh** 也挂（ADR-195 第十判据：威胁矩阵语义锚 ⇄ 该脚本；
+  #   只改脚本不改矩阵时正是该判据的失败面）。
+  *.md | crates/cli/src/args.rs | proto/* | scripts/sync-standard.sh) acc="${acc} doc-flags" ;;
   esac
   printf '%s' "${acc}" | tr -s ' ' | sed 's/^ //; s/ $//'
 }
@@ -698,6 +700,7 @@ assert_case '⑨非审批面（agent/）不选 check-lane-c' 'crates/core/src/ag
 #      crate 源码（不碰文档/解析器）必须**不**选中（触发面不扩大）。
 assert_case '⑩解析器面（args.rs）选中 doc-flags' 'crates/cli/src/args.rs' '0' 'scoped,ci-check,i18n,doc-flags' '1'
 assert_case '⑪非文档/解析器面不选 doc-flags' 'crates/core/src/agent/supervisor.rs' '0' 'scoped,ci-check,i18n' '1'
+assert_case '⑪b sync-standard.sh 选中 doc-flags（ADR-195 第十判据）' 'scripts/sync-standard.sh' '1' 'locale-robust,ci-check,doc-flags' '1'
 # ⑫～⑭：`pub use` 重导出面（ADR-073）——子目录 `mod.rs` / 顶层 `src/mod.rs` 都算公开面；
 #   普通 `src/foo.rs` 不算（与 `lib.rs` 同一模式族的既有边界；`foo.rs` 内的 `pub use` 仍漏，见 ADR-073）。
 assert_case '⑫子目录 mod.rs 判契约面' 'crates/core/src/prompt/mod.rs' '1' 'scoped,ci-check,i18n' '1'
