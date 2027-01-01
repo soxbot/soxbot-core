@@ -13,7 +13,7 @@
 | 3 | `DECODE_ERROR` | 非致命（连接继续） | protobuf 解码失败；i32 上未知 `ErrorCode` 取值也映为此 | 畸形 payload、未知枚举值 |
 | 4 | `PROTOCOL_VERSION_MALFORMED` | **致命**（Reject 关连接） | 版本串不匹配 `^\d+\.\d+$` | 客户端 bug |
 | 5 | `PROTOCOL_VERSION_MISMATCH` | **致命**（Reject 关连接） | `major` 不等 | 跨大版本客户端 |
-| 6 | `UNSUPPORTED` | 非致命（连接继续） | 已定义但本版本未承接（fail-loud 显式拒绝，不静默忽略） | `RunStart`/`RunCancel`/`ApprovalAnswer`/`SessionResume`/`EventsResume`（T12/M7 前的结构化拒绝） |
+| 6 | `UNSUPPORTED` | 非致命（连接继续） | 已定义但本版本未承接（fail-loud 显式拒绝，不静默忽略） | ①**服务端未装配执行核**（`serve` 时 `run_driver=None`）：`RunStart`/`ApprovalAnswer`；②`SessionDelete` 的 `confirm` 缺失/有活动 run；③`RunCancel` 的 `run_id` 不匹配活动 run；④intercom 不可用 |
 | 7 | `NOT_FOUND` | 非致命（连接继续） | 请求-响应面目标不存在（fail-closed） | `GetState`/`GetMessages`/`SessionFork`/`SessionTree` 的目标会话；`SessionImport` 路径缺失；`RunCancel` 无此活动 run |
 
 > **帧层 vs 请求-响应面**：`FrameError`（帧层）双射恰 7 值（0~6）；`NOT_FOUND`(7) **只出现在** `Error.code`（请求-响应面）——两侧枚举闭合集合各自独立，不互相挤占。
@@ -60,8 +60,9 @@ sequenceDiagram
 
 - **首值危险默认防护**：`ApprovalDecision` 的 0 = `UNSPECIFIED`（不是 `ALLOW`）——「客户端忘了填」不等价于「批准」。
 - `ALLOW_SESSION` = 本会话内同类动作不再询问（scope 语义与 TUI 一致）。
-- 审批超时/断线语义：引用 [ADR-029](../../design/decisions/)（审批策略与超时预算）。**当前版本**：`ApprovalRequested` 无生产者（run 驱动 T12 欠账），本节为**前瞻契约**——集成方可先按此实现应答逻辑，T12 落地后即插即用。
-- RPC 客户端未在线时的审批策略（自动拒绝/挂起）随 run 驱动的审批接线一并定稿；届时本节更新，`ApprovalAnswer` 结构不变。
+- 审批超时/断线语义：引用 [ADR-029](../../design/decisions/)（审批策略与超时预算）。**`ApprovalRequested` 已有生产者**——daemon 路径 `run_driver::rpc_approval_hook`（ask 档才挂；`ApprovalAnswer` 上行经 `ApprovalPending::answer` 投递，未知 `approval_id` ⇒ 结构化 `UNSUPPORTED`）；TUI 路径同构（mpsc 阻塞桥）。本节为**生效契约**，不是前瞻。
+- 超时：由 `answerTimeoutMs` 控制——**缺省（`None`）⇒ 不超时**（与 TUI 同语义，单一键同源）；显式配置才 `recv_timeout`。到点 ⇒ `PromptAnswer::Timeout`，闸门给 **distinct reason**（`APPROVAL_TIMEOUT_REASON`），**不冒充「业主拒绝」**。
+- 断线 / 停机 / 取消：`ApprovalPending::deny_all()` 把全部 pending 置 `Deny`（fail-closed，解除 hook 阻塞）。
 
 ## 客户端实现清单（Do / Don't）
 
