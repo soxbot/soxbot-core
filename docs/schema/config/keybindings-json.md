@@ -33,6 +33,12 @@
 | `newLine` | `shift+enter` / `ctrl+j` | 插入换行 |
 | `pageUp` / `pageDown` | `pageup` / `pagedown` | 整页滚动 |
 | `docTop` / `docBottom` | `ctrl+home` / `ctrl+end` | 跳顶/跳底 |
+| `halfPageUp` / `halfPageDown` | 默认无绑定（占槽待绑） | 半页滚动 |
+| `lineUp` / `lineDown` | 默认无绑定（占槽待绑） | 单行滚动 |
+| `modelSelect` | `ctrl+l` | 打开模型选择器 |
+| `modelNext` / `modelPrevious` | `ctrl+p` / `ctrl+shift+p` | 循环到下/上一个模型 |
+| `thinkingCycle` | `shift+tab` | 循环思考档位 |
+| `promptPrevious` / `promptNext` | `ctrl+↑` / `ctrl+↓` | 跳到上/下一条提问 |
 | `wordLeft` / `wordRight` | `alt+←` / `alt+b`、`alt+→` / `alt+f` | 编辑器词移动 |
 | `deleteWordBackward` / `deleteWordForward` | `ctrl+w`、`alt+d` | 编辑器删词 |
 | `deleteToLineStart` / `deleteToLineEnd` | `ctrl+u` / `ctrl+k` | 编辑器删到行首/尾 |
