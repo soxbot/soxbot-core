@@ -2,7 +2,7 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据（十一条）
+# 判据（十二条）
 # ----
 # ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
 #    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
@@ -69,6 +69,12 @@
 #    `scripts/foo.sh`）—— 实测不剥会误报 2 个占位名。
 #    理由：ADR-218 抓到 `check-eval-thresholds.sh` 被**三处**引用却根本不存在
 #    （人工扫出来的）；同族会复发，故做成机械判据。
+#
+# ⑫ **markdown 锚点存在性**（2027-01 追加）：`[x](file.md#frag)` / `[x](#frag)` 的 frag
+#    必须在目标文件的标题里存在（认两种锚点：显式 `{#anchor}` 与 GitHub slug；
+#    **重复标题加 -1/-2 后缀**，实测本仓 3 处重复标题）。
+#    理由：第三判据 `md_link_check` 的正则 `\(([^)#\s]+)\)` **遇 `#` 就不匹配** ⇒
+#    带锚点的链接从未被检查（ADR-165 §4 把这条登记为边界）；实测树里 61 个带锚链接。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -552,6 +558,80 @@ print("__DOCPATH__%d__FILES__%d__" % (len(missing), len(files)))
 PYDOCPATH
 }
 
+# ⑫ markdown **锚点**（`[x](file.md#frag)` / `[x](#frag)`）必须存在（2027-01 追加，ADR-220）。
+#
+# 为什么：第三判据 `md_link_check` 的正则是 `\(([^)#\s]+)…\)` —— 目标里**含 `#` 就不匹配**
+#   ⇒ 带锚点的链接**从未被检查**（ADR-165 §4 把这条登记为边界）。实测树里 61 个带锚链接。
+#
+# 锚点解析规则（GitHub / MkDocs 两种形态都认）：
+#   · 显式锚点 `### Handshake {#handshake}` ⇒ `handshake`（本仓 protocol 文档用这个）
+#   · 否则按 GitHub slug：小写、剥反引号与标点（保留 CJK/字母数字/空格/-）、空格→`-`
+#   · **重复标题** ⇒ 第 2 个起加 `-1`/`-2` 后缀（GitHub 行为；实测本仓有 3 处重复标题）
+md_anchor_check() {
+  python3 - <<"PYANCHOR"
+import os, re, subprocess
+
+files = subprocess.run(["git", "ls-files", "*.md"], capture_output=True, text=True).stdout.split()
+extra = [x for x in os.environ.get("DOC_FLAGS_ANCHOR_EXTRA", "").split(os.pathsep) if x]
+files = files + extra
+if not files:
+    print("__EMPTY_ANCHOR__")
+    raise SystemExit(2)
+
+def slug(h):
+    s = re.sub(r"`", "", h).strip().lower()
+    s = re.sub(r"[^\w\u4e00-\u9fff \-]", "", s)
+    return s.replace(" ", "-")
+
+anchors = {}
+for f in files:
+    try:
+        s = open(f, encoding="utf-8", errors="replace").read()
+    except OSError:
+        continue
+    seen = {}
+    hs = set()
+    for m in re.finditer(r"^(#{1,6})\s+(.*)$", s, flags=re.M):
+        line = m.group(2)
+        am = re.search(r"\{#([\w-]+)\}\s*$", line)
+        if am:
+            hs.add(am.group(1).lower())
+            line = line[: am.start()]
+        base = slug(line)
+        if not base:
+            continue
+        n = seen.get(base, 0)
+        hs.add(base if n == 0 else "%s-%d" % (base, n))
+        seen[base] = n + 1
+    anchors[f] = hs
+
+link = re.compile(r"\[[^\]\n]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+bad = []
+for f in files:
+    try:
+        s = open(f, encoding="utf-8", errors="replace").read()
+    except OSError:
+        continue
+    s2 = re.sub(r"```.*?```", lambda m: re.sub(r"[^\n]", " ", m.group(0)), s, flags=re.S)
+    s2 = re.sub(r"`[^`\n]*`", lambda m: " " * len(m.group(0)), s2)
+    for m in link.finditer(s2):
+        t = m.group(1)
+        if t.startswith(("http://", "https://", "mailto:")) or "#" not in t:
+            continue
+        path, _, frag = t.partition("#")
+        if not frag:
+            continue
+        tgt = os.path.normpath(os.path.join(os.path.dirname(f), path)) if path else f
+        if tgt not in anchors:
+            continue  # 目标文件不存在 ⇒ 第三判据管
+        if frag.lower() not in anchors[tgt]:
+            bad.append("%s -> %s" % (f, t))
+for b in bad:
+    print("badanchor: " + b)
+print("__ANCHOR__%d__CHECKED__%d__" % (len(bad), len(files)))
+PYANCHOR
+}
+
 run_check() { # $1 = args.rs 路径
   local kf tmp out rc violations nfiles nflags nhits count
   kf="$(mktemp -t docflags)"
@@ -767,6 +847,23 @@ run_check() { # $1 = args.rs 路径
     printf 'doc-flags: 文档承诺路径缺失=%s（扫 %s 篇）\n' "${badpaths:-0}" "${pathfiles:-?}"
   fi
 
+  # markdown 锚点存在性（第十二判据，见 md_anchor_check）。
+  local badanchor=0 anchorscanned=?
+  if [ "${DOC_FLAGS_SKIP_ANCHOR:-0}" != "1" ]; then
+    local anchorout
+    anchorout="$(md_anchor_check 2>&1)"
+    case "$anchorout" in
+      *__EMPTY_ANCHOR__*) printf 'doc-flags: 未发现任何已跟踪 .md → fail-closed\n'; return 2 ;;
+    esac
+    badanchor="$(printf '%s\n' "$anchorout" | sed -n 's/.*__ANCHOR__\([0-9]*\)__.*/\1/p' | head -1)"
+    anchorscanned="$(printf '%s\n' "$anchorout" | sed -n 's/.*__CHECKED__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${badanchor:-0}" -gt 0 ]; then
+      printf 'doc-flags: markdown 锚点指向不存在的标题（%s 个）：\n' "$badanchor"
+      printf '%s\n' "$anchorout" | grep '^badanchor: ' | sed 's/^badanchor: /  /'
+    fi
+    printf 'doc-flags: markdown 锚点断裂=%s（扫 %s 篇）\n' "${badanchor:-0}" "${anchorscanned:-?}"
+  fi
+
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
   [ "${adrdead:-0}" -eq 0 ] || return 1
@@ -779,6 +876,7 @@ run_check() { # $1 = args.rs 路径
   [ "${depmiss:-0}" -eq 0 ] || return 1
   [ "${tmrc:-0}" -eq 0 ] || return 1
   [ "${badpaths:-0}" -eq 0 ] || return 1
+  [ "${badanchor:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -1007,7 +1105,22 @@ PYD2
     printf 'doc-flags 负例自检失效：code span 里的示例路径被误报（判据恒真/剥法失效）\n%s\n' "$dp_ok"
     exit 1
   fi
-  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 + 目录 README 漏列 + 坏 self-sha256 + 依赖台账不可读 + 文档承诺路径 均被检出；已知旗标/合法子命令/真实标识符/已列文档/好自锚/code span 示例不误报）\n'
+  # ⑰ markdown 锚点的反假（ADR-220）：注入一个指向不存在标题的锚链接 ⇒ 必须检出；
+  #    同一文件里指向**存在**标题的锚链接 ⇒ 不得误报（判据有鉴别力）。
+  an_probe="$TMPD/anchor-probe.md"
+  printf '# 存在的标题\n\n[坏](anchor-probe.md#no-such-heading-xyz)\n' >"$an_probe"
+  an_out="$(DOC_FLAGS_ANCHOR_EXTRA="$an_probe" md_anchor_check 2>&1 || true)"
+  if ! printf '%s\n' "$an_out" | grep -q 'anchor-probe.md#no-such-heading-xyz'; then
+    printf 'doc-flags 负例自检失效：注入不存在的锚点却未被 md_anchor_check 检出\n%s\n' "$an_out"
+    exit 1
+  fi
+  printf '# 存在的标题\n\n[好](anchor-probe.md#存在的标题)\n' >"$an_probe"
+  an_ok="$(DOC_FLAGS_ANCHOR_EXTRA="$an_probe" md_anchor_check 2>&1 || true)"
+  if printf '%s\n' "$an_ok" | grep -q 'badanchor:'; then
+    printf 'doc-flags 负例自检失效：存在的锚点被误报（判据恒真）\n%s\n' "$an_ok"
+    exit 1
+  fi
+  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 + 目录 README 漏列 + 坏 self-sha256 + 依赖台账不可读 + 文档承诺路径 + 坏锚点 均被检出；已知旗标/合法子命令/真实标识符/已列文档/好自锚/code span 示例/存在锚点 不误报）\n'
   exit 0
 fi
 
