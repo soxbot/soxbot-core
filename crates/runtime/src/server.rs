@@ -410,7 +410,7 @@ pub fn route_request(
                                 reasoning: m.reasoning,
                                 context_window: m.context_window,
                                 max_tokens: m.max_tokens,
-                                is_decision: false,
+                                is_decision: m.role == soxbot_core::provider::config::ModelRole::Decision,
                             });
                         }
                     }
@@ -1957,6 +1957,79 @@ mod tests {
             }
             other => panic!("期望 Error(DecodeError)，得到 {other:?}"),
         }
+    }
+
+    /// **#232 M2（ADR-205）**：`ModelsList.is_decision` 必须反映 `models.json` 的 `role`。
+    ///
+    /// 此前该字段**恒为 false**（ADR-134 §4 登记的边界）——而 `models.json` 的 `role`
+    /// 早已有真值（`ModelRole::Decision`）。判据双向：`role:"decision"` ⇒ true；
+    /// 未标 `role`（缺省 Execution）⇒ false（防「一律 true」的实现蒙过）。
+    #[test]
+    fn tc_ac3_1_models_list_is_decision_reflects_model_role() {
+        let store = test_store();
+        let mut steer = q();
+        let bus = bus_for_route_test();
+        let paths = test_paths();
+        std::fs::write(
+            paths.root().join("models.json"),
+            serde_json::json!({
+                "providers": {
+                    "openai": {
+                        "api": "openai-completions",
+                        "baseUrl": "https://api.openai.com/v1",
+                        "apiKey": "$OPENAI_API_KEY",
+                        "models": {
+                            "gpt-test": { "reasoning": true, "contextWindow": 128000, "maxTokens": 4096 },
+                            "dec-test": {
+                                "reasoning": false,
+                                "contextWindow": 32768,
+                                "maxTokens": 2048,
+                                "role": "decision"
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write models.json");
+
+        let resp = route_request(
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::ModelsList(
+                    soxbot_protocol::v1::ModelsList {},
+                )),
+            },
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut steer,
+            &bus,
+            None,
+            &store,
+            &paths,
+            None,
+            None,
+        );
+        let models = match resp.body.expect("有 body") {
+            envelope::Body::ModelsPage(p) => p.models,
+            other => panic!("期望 ModelsPage，得到 {other:?}"),
+        };
+        let by_id = |id: &str| {
+            models
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap_or_else(|| panic!("缺模型 {id}（实得 {models:?}）"))
+        };
+        assert!(
+            by_id("dec-test").is_decision,
+            "role=decision 的模型 is_decision 必须为 true"
+        );
+        assert!(
+            !by_id("gpt-test").is_decision,
+            "未标 role（缺省 Execution）必须为 false"
+        );
     }
 
     /// **#232 M2**：这 5 类新请求在 `negotiate::route_client_message` 里必须是 `Accepted`

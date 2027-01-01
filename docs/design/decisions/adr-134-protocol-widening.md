@@ -83,13 +83,11 @@ runs/artifacts）；③ 显式 `UNSUPPORTED`。
   空列表会谎报「没有产物」，故不做。→ **已拆出为 #234**（`ArtifactCreated` 事件已在
   ADR-147 接上，但**存储**仍无生产调用点）。~~
   → **已做**（ADR-156）：`artifacts.list` 路由 + `<sessions_dir>/artifacts.json` 落盘。
-- **`ConfigValue.source` 恒写 `"config.json"`**：`config_ops::get` 不返回来源
-  （值来自文件还是缺省，该函数不分）。要么改 `config_ops` 签名（动既有契约面），
-  要么接受这里是个不精确的字段——本轮选后者并在此登记。
+- ~~**`ConfigValue.source` 恒写 `"config.json"`**~~：`config_ops::get` 不返回来源
+  （值来自文件还是缺省，该函数不分）。→ **核实后**：`config_ops::get` **只从文件读**
+  （缺键 ⇒ `KeyNotFound`），不返回缺省值 ⇒ `"config.json"` 是**唯一真值**，不是不精确字段（ADR-205）。
 - **`SkillsList.roots` 只放用户根**：`SkillRoots` 有四层（official/community/user/workspace/extra），
   应答只带一个路径（诊断够用，但**不是**全量根清单）。
-- **`ModelsList.is_decision` 恒 `false`**：`ModelDef` 有 `role` 字段（`Execution`/`Decision`），
-  但 `ModelDef` 的 `role` 类型没暴露给本 crate 的比较路径；本轮留 false 并登记。
 - ~~**M4（TUI 迁协议客户端）/ M5（守卫入 CI）未做**~~ → **已做**（ADR-135–148）。
 
 ## 5. 结果
