@@ -130,17 +130,17 @@
 
 | # | 能力 | 严重度 | 备注 |
 |---|---|---|---|
-| 1 | **扩展机制**（TS 扩展注册工具/命令/快捷键/provider/渲染器/MCP/事件/UI） | **分水岭** | soxbot 的 `TOOL_TABLE` 是**编译期**常量，用户**无法**新增任何东西。「minimal, extensible」里的 extensible 缺失 |
-| 2 | **codemode**（QuickJS 沙箱脚本调工具/模型） | 高 | 省 prompt token（pi 自称约 40%）、并行、脚本内过滤大输出；依赖沙箱基建 |
-| 3 | **工具暴露治理**（`exposure` 五档 + `tool_search` + `prepareLoadout`） | 高 | soxbot 只有二元「在/不在」；MCP 一多就撑爆 prompt |
-| 4 | **CLI 面** | 高 | 见 §4.3 —— 合同列了 ~40 参数，实现 ~20 |
+| 1 | **扩展机制**（TS 扩展注册工具/命令/快捷键/provider/渲染器/MCP/事件/UI） | **分水岭** | 「`TOOL_TABLE` 是**编译期**常量，用户无法新增任何东西」——**部分已解**（ADR-211）：`custom_commands.rs`（自定义斜杠命令）、`hooks.rs`（5 事件）、`mcp.json`（外部工具）；**仍缺**：TS 式扩展脚本（注册新工具/provider/渲染器） |
+| 2 | **codemode**（QuickJS 沙箱脚本调工具/模型） | 高 | ~~未实现~~ → **已实现**（ADR-211 核对）：`core/src/tools/codemode.rs` + `rquickjs` 依赖 |
+| 3 | **工具暴露治理**（`exposure` 五档 + `tool_search` + `prepareLoadout`） | 高 | ~~只有二元「在/不在」~~ → **已实现**（ADR-211 核对）：`exposure.rs`（`Full`/`Deferred` 等）+ `tool_search`（registry 的 deferred 索引，命中后 promote） |
+| 4 | **CLI 面** | 高 | ~~实现 ~20~~ → **已扩**（ADR-211 核对）：`args.rs` 现解析 **90** 个 `--` 长旗标 |
 | 5 | **多模态输入**（读图 / `@file` / 管道 stdin / ImageContent） | 高 | ✅ **已入库**（Epic #125）：#129 内容块（保序）/ #131 `read` 读图 + DEC（5 MiB·2000px·6000px·20 张） + `images.autoResize` / #130 两类 provider 编码（**并修 anthropic 保序缺陷**）/ #132 `@file` + 管道 stdin。**未做**：TUI 面粘贴/附加（MM-5 后置）⇒ 与 pi 的差距**仅剩交互面** |
-| 6 | **prompt 模板** | 中 | soxbot 只有 roles，无「可复用消息文本」 |
-| 7 | **键位自定义** | 中 | 0 处实现 |
-| 8 | **压缩参数化 + 分支摘要** | 中 | soxbot 有 `/compact`，但无 `reserveTokens`/`keepRecentTokens`/`modelOverrides`、无 `BranchSummary`、无溢出恢复顺序 |
-| 9 | **provider 矩阵 + 认证命令** | 中 | 云专有认证全缺；无 `auth check` 类可编程凭据接口 |
+| 6 | **prompt 模板** | 中 | ~~无「可复用消息文本」~~ → **已实现**（ADR-211 核对）：`core/src/templates.rs`（`PromptTemplate`/`TemplateLibrary`/`find`），TUI 侧已接入（`tui_session.rs:6792`） |
+| 7 | **键位自定义** | 中 | ~~0 处实现~~ → **已实现**（ADR-211 核对）：`cli/src/keybindings.rs`（`keybindings.json`，fail-closed）+ `shell-tui/src/keymap.rs`（30 个可绑定动作） |
+| 8 | **压缩参数化 + 分支摘要** | 中 | ~~无 `reserveTokens`/`keepRecentTokens`/`BranchSummary`~~ → **已实现**（ADR-211 核对）：`config.rs:636-697`（`reserve_tokens`/`keep_recent_tokens`/`branch_summary`）；**仍缺**：溢出恢复顺序 |
+| 9 | **provider 矩阵 + 认证命令** | 中 | ~~云专有认证全缺；无 `auth check`~~ → **部分已解**（ADR-211）：`auth list`/`auth check` 已在 `args.rs:2052-2053`；**仍缺**：bedrock/vertex 传输层（`is_implemented()` 为假，加载期报错） |
 | 10 | **分发体系** | 中 | 无包概念（因无扩展机制）；无 pip/npm 类安装路径 |
-| 11 | **平台适配** | 中 | `powershell` 工具、Termux、tmux、终端专有适配（Windows 归 M6） |
+| 11 | **平台适配** | 中 | ~~`powershell` 工具、Windows 归 M6~~ → **Windows 已可构建/运行**（ADR-123/125，回环 TCP 传输 + PowerShell shell 选择：`shell.rs:27`）；**仍缺**：Termux、tmux 等 |
 | 12 | **SDK** | 低 | 语言生态使然；RPC 已有 |
 | 13 | **`/share`** | — | **有意不做**（隐私，业主已裁），不算差距 |
 
