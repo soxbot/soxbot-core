@@ -32,6 +32,8 @@
 | `regex` | `=1.13.1` | `search_grep` 正则 | 自写子集引擎：语法残缺 + 回溯风险，维护成本高于引入 |
 | `toml` | `=1.1.6`（`parse`/`serde`/`std`） | 角色 sidecar `roles/<name>.toml` | 改 JSON sidecar（零新依赖），但偏离业主批准的 TOML 格式 |
 | `image` | `=0.25.10`（`png`/`jpeg`/`gif`/`webp`） | #131 DEC 层降采样（缩图须「解码→缩放→重编码」） | ① 零依赖自写：不可行——PNG 重编码要 deflate、JPEG 要 DCT 编码器；且自写 PNG 即便用 stored deflate，3000×2000 重新编码后仍**超 5 MiB 体积上限**（业主已裁口径），反而更糟。② 只引 `png`+`jpeg-decoder`：覆盖不到 WebP/GIF（#131 AC-1 四格式均要）。③ 改口径为「超 2000px 一律 fail-loud」：需业主改 #131 §4.2 裁定。业主选①(a)（批准 `image`） |
+| `getrandom` | `=0.4.3`（crates/core） | #223 Windows 移植：OAuth PKCE verifier 的跨平台随机源（`fresh_verifier` 在 Unix 用 `/dev/urandom`、Windows 走 `getrandom::fill`） | ① 只保留 `/dev/urandom`：Windows 无该路径 ⇒ PKCE 不可用；② 用 `uuid` v4 拼 32 字节：每 v4 仅 122 位随机、需拼 4 个且语义失真（UUID 不是 CSPRNG 接口）；③ 自写 Win32 API：workspace `unsafe_code="forbid"` ⇒ 不可行。`getrandom` 已由 `uuid` 传递引入（**非新 crate**），直接依赖只是把该调用合法化 |
+| `unicode-segmentation` | `=1.13.3`（crates/shell-tui） | UAX#29 词边界——编辑器「按词移动 / 删词」（backlog#8/#9，D-57 变更，对齐 pi `Intl.Segmenter`） | ① ASCII 面手写即可（实测等价），但 CJK/组合字符的正确边界必须走 UAX#29；② 自写 UAX#29 表：复杂度与维护成本高；③ 不引 ⇒ 按词移动对日文/中文/emoji 组合字会切错。已在本仓（`b992bf25`）引入并带注释，本次补登记 |
 | （未引入）HTML 解析库 | — | DDG 结果抽取 | 手写解析 + 「0 条 ⇒ 明确错误」兜底已满足当前鲁棒性要求 |
 
 既有外部依赖（供对照，非本 ADR 引入）：`rusqlite`（bundled）、`serde`/`serde_json`、`uuid`、`ureq`（rustls，core 异步零引入）、`tempfile`（dev）。
