@@ -179,19 +179,19 @@ DOC-1 只接「贴底 + 窗口裁剪」；键位/滚轮/滚动条 = DOC-2。
 | **D-29**（DOC-1） | 未做流式期间的**结构即时化**（仍「落盘时成结构」） | 与 regular 行为一致；流式结构重排待 DOC-3 评估 |
 | **D-30**（DOC-1） | fullscreen 下活动区仍在**屏底**（文档窗口在上） | 与 regular 的「活动区跟随内容」不同；DOC-2 滚动落地后一并评估 |
 | **D-31**（DOC-2；**2026-10-20 backlog#2 第一片收口**） | 屏内搜索 | 已实现：`ctrl+shift+f` 开/关、`enter`/`ctrl+g` 下一个、`shift+enter`/`ctrl+shift+g` 上一个（回绕）、`esc` 关；跨行语料 + 空白折叠 + 大小写不敏感；主题 token `searchMatchBg`/`searchMatchText`（表里本来就有）。**剩余细节差异见 D-56** |
-| **D-32**（DOC-2） | **语义跳跃未做**（pi `ctrl+↑/↓` = 上/下一条用户消息） | 后置；需给块打「用户消息」标记 |
+| **D-32**（DOC-2） | ~~**语义跳跃未做**（pi `ctrl+↑/↓` = 上/下一条用户消息）~~ → **已实现**：`doc.prompt_jump` + `Key::CtrlUp/CtrlDown/CtrlShiftUp/CtrlShiftDown`（`tui_session.rs:9150`），按渲染期快照的提问锚点跳 | 已做（2027-01-01 核对，ADR-209） |
 | **D-33**（DOC-2；**2026-10-20 P1 收口**） | 滚动条**活动态字形**·**可见性**口径 | P1 前：活动态只在「近 1 s 滚动过」内、可见性无 hover ⇒ 指针够不到；P1 后：可见性 = `最近滚动 \|\| hover \|\| 拖拽`，活动态 = `hover \|\| 拖拽`（pi 同口径） |
 | **D-34**（DOC-2；**DOC-4 已实现，本条过时**） | 滚动条**拖拽 / 点轨道跳转** | DOC-4 已落地（`scrollbar_press`/`scrollbar_drag_scroll_top` 1:1 移植 + 真机 PTY 实测：点轨道跳底、拖拽按比例跳）；2026-10-20 核对定为本条已过时 |
-| **D-35**（DOC-2） | `fullscreenScrollbar` / `fullscreenWheelScrollLines` / `tuiMode` 的**配置面**未做（本仓只有 pi 缺省行为） | DOC-5 |
-| **D-36**（DOC-2） | `scrollbarHideDelayMs` 固定 1000 ms（不可配） | DOC-5 |
+| **D-35**（DOC-2） | ~~`fullscreenScrollbar` / `fullscreenWheelScrollLines` / `tuiMode` 的**配置面**未做~~ → **已实现**：三键均在 `Config`（`config.rs:64-78`）+ `known_keys` + `json_schema`，TUI 真消费（`tui_session.rs:6735`） | 已做（ADR-209） |
+| **D-36**（DOC-2） | `scrollbarHideDelayMs` 固定 1000 ms（不可配） | 仍成立（`scroll.rs:22` 常量；未做成配置键）——ADR-209 核对 |
 | **D-37**（DOC-2） | 半页（`halfPage*`）/ 逐行（`lineUp/Down`）**不绑键**（pi 亦无缺省键） | 不为差异，仅登记：与 pi 缺省一致 |
 | **D-38**（DOC-3；**DOC-6 部分消解**） | **每帧全量重渲染**（O(文档)），pi 为**可视区虚拟化**（O(视口)）。DOC-6 加**帧级行缓存** ⇒ 空闲帧 47.4 ms → **0.001 ms**（万块）；但**内容变化帧仍全量**（流式期间每帧都变） ⇒ **万块级会话仍卡** | **真解（视口窗口化）保留为后续项** |
-| **D-39**（DOC-3） | pi 的 `followEnd` / `followSuppressedAtEnd` **配置面**未做（本仓固定「缺省跟随；滚回底部即恢复」） | DOC-5 |
+| **D-39**（DOC-3） | pi 的 `followEnd` / `followSuppressedAtEnd` **配置面**未做（本仓固定「缺省跟随；滚回底部即恢复」） | 仍成立（无 followEnd 配置键；行为固定）——ADR-209 核对 |
 | **D-40**（DOC-3） | pi 的**主题文件热加载 / 逐 token 覆盖**未做（本仓 `/theme` 只切内建/`themes/*.json` 整套）；另：**纯正文不带 SGR**（用终端缺省前景色）⇒ 换主题对纯正文无可见差异 | 后置（后者为设计取舍，非缺陷） |
-| **D-41**（DOC-4） | **双击/三击选词/选行**（pi `selectionGranularity: character/word/line`）未做 | 后置 |
+| **D-41**（DOC-4） | ~~**双击/三击选词/选行**（pi `selectionGranularity`）未做~~ → **已实现**：`Granularity::{Character,Word,Line}` + 连击状态机（`selection.rs:65-121`，`DOUBLE_CLICK_INTERVAL_MS`） | 已做（ADR-209） |
 | **D-42**（DOC-4） | 拖动到视口边缘的**自动滚动**（pi 50 ms 定时 `autoScrollSelection`）未做 | 后置 |
 | **D-43**（DOC-4） | 复制**回退链**：pi 在 OSC 52 不可用/远程会话时回退 `pbcopy`/`xclip`/`wl-copy`/WSL 剪贴板；本仓已收口——`shell-tui::clipboard` 分层回退链（原生优先、OSC 52 兜底：远程 SSH/mosh、headless、WSL+Windows Terminal），pi `clipboard.js` 1:1 移植；同时修正「`write_clipboard` 恒真 ⇒ OSC 52 失败谎报成功」缺陷 | 已实现（2026-11-04 收口） |
-| **D-44**（DOC-4） | `copyOnSelect` / `fullscreenScrollbar` 等**配置面**未做（缺省 = pi 缺省：复制开、滚动条 auto） | DOC-5 |
+| **D-44**（DOC-4） | ~~`copyOnSelect` / `fullscreenScrollbar` 等**配置面**未做~~ → **已实现**：`fullscreenCopyOnSelect`/`fullscreenScrollbar` 均在 `Config`（`config.rs:70-76`） | 已做（ADR-209） |
 | **D-45**（DOC-4） | 选区跨行末列按**可见列**对齐（pi 用 grapheme cell 范围 ⇒ 组合字符可能差一格） | 后置 |
 | **D-46**（DOC-4） | 滚动条 hover 态只按鼠标位置判定（pi 还有 overlay 命中 / `pressedUrl` 等交互） | 后置 |
 | **D-47**（DOC-4） | 复制提示**落会话文本流**（`ⓘ 已复制 N 字符到剪贴板（OSC 52）`）；pi 是**浮层 + 超时**（`flash`） | 后置（浮层机制另立） |
