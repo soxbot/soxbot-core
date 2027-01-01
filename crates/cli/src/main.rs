@@ -185,6 +185,7 @@ fn ensure_initialized(paths: &RuntimePaths, has_explicit_override: bool) -> Init
         &catalog,
         &soxbot_cli::onboard::RealOAuth,
         Some(&soxbot_cli::onboard::RealLiveModels),
+        std::env::var_os("HOME").map(std::path::PathBuf::from).as_deref(),
     ) {
         Ok(Some(_)) => {
             // 写盘成功 ⇒ true，让原启动路径继续（TUI 直接进 TUI）；报告走 stderr。
@@ -607,6 +608,7 @@ fn cmd_onboard() {
         &catalog,
         &soxbot_cli::onboard::RealOAuth,
         Some(&soxbot_cli::onboard::RealLiveModels),
+        std::env::var_os("HOME").map(std::path::PathBuf::from).as_deref(),
     ) {
         Ok(Some(_)) => {
             println!("{}", Key::OnboardNextHint.get(lang).to_string());

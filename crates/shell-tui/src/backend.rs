@@ -1957,7 +1957,9 @@ mod tests {
             status_area: None,
             activity_hint: None,
             approval: None,
-            events: &[],
+            warnings: &[],
+        warning_selected: None,
+        events: &[],
             width: 80,
             height: 24,
         };
@@ -2025,7 +2027,9 @@ mod tests {
             status_area: None,
             activity_hint: None,
             approval: None,
-            events: &[],
+            warnings: &[],
+        warning_selected: None,
+        events: &[],
             width: 80,
             height: 24,
         };

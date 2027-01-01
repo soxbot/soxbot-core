@@ -48,13 +48,22 @@ pub struct FrameBudget {
     pub hint: usize,
     /// current events 行数。
     pub events: usize,
+    /// warning 区域行数（输入框下方；见 [`crate::render::WarningEntry`]）。
+    pub warnings: usize,
 }
 
 impl FrameBudget {
     /// reserved 总和（**唯一入口**；`build_frame` 的 `body_lines` 由此推）。
     #[must_use]
     pub const fn reserved_total(&self) -> usize {
-        self.base + self.completions + self.spacer + self.bg + self.tree + self.hint + self.events
+        self.base
+            + self.completions
+            + self.spacer
+            + self.bg
+            + self.tree
+            + self.hint
+            + self.events
+            + self.warnings
     }
 }
 
@@ -101,11 +110,25 @@ mod tests {
             tree: 7,
             hint: 1,
             events: 3,
+            warnings: 2,
         };
         // 旧式（build_frame 曾用）：逐项连加
-        let legacy = 5 + 5 + 1 + 1 + 7 + 1 + 3;
+        let legacy = 5 + 5 + 1 + 1 + 7 + 1 + 3 + 2;
         assert_eq!(b.reserved_total(), legacy);
-        assert_eq!(b.reserved_total(), 23);
+        assert_eq!(b.reserved_total(), 25);
+    }
+
+    /// warning 区域计入 reserved：折叠 1 行、选中展开多出 detail 折行。
+    #[test]
+    fn frame_budget_counts_warnings() {
+        use crate::render::{warning_lines, WarningEntry};
+        let collapsed = [WarningEntry { summary: "s", detail: "d", selected: false, expanded: false }];
+        assert_eq!(warning_lines(&collapsed, 80), 1);
+        let expanded = [WarningEntry { summary: "s", detail: "detail text", selected: true, expanded: true }];
+        assert_eq!(warning_lines(&expanded, 80), 2);
+        // 未选中即使 expanded 也不多占行（展开只属于选中条）。
+        let unselected = [WarningEntry { summary: "s", detail: "detail text", selected: false, expanded: true }];
+        assert_eq!(warning_lines(&unselected, 80), 1);
     }
 
     /// 空预算 = 只有 base（无任何区域占行）。

@@ -541,6 +541,66 @@ catalog! { Key:
         en: "no keychain on this platform: export {} in your shell (this guide never stores a plaintext key)",
         ja: "このプラットフォームには keychain がありません：シェルで {} を export してください（本ガイドは平文キーを保存しません）"
     },
+    /// `onboard` 首步：是否从 pi / opencode 导入已有配置（序号）。
+    OnboardImportAsk = {
+        zh: "是否从已有工具导入配置？1 = pi，2 = opencode，3 = 跳过（回车取消）：",
+        en: "Import existing config? 1 = pi, 2 = opencode, 3 = skip (Enter to cancel):",
+        ja: "既存ツールの設定をインポートしますか？1 = pi、2 = opencode、3 = スキップ（Enter でキャンセル）:"
+    },
+    /// `onboard` 导入完成（`{}` = 源工具名）。
+    OnboardImportDone = {
+        zh: "已从 {} 导入配置到 models.json",
+        en: "Imported config from {} into models.json",
+        ja: "{} から設定を models.json にインポートしました"
+    },
+    /// `onboard` 导入失败（`{}` = 原因；不含凭据）。
+    OnboardImportFailed = {
+        zh: "导入失败：{}",
+        en: "Import failed: {}",
+        ja: "インポートに失敗しました：{}"
+    },
+    /// `onboard`：导入源不存在（`{}` = 源路径）。
+    OnboardImportMissing = {
+        zh: "未找到导入源：{}",
+        en: "Import source not found: {}",
+        ja: "インポート元が見つかりません：{}"
+    },
+    /// `onboard` 自定义供应商条目（供应商列表末尾）。
+    OnboardCustomProvider = {
+        zh: "自定义供应商（Custom provider）",
+        en: "Custom provider",
+        ja: "カスタムプロバイダー"
+    },
+    /// `onboard` 自定义供应商：选 api 形态（序号）。
+    OnboardAskApi = {
+        zh: "选择 API 形态：1 = openai-completions，2 = openai-responses，3 = anthropic-messages：",
+        en: "Pick the API shape: 1 = openai-completions, 2 = openai-responses, 3 = anthropic-messages:",
+        ja: "API の形を選択：1 = openai-completions、2 = openai-responses、3 = anthropic-messages:"
+    },
+    /// `onboard` 自定义供应商：填 baseUrl。
+    OnboardAskBaseUrl = {
+        zh: "填入 baseUrl（不带尾 /v1，例如 https://api.example.com）：",
+        en: "Enter baseUrl (without trailing /v1, e.g. https://api.example.com):",
+        ja: "baseUrl を入力（末尾の /v1 は付けない。例：https://api.example.com）:"
+    },
+    /// `onboard` 自定义供应商：填 provider id（空 = 默认 custom）。
+    OnboardAskCustomId = {
+        zh: "填入 provider 名称（回车 = custom）：",
+        en: "Enter a provider name (Enter = custom):",
+        ja: "プロバイダー名を入力（Enter = custom）:"
+    },
+    /// `onboard` 自定义供应商：手填一个模型 id。
+    OnboardAskCustomModel = {
+        zh: "填入一个模型 id（live 列表拉不到时使用）：",
+        en: "Enter one model id (used when the live model list cannot be fetched):",
+        ja: "モデル id を入力（live リストを取得できない場合に使用）:"
+    },
+    /// `onboard` 自定义供应商：baseUrl 非法。
+    OnboardBadBaseUrl = {
+        zh: "baseUrl 必须是 http(s):// 开头的地址。",
+        en: "baseUrl must start with http(s)://.",
+        ja: "baseUrl は http(s):// で始まる必要があります。"
+    },
 
     // 分组标题。
     /// 分组标题「运行与输出」。

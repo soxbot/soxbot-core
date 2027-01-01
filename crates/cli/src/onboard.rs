@@ -182,6 +182,187 @@ pub fn merge_models_json(
     Ok(text)
 }
 
+/// 把一个 provider 段（`provider_json` 产物）merge 进现有 `models.json` 文本。
+///
+/// 与 [`merge_models_json`] 同口径（保留其它 provider）；供导入与 custom provider
+/// 复用——两者都不经过 catalog 预设表。
+pub fn merge_provider_segment(existing: Option<&str>, id: &str, segment: serde_json::Value) -> Result<String, String> {
+    let mut root: serde_json::Value = match existing {
+        Some(raw) => serde_json::from_str(raw).map_err(|e| e.to_string())?,
+        None => serde_json::json!({ "providers": {} }),
+    };
+    let obj = root.as_object_mut().ok_or_else(|| "models.json root is not an object".to_string())?;
+    let providers = obj.entry("providers".to_string()).or_insert_with(|| serde_json::json!({}));
+    let prov_obj = providers.as_object_mut().ok_or_else(|| "models.json providers is not an object".to_string())?;
+    prov_obj.insert(id.to_string(), segment);
+    let mut text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// custom provider 向导可选项的 api 形态（序号 1/2/3）。
+pub const CUSTOM_APIS: [&str; 3] = ["openai-completions", "openai-responses", "anthropic-messages"];
+
+/// 校验 custom provider 的 baseUrl：必须是 `http(s)://` 开头、非空路径。
+pub fn valid_base_url(s: &str) -> bool {
+    let t = s.trim();
+    (t.starts_with("http://") || t.starts_with("https://")) && t.len() > 7
+}
+
+/// 由用户填入的 custom provider 字段构造预设（models 由 live 增补或手填填充）。
+///
+/// id 空 ⇒ `custom`；env var 由 id 派生（大写 + 非字母数字转 `_`，前缀
+/// `SOXBOT_`），保证 keychain 条目名与 `$ENV` 引用成对。
+pub fn custom_preset(id_input: &str, api: &str, base_url: &str) -> ProviderPreset {
+    let id = id_input.trim();
+    let id = if id.is_empty() { "custom".to_string() } else { id.to_string() };
+    let env_var = format!(
+        "SOXBOT_{}",
+        id.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect::<String>()
+    );
+    ProviderPreset {
+        id,
+        label: "Custom provider".to_string(),
+        api: api.to_string(),
+        base_url: base_url.trim().to_string(),
+        api_key_ref: format!("${env_var}"),
+        env_var,
+        models: Vec::new(),
+        oauth: None,
+    }
+}
+
+/// pi `~/.pi/agent/models.json` 的 provider 段 → soxbot provider 段（纯函数）。
+///
+/// pi 形态：`providers.<id> = { baseUrl, api, apiKey, models: [ {id, name,
+/// contextWindow, maxTokens, reasoning, input} ] }`（models 是**数组**）。
+/// soxbot 形态：models 是**对象**（键 = 模型 id）。apiKey 绝不透传明文：`$VAR`
+/// 引用原样保留；明文 key ⇒ 整段拒绝（R13），不写半成品。
+pub fn pi_provider_segment(id: &str, raw: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let obj = raw.as_object().ok_or_else(|| format!("pi provider `{id}` is not an object"))?;
+    let api = obj.get("api").and_then(serde_json::Value::as_str).unwrap_or("openai-completions");
+    if soxbot_core::provider::config::Api::parse(api).is_none() {
+        return Err(format!("pi provider `{id}`: unsupported api `{api}`"));
+    }
+    let base_url = obj.get("baseUrl").and_then(serde_json::Value::as_str).unwrap_or("");
+    if !valid_base_url(base_url) {
+        return Err(format!("pi provider `{id}`: missing/invalid baseUrl"));
+    }
+    let key_ref = match obj.get("apiKey") {
+        None => None,
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| format!("pi provider `{id}`: apiKey is not a string"))?;
+            if s.len() > 1 && s.starts_with('$') { Some(s.to_string()) }
+            else { return Err(format!("pi provider `{id}`: plaintext apiKey refused (R13)")); }
+        }
+    };
+    let mut models = serde_json::Map::new();
+    let arr = obj.get("models").and_then(serde_json::Value::as_array).ok_or_else(|| format!("pi provider `{id}`: models is not an array"))?;
+    for m in arr {
+        let mid = m.get("id").and_then(serde_json::Value::as_str).ok_or_else(|| format!("pi provider `{id}`: model missing id"))?;
+        let mut entry = serde_json::json!({
+            "name": m.get("name").and_then(serde_json::Value::as_str).unwrap_or(mid),
+            "reasoning": m.get("reasoning").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            "contextWindow": m.get("contextWindow").and_then(serde_json::Value::as_u64).unwrap_or(0),
+            "maxTokens": m.get("maxTokens").and_then(serde_json::Value::as_u64).unwrap_or(0),
+            "supportsTools": true,
+        });
+        if let Some(o) = entry.as_object_mut() {
+            o.insert("capsSource".to_string(), serde_json::Value::String("catalog".to_string()));
+        }
+        models.insert(mid.to_string(), entry);
+    }
+    if models.is_empty() {
+        return Err(format!("pi provider `{id}`: no models"));
+    }
+    let mut seg = serde_json::json!({ "api": api, "baseUrl": base_url, "models": serde_json::Value::Object(models) });
+    if let Some(k) = key_ref {
+        seg.as_object_mut().expect("json object").insert("apiKey".to_string(), serde_json::Value::String(k));
+    }
+    Ok(seg)
+}
+
+/// pi 整份 `models.json` → (provider id, 段) 列表（按 JSON 对象顺序）。
+pub fn pi_providers(raw: &serde_json::Value) -> Result<Vec<(String, serde_json::Value)>, String> {
+    let providers = raw.get("providers").and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "pi models.json: missing providers object".to_string())?;
+    providers.iter().map(|(id, seg)| pi_provider_segment(id, seg).map(|s| (id.clone(), s))).collect()
+}
+
+/// opencode `~/.config/opencode/opencode.json` 的 provider 段 → soxbot provider 段。
+///
+/// opencode 形态：`provider.<id> = { name, npm, options: { baseURL, apiKey },
+/// models: { <id>: { id, name, tools, limit: { context, output } } } }`（models 是
+/// **对象**）。`npm` 决定 api：含 `anthropic` ⇒ `anthropic-messages`，含
+/// `openai` ⇒ `openai-completions`，否则按 baseURL 含 `/responses` 判，否则拒绝
+/// （不猜）。apiKey 明文 ⇒ 拒绝（R13）。
+pub fn opencode_provider_segment(id: &str, raw: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let obj = raw.as_object().ok_or_else(|| format!("opencode provider `{id}` is not an object"))?;
+    let npm = obj.get("npm").and_then(serde_json::Value::as_str).unwrap_or("");
+    let base_url = obj.get("options").and_then(|o| o.get("baseURL")).and_then(serde_json::Value::as_str).unwrap_or("");
+    if !valid_base_url(base_url) {
+        return Err(format!("opencode provider `{id}`: missing/invalid options.baseURL"));
+    }
+    let api = if npm.contains("anthropic") {
+        "anthropic-messages"
+    } else if npm.contains("openai") {
+        "openai-completions"
+    } else if base_url.contains("/responses") {
+        "openai-responses"
+    } else {
+        return Err(format!("opencode provider `{id}`: cannot determine api from npm `{npm}`"));
+    };
+    let key_ref = match obj.get("options").and_then(|o| o.get("apiKey")) {
+        None => None,
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| format!("opencode provider `{id}`: apiKey is not a string"))?;
+            if s.len() > 1 && s.starts_with('$') { Some(s.to_string()) }
+            else { return Err(format!("opencode provider `{id}`: plaintext apiKey refused (R13)")); }
+        }
+    };
+    let mut models = serde_json::Map::new();
+    let map = obj.get("models").and_then(serde_json::Value::as_object)
+        .ok_or_else(|| format!("opencode provider `{id}`: models is not an object"))?;
+    for (mid, m) in map {
+        let limit = m.get("limit");
+        let mut entry = serde_json::json!({
+            "name": m.get("name").and_then(serde_json::Value::as_str).unwrap_or(mid.as_str()),
+            "reasoning": false,
+            "contextWindow": limit.and_then(|l| l.get("context")).and_then(serde_json::Value::as_u64).unwrap_or(0),
+            "maxTokens": limit.and_then(|l| l.get("output")).and_then(serde_json::Value::as_u64).unwrap_or(0),
+            "supportsTools": m.get("tools").and_then(serde_json::Value::as_bool).unwrap_or(true),
+        });
+        if let Some(o) = entry.as_object_mut() {
+            o.insert("capsSource".to_string(), serde_json::Value::String("catalog".to_string()));
+        }
+        models.insert(mid.clone(), entry);
+    }
+    if models.is_empty() {
+        return Err(format!("opencode provider `{id}`: no models"));
+    }
+    let mut seg = serde_json::json!({ "api": api, "baseUrl": base_url, "models": serde_json::Value::Object(models) });
+    if let Some(k) = key_ref {
+        seg.as_object_mut().expect("json object").insert("apiKey".to_string(), serde_json::Value::String(k));
+    }
+    Ok(seg)
+}
+
+/// opencode 整份配置 → (provider id, 段) 列表。
+pub fn opencode_providers(raw: &serde_json::Value) -> Result<Vec<(String, serde_json::Value)>, String> {
+    let providers = raw.get("provider").and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "opencode.json: missing provider object".to_string())?;
+    providers.iter().map(|(id, seg)| opencode_provider_segment(id, seg).map(|s| (id.clone(), s))).collect()
+}
+
+/// 把导入出的 provider 段列表逐个 merge 进 `models.json` 文本（纯函数）。
+pub fn merge_imported_models(existing: Option<&str>, segments: &[(String, serde_json::Value)]) -> Result<String, String> {
+    let mut text = existing.map(str::to_string);
+    for (id, seg) in segments {
+        text = Some(merge_provider_segment(text.as_deref(), id, seg.clone())?);
+    }
+    Ok(text.expect("merge_imported_models: at least one segment required"))
+}
+
 /// 把 `defaultProvider` / `defaultModel` 写进已有的 config.json 文本（返回新文本）。
 ///
 /// 先按数值复验（`Config::from_json_validated`）——非法模板 fail-closed 不落盘。
@@ -208,6 +389,49 @@ pub fn patch_config_json(existing: &str, provider: &str, model: &str) -> Result<
     text.push('\n');
     soxbot_runtime::config::Config::from_json_validated(&text).map_err(|e| e.to_string())?;
     Ok(text)
+}
+
+/// 从 pi / opencode 配置文件导入 provider 段进 `~/.soxbot/models.json`（向导首步）。
+///
+/// 失败只报原因、不中断向导；凭据明文永不导入（转换层 fail-closed）。
+fn import_from(src: &std::path::Path, source_name: &str, paths: &RuntimePaths, io: &mut dyn OnboardIo, lang: Lang) {
+    if !src.exists() {
+        io.say(&Key::OnboardImportMissing.render(lang, &[&src.display().to_string()]));
+        return;
+    }
+    let raw = match std::fs::read_to_string(src).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string())) {
+        Ok(v) => v,
+        Err(e) => {
+            io.say(&Key::OnboardImportFailed.render(lang, &[&e]));
+            return;
+        }
+    };
+    let segments = match source_name {
+        "pi" => pi_providers(&raw),
+        _ => opencode_providers(&raw),
+    };
+    match segments {
+        Ok(segs) if !segs.is_empty() => {
+            let models_path = paths.root().join("models.json");
+            let existing = if models_path.exists() {
+                std::fs::read_to_string(&models_path).ok()
+            } else {
+                None
+            };
+            match merge_imported_models(existing.as_deref(), &segs) {
+                Ok(text) => {
+                    if let Err(e) = std::fs::write(&models_path, text) {
+                        io.say(&Key::OnboardImportFailed.render(lang, &[&e.to_string()]));
+                    } else {
+                        io.say(&Key::OnboardImportDone.render(lang, &[source_name]));
+                    }
+                }
+                Err(e) => io.say(&Key::OnboardImportFailed.render(lang, &[&e])),
+            }
+        }
+        Ok(_) => io.say(&Key::OnboardImportFailed.render(lang, &["no providers found"])),
+        Err(e) => io.say(&Key::OnboardImportFailed.render(lang, &[&e])),
+    }
 }
 
 /// 把凭据写进存储（keychain）；成功返回条目名，失败返回 `Err(原因)`。
@@ -611,7 +835,7 @@ pub fn run_onboard(
     store: Option<&dyn CredentialStore>,
     catalog: &ProviderCatalog,
 ) -> Result<Option<OnboardOutcome>, String> {
-    run_onboard_with_live(paths, lang, io, store, catalog, &RealOAuth, None)
+    run_onboard_with_live(paths, lang, io, store, catalog, &RealOAuth, None, None)
 }
 
 /// 引导主流程（OAuth 执行器可注入；**不拉 live 列表** ⇒ 模型表纯目录，单测确定性）。
@@ -626,7 +850,7 @@ pub fn run_onboard_with(
     catalog: &ProviderCatalog,
     oauth_runner: &dyn OnboardOAuth,
 ) -> Result<Option<OnboardOutcome>, String> {
-    run_onboard_with_live(paths, lang, io, store, catalog, oauth_runner, None)
+    run_onboard_with_live(paths, lang, io, store, catalog, oauth_runner, None, None)
 }
 
 /// 引导主流程全注入面（OAuth + live 模型列表）。
@@ -641,13 +865,31 @@ pub fn run_onboard_with_live(
     catalog: &ProviderCatalog,
     oauth_runner: &dyn OnboardOAuth,
     live_fetch: Option<&dyn LiveModelsFetcher>,
+    home: Option<&std::path::Path>,
 ) -> Result<Option<OnboardOutcome>, String> {
     let presets = presets_from_catalog(catalog);
     if presets.is_empty() {
         return Err(Key::OnboardNoProvider.get(lang).to_string());
     }
     io.say(Key::OnboardTitle.get(lang));
-    // ① 选供应商
+    // ⓪ 导入已有配置（pi / opencode）：仅当至少一个导入源真实存在时才问；
+    // 无源 ⇒ 静默跳过。`home` 由调用方注入（生产 = `$HOME`，单测 = tempdir ⇒ 无源）。
+    if let Some(home) = home {
+        if home.join(".pi").join("agent").join("models.json").exists()
+            || home.join(".config").join("opencode").join("opencode.json").exists() {
+        io.say(Key::OnboardImportAsk.get(lang));
+        if let Some(line) = io.read_line(true) {
+            if let Some(choice) = parse_pick(&line, 3) {
+                match choice {
+                    0 => import_from(&home.join(".pi").join("agent").join("models.json"), "pi", paths, io, lang),
+                    1 => import_from(&home.join(".config").join("opencode").join("opencode.json"), "opencode", paths, io, lang),
+                    _ => {} // 跳过
+                }
+            }
+        }
+        }
+    }
+    // ① 选供应商（末尾追加 Custom provider）
     io.say(Key::OnboardPickProvider.get(lang));
     for (i, p) in presets.iter().enumerate() {
         // 认证方式进标签：OAuth 类标 "[sign in]"，API key 类标 "[API key]"。
@@ -666,16 +908,44 @@ pub fn run_onboard_with_live(
             p.base_url
         ));
     }
+    io.say(&format!("  {}) {} — {}", presets.len() + 1, Key::OnboardCustomProvider.get(lang), "api / baseUrl / apiKey"));
     let Some(line) = io.read_line(true) else {
         return Ok(None);
     };
-    let Some(pi) = parse_pick(&line, presets.len()) else {
+    let Some(pi) = parse_pick(&line, presets.len() + 1) else {
         if !line.trim().is_empty() {
             io.say(&Key::OnboardBadPick.render(lang, &[line.trim()]));
         }
         return Ok(None);
     };
-    let preset = &presets[pi];
+    // custom 分支：向导式填 api / baseUrl / id（key 在 ② 段填，与预设共用存 key + live 流程）。
+    let custom_preset = if pi == presets.len() {
+        io.say(Key::OnboardAskApi.get(lang));
+        let Some(api_line) = io.read_line(true) else { return Ok(None); };
+        let Some(api_i) = parse_pick(&api_line, CUSTOM_APIS.len()) else {
+            io.say(&Key::OnboardBadPick.render(lang, &[api_line.trim()]));
+            return Ok(None);
+        };
+        io.say(Key::OnboardAskCustomId.get(lang));
+        let Some(id_line) = io.read_line(true) else { return Ok(None); };
+        io.say(Key::OnboardAskBaseUrl.get(lang));
+        let Some(base_line) = io.read_line(true) else { return Ok(None); };
+        let base = base_line.trim().to_string();
+        if !valid_base_url(&base) {
+            io.say(Key::OnboardBadBaseUrl.get(lang));
+            return Ok(None);
+        }
+        Some(custom_preset(&id_line, CUSTOM_APIS[api_i], &base))
+    } else {
+        None
+    };
+    let preset_owned;
+    let preset = if let Some(cp) = custom_preset {
+        preset_owned = cp;
+        &preset_owned
+    } else {
+        &presets[pi]
+    };
 
     // ② 认证：OAuth 类走流（S4），否则贴 API key。
     let mut key_stored = false;
@@ -773,7 +1043,7 @@ pub fn run_onboard_with_live(
         })
         .collect();
     let merged = soxbot_core::provider::catalog::merge_models(&catalog_models, &live_ids);
-    let models: Vec<PresetModel> = merged
+    let mut models: Vec<PresetModel> = merged
         .into_iter()
         .map(|mm| PresetModel {
             id: mm.model.id.clone(),
@@ -790,6 +1060,21 @@ pub fn run_onboard_with_live(
         })
         .collect();
     // 目录为空且 live 也空 ⇒ 无模型可选（fail-closed，不写半个 provider 段）。
+    if models.is_empty() && preset.models.is_empty() {
+        // custom provider 且 live 拉不到模型 ⇒ 手填一个模型 id（能力用保守缺省）。
+        io.say(Key::OnboardAskCustomModel.get(lang));
+        if let Some(mid) = io.read_line(true).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            models.push(PresetModel {
+                id: mid.clone(),
+                label: mid,
+                reasoning: false,
+                context_window: 128_000,
+                max_tokens: 4096,
+                supports_tools: true,
+                caps_source: soxbot_core::provider::CapsSource::Assumed,
+            });
+        }
+    }
     if models.is_empty() {
         io.say(&Key::OnboardNoProvider.get(lang));
         return Ok(None);
@@ -869,6 +1154,58 @@ mod tests {
             client_id: "test-client-id.apps.googleusercontent.com".into(),
             client_secret: "test-client-secret".into(),
         }
+    }
+
+    /// pi 导入：数组 models → 对象段；`$ENV` 引用保留，明文 key 拒绝（R13）。
+    #[test]
+    fn pi_import_converts_array_models_and_refuses_plaintext_key() {
+        let raw: serde_json::Value = serde_json::from_str(r#"{
+            "providers": { "jingyuan": {
+                "baseUrl": "https://gateway.jingyuan.ai/v1",
+                "api": "openai-completions",
+                "apiKey": "$JINGYUAN_KEY",
+                "models": [ { "id": "glm-5.3", "name": "Glm 5.3", "contextWindow": 300000, "maxTokens": 4096, "reasoning": true } ]
+            } }
+        }"#).expect("fixture");
+        let segs = pi_providers(&raw).expect("import ok");
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].1["api"], "openai-completions");
+        assert_eq!(segs[0].1["apiKey"], "$JINGYUAN_KEY");
+        assert_eq!(segs[0].1["models"]["glm-5.3"]["contextWindow"], 300000);
+        let plain: serde_json::Value = serde_json::from_str(r#"{
+            "providers": { "x": { "baseUrl": "https://x.example", "api": "openai-completions", "apiKey": "sk-secret", "models": [ { "id": "m" } ] } }
+        }"#).expect("fixture");
+        assert!(pi_providers(&plain).is_err(), "明文 key 必须拒绝");
+    }
+
+    /// opencode 导入：npm 判 api、options.baseURL、limit → contextWindow/maxTokens。
+    #[test]
+    fn opencode_import_maps_npm_and_limit() {
+        let raw: serde_json::Value = serde_json::from_str(r#"{
+            "provider": { "local": {
+                "npm": "@ai-sdk/openai-compatible",
+                "options": { "baseURL": "http://localhost:8080/v1" },
+                "models": { "qwen3.6-claude": { "id": "qwen3.6-claude", "tools": true, "limit": { "context": 32768, "output": 8192 } } }
+            } }
+        }"#).expect("fixture");
+        let segs = opencode_providers(&raw).expect("import ok");
+        assert_eq!(segs[0].1["api"], "openai-completions");
+        assert_eq!(segs[0].1["baseUrl"], "http://localhost:8080/v1");
+        assert_eq!(segs[0].1["models"]["qwen3.6-claude"]["maxTokens"], 8192);
+        assert!(!segs[0].1.as_object().expect("seg object").contains_key("apiKey"), "无 apiKey 不得凭空生成");
+    }
+
+    /// custom preset：空 id 默认 custom，env var 派生与 `$ENV` 引用成对。
+    #[test]
+    fn custom_preset_derives_env_var_from_id() {
+        let p = custom_preset("", "openai-responses", " https://api.example.com/ ");
+        assert_eq!(p.id, "custom");
+        assert_eq!(p.api, "openai-responses");
+        assert_eq!(p.base_url, "https://api.example.com/");
+        assert_eq!(p.env_var, "SOXBOT_CUSTOM");
+        assert_eq!(p.api_key_ref, "$SOXBOT_CUSTOM");
+        assert!(p.oauth.is_none());
+        assert!(valid_base_url("https://x.example") && !valid_base_url("x.example"));
     }
 
     /// 序号解析：1 基、越界/空/非数字 ⇒ None。
@@ -2412,6 +2749,7 @@ mod tests {
             &ProviderCatalog::builtin(),
             &StubOAuth,
             Some(&live),
+            None,
         )
         .expect("ok")
         .expect("completed");
@@ -2461,6 +2799,7 @@ mod tests {
             &ProviderCatalog::builtin(),
             &StubOAuth,
             Some(&live),
+            None,
         )
         .expect("ok")
         .expect("live 失败也必须完成向导");

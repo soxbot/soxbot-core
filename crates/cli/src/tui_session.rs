@@ -2325,6 +2325,32 @@ fn ev_ttl(sgr: &str) -> Duration {
 }
 
 /// 推一条事件行（满 3 条挤最老；时间戳 = now）。
+/// warning 区域的持有形态（`WarningEntry` 是借用视图，这里是所有权版）。
+#[derive(Debug, Clone)]
+struct WarningEntryOwned {
+    summary: String,
+    detail: String,
+    selected: bool,
+    expanded: bool,
+}
+
+/// 推一条 warning 进输入框下方区域（最多 [`WARNING_MAX`] 条，最早的被挤出）。
+/// 同 summary 已存在 ⇒ 只刷新 detail，不重复占位。
+fn push_warning(
+    warnings: &mut std::collections::VecDeque<WarningEntryOwned>,
+    summary: String,
+    detail: String,
+) {
+    if let Some(w) = warnings.iter_mut().find(|w| w.summary == summary) {
+        w.detail = detail;
+        return;
+    }
+    warnings.push_back(WarningEntryOwned { summary, detail, selected: false, expanded: false });
+    while warnings.len() > soxbot_shell_tui::render::WARNING_MAX {
+        warnings.pop_front();
+    }
+}
+
 pub(crate) fn push_event_line(
     events: &mut std::collections::VecDeque<(std::time::Instant, String, String)>,
     sgr: &str,
@@ -6977,6 +7003,9 @@ pub fn run_tui(
         // 或 `defaultProvider/defaultModel`）；`Some` 时 `provider_model` 显示它而不是
         // `defaultModel`（D6：显示与实跑一致）。计价入口另算，不受影响。
         intent_target: Option<&'a str>,
+        // warning 区域条目（输入框下方；调用方持有选中/展开状态）。
+        warnings: &'a [soxbot_shell_tui::render::WarningEntry<'a>],
+        warning_selected: Option<usize>,
     ) -> soxbot_shell_tui::render::FrameCtx<'a> {
         // 路由开 ⇒ 右段 `→` 后显示实际执行目标；路由关 ⇒ 保持 `live_model`（defaultModel）。
         let live_model = intent_target.unwrap_or(live_model);
@@ -7032,6 +7061,8 @@ pub fn run_tui(
             activity_hint,
             events,
             approval,
+            warnings,
+            warning_selected,
             width: size.0,
             height: size.1,
         }
@@ -7103,6 +7134,8 @@ pub fn run_tui(
             //（`/model auto` / `/model <具体模型>` 热切换后下一帧即生效，无需重启）。
             intent_parts.as_ref().map(|(j, _)| j.as_str()),
             intent_parts.as_ref().map(|(_, t)| t.as_str()),
+            &[],   // warnings：初始无警告
+            None, // warning_selected：初始无选中
         );
         // **#166-render-thread**：主线程的绘制一律经渲染线程写出——`Terminal::draw`
         // 已改为“产出序列交给渲染线程”（[`Sink`]），不再直写 stdout。
@@ -7271,6 +7304,10 @@ pub fn run_tui(
     )> = None;
     /// **S5**：审批提问出现的时刻（`None` = 没在等）。活动区据此显示「已等 Xs」。
     let mut approval_panel_since: Option<std::time::Instant> = None;
+    // warning 区域（输入框下方）：最多 WARNING_MAX 条，summary 一行常驻；
+    // selected/expanded 由上下键 + Ctrl+O / 鼠标点击驱动（见键处理段）。
+    let mut warnings: std::collections::VecDeque<WarningEntryOwned> = std::collections::VecDeque::new();
+    let mut warning_selected: Option<usize> = None;
     let mut pending_ack: Option<std::time::Instant> = None;
     let mut awaiting_contract = false;
     // #152 T4-A3：取消后为在途契约开的宽限起点（见 [`cancel_running`]）。
@@ -9258,6 +9295,26 @@ pub fn run_tui(
                     None
                 };
                 match key {
+                    // warning 区域点击：命中某条 ⇒ 选中并展开（输入框下方的帧行）。
+                    Key::MouseDown(x, y) if !warnings.is_empty() => {
+                        let (fw, fh) = backend.size();
+                        // warning 区域紧随下边框：帧行 = fh - 4 - events 行数 - warning 累计行。
+                        let mut row = fh.saturating_sub(4 + events.len());
+                        for (i, w) in warnings.iter().enumerate() {
+                            let row_h = 1 + if w.selected && w.expanded { 1 } else { 0 };
+                            if y >= row && y < row + row_h {
+                                warning_selected = Some(i);
+                                for (j, ww) in warnings.iter_mut().enumerate() {
+                                    ww.selected = j == i;
+                                }
+                                warnings[i].expanded = true;
+                                let _ = x;
+                                frame_dirty = true;
+                                break;
+                            }
+                            row += row_h;
+                        }
+                    }
                     Key::MouseDown(x, y) => {
                         if let Some(geo) = geo {
                             let (on_thumb, grab) =
@@ -9385,6 +9442,14 @@ pub fn run_tui(
             // #136 TUI-4：`ctrl+o` 折叠/展开工具输出（pi `app.tools.expand`）。
             // 活块当场重绘（活动区每帧重画）；已落盘块不可回溯（ADR-023 D-14）。
             Key::CtrlO => {
+                // warning 区域优先：选中条存在时 Ctrl+O 展开/折叠它（不再翻工具输出）。
+                if let Some(sel) = warning_selected {
+                    if let Some(w) = warnings.get_mut(sel) {
+                        w.expanded = !w.expanded;
+                        frame_dirty = true;
+                        continue;
+                    }
+                }
                 tools_expanded = !tools_expanded;
                 // #142 DOC-1：全屏下折展是**文档级**的 ⇒ 已归档的历史块随之重排。
                 if fullscreen {
@@ -12851,10 +12916,18 @@ pub fn run_tui(
                             ));
                         }
                         'n' | 'N' => {
+                            let denied_cmd = approval_panel_text.as_ref().map(|(c, _, _)| c.clone()).unwrap_or_default();
                             let _ = atx.send(soxbot_core::tools::approval::PromptAnswer::Deny);
                             let _ = m.handle(soxbot_shell_tui::event::TuiEvent::ApprovalDenied);
                             approval_panel_text = None;
                             approval_panel_since = None;
+                            if !denied_cmd.is_empty() {
+                                push_warning(
+                                    &mut warnings,
+                                    format!("⚠ bash blocked: {}", trunc_for_event(&denied_cmd, 60)),
+                                    denied_cmd,
+                                );
+                            }
                             frame_dirty = true;
                         }
                         _ => approval_wait = Some(atx), // 非 y/a/n 不消费
@@ -12912,6 +12985,19 @@ pub fn run_tui(
             // Ctrl+J 换行后可用）；移不动（顶行 ↑ / 末行 ↓）才回落——
             // ↑ = 输入历史（#112-P6b），↓ = 历史回草稿。补全菜单开着仍最优先（#149 P3）。
             Key::Up => {
+                // warning 区域非空时 ↑ 先在条目间移动选中（空输入时才接管历史）。
+                if !warnings.is_empty() && line.text().is_empty() {
+                    warning_selected = Some(match warning_selected {
+                        None => warnings.len() - 1,
+                        Some(0) => 0,
+                        Some(i) => i - 1,
+                    });
+                    for (i, w) in warnings.iter_mut().enumerate() {
+                        w.selected = Some(i) == warning_selected;
+                    }
+                    frame_dirty = true;
+                    continue;
+                }
                 if menu_open {
                     complete_sel = complete_sel.saturating_sub(1);
                 } else if !line.line_up() {
@@ -12920,6 +13006,18 @@ pub fn run_tui(
                 frame_dirty = true;
             }
             Key::Down => {
+                if !warnings.is_empty() && line.text().is_empty() {
+                    warning_selected = Some(match warning_selected {
+                        None => 0,
+                        Some(i) if i + 1 < warnings.len() => i + 1,
+                        Some(i) => i,
+                    });
+                    for (i, w) in warnings.iter_mut().enumerate() {
+                        w.selected = Some(i) == warning_selected;
+                    }
+                    frame_dirty = true;
+                    continue;
+                }
                 if menu_open {
                     complete_sel = (complete_sel + 1).min(candidates.len().saturating_sub(1));
                 } else if !line.line_down() {
@@ -13480,6 +13578,16 @@ pub fn run_tui(
             .iter()
             .map(|(_, sgr, text)| (sgr.clone(), text.clone()))
             .collect();
+        // warning 区域：持有版 → 借用视图（选中/展开状态在 `warnings` 上）。
+        let warning_views: Vec<soxbot_shell_tui::render::WarningEntry<'_>> = warnings
+            .iter()
+            .map(|w| soxbot_shell_tui::render::WarningEntry {
+                summary: &w.summary,
+                detail: &w.detail,
+                selected: w.selected,
+                expanded: w.expanded,
+            })
+            .collect();
         // **业主需求（2026-12）**：审批面板（钉在输入框上方横排三按钮）。
         // 色用主题 token：标题警示 / 命令 muted / 按钮高亮用 `user`（与运行态同源）。
         let approval_panel = approval_panel_text.as_ref().map(|(cmd, note, kind)| {
@@ -13548,6 +13656,8 @@ pub fn run_tui(
             // **backlog-model-auto-toggle S4**：裁断模型与执行目标每帧从 `config.decision` 派生。
             intent_parts.as_ref().map(|(j, _)| j.as_str()),
             intent_parts.as_ref().map(|(_, t)| t.as_str()),
+            &warning_views,
+            warning_selected,
         );
         if fullscreen {
             // #142 DOC-1：文档 → 视口 → 整屏自绘（活动区帧由 backend 组在屏底）。
@@ -14359,6 +14469,8 @@ mod tests {
             status_area: Some(&status),
             activity_hint: None,
             approval: None,
+            warnings: &[],
+            warning_selected: None,
             events: &[],
             width: 80,
             height: 24,
@@ -31428,6 +31540,8 @@ mod tc_obs_hint_tests {
             status_area: None,
             activity_hint: Some("⏳ 工具执行中 · bash · 已运行 12s"),
             approval: None,
+            warnings: &[],
+            warning_selected: None,
             width: 80,
             height: 24,
         };

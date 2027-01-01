@@ -719,8 +719,42 @@ pub struct FrameCtx<'a> {
     /// `activity_hint` / `status_area` 同纪律。位置：状态区树之后、补全菜单之前
     ///（紧邻输入框 ⇒ 眼睛不用跑）。
     pub approval: Option<&'a ApprovalPanel<'a>>,
+    /// 警告区域（输入框**下方**，events 之前）：最多 [`WARNING_MAX`] 条，
+    /// 每条只显示一行 summary；选中条展开时多出 detail 行。
+    ///
+    /// 与 `events` 同纪律：**只渲活动区，不入 `sb`**（不进 transcript）。
+    /// `selected` = 当前上下键选中的条目下标（None = 无选中）。
+    pub warnings: &'a [WarningEntry<'a>],
+    pub warning_selected: Option<usize>,
     pub width: usize,
     pub height: usize,
+}
+
+/// warning 区域的单条：`summary` 一行常驻，`detail` 展开时逐行显示。
+#[derive(Debug, Clone, Copy)]
+pub struct WarningEntry<'a> {
+    pub summary: &'a str,
+    pub detail: &'a str,
+    pub selected: bool,
+    pub expanded: bool,
+}
+
+/// warning 区域条数上限（与状态树 `MAX_LINES=5` 同口径）。
+pub const WARNING_MAX: usize = 5;
+
+/// warning 区域实际占行数：每条 1 行 summary；选中且展开时 + detail 折行数。
+pub fn warning_lines(warnings: &[WarningEntry<'_>], width: usize) -> usize {
+    let row_w = width.saturating_sub(1);
+    warnings
+        .iter()
+        .map(|w| {
+            let mut n = 1;
+            if w.selected && w.expanded && !w.detail.trim().is_empty() {
+                n += crate::markdown::wrap_ansi(w.detail, row_w).len().max(1);
+            }
+            n
+        })
+        .sum()
 }
 
 /// 审批面板的呈现态（输入框上方的常驻选择块）。
@@ -967,6 +1001,9 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     // current events 行（最多 3 行；在输入框下方，紧随下边框之后）。
     let mut events_lines: &[(String, String)] = if small_screen { &[] } else { ctx.events };
     let mut events_reserved = events_lines.len();
+    // warning 区域（输入框下方，events 之前；小屏让位）。
+    let warning_entries: &[WarningEntry<'_>] = if small_screen { &[] } else { ctx.warnings };
+    let warning_reserved = warning_lines(warning_entries, width);
     // **TUI-layout M4**：正文保底折叠——若 reserved 挤掉正文到 < BODY_MIN_LINES，
     // 状态区折叠为单行摘要（events/hint 保留——它们各只 1 行且是瞬时信息）。
     // 折叠后仍不足 ⇒ 再砍 events（保留 hint），再不足 ⇒ 只留输入框区。
@@ -980,6 +1017,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
             tree: tree_reserved,
             hint: hint_reserved,
             events: events_reserved,
+            warnings: warning_reserved,
         };
         let mut body = height.saturating_sub(probe.reserved_total());
         if body < body_min && tree_reserved > 1 {
@@ -993,7 +1031,8 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
                     + approval_reserved
                     + tree_reserved
                     + hint_reserved
-                    + events_reserved,
+                    + events_reserved
+                    + warning_reserved,
             );
         }
         if body < body_min && events_reserved > 0 {
@@ -1005,7 +1044,8 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
                     + spacer
                     + approval_reserved
                     + tree_reserved
-                    + hint_reserved,
+                    + hint_reserved
+                    + warning_reserved,
             );
         }
         let _ = body; // 最终 body_lines 由下方 budget 统一算
@@ -1019,6 +1059,7 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
         tree: tree_reserved,
         hint: hint_reserved,
         events: events_reserved,
+        warnings: warning_reserved,
     };
     let reserved_total = budget.reserved_total();
     let body_lines = height.saturating_sub(reserved_total).max(1);
@@ -1250,9 +1291,23 @@ pub fn build_frame(ctx: &FrameCtx) -> String {
     }
     // #136 TUI-3：下边框 = pi 编辑器下边框（纯横线；`↑ N more` 属上边框语义）。
     lines.push(c.paint(&c.border, &sep));
-    // ── 输入框**下方**区（业主 2026-11 澄清后只剩三段）──
-    // 顺序：current events → token 统计行 → footer（1 行）。
-    // **状态区树已移到输入框上方**（见上文「状态区树（进程管理）」段），此处不再绘制。
+    // ── 输入框**下方**区：warning 区域 → current events → token 统计行 → footer ──
+    // warning 区域：只显示 summary 一行；选中且展开时追加 detail 折行（cli 侧持有状态）。
+    for (idx, w) in warning_entries.iter().enumerate() {
+        let mark = if Some(idx) == ctx.warning_selected { "▸" } else { " " };
+        let caret = if w.selected && w.expanded { "▾" } else { "▸" };
+        let row = format!("{mark} ⚠ {caret} {}", w.summary);
+        let painted = match &c.warn {
+            Some(sgr) if !sgr.is_empty() => format!("\u{1b}[{sgr}m{row}\u{1b}[0m"),
+            _ => row,
+        };
+        lines.push(pad_to_width(&painted, width.saturating_sub(1)));
+        if w.selected && w.expanded && !w.detail.trim().is_empty() {
+            for d in crate::markdown::wrap_ansi(w.detail, width.saturating_sub(1)) {
+                lines.push(pad_to_width(&format!("  {d}"), width.saturating_sub(1)));
+            }
+        }
+    }
     // current events：最多 3 行彩色瞬时事件（色由调用方按事件类型给）。
     // 只渲活动区（每帧重画、不进 transcript）；行宽同 footer 口径（右留 1 列）。
     for (sgr, text) in events_lines {
@@ -2159,7 +2214,9 @@ mod frame_tests {
             status_area: None,
             activity_hint: None,
             approval: None,
-            events: &[],
+            warnings: &[],
+        warning_selected: None,
+        events: &[],
             width,
             height,
         }
@@ -2618,7 +2675,9 @@ mod footer_tests {
             status_area: None,
             activity_hint: None,
             approval: None,
-            events: &[],
+            warnings: &[],
+        warning_selected: None,
+        events: &[],
             width,
             height,
         }
@@ -3498,7 +3557,9 @@ mod approval_panel_tests {
             status_area: None,
             activity_hint: None,
             approval: Some(p),
-            events: &[],
+            warnings: &[],
+        warning_selected: None,
+        events: &[],
             width,
             height,
         }
