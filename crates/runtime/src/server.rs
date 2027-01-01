@@ -446,11 +446,31 @@ pub fn route_request(
                     path: s.path.display().to_string(),
                 })
                 .collect();
+            // ADR-206：`roots` 必须覆盖**全部层**（proto 注释：「顺序 = 发现层序」）。
+            //   此前只放 `user` 一个（ADR-134 §4 登记的边界）——而 `discover` 的层序是
+            //   user → workspace → extra（且**去重**：与 user/workspace 同一路径的 extra
+            //   不再重复扫）。这里按同一层序构造，并同样去重。
+            let mut roots_out: Vec<String> = Vec::new();
+            let mut push_root = |p: &std::path::Path| {
+                let s = p.display().to_string();
+                if !roots_out.contains(&s) {
+                    roots_out.push(s);
+                }
+            };
+            if let Some(u) = roots.user.as_deref() {
+                push_root(u);
+            }
+            if let Some(w) = roots.workspace.as_deref() {
+                push_root(w);
+            }
+            for e in &roots.extra {
+                push_root(e);
+            }
             Envelope {
                 seq: 0,
                 body: Some(envelope::Body::SkillsPage(soxbot_protocol::v1::SkillsPage {
                     skills,
-                    roots: vec![roots.user.map(|p| p.display().to_string()).unwrap_or_default()],
+                    roots: roots_out,
                 })),
             }
         }
@@ -2029,6 +2049,49 @@ mod tests {
         assert!(
             !by_id("gpt-test").is_decision,
             "未标 role（缺省 Execution）必须为 false"
+        );
+    }
+
+    /// **#232 M2（ADR-206）**：`SkillsList.roots` 必须覆盖**全部发现层**（user → workspace）。
+    ///
+    /// 此前只放 `user` 一个（ADR-134 §4 登记的边界）；而 proto 注释写的是
+    /// 「技能根列表（诊断用；**顺序 = 发现层序**）」。判据：断言**两个根都在**、
+    /// 且 `user` 在前（顺序真值），并断言 `roots` 长度 ≥ 2（防「只回一个」的实现蒙过）。
+    #[test]
+    fn tc_ac3_1_skills_list_roots_covers_all_discovery_layers() {
+        let store = test_store();
+        let mut steer = q();
+        let bus = bus_for_route_test();
+        let paths = test_paths();
+        let resp = route_request(
+            &Envelope {
+                seq: 0,
+                body: Some(envelope::Body::SkillsList(
+                    soxbot_protocol::v1::SkillsList {},
+                )),
+            },
+            0,
+            0,
+            &CancelRegistry::new(),
+            &mut steer,
+            &bus,
+            None,
+            &store,
+            &paths,
+            None,
+            None,
+        );
+        let roots = match resp.body.expect("有 body") {
+            envelope::Body::SkillsPage(p) => p.roots,
+            other => panic!("期望 SkillsPage，得到 {other:?}"),
+        };
+        assert!(
+            roots.len() >= 2,
+            "roots 必须覆盖 user + workspace 两层（实得 {roots:?}）"
+        );
+        assert!(
+            roots[0].contains("skills") && roots[1].contains(".soxbot"),
+            "顺序必须是发现层序（user → workspace），实得 {roots:?}"
         );
     }
 

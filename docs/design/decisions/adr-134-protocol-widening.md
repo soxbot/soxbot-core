@@ -86,8 +86,9 @@ runs/artifacts）；③ 显式 `UNSUPPORTED`。
 - ~~**`ConfigValue.source` 恒写 `"config.json"`**~~：`config_ops::get` 不返回来源
   （值来自文件还是缺省，该函数不分）。→ **核实后**：`config_ops::get` **只从文件读**
   （缺键 ⇒ `KeyNotFound`），不返回缺省值 ⇒ `"config.json"` 是**唯一真值**，不是不精确字段（ADR-205）。
-- **`SkillsList.roots` 只放用户根**：`SkillRoots` 有四层（official/community/user/workspace/extra），
-  应答只带一个路径（诊断够用，但**不是**全量根清单）。
+- ~~**`SkillsList.roots` 只放用户根**~~ → **已修**（ADR-206）：`roots` 覆盖面改为与 `discover` 同层序
+  （user → workspace → extra，且去重）；`SkillRoots` 实为 3 字段（user/workspace/extra），
+  official 由清单机制另管（原文「四层」措辞已在本 ADR 记正）。
 - ~~**M4（TUI 迁协议客户端）/ M5（守卫入 CI）未做**~~ → **已做**（ADR-135–148）。
 
 ## 5. 结果
