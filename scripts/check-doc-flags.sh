@@ -31,7 +31,7 @@
 #    理由：该脚本自 #172 起存在，但**从未被任何门禁调用**（`git log -S` 零命中）
 #    ⇒ 实测存量 **15 个 body 成员缺锚点**（#232 M2/M3 与 #233/#234 新增的消息）
 #    长期没被发现。
-# ⑥ **schema 标识符存在性**（2027-01 追加，**只扫 `docs/schema/**/*.md`**）：反引号里的
+# ⑥ **schema 标识符存在性**（2027-01 追加，扫 `docs/schema/**/*.md` + `docs/user/*.md`）：反引号里的
 #    camelCase / snake_case 标识符必须在 `crates/**/*.rs` ∪ `proto/**/*.proto` 里存在。
 #    理由：第 12 轮自查实测 3 处**照文档写会静默失效**——`images.md` 的每模型键
 #    `imageAutoResize`（实际是嵌套 `images.autoResize`）、`messages.md` 的 `Compacted`
@@ -284,7 +284,8 @@ protocol_docs_check() { # 第五判据：IDL ↔ 协议契约文档锚点对齐�
 #   形如 `fooBar` / `foo_bar`），必须能在 `crates/**/*.rs` ∪ `proto/**/*.proto` 里找到字面。
 # 排除：白名单（第三方/通用术语，如 mermaid 的 `erDiagram`）；纯小写单词（`text`/`path`
 #   之类太容易误报）。
-# 取景：**只扫 docs/schema/**（契约镜像面）**——用户手册与设计文档的语言更自由。
+# 取景：**只扫 docs/schema/**（契约镜像面）+ docs/user/*.md（随二进制走的手册）**——
+#   设计文档（docs/design/**）语言更自由（目标字段 / 外部 API 名），不扫。
 schema_ident_check() {
   python3 - <<"PYIDENT"
 import glob, os, re
@@ -305,7 +306,7 @@ blob = "\n".join(blob)
 if not blob.strip():
     print("__EMPTY_IDENT__")
     raise SystemExit(2)
-files = sorted(glob.glob("docs/schema/**/*.md", recursive=True))
+files = sorted(glob.glob("docs/schema/**/*.md", recursive=True)) + sorted(glob.glob("docs/user/*.md"))
 if not files:
     print("__EMPTY_SCHEMADOC__")
     raise SystemExit(2)

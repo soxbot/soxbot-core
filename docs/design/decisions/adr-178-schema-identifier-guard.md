@@ -28,7 +28,7 @@
 
 - **判据**：`docs/schema/**/*.md` 里**反引号内**的标识符（只取 `fooBar` 形态的 camelCase 或 `foo_bar` 形态），必须能在 `crates/**/*.rs` ∪ `proto/**/*.proto` 里找到字面。
 - **为什么只取这两类形态**：纯小写单词（`text` / `path` / `value`）太容易在正文里出现、误报率高；camelCase 与 snake_case 才是「像本项目字段/类型名」的标识。
-- **扫描面只限 `docs/schema/**`**（20 篇）：那是契约镜像面，用词受控；`docs/user/**` 与 `docs/design/**` 的语言更自由（有 M2+ 计划表、比喻）。
+- **扫描面 = `docs/schema/**`（20 篇）+ `docs/user/*.md`（6 篇）**：契约镜像面 + 随二进制走的手册，承诺必须可执行。**`docs/design/**` 不扫**——实测那里 27 处未命中全是设计目标字段（`max_depth`/`produced_by_node`）与外部 API 名（pi 对照文档的 `describeNamespace`/`nestedCalls`），属计划与对照，不是承诺。
 - **白名单**：`erDiagram`（mermaid 语法，非本项目标识符）—— 当前唯一一条，写在函数里并注明理由。
 - **fail-closed**：代码/IDL 扫描面为空 ⇒ `__EMPTY_IDENT__` rc=2；`docs/schema/**` 不存在 ⇒ `__EMPTY_SCHEMADOC__` rc=2。
 - **接入**：挂 `run_check`（`DOC_FLAGS_SKIP_IDENT=1` 可隔离），不新增门禁（`GATES_ALL` 与 `EXPECTED_GATE_COUNT=11` 未动）。
