@@ -50,14 +50,14 @@ rust-version 锁 1.96（workspace `rust-version`；install.sh 同源机械校验
 0.11.1 复核过的**代码层硬约束**（不是「没构建」而是「构建了也跑不起来」）：
 
 1. **Unix 域套接字无 `cfg` 门控**：`crates/runtime/src/server.rs` 无条件 `use tokio::net::UnixListener`；`intercom.rs` / `lifecycle.rs` 用 `std::os::unix::net::UnixStream::connect`；
-   → **2026-12-30 已解（#223 M1/T1，ADR-120）**：七处调用点改经 `runtime::transport`（连/听/探活/端点清理的唯一出口）；非 Unix 平台返回 `Unsupported`（**M2 未做**）。
+   → **2026-12-30 已解（#223 M1/T1，ADR-120）**：七处调用点改经 `runtime::transport`（连/听/探活/端点清理的唯一出口）；非 Unix 平台**已实现回环 TCP 传输**（#223 M2，ADR-123：`TRANSPORT_KIND = "loopback-tcp"`，端口写入端点文件）。
 2. **POSIX shell**：`crates/core/src/tools/proc.rs` 直接 `Command::new("sh")`，`hooks.rs` 调 `/bin/sh -c`；
    → **2026-12-30 已解判定面（#223 M3/T3，ADR-121）**：`core::tools::shell` 按平台选 shell（Unix `sh -c` / Windows `powershell -NoProfile -Command` 或 `cmd /C`），`proc::spawn_shell` 已改用它；平台可注入 ⇒ **AC-5 判据现在就能跑**。`hooks.rs` 的 hook 是用户配置给的 argv（非硬编码 `sh -c`），无需改。
    → 路径沙箱的 Windows 半边：**已修盘符丢失**（#223 M3/T3，ADR-122：`lexically_absolute` 保留根前缀）；**未做**大小写不敏感 / 8.3 短名 / junction（需 Windows 主机）。
 3. **平台门数量悬殊**：全仓约 53 处 `std::os::unix` 引用 vs 约 2 处 `#[cfg(windows)]`；
    → 生产路径的 `std::os::unix::net::Unix*` 已清零（剩下的仅测试代码）；其余 `std::os::unix::fs`（symlink/permissions，多在测试里）仍在。
 4. **交叉编译前置**：`cargo check --target x86_64-pc-windows-msvc` 更早卡在 `rusqlite` bundled C 构建（需 MSVC + Windows SDK）；
-   → **仍未解**（本机 macOS 缺 MSVC 工具链/SDK；属 M4）。
+   → **2026-12-30 已解（#223 M4，ADR-123/125）**：在 Windows 主机上用 MSVC 构建成功（`scripts/build-windows-release.sh` 打包 + `SHA256SUMS.txt`）；本机 macOS 仍缺 MSVC 工具链/SDK。
 5. **无 CI（R1）**：每发版手工跑 Windows 机器不现实。
 
 → **现状：Windows 已可构建 + 安装**（2026-12-30，#223 M1–M5 全部落地）。剩余未覆盖见下。
