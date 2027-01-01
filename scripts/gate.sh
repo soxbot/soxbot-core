@@ -1193,6 +1193,21 @@ print_summary() {
   printf 'GATE SUMMARY  passed=%s failed=%s not_implemented=%s\n' "$PASSED" "$FAILED" "$NOT_IMPLEMENTED"
 }
 
+# 门禁收尾：回收测试残留的孤儿进程（ADR-212）。
+#   放在 `GATE SUMMARY` **之后**：negative-tests.sh / release-gate.sh 都按
+#   `grep '^GATE SUMMARY' | tail -1` 取摘要行，清扫输出必须排在摘要之后才不污染解析。
+#   清扫失败只告警、**不改门禁结论**（它不是判据，是卫生）。
+#   开关 `GATE_SWEEP_ORPHANS=0` 可关（默认 1）。
+sweep_orphans_after_gate() {
+  [ "${GATE_SWEEP_ORPHANS:-1}" = "1" ] || return 0
+  local script="${SCRIPT_DIR}/sweep-orphans.sh"
+  [ -f "${script}" ] || return 0
+  if ! bash "${script}" >/dev/null 2>&1; then
+    printf 'gate.sh: 警告：孤儿进程清扫失败（不影响门禁结论）\n'
+  fi
+  return 0
+}
+
 summary_exit_code() {
   if [ "$FAILED" -ne 0 ] || [ "$NOT_IMPLEMENTED" -ne 0 ]; then
     return 1
@@ -1225,12 +1240,16 @@ case "${1:-}" in
 all)
   ensure_fd_budget
   run_all
-  exit $?
+  rc=$?
+  sweep_orphans_after_gate
+  exit "${rc}"
   ;;
 unit | coverage | conformance | smoke | perf | e2e | ci-check | standard | locale-robust | mapping | i18n)
   ensure_fd_budget
   run_one "$1"
-  exit $?
+  rc=$?
+  sweep_orphans_after_gate
+  exit "${rc}"
   ;;
 '' | -h | --help)
   usage
