@@ -45,6 +45,7 @@ FILES_ARG=""
 FILES_GIVEN=0
 DRY=0
 FULL=0
+SELF_TEST=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -65,6 +66,10 @@ while [ "$#" -gt 0 ]; do
     FULL=1
     shift
     ;;
+  --self-test)
+    SELF_TEST=1
+    shift
+    ;;
   -h | --help)
     sed -n '2,36p' "$0"
     exit 0
@@ -79,6 +84,50 @@ done
 if [ "${FULL}" -eq 1 ]; then
   printf 'test-scoped: --full ⇒ cargo test --workspace（全量；轻轨默认不跑）\n'
   exec cargo test --workspace
+fi
+
+# `--self-test`：反假守卫（R3）。做法 = 用 `--dry-run` 重入本脚本，断言映射结果。
+#   不做 cargo（秒级）。正反成对：正例断言「收窄到了哪一档」，反例断言「不该收窄的
+#   仍回落整包」——只有正例会被「一律整包」的实现蒙过。
+if [ "${SELF_TEST}" -eq 1 ]; then
+  st_pass=0
+  st_fail=0
+  st_ok() {
+    printf '[PASS] %s\n' "${1}"
+    st_pass=$((st_pass + 1))
+  }
+  st_bad() {
+    printf '[FAIL] %s\n' "${1}"
+    st_fail=$((st_fail + 1))
+  }
+  # $1=例名 $2=改动文件 $3=期望出现在 dry-run 输出里的子串
+  st_expect() {
+    local out
+    out="$(bash "$0" --dry-run --files "$2" 2>&1)"
+    case "${out}" in
+    *"$3"*) st_ok "$1" ;;
+    *) st_bad "$1：期望含「$3」，实得「${out}」" ;;
+    esac
+  }
+  st_expect '①模块级过滤串（notify.rs ⇒ project::notify）' \
+    'crates/core/src/project/notify.rs' 'cargo test -p soxbot-core project::notify'
+  st_expect '②lib.rs ⇒ 收窄到 --lib' \
+    'crates/core/src/lib.rs' 'cargo test -p soxbot-core --lib'
+  st_expect '③main.rs ⇒ 收窄到 --bin soxbot' \
+    'crates/cli/src/main.rs' 'cargo test -p soxbot-cli --bin soxbot'
+  st_expect '④tests/<name>.rs ⇒ --test <name>' \
+    'crates/core/tests/issue229_negative.rs' 'cargo test -p soxbot-core --test issue229_negative'
+  st_expect '⑤tests/<dir>/main.rs ⇒ --test <dir>' \
+    'crates/protocol/tests/conformance/main.rs' 'cargo test -p soxbot-protocol --test conformance'
+  st_expect '⑥反向对照：Cargo.toml 改动 ⇒ 回落全量（不静默收窄）' \
+    'Cargo.toml' 'DRY-RUN: cargo test --workspace'
+  st_expect '⑦反向对照：非 Rust 改动 ⇒ 不跑任何测试' \
+    'docs/README.md' '无需跑'
+  st_expect '⑧反向对照：tests/<dir>/<other>.rs 非独立 target ⇒ 回落整包' \
+    'crates/protocol/tests/conformance/c-1-version-and-envelope.rs' 'cargo test -p soxbot-protocol（整包'
+  printf 'test-scoped self-test: passed=%s failed=%s\n' "${st_pass}" "${st_fail}"
+  [ "${st_fail}" -eq 0 ] || exit 1
+  exit 0
 fi
 
 # $1=换行分隔的改动文件列表 ⇒ 打印本次改动的文件（与 classify-change.sh 的 collect_git_files 同源）
@@ -203,6 +252,17 @@ if [ "${FULL_FALLBACK}" -eq 1 ]; then
     exit 0
   fi
   exec cargo test --workspace
+fi
+
+# 本脚本自身改动 ⇒ 先跑自检（`--self-test` 是秒级、不跑 cargo）。
+# 没有这一步，改 `test-scoped.sh` 会走下面的「无 Rust 测试面 ⇒ 无需跑」直接 0，
+# 等于「改了判据没有任何验证」（同 doc-flags 族 ADR-198/199）。
+if printf '%s\n' "$(changed_files)" | grep -qx 'scripts/test-scoped.sh'; then
+  if [ "${DRY}" -eq 1 ]; then
+    printf 'DRY-RUN: bash scripts/test-scoped.sh --self-test\n'
+  else
+    bash "$0" --self-test || exit 1
+  fi
 fi
 
 sort -u "${JOBS}" -o "${JOBS}"

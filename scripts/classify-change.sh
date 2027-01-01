@@ -379,7 +379,9 @@ gates_for_path() {
   case "${path}" in
   # 开发期（轻轨）：只跑改动的文件 / 模块的测试（`scoped`，见 GATE_ORDER 上方注释）。
   #   全量 unit + coverage 留给专用测试机与发布门（`gate.sh all` / `release-gate.sh`）。
-  crates/* | proto/* | tests/* | Cargo.toml | Cargo.lock) acc="${acc} scoped" ;;
+  #   判据自身的实现脚本也挂（ADR-200）：改 `test-scoped.sh` 时不跑 `scoped`，
+  #   等于改完没有任何验证（同 doc-flags 族 ADR-198/199）。
+  crates/* | proto/* | tests/* | Cargo.toml | Cargo.lock | scripts/test-scoped.sh) acc="${acc} scoped" ;;
   esac
   # i18n（Epic #169 T2）：crate 源码变更即扫裸中文棘轮（proto/tests/Cargo.toml 不含界面文案）。
   #   判据自身的实现脚本也挂（ADR-199）：`check-i18n-hardcoded.py` 改动时不跑判据，
@@ -721,6 +723,8 @@ assert_case '⑪e 协议/威胁矩阵判据体选中 doc-flags（ADR-198）' 'sc
 assert_case '⑪f i18n 判据脚本选中 i18n（ADR-199）' 'scripts/check-i18n-hardcoded.py' '0' 'locale-robust,ci-check,i18n' '1'
 assert_case '⑪g standard 漂移检查脚本选中 standard（ADR-199）' 'scripts/check-standard-drift.sh' '1' 'locale-robust,standard,ci-check' '1'
 assert_case '⑪h check-lane-c 判据脚本选中 check-lane-c（ADR-199）' 'scripts/check-lane-c.sh' '1' 'locale-robust,ci-check,check-lane-c' '1'
+# ⑪i：`scoped` 判据自身的实现脚本（ADR-200）——改它时不跑 scoped 等于无验证。
+assert_case '⑪i scoped 判据脚本选中 scoped（ADR-200）' 'scripts/test-scoped.sh' '0' 'scoped,locale-robust,ci-check' '1'
 # ⑫～⑭：`pub use` 重导出面（ADR-073）——子目录 `mod.rs` / 顶层 `src/mod.rs` 都算公开面；
 #   普通 `src/foo.rs` 不算（与 `lib.rs` 同一模式族的既有边界；`foo.rs` 内的 `pub use` 仍漏，见 ADR-073）。
 assert_case '⑫子目录 mod.rs 判契约面' 'crates/core/src/prompt/mod.rs' '1' 'scoped,ci-check,i18n' '1'
