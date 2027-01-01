@@ -7312,6 +7312,14 @@ pub fn run_tui(
     // #161：空闲帧跳过——无任何状态变化时不做 build_frame/draw（空闲 CPU 降为 ~0）。
     // 初始 = true（首帧必须渲染）。
     let mut frame_dirty = true;
+    // **#223（ADR-223）**：退出前必须先让「待发提示」上屏。
+    //
+    // 【缺陷现场】`sb.push(提示)` 后立刻 `break 'outer`（或 `continue 'outer` 后下一轮
+    //   `handoff_rx` 先命中就 break）⇒ **本轮渲染被跳过、提示从未画出**（实测测试机
+    //   全量并发时 `frames=7` 且 `frames_contain("正在为锚定的 task")` 为假）。
+    //   ⇒ 用户按 /quit 时可能看不到「正在生成交接摘要」这条提示。
+    // 修法：`pending_exit` 置真后**继续走到本轮渲染**，在循环尾部渲染完再退出。
+    let mut pending_exit = false;
     // #112-P6f：bracketed paste 态——PasteStart..PasteEnd 之间批量插入字符、
     // 跳过 resolve_menu（避免粘贴 `/` 或 `@` 触发补全菜单弹出）。
     let mut pasting = false;
@@ -7393,7 +7401,9 @@ pub fn run_tui(
                             &soxbot_core::i18n::Key::TaskExitHandoffNone
                                 .render(crate::tui_style::lang(), &[&tid]),
                         );
-                        break 'outer;
+                        // 提示要先上屏 ⇒ 不在此处 break（见 pending_exit 注释）。
+                        pending_exit = true;
+                        frame_dirty = true;
                     }
                 }
             }};
@@ -8323,8 +8333,10 @@ pub fn run_tui(
                         }
                     }
                     // S2 退出强制交接：摘要已落盘 ⇒ 退出放行。
+                    // （提示要先上屏 ⇒ 不在此处 break，见 pending_exit 注释。）
                     if is_exit {
-                        break 'outer;
+                        pending_exit = true;
+                        frame_dirty = true;
                     }
                 }
                 Err((id, e)) => {
@@ -13733,6 +13745,10 @@ pub fn run_tui(
             let _ = backend.draw(&ctx);
         }
         frame_dirty = false; // #161：帧已渲染，清 dirty（下次有变化再标记）
+        // **#223**：待发提示已随本轮上屏 ⇒ 现在才允许退出。
+        if pending_exit {
+            break 'outer;
+        }
     }
     // #136 TUI-4：收尾前把活动区活块落盘（否则最后一块工具输出只活在屏上、
     // 不进 scrollback——回看/搜索就丢了）。
