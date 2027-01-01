@@ -499,7 +499,7 @@ https://api.github.com/repos/soxbot/soxbot-core/releases/latest`，6 s 超时、
 该通道**不经** `net.denyDomains` 域名策略（只作用于 `fetch`/`web` 工具）。
 
 **流活性看门狗配置（#152 回写）**：`config.json` 的 `timeoutTotalSecs`（可 `config set timeoutTotalSecs <n>`）——
-缺省 `300`（秒，单轮总预算 `T_total`；`T_first_byte` 30s / `T_idle` 60s 固定缺省，无独立键）；`n>0` 覆写 `T_total`；`0` **关闭看门狗**（回退无看门狗行为）。超时/banner/断流下自动重试至上限 `retryMaxAttempts`（缺省 10，`0` = 关闭；ADR-041 Amended）并逐次提示 `⟳ 第 N 次重试：原因`；错误细分（400 诊断/401·403·余额暂停/429-限流退避）详见 [core-usage.md §2.2.1](core-usage.md) 与 [ADR-041](../decisions/adr-041-orchestrator-transient-retry.md)。
+缺省 `300`（秒，单轮总预算 `T_total`；`T_first_byte` 120s / `T_idle` 60s 固定缺省（`TimeoutBudget::{FIRST_BYTE,IDLE}`），无独立键）；`n>0` 覆写 `T_total`；`0` **关闭看门狗**（回退无看门狗行为）。超时/banner/断流下自动重试至上限 `retryMaxAttempts`（缺省 10，`0` = 关闭；ADR-041 Amended）并逐次提示 `⟳ 第 N 次重试：原因`；错误细分（400 诊断/401·403·余额暂停/429-限流退避）详见 [core-usage.md §2.2.1](core-usage.md) 与 [ADR-041](../decisions/adr-041-orchestrator-transient-retry.md)。
 
 ## 9. 映射到 roadmap
 

@@ -55,7 +55,7 @@ Provider 流异常（超时/坏载荷/断流）不再表现为「永久思考中
 
 | 项 | 口径 |
 | --- | --- |
-| 三级看门狗 | `T_first_byte` 30s（首字节）/ `T_idle` 60s（流空闲，中性载荷不重置）/ `T_total` 300s（单轮总预算）；超时类别流层自计时（[ADR-029](../decisions/adr-029-interrupt-blocking-read.md)） |
+| 三级看门狗 | `T_first_byte` 120s（首字节）/ `T_idle` 60s（流空闲，中性载荷不重置）/ `T_total` 300s（单轮总预算）；超时类别流层自计时（[ADR-029](../decisions/adr-029-interrupt-blocking-read.md)） |
 | 配置覆盖 | `config.json` 的 `timeoutTotalSecs`：`n>0` 覆写 `T_total`；`0` **关闭看门狗**（回退旧行为）；缺省 300s |
 | 自动重试 | 瞬时错误（网络/首字·空闲超时/坏载荷/空响应/5xx/429-限流）且**零有效载荷、零工具副作用**时自动重试，上限 `retryMaxAttempts`（缺省 **10**，`0` = 关闭；生效上限 = min(配置，退避序列长)），退避序列 `1s…32s→60s 封顶`（10 档 ≈5.2 分钟）；每次重试必发提示行 `⟳ 第 N 次重试：原因`（**禁止静默重试**） |
 | 错误细分（ADR-041 Amended） | **400/413**：不重发，诊断交付（超限 ⇒ `/compact` 建议，其余 ⇒ 检查方向）；**401/403**：暂停，提示重配 key；**402 / 429-余额类**（`insufficient_quota`/`billing`/`余额不足` 等）：暂停，提示充值；**429-限流**：优先尊重 `Retry-After`（封顶 120s），无头走退避；T_total 超时/SSE 协议/配置错误：不重试。判定单点：`RetryPolicy::decide`（`core/src/provider/retry.rs`） |
