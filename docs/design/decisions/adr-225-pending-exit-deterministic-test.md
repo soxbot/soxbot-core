@@ -87,3 +87,17 @@ ADR-223 修了「`sb.push(提示)` 后立刻 `break 'outer` ⇒ 提示永不上�
 
 ⇒ **三处 `pending_exit` 全部有确定性回归测试**（Esc / Abandon / 成功路径），
 每条都做过「回退必红」验证。ADR-223 的 flaky 不再靠时序暴露。
+
+## 7. 测试机验证（round 7，head=`736781a8`）
+
+```
+TEST-MACHINE SUMMARY round=7 head=736781a8 gate_all=0 negative=0 verdict=PASS
+NEGATIVE TESTS SUMMARY  passed=103 failed=0 skipped=0
+coverage: 区域覆盖 94.30%（下限 94%）✓
+```
+
+- 新增的两条测试在**测试机上**各 ok（`…ok` 出现 5 次 = BEFORE/AFTER 各跑）：
+  `s2_exit_handoff_abandon_prompt_is_painted` · `s2_exit_handoff_success_prompt_is_painted`
+- `gate.sh all` **11/11 PASS**，**0 个 `[FAIL]` 行**
+
+⇒ 不只本机通过：**那两条确定性回归测试在测试机（高负载、并发全量）也稳定通过**。
