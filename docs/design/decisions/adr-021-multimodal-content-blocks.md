@@ -15,7 +15,7 @@ Epic #125 §2 原写「**In scope**：`protocol` 消息块扩展」。实施 #12
 | --- | --- | --- |
 | **模型面（真正承载模型输入的层）** | `ChatMessage.content: String` —— **纯字符串**，仓库内 47 处使用 | `crates/core/src/provider/client.rs:35`（改动前） |
 | 会话落盘面 | `MessageRecord.text: String`（字段注释已写「多模态走 schema 版本演进」） | `crates/core/src/session/model.rs:172` |
-| Epic 指的那层 | `SessionMessageDelta{ string text = 4 }` —— 是 **daemon ↔ shell 的线协议**，且 daemon 侧**自述未实现** | `proto/soxbot/v1/server.proto:43` |
+| Epic 指的那层 | `SessionMessageDelta{ string text = 4 }` —— 是 **daemon ↔ shell 的线协议**（当时 proto 注释里写着 daemon 侧「自述未实现」，该注已随实现删除；现由 `run.rs:5838` 生产） | `proto/soxbot/v1/server.proto:43` |
 
 **把图像块加进 `crates/protocol`，模型一张图也看不到。** `crates/protocol` 自己的模块文档即声明它是
 「Shell 契约协议（IDL / 帧编解码 / 版本协商）」且「**protocol 无内部依赖**——协议层不得依赖实现层」。

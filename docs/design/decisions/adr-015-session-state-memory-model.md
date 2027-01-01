@@ -144,7 +144,7 @@
 ### 待验证 / 后置
 
 - **A′ 的写放大**（独立评审实测登记）：每条消息约 **2 次分配**（A 为 1 次）、`state_bytes` ≈ **2.6×**（N=512 时 214592 vs 81376）——这是「fork 成本恒定」的代价；T3 落地时须在存储预算（ADR-011）内复核。
-- **★ `interrupted` 状态的全链恢复（AC-5 子要求）**：ADR 与两原型**均未实现**，此前**被静默丢弃**（**S7/M2** 指出）→ **显式登记为后置项，由 T3 实现**：需定义其持久化表示（SQLite 行 + JSONL 事件）与恢复语义。**AC-5 因此为「部分满足」**，不得记为已完成。
+- ~~**★ `interrupted` 状态的全链恢复（AC-5 子要求）**~~ → **已实现**：`SessionStore::recover_unfinished`（open 时自动调，`queued|running ⇒ interrupted` + `mark_run` + journal 回写，幂等；`store.rs:977`）+ 测试 `run_lifecycle_and_recover_marks_interrupted`。当时「AC-5 部分满足」的判定已不成立（2027-01-01 核对，ADR-210）。
 - 历史树的**持久化形态**（如何在 SQLite 行中表达共享）将在 M1b 细化；本 ADR 只锁定内存模型。
 - 大历史下的 `view` 分页策略未定（M1b）。
 
