@@ -225,6 +225,7 @@ usage() {
 
 判据表（唯一真相源）: Issue #4 §4.3；测量规格: Epic #3 §4.11
 allow 清单强制模式: GATE_ALLOW_LIST_STRICT=1 scripts/gate.sh ci-check
+自检开关（ADR-201）: GATE_SELF_TEST=0 scripts/gate.sh i18n   # 跳过「判据自身未退化」的负例自检（默认 1 = 跑）
 USAGE
 }
 
