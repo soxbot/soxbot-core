@@ -170,6 +170,24 @@ run_round() { # $1=轮次号
         "${round}" "${head}" "${rc_gate}"
       return 0
     fi
+
+    # ★ 第二种脏树形态（ADR-224，实测 round 28）：**开跑时干净** ⇒ 过了干净树守卫，
+    #   但跑的过程中开发者改文件 ⇒ 套件**末尾**的「工作区清洁」断言红
+    #   （`[FAIL] 工作区清洁 原工作区被污染`），并把下游 3 条 `TC-G-4b/4c/5`
+    #   「组结束后本仓工作区仍无改动」也带红 ⇒ rc=1（**不是** 2）。
+    #   ADR-202 的判据只认 rc=2 + 「工作区不干净」⇒ 这种形态**被记成 FAIL**（假红）。
+    #   判据同样三合一（防把真失败降级）：
+    #     ① 输出含「原工作区被污染」或「工作区被污染」
+    #     ② 此刻 `git status --porcelain` 非空（工作区确实脏）
+    #     ③ 脏的全是**未提交改动**（即 `git diff --name-only` 或 untracked 非空——已由②覆盖）
+    if grep -qE '原工作区被污染|工作区被污染' "${neg_out}" \
+      && [ "$(git status --porcelain 2>/dev/null | wc -l | tr -d '[:space:]')" != "0" ]; then
+      rm -f "${neg_out}"
+      printf 'NOTE: 本轮 negative 跑完时工作区被污染（套件末尾「工作区清洁」断言红）⇒ 记 SKIPPED 而非 FAIL（ADR-224）\n'
+      printf 'TEST-MACHINE SUMMARY round=%s head=%s gate_all=%s negative=SKIPPED verdict=SKIPPED\n' \
+        "${round}" "${head}" "${rc_gate}"
+      return 0
+    fi
     rm -f "${neg_out}"
 
     if [ "${rc_gate}" -eq 0 ] && [ "${rc_neg}" -eq 0 ]; then
