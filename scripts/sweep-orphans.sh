@@ -80,6 +80,7 @@ is_temp_home() { # $1=路径
 
 KILLED=0
 SKIPPED_USER_DAEMON=0
+TMPDIRS_SWEPT=0
 
 sweep() {
   local pid rs home line
@@ -107,7 +108,33 @@ sweep() {
     fi
     KILLED=$((KILLED + 1))
   done <<<"$(list_candidates)"
-  printf 'sweep-orphans: 回收=%s 跳过（用户 daemon）=%s\n' "${KILLED}" "${SKIPPED_USER_DAEMON}"
+  sweep_stale_tmpdirs
+  printf 'sweep-orphans: 回收=%s 跳过（用户 daemon）=%s 陈旧临时目录=%s\n' \
+    "${KILLED}" "${SKIPPED_USER_DAEMON}" "${TMPDIRS_SWEPT}"
+}
+
+# 陈旧临时目录清扫（ADR-217）：`negative-tests.sh` 的 TMP_BASE 是
+# `mktemp -d "${TMPDIR:-/tmp}/soxbot-negatives.XXXXXX"`，由 `trap cleanup EXIT` 删。
+# 但进程被 **SIGKILL**（整组终止的第二步 / 用户 kill -9）时 trap 不执行 ⇒ 目录泄漏，
+# 而**没有任何机制清理它**（grep 确认全仓无清理点）。
+# 判据：名字匹配 `soxbot-negatives.*` **且** mtime 早于 24 小时（正在跑的那份不动）。
+sweep_stale_tmpdirs() {
+  local base d
+  for base in "${TMPDIR:-/tmp}" /tmp; do
+    [ -d "${base}" ] || continue
+    for d in "${base}"/soxbot-negatives.*; do
+      [ -d "${d}" ] || continue
+      if [ -n "$(find "${d}" -maxdepth 0 -mtime +0 2>/dev/null)" ]; then
+        if [ "${DRY}" = "1" ]; then
+          printf 'sweep-orphans: [dry] 会清陈旧临时目录 %s\n' "${d}"
+        else
+          rm -rf "${d}" 2>/dev/null || true
+        fi
+        TMPDIRS_SWEPT=$((TMPDIRS_SWEPT + 1))
+      fi
+    done
+  done
+  return 0
 }
 
 # ── 反假自测：造真孤儿（ppid=1 ∧ argv 在 target/ 下），双向 ──────────────────

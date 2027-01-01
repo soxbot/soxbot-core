@@ -185,6 +185,27 @@ fi
 #   进 TMP_BASE/forensics/<tag>/，避免被 AFTER 覆盖。
 NEG_FAILURE_DIR="${ROOT_DIR}/target/neg-failures"
 RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"
+# 失败现场**有界保留**（ADR-217）：此前只写不删，实测攒到 13 份 / 26M。
+# 保留最近 N 份（默认 5），更老的删掉 —— 现场的价值在「最近那次」，旧的可弃。
+NEG_KEEP_FAILURES="${NEG_KEEP_FAILURES:-5}"
+
+# 裁剪 neg-failures：按 mtime 倒序保留前 N 个，其余 rm -rf。失败时也调用（先拷贝再裁剪，
+# 保证刚生成的那份一定在 N 个之内）。
+prune_failures() {
+  [ -d "${NEG_FAILURE_DIR}" ] || return 0
+  local n=0
+  # 目录名形如 YYYYMMDD-HHMMSS-pid ⇒ 字典序即时间序；用 ls -1r 倒序。
+  while IFS= read -r d; do
+    [ -n "${d}" ] || continue
+    n=$((n + 1))
+    if [ "${n}" -gt "${NEG_KEEP_FAILURES}" ]; then
+      rm -rf "${NEG_FAILURE_DIR}/${d}" 2>/dev/null || true
+    fi
+  done <<EOF
+$(ls -1 "${NEG_FAILURE_DIR}" 2>/dev/null | sort -r)
+EOF
+  return 0
+}
 
 cleanup() {
   if [ "${FAIL:-0}" -ne 0 ]; then
@@ -202,6 +223,7 @@ cleanup() {
     # ★必须走 stderr：SUMMARY 是最后一行 stdout（AC-17-3 的 tail -1 契约），cleanup 在
     #   EXIT 时跑，往 stdout 写会破坏该契约。
     printf 'negative-tests: 失败现场已保留（含 before/after 快照与 gate-logs）→ %s\n' "$_fdst" >&2
+    prune_failures
   fi
   if [ "${NEG_CACHE_ACTIVE:-0}" = "1" ]; then
     # 缓存保留：只 unregister 失败残留不删目录（目录留着供下次增量）。
