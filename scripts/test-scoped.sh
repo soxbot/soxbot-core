@@ -41,6 +41,25 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}" || exit 2
 
+# 超时包装（ADR-214）：`cargo test` 必须经 `run-with-timeout.sh`（**整组**回收）。
+#
+# 【为什么】此前这里裸跑 `cargo test`：调用方超时/取消时被杀的是 `cargo`，
+#   真正在跑的测试二进制（`soxbot_cli-*` / `soxbot_runtime-*`）**孤儿化继续空转**
+#   （ppid=1）。实测一次清扫抓到 17 个这种孤儿，最长存活 1 天 16 小时。
+#   `run-with-timeout.sh` 用 `set -m` 让被包装命令进独立进程组、超时对 `-PGID`
+#   发信号 ⇒ 孙进程一并收掉（该脚本的 TC-13-9 已钉住这条语义）。
+# 预算与 `gate.sh` 同口径（GATE_CMD_TIMEOUT，缺省 1800s）；`SCOPED_CMD_TIMEOUT` 可覆盖。
+SCOPED_CMD_TIMEOUT="${SCOPED_CMD_TIMEOUT:-${GATE_CMD_TIMEOUT:-1800}}"
+
+# 跑一条 cargo 命令（超时包装 + 整组回收）。用法：run_cargo <日志文件> <cargo 参数...>
+# 返回被包装命令的退出码（124 = 超时）。
+run_cargo() {
+  local log="$1"
+  shift
+  "${SCRIPT_DIR}/run-with-timeout.sh" "${SCOPED_CMD_TIMEOUT}" "$@" 2>&1 | tee "${log}"
+  return "${PIPESTATUS[0]}"
+}
+
 FILES_ARG=""
 FILES_GIVEN=0
 DRY=0
@@ -83,7 +102,7 @@ done
 
 if [ "${FULL}" -eq 1 ]; then
   printf 'test-scoped: --full ⇒ cargo test --workspace（全量；轻轨默认不跑）\n'
-  exec cargo test --workspace
+  exec "${SCRIPT_DIR}/run-with-timeout.sh" "${SCOPED_CMD_TIMEOUT}" cargo test --workspace
 fi
 
 # `--self-test`：反假守卫（R3）。做法 = 用 `--dry-run` 重入本脚本，断言映射结果。
@@ -251,7 +270,7 @@ if [ "${FULL_FALLBACK}" -eq 1 ]; then
     printf 'DRY-RUN: cargo test --workspace\n'
     exit 0
   fi
-  exec cargo test --workspace
+  exec "${SCRIPT_DIR}/run-with-timeout.sh" "${SCOPED_CMD_TIMEOUT}" cargo test --workspace
 fi
 
 # 本脚本自身改动 ⇒ 先跑自检（`--self-test` 是秒级、不跑 cargo）。
@@ -292,9 +311,9 @@ for pkg in ${PKGS}; do
     if [ -n "${one_target}" ]; then
       # target 选择可能是 `--bin x`（两词）或 `--lib`（一词）⇒ 不加引号做词分割。
       # shellcheck disable=SC2086
-      cargo test -p "${pkg}" ${one_target} 2>&1 | tee "${log}"
+      run_cargo "${log}" cargo test -p "${pkg}" ${one_target}
     else
-      cargo test -p "${pkg}" "${one_filter}" 2>&1 | tee "${log}"
+      run_cargo "${log}" cargo test -p "${pkg}" "${one_filter}"
     fi
     rc=${PIPESTATUS[0]}
     if [ "${rc}" -ne 0 ]; then
@@ -303,7 +322,7 @@ for pkg in ${PKGS}; do
       # fail-closed：过滤串/target 命中 0 个测试 ⇒ 回落整包（不能算通过）
       printf 'test-scoped: %s 命中 0 个测试 ⇒ 回落整包 cargo test -p %s\n' \
         "${one_target:-${one_filter}}" "${pkg}"
-      cargo test -p "${pkg}" || rc_all=1
+      run_cargo "${log}" cargo test -p "${pkg}" || rc_all=1
     fi
     rm -f "${log}"
   done <<EOF
@@ -316,7 +335,7 @@ EOF
     if [ "${DRY}" -eq 1 ]; then
       continue
     fi
-    cargo test -p "${pkg}" || rc_all=1
+    "${SCRIPT_DIR}/run-with-timeout.sh" "${SCOPED_CMD_TIMEOUT}" cargo test -p "${pkg}" || rc_all=1
   fi
 done
 
