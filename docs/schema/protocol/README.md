@@ -11,6 +11,7 @@
 | [README.md](README.md) | 传输与生命周期、两面语义、版本与兼容策略、接入 quickstart |
 | [messages.md](messages.md) | **全部 `Envelope.body` 成员逐条语义**（锚点 `### <MsgName>`，校验脚本判定面） |
 | [errors.md](errors.md) | `ErrorCode` 闭合枚举逐值语义、致命性、审批时序、队列回落语义 |
+| [intercom.md](intercom.md) | Intercom 会话发现面（ADR-033 M3 slice 1–3：`RunAsk`/`RunHandover`/`AskReply` 等） |
 
 ## 1. 传输与帧（定值）
 

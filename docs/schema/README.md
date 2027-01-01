@@ -6,7 +6,7 @@
 
 | 路径 | 内容 |
 | ------ | ------ |
-| `data-model.md` | 领域模型与 ER 图（Mermaid `erDiagram`） |
+| `data-model.md` | 领域模型与 ER 图（Mermaid `erDiagram`）——**计划项（尚未落地）** |
 | `database/` | 建表 DDL、索引设计、约束说明 |
 | `database/sessions.md` | **已落地**：会话索引库 DDL（**v5**，含 `cwd` 工作区作用域、`project_memory` / `session_bindings`、`session_tombstones`）+ 迁移与回滚 |
 | `migrations/` | 迁移说明：变更内容、兼容性、回滚步骤、数据修复脚本 |
@@ -21,6 +21,15 @@
 | `config/keybindings-json.md` | **已落地**：`keybindings.json` 键位自定义（#177 T2：键串→动作；覆盖先行、默认表兜底；fail-closed） |
 | `config/decision.md` | **已落地**：决策模型段（decision-model：models.json `role: "decision"` + `decision.{model,high,mid,low}` 分层；旧 `jev` 段自动迁移；装配期 fail-open） |
 | `config/tasks-board.md` | **已落地**：看板 task 文件 Schema（agent-autonomy-loop S1：`.soxbot/tasks/T-xxxx.md` frontmatter 键 / 三轴词表 / ID 计数器 / acceptance 守卫；镜像自 `core/src/tasks/`） |
+| `config/custom-commands.md` | **已落地**：自定义斜杠命令（#173 M2 / F-3：markdown 即命令；`$ARGS`；优先级第三级） |
+| `config/hooks-json.md` | **已落地**：`hooks.json` 声明层（#173 M3 / F-4：6 事件域 + argv 形 command；fail-closed 定位到字段） |
+| `config/mcp-json.md` | **已落地**：`mcp.json` MCP server 声明（#173 M1：`servers.<name>.{path,args}`；name 值域；fail-closed） |
+| `config/tui-presentation.md` | **已落地**：TUI 呈现键（`tuiMode` / `fullscreenScrollbar` / `fullscreenWheelScrollLines` / `fullscreenCopyOnSelect` / `classifierModel`；#178 `/settings` 表对账） |
+| `messages/protocol-v1.md` | **已落地**：协议消息与事件 Schema v1（镜像自 `proto/`；ADR-005 决策 1） |
+| `protocol/README.md` | **已落地**：RPC 契约规格（agent core 集成面）总纲 |
+| `protocol/messages.md` | **已落地**：RPC 消息与事件逐条语义（`Envelope.oneof body` 65 成员锚点，`check-protocol-docs.sh` 对账） |
+| `protocol/errors.md` | **已落地**：`ErrorCode` 闭合 8 值语义 + 致命性 + 审批/队列时序 |
+| `protocol/intercom.md` | **已落地**：Intercom 会话发现面（ADR-033 M3：`RunAsk`/`RunHandover`/`AskReply` 等） |
 
 ## 硬性要求
 

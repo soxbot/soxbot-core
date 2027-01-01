@@ -2,7 +2,7 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据（六条）
+# 判据（七条）
 # ----
 # ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
 #    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
@@ -37,6 +37,13 @@
 #    `imageAutoResize`（实际是嵌套 `images.autoResize`）、`messages.md` 的 `Compacted`
 #    列了 `dropped_messages`（proto 无此字段）、`journal-message-v1.md` 的 `dataB64`
 #    （实际 `data_b64`）。白名单 `erDiagram`（mermaid 语法）。
+#
+# ⑦ **目录 README 清单覆盖率**（2027-01 追加）：含 >=1 个非 README `.md` 的
+#    `docs/**/README.md` 必须提到同目录每个 `.md` 文件名（排除 `docs/tasks` 台账目录
+#    与 `evidence*`）。
+#    理由：第 15 轮自查实测 4 处漏列（schema/README 漏 10 篇、product/README 漏
+#    `roadmap.md`、schema/protocol/README 漏 `intercom.md`、design/README 漏
+#    `e2e-walkthrough.md` 与 `eval-harness-design.md`）。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -333,6 +340,44 @@ print("__IDENT__%d__FILES__%d__" % (len(bad), len(files)))
 PYIDENT
 }
 
+# ⑦ 目录 README 的文档清单覆盖率（2027-01 追加）。
+#
+# 为什么：第 15 轮自查抓到三处「目录 README 的清单与同目录实际文件不一致」——
+#   `docs/schema/README.md` 漏列 10 篇且列出不存在的 `data-model.md`、
+#   `docs/design/product/README.md` 漏 `roadmap.md`、
+#   `docs/schema/protocol/README.md` 漏 `intercom.md`、
+#   `docs/design/README.md` 漏 `e2e-walkthrough.md` 与 `eval-harness-design.md`。
+# 判据：每个含 >=1 个非 README 的 `.md` 的 `docs/**/README.md`，其正文必须提到同目录
+#   每个 `.md` 文件名（README.md 自身除外）。
+# 排除：`docs/tasks/`（台账目录按设计不逐条列）；evidence 目录（无清单约定）。
+dir_readme_check() {
+  python3 - <<"PYDIRR"
+import glob, os, re
+root = os.environ.get("DOC_FLAGS_DIRREADME_ROOT", "docs")
+readmes = sorted(glob.glob(root + "/**/README.md", recursive=True))
+if not readmes:
+    print("__EMPTY_DIRREADME__")
+    raise SystemExit(2)
+bad = []
+scanned = 0
+for f in readmes:
+    d = os.path.dirname(f)
+    if d.endswith("docs/tasks") or "/evidence-" in d or d.endswith("/evidence"):
+        continue
+    actual = {p.split("/")[-1] for p in glob.glob(d + "/*.md")} - {"README.md"}
+    if not actual:
+        continue
+    scanned += 1
+    txt = open(f, encoding="utf-8", errors="ignore").read()
+    miss = sorted(actual - set(re.findall(r"([A-Za-z0-9._-]+\.md)", txt)))
+    for m in miss:
+        bad.append("%s 漏列 %s" % (f, m))
+for b in bad:
+    print("dirreadme: " + b)
+print("__DIRREADME__%d__SCANNED__%d__" % (len(bad), scanned))
+PYDIRR
+}
+
 run_check() { # $1 = args.rs 路径
   local kf tmp out rc violations nfiles nflags nhits count
   kf="$(mktemp -t docflags)"
@@ -466,6 +511,23 @@ run_check() { # $1 = args.rs 路径
     printf 'doc-flags: schema 文档标识符越界=%s（扫 %s 篇）\n' "${badidents:-0}" "${schemafiles:-?}"
   fi
 
+  # 目录 README 清单覆盖率（第七判据，见 dir_readme_check）。
+  local dirmiss=0 dirscanned=?
+  if [ "${DOC_FLAGS_SKIP_DIRREADME:-0}" != "1" ]; then
+    local dirout
+    dirout="$(dir_readme_check 2>&1)"
+    case "$dirout" in
+      *__EMPTY_DIRREADME__*) printf 'doc-flags: 未找到任何 docs/**/README.md → fail-closed\n'; return 2 ;;
+    esac
+    dirmiss="$(printf '%s\n' "$dirout" | sed -n 's/.*__DIRREADME__\([0-9]*\)__.*/\1/p' | head -1)"
+    dirscanned="$(printf '%s\n' "$dirout" | sed -n 's/.*__SCANNED__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${dirmiss:-0}" -gt 0 ]; then
+      printf 'doc-flags: 目录 README 漏列同目录文档（%s 处）：\n' "$dirmiss"
+      printf '%s\n' "$dirout" | grep '^dirreadme: ' | sed 's/^dirreadme: /  /'
+    fi
+    printf 'doc-flags: 目录 README 清单漏列=%s（扫 %s 篇）\n' "${dirmiss:-0}" "${dirscanned:-?}"
+  fi
+
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
   [ "${adrdead:-0}" -eq 0 ] || return 1
@@ -473,6 +535,7 @@ run_check() { # $1 = args.rs 路径
   [ "${badsubs:-0}" -eq 0 ] || return 1
   [ "${protorc:-0}" -eq 0 ] || return 1
   [ "${badidents:-0}" -eq 0 ] || return 1
+  [ "${dirmiss:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -617,7 +680,20 @@ if [ "$MODE" = "--self-negative" ]; then
     printf 'doc-flags 负例自检失效：真实标识符 eventCapacity 被误报\n%s\n' "$ident_neg"
     exit 1
   fi
-  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 均被检出；已知旗标/合法子命令/真实标识符不误报）\n'
+  # ⑫ 目录 README 清单判据的反假：在临时目录建一个「README 漏列同目录 md」的形态 ⇒ 必被检出。
+  #    用 `DOC_FLAGS_DIRREADME_ROOT` 把扫描根指向临时树（不碰真 docs/）。
+  dproot="$TMPD/dirreadme-probe"
+  mkdir -p "$dproot/sub"
+  printf '# R\n只有一句话\n' > "$dproot/sub/README.md"
+  printf '# A\n' > "$dproot/sub/alpha.md"
+  printf '# B\n' > "$dproot/sub/beta.md"
+  printf '# not listed: alpha\n' > "$dproot/sub/README.md"   # 只提 alpha ⇒ 漏 beta
+  dir_neg="$(DOC_FLAGS_DIRREADME_ROOT="$dproot" dir_readme_check 2>&1 || true)"
+  if ! printf '%s\n' "$dir_neg" | grep -q 'beta.md'; then
+    printf 'doc-flags 负例自检失效：目录 README 漏列却未被 dir_readme_check 检出\n%s\n' "$dir_neg"
+    exit 1
+  fi
+  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 + 目录 README 漏列 均被检出；已知旗标/合法子命令/真实标识符/已列文档不误报）\n'
   exit 0
 fi
 
