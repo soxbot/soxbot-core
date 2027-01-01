@@ -235,6 +235,17 @@ fi
 
 print_plan
 
+# ---------------------------------------------------------------- 自检（ADR-204）
+# 三态判定矩阵自检（16ms / 5 断言）：改判定矩阵而不跑它的自检，等于改完没有验证
+#   （同 ADR-201/203 族）。放在 --dry-run 之后：dry-run 声明「未执行任何门禁」，
+#   不该有副作用。可 `GATE_SELF_TEST=0` 关。
+if [ "${GATE_SELF_TEST:-1}" = "1" ]; then
+  if ! bash "${ROOT_DIR}/scripts/release-gate.sh" --self-test >&2; then
+    printf 'ERROR: release-gate.sh 自检失败（判定矩阵退化）→ fail-closed\n' >&2
+    exit 1
+  fi
+fi
+
 # ---------------------------------------------------------------- 1 PREFLIGHT
 printf '\n===== 1 PREFLIGHT =====\n'
 if [ "${ALLOW_DIRTY}" -eq 1 ]; then
