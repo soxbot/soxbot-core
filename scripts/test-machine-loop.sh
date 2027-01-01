@@ -93,6 +93,11 @@ run_round() { # $1=轮次号
   local round="${1}" stamp log head rc_gate rc_neg verdict dirty
   stamp="$(date +%Y%m%d-%H%M%S)"
   log="$(log_path_for "${stamp}")"
+  # 同秒两次调用会撞名（`tee` 覆盖旧日志）⇒ 撞了加 `-r<round>`（ADR-207）。
+  #   真实循环间隔 600s 不会撞；但人工连跑两次 `--once` 会（实测踩到）。
+  if [ -e "${log}" ]; then
+    log="${LOG_DIR}/${stamp}-r${round}-run.log"
+  fi
 
   if [ "${DRY}" -eq 1 ]; then
     printf 'DRY-RUN: git fetch（%s）→ checkout %s → gate.sh all → negative-tests.sh\n' \
@@ -119,6 +124,18 @@ run_round() { # $1=轮次号
     fi
     head="$(git rev-parse --short HEAD 2>/dev/null || printf 'unknown')"
     printf 'HEAD=%s ref=%s\n' "${head}" "${REF}"
+
+    # ★ 同 HEAD 已 PASS ⇒ 跳过（ADR-207）：HEAD 未变就重跑一次全量是纯浪费
+    #   （实测 round 4/8/9 三次对同一 head 的 gate.sh all：每轮约 20 分钟 + 150G
+    #   target 的 IO）。判据 = 历史日志里存在「head 相同 且 verdict=PASS」的摘要。
+    #   注意：**只看 PASS**——若上次是 FAIL，同 HEAD 必须重跑（要复现失败）。
+    if grep -h '^TEST-MACHINE SUMMARY ' "${LOG_DIR}"/*.log 2>/dev/null \
+      | grep -F "head=${head} " | grep -q 'verdict=PASS'; then
+      printf 'SKIPPED: head=%s 已有 verdict=PASS 的历史轮次 ⇒ 同 HEAD 不重跑（ADR-207）\n' "${head}"
+      printf 'TEST-MACHINE SUMMARY round=%s head=%s gate_all=SKIPPED negative=SKIPPED verdict=SKIPPED\n' \
+        "${round}" "${head}"
+      return 0
+    fi
 
     bash "${SCRIPT_DIR}/gate.sh" all 2>&1
     rc_gate=$?
