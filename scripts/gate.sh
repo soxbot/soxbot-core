@@ -1127,7 +1127,13 @@ probe_mapping() {
 }
 
 run_mapping() {
-  bash "${SCRIPT_DIR}/check-ac-tc-mapping.sh"
+  bash "${SCRIPT_DIR}/check-ac-tc-mapping.sh" || return 1
+  # R3 反假守卫（ADR-201）：注释写「负例自检必跑」但此前**没有任何自动路径调它**
+  #   ⇒ 判定通过后补跑 `--self-negative`（秒级），否则判据可以退化成恒真而不被发觉。
+  #   开关 `GATE_SELF_TEST`：默认 1（gate.sh all / 单门禁都跑）；
+  #   轻轨按 classify 只在「判据脚本自身改动」时置 1（见 classify-change.sh）。
+  [ "${GATE_SELF_TEST:-1}" = "1" ] || return 0
+  bash "${SCRIPT_DIR}/check-ac-tc-mapping.sh" --self-negative
 }
 
 probe_i18n() {
@@ -1141,7 +1147,11 @@ probe_i18n() {
 }
 
 run_i18n() {
-  python3 "${SCRIPT_DIR}/check-i18n-hardcoded.py"
+  python3 "${SCRIPT_DIR}/check-i18n-hardcoded.py" || return 1
+  # R3 反假守卫（ADR-201）：同 run_mapping——此前 `--self-test` 被标注「必跑」但无人调。
+  #   ⚠ 自检耗时 ~30s（主判定也 ~30s）⇒ 默认 1，但轻轨仅在判据脚本自身改动时置 1。
+  [ "${GATE_SELF_TEST:-1}" = "1" ] || return 0
+  python3 "${SCRIPT_DIR}/check-i18n-hardcoded.py" --self-test
 }
 
 execute_gate() {

@@ -101,3 +101,10 @@ grep -q "ApprovalStack::new" "$RUN_RS" \
 pass "⑥ 已删除开关的接线未回潮（run.rs 走 ApprovalStack::new）"
 
 echo "check-lane-c: 全部断言通过"
+
+# R3 反假守卫（ADR-201）：判定通过后补跑自检——此前 `--self-negative` 只写在注释里，
+#   没有任何自动路径调它 ⇒ 判据可以退化成恒真而无人发觉。
+#   `GATE_SELF_TEST=0` 可关；默认开（自检 35ms）。
+if [ "${GATE_SELF_TEST:-1}" = "1" ]; then
+  bash "$0" --self-negative || exit 1
+fi

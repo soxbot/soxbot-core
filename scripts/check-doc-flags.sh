@@ -941,4 +941,11 @@ if [ "$MODE" = "--report" ]; then
   exit 0
 fi
 
-run_check "$ARGS_RS"
+run_check "$ARGS_RS" || exit $?
+# R3 反假守卫（ADR-201）：判定通过后补跑负例自检——此前 `--self-negative` 只写在注释里，
+#   没有任何自动路径调它 ⇒ 判据可以退化成恒真而无人发觉。
+#   `GATE_SELF_TEST=0` 可关；默认开（自检 ~5s）。
+if [ "${GATE_SELF_TEST:-1}" = "1" ]; then
+  bash "$0" --self-negative || exit 1
+fi
+exit 0

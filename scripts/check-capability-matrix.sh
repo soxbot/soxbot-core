@@ -178,4 +178,11 @@ if [ "${1:-}" = "--self-negative" ]; then
   exit $?
 fi
 
-run_check "${REGISTRY}"
+run_check "${REGISTRY}" || exit $?
+# R3 反假守卫（ADR-201）：判定通过后补跑自检——此前 `--self-negative` 只写在注释里，
+#   没有任何自动路径调它 ⇒ 判据可以退化成恒真而无人发觉。
+#   `GATE_SELF_TEST=0` 可关（供快速迭代）；默认开（自检 0.2s）。
+if [ "${GATE_SELF_TEST:-1}" = "1" ]; then
+  self_negative || exit 1
+fi
+exit 0
