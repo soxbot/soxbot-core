@@ -382,8 +382,10 @@ gates_for_path() {
   crates/* | proto/* | tests/* | Cargo.toml | Cargo.lock) acc="${acc} scoped" ;;
   esac
   # i18n（Epic #169 T2）：crate 源码变更即扫裸中文棘轮（proto/tests/Cargo.toml 不含界面文案）。
+  #   判据自身的实现脚本也挂（ADR-199）：`check-i18n-hardcoded.py` 改动时不跑判据，
+  #   等于改完没有任何验证（同 doc-flags 族 ADR-198、capability-matrix 先例）。
   case "${path}" in
-  crates/*) acc="${acc} i18n" ;;
+  crates/* | scripts/check-i18n-hardcoded.py) acc="${acc} i18n" ;;
   esac
   case "${path}" in
   proto/* | crates/protocol/* | crates/protocol/tests/conformance/*) acc="${acc} conformance" ;;
@@ -398,8 +400,12 @@ gates_for_path() {
   scripts/*) acc="${acc} locale-robust" ;;
   *.sh) acc="${acc} locale-robust" ;;
   esac
+  # standard 的判定脚本与映射表也挂（ADR-199）：改漂移检查/映射表时不跑 standard，
+  #   等于「改了判据没有验证」（同 doc-flags 族 ADR-198）。
   case "${path}" in
-  docs/agents/* | .pi/agents/* | AGENTS.md) acc="${acc} standard" ;;
+  docs/agents/* | .pi/agents/* | AGENTS.md | scripts/check-standard-drift.sh | scripts/standard-map.txt | scripts/check-no-global-writes.sh)
+    acc="${acc} standard"
+    ;;
   esac
   case "${path}" in
   # capability-matrix（Epic #202 #203）：注册表/命令面/矩阵脚本任一变更 ⇒ 双面覆盖矩阵必跑。
@@ -409,8 +415,8 @@ gates_for_path() {
     ;;  esac
   case "${path}" in
   # check-lane-c（#217 S6）：审批核心面（Lane C 判定 + 闸门）任一变更 ⇒ Lane C 门禁必跑。
-  #   不进 GATES_ALL（同 capability-matrix 先例）；只盯 tools/ 目录，不扩大触发面。
-  crates/core/src/tools/*) acc="${acc} check-lane-c" ;;
+  #   不进 GATES_ALL（同 capability-matrix 先例）；只盯 tools/ 目录 + 判据脚本自身（ADR-199）。
+  crates/core/src/tools/* | scripts/check-lane-c.sh) acc="${acc} check-lane-c" ;;
   esac
   case "${path}" in
   # doc-flags（业主 2026-12）：文档履约面——文档里 `soxbot <flag>` 的承诺必须真存在。
@@ -710,6 +716,11 @@ assert_case '⑪b sync-standard.sh 选中 doc-flags（ADR-195 第十判据）' '
 assert_case '⑪c crates/*/Cargo.toml 选中 doc-flags（ADR-194 第九判据）' 'crates/core/Cargo.toml' '0' 'scoped,ci-check,i18n,doc-flags' '1'
 assert_case '⑪d doc-flags 判据实现脚本选中 doc-flags（ADR-198）' 'scripts/check-doc-flags.sh' '1' 'locale-robust,ci-check,doc-flags' '1'
 assert_case '⑪e 协议/威胁矩阵判据体选中 doc-flags（ADR-198）' 'scripts/check-protocol-docs.sh' '1' 'locale-robust,ci-check,doc-flags' '1'
+# ⑪f～⑪h：其余条件门禁的「判据实现脚本」也必须在各自触发面内（ADR-199）——
+#   否则改判据自身时不跑判据，改完没有任何验证（同 doc-flags 族 ADR-198）。
+assert_case '⑪f i18n 判据脚本选中 i18n（ADR-199）' 'scripts/check-i18n-hardcoded.py' '0' 'locale-robust,ci-check,i18n' '1'
+assert_case '⑪g standard 漂移检查脚本选中 standard（ADR-199）' 'scripts/check-standard-drift.sh' '1' 'locale-robust,standard,ci-check' '1'
+assert_case '⑪h check-lane-c 判据脚本选中 check-lane-c（ADR-199）' 'scripts/check-lane-c.sh' '1' 'locale-robust,ci-check,check-lane-c' '1'
 # ⑫～⑭：`pub use` 重导出面（ADR-073）——子目录 `mod.rs` / 顶层 `src/mod.rs` 都算公开面；
 #   普通 `src/foo.rs` 不算（与 `lib.rs` 同一模式族的既有边界；`foo.rs` 内的 `pub use` 仍漏，见 ADR-073）。
 assert_case '⑫子目录 mod.rs 判契约面' 'crates/core/src/prompt/mod.rs' '1' 'scoped,ci-check,i18n' '1'
