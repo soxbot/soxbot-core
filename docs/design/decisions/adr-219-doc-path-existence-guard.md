@@ -47,3 +47,17 @@ ADR-218 抓到 **`check-eval-thresholds.sh` 被三处引用却根本不存在** 
   ADR-218 那三处里 `evals/src/main.rs` 的「脚本面另有机械断言」才没被这条判据抓到）。
 - 与其它 10 条判据一样挂在 `check-doc-flags.sh`（**不新增门禁**，`GATES_ALL` 与
   `EXPECTED_GATE_COUNT=11` 一字未改）。
+
+## 5. 触发面补全（同轮）
+
+新判据的输入是「文档散文里承诺的路径**是否存在**」⇒ **删除/改名一个脚本**正是它的失败面。
+实测改前：`classify --files scripts/check-eval-thresholds.sh` ⇒ `locale-robust,ci-check`
+（**不含 doc-flags**）⇒ 删了脚本也不会跑该判据（同 ADR-196/197/198 那一族的缺口）。
+
+**改法**：`classify-change.sh` 的 doc-flags 触发面加 **`scripts/*`**（全体）；
+连带更新 6 条 self-test 期望值（`⑤scripts 面`、`⑦清单内 glob`、`⑪f/⑪g/⑪h/⑪i`——它们
+原先断言「scripts 面只得 locale-robust」），并新增断言 **⑪j**（任意 scripts 脚本挂
+doc-flags）。self-test **36 → 37 条全过**。
+
+**成本**：doc-flags 主判定实测 **1.1s**（`GATE_SELF_TEST=0`）⇒ 改脚本时多跑一个秒级门禁，
+可接受（而它挡的是「删脚本忘改文档」这类无法靠单测发现的缺陷）。

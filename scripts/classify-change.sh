@@ -435,7 +435,10 @@ gates_for_path() {
   #   `check-protocol-docs.sh`（第五判据的判定体）、`check-threat-matrix.sh`（第十判据
   #   的判定体）——改判据本身时不跑判据，等于改完没有验证（同 capability-matrix 先例：
   #   它的触发面本来就含 `scripts/check-capability-matrix.sh`）。
-  *.md | crates/cli/src/args.rs | proto/* | scripts/sync-standard.sh | crates/*/Cargo.toml | Cargo.toml | scripts/check-doc-flags.sh | scripts/check-protocol-docs.sh | scripts/check-threat-matrix.sh) acc="${acc} doc-flags" ;;
+  #   **scripts/* 全体**也挂（ADR-219 第十一判据）：该判据查「文档散文里承诺的
+  #   `scripts/…`/`evals/…`/`bench/…` 路径是否**存在**」⇒ **删除/改名一个脚本**
+  #   正是它的失败面（只删脚本不改 md 时，不挂就等于漏掉一半触发面）。
+  *.md | crates/cli/src/args.rs | proto/* | scripts/sync-standard.sh | crates/*/Cargo.toml | Cargo.toml | scripts/check-doc-flags.sh | scripts/check-protocol-docs.sh | scripts/check-threat-matrix.sh | scripts/*) acc="${acc} doc-flags" ;;
   esac
   printf '%s' "${acc}" | tr -s ' ' | sed 's/^ //; s/ $//'
 }
@@ -709,10 +712,10 @@ assert_case '①清单内（proto）' 'proto/soxbot/v1/common.proto' '1' 'scoped
 assert_case '②清单外（crate 源码）' 'crates/core/src/foo.rs' '0' 'scoped,ci-check,i18n' '1'
 assert_case '③纯文档' 'docs/design/README.md' '0' 'ci-check,doc-flags' '1'
 assert_case '④无改动' '' '0' 'none' '0'
-assert_case '⑤scripts 面（#89）' 'scripts/foo.sh' '0' 'locale-robust,ci-check' '1'
+assert_case '⑤scripts 面（#89）' 'scripts/foo.sh' '0' 'locale-robust,ci-check,doc-flags' '1'
 # ⑥⑦：**含 `*` 的敏感面模式**（Issue #127）——引号化 pattern 会使这两例全灭。
 assert_case '⑥清单内（glob 路径 crates/*/src/lib.rs）' 'crates/cli/src/lib.rs' '1' 'scoped,ci-check,i18n' '1'
-assert_case '⑦清单内（glob 路径 scripts/check-*.sh）' 'scripts/check-foo.sh' '1' 'locale-robust,ci-check' '1'
+assert_case '⑦清单内（glob 路径 scripts/check-*.sh）' 'scripts/check-foo.sh' '1' 'locale-robust,ci-check,doc-flags' '1'
 # ⑧⑨：check-lane-c 条件触发（#217 S6 / TC-LCC-6-1~6-2）——审批核心面选中，其他目录不扩大。
 assert_case '⑧审批核心面（tools/）选中 check-lane-c' 'crates/core/src/tools/approval.rs' '0' 'scoped,ci-check,i18n,check-lane-c' '1'
 assert_case '⑨非审批面（agent/）不选 check-lane-c' 'crates/core/src/agent/run.rs' '0' 'scoped,ci-check,i18n' '1'
@@ -726,11 +729,14 @@ assert_case '⑪d doc-flags 判据实现脚本选中 doc-flags（ADR-198）' 'sc
 assert_case '⑪e 协议/威胁矩阵判据体选中 doc-flags（ADR-198）' 'scripts/check-protocol-docs.sh' '1' 'locale-robust,ci-check,doc-flags' '1'
 # ⑪f～⑪h：其余条件门禁的「判据实现脚本」也必须在各自触发面内（ADR-199）——
 #   否则改判据自身时不跑判据，改完没有任何验证（同 doc-flags 族 ADR-198）。
-assert_case '⑪f i18n 判据脚本选中 i18n（ADR-199）' 'scripts/check-i18n-hardcoded.py' '0' 'locale-robust,ci-check,i18n' '1'
-assert_case '⑪g standard 漂移检查脚本选中 standard（ADR-199）' 'scripts/check-standard-drift.sh' '1' 'locale-robust,standard,ci-check' '1'
-assert_case '⑪h check-lane-c 判据脚本选中 check-lane-c（ADR-199）' 'scripts/check-lane-c.sh' '1' 'locale-robust,ci-check,check-lane-c' '1'
+assert_case '⑪f i18n 判据脚本选中 i18n（ADR-199）' 'scripts/check-i18n-hardcoded.py' '0' 'locale-robust,ci-check,i18n,doc-flags' '1'
+assert_case '⑪g standard 漂移检查脚本选中 standard（ADR-199）' 'scripts/check-standard-drift.sh' '1' 'locale-robust,standard,ci-check,doc-flags' '1'
+assert_case '⑪h check-lane-c 判据脚本选中 check-lane-c（ADR-199）' 'scripts/check-lane-c.sh' '1' 'locale-robust,ci-check,check-lane-c,doc-flags' '1'
 # ⑪i：`scoped` 判据自身的实现脚本（ADR-200）——改它时不跑 scoped 等于无验证。
-assert_case '⑪i scoped 判据脚本选中 scoped（ADR-200）' 'scripts/test-scoped.sh' '0' 'scoped,locale-robust,ci-check' '1'
+assert_case '⑪i scoped 判据脚本选中 scoped（ADR-200）' 'scripts/test-scoped.sh' '0' 'scoped,locale-robust,ci-check,doc-flags' '1'
+# ⑪j：**scripts/* 全体**挂 doc-flags（ADR-219 第十一判据）——该判据查「文档散文里承诺的
+#   scripts/…/evals/…/bench/… 路径是否存在」⇒ **删除/改名一个脚本**正是它的失败面。
+assert_case '⑪j 任意 scripts 脚本挂 doc-flags（ADR-219）' 'scripts/check-eval-thresholds.sh' '1' 'locale-robust,ci-check,doc-flags' '1'
 # ⑫～⑭：`pub use` 重导出面（ADR-073）——子目录 `mod.rs` / 顶层 `src/mod.rs` 都算公开面；
 #   普通 `src/foo.rs` 不算（与 `lib.rs` 同一模式族的既有边界；`foo.rs` 内的 `pub use` 仍漏，见 ADR-073）。
 assert_case '⑫子目录 mod.rs 判契约面' 'crates/core/src/prompt/mod.rs' '1' 'scoped,ci-check,i18n' '1'
