@@ -71,6 +71,19 @@ ADR-223 修了「`sb.push(提示)` 后立刻 `break 'outer` ⇒ 提示永不上�
 
 `soxbot-cli --lib` **724 → 725 passed**。
 
-**仍缺的一处**：`is_exit` 那条（8338，成功路径）**没有确定性测试** —— 它本来就是
-ADR-223 的原始 flaky（`frames=7`）；要确定性覆盖需让 handoff **成功**且**在下一轮前
-完成**，得控制线程时序（未做，留作已知边界）。
+## 6. 第三处 `pending_exit` 的确定性测试（同轮补齐，三处齐）
+
+**`s2_exit_handoff_success_prompt_is_painted`** —— `is_exit`（8338，**成功路径**）那条，
+也就是 ADR-223 的**原始 flaky**（测试机 round 1 `frames=7`）：
+
+- 用**局部 mock provider**（`TcpListener` + canned SSE，同 `s2_exit_gate_blocks_…` 的写法）
+  让 `handoff_now` **真的成功** ⇒ `write_handoff` 产 `TaskHandoffWritten` ⇒ `is_exit` ⇒ `pending_exit`；
+- 断言**活动区帧**含「交接摘要已写入 task」。
+
+**双向验证**：修后 **1 passed**；**回退 8338 的 `pending_exit`**（改回 `break 'outer`）
+⇒ **立刻红**：`成功路径的提示也必须上屏（活动区帧，ADR-223）；frames=9` · rc=101。
+
+`soxbot-cli --lib` **725 → 726 passed**。
+
+⇒ **三处 `pending_exit` 全部有确定性回归测试**（Esc / Abandon / 成功路径），
+每条都做过「回退必红」验证。ADR-223 的 flaky 不再靠时序暴露。

@@ -28377,6 +28377,112 @@ data: [DONE]\n\n";
             backend.frames.lock().unwrap().len()
         );
     }
+
+    /// **#223（ADR-223）第三处 `pending_exit` 的确定性回归**：**成功路径**
+    /// （`is_exit`，8338）也要把「交接摘要已写入 task …」提示上屏。
+    ///
+    /// 这条正是 ADR-223 的**原始 flaky**（测试机 round 1 `frames=7`）：成功路径靠
+    /// `ExitDecision::Start` 的 `continue` 顺带渲染，只有 handoff **在下一轮前完成**
+    /// 才暴露。这里用**局部 mock provider** 让 handoff 真的成功（而不是无 provider 失败），
+    /// 断言**活动区帧**里有成功文案。
+    #[test]
+    fn s2_exit_handoff_success_prompt_is_painted() {
+        use std::io::{Read as _, Write as _};
+        let _g = crate::tui_style::test_lock_globals();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = accept_with_retry(|| listener.accept()).expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            let mut n = 1usize;
+            while n > 0 && !(buf.len() > 200 && buf.windows(4).any(|w| w == b"\r\n\r\n")) {
+                n = sock.read(&mut tmp).unwrap_or(0);
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"## Anchored\\n- T-0001 退出交接\\n## Done\\n- 完成\\n## Remaining\\n- None\\n## Next\\n- 提交\"},\"finish_reason\":\"stop\"}]}\n\n\
+data: [DONE]\n\n";
+            let _ = sock.write_all(sse.as_bytes());
+            let _ = sock.flush();
+        });
+        let (config, paths, _workspace, info, _deps_tmp) = deps();
+        std::fs::write(
+            paths.root().join("models.json"),
+            format!(
+                r#"{{"providers":{{"jingyuan":{{"api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1","models":{{"glm-5.3":{{"contextWindow":32000,"maxTokens":4096}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let sessions =
+            soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+                .expect("开库");
+        let meta = sessions.create_session("成功交接").expect("建会话");
+        sessions
+            .append_message(
+                &meta.id,
+                soxbot_core::session::model::Role::Assistant,
+                "退出前必出摘要",
+            )
+            .expect("写历史");
+        drop(sessions);
+        let ws = tempfile::tempdir().unwrap();
+        let store = soxbot_core::tasks::TaskStore::at_workspace(ws.path());
+        let t = store
+            .create(
+                "退出交接",
+                soxbot_core::tasks::model::TaskType::Feature,
+                vec![],
+                None,
+                vec![],
+            )
+            .expect("T-0001 就绪");
+        store.anchor(&t.id, &meta.id).expect("锚定");
+        let keys: Vec<Key> = text_keys("/quit").into_iter().chain([Key::Enter]).collect();
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let sid = meta.id.clone();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _c, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: sid.clone(),
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(Some(meta.id.clone()))),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            std::sync::Arc::from(ws.path().to_path_buf()),
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit, "摘要写盘后应放行退出");
+        assert!(
+            backend.frames_only_contain("交接摘要已写入 task"),
+            "成功路径的提示也必须上屏（活动区帧，ADR-223）；frames={:?}",
+            backend.frames.lock().unwrap().len()
+        );
+        server.join().expect("mock");
+    }
 }
 // ── #124 CLI-4：会话面旗的消费侧（`SessionPlan` → 实际要跑的会话）────────────────
 //
