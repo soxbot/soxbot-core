@@ -63,8 +63,10 @@
 #    理由：TC-26 整段在**开源检出**被 `na` 掉，而它校验的 `threat-matrix.md` 与
 #    `sync-standard.sh` 都是在库文件 ⇒ 开源检出上无人拦（ADR-189/193 未尽事项）。
 #
-# ⑪ **文档承诺的脚本路径必须存在**（2027-01 追加）：已跟踪 `*.md` 的**散文**里出现
-#    `scripts/…` / `evals/…` / `bench/…` 的 `.sh`/`.py`/`.rs`/`.json` 路径 ⇒ 该文件必须存在。
+# ⑪ **文档承诺的路径必须存在**（2027-01 追加）：已跟踪 `*.md` 的**散文**里出现
+#    `scripts/…`/`evals/…`/`bench/…`/`crates/…`/`docs/…`/`proto/…`/`tests/…` 的
+#    `.sh`/`.py`/`.rs`/`.json`/`.md`/`.proto`/`.toml`/`.txt`/`.yml` 路径 ⇒ 该文件必须存在。
+#    （ADR-219 §4 原只覆盖 3 前缀 4 后缀；ADR-221 扩到 7 前缀 9 后缀——实测 0 违规）
 #    ★ 必须先剥 fenced code block 与行内 code span（那里面是示例/命令，如
 #    `scripts/foo.sh`）—— 实测不剥会误报 2 个占位名。
 #    理由：ADR-218 抓到 `check-eval-thresholds.sh` 被**三处**引用却根本不存在
@@ -537,7 +539,7 @@ files = subprocess.run(["git", "ls-files", "*.md"], capture_output=True, text=Tr
 if not files:
     print("__EMPTY_DOCPATH__")
     raise SystemExit(2)
-pat = re.compile(r"(?<![\w/.-])(scripts|evals|bench)/[A-Za-z0-9_./-]+\.(sh|py|rs|json)")
+pat = re.compile(r"(?<![\w/.-])(scripts|evals|bench|crates|docs|proto|tests)/[A-Za-z0-9_./-]+\.(sh|py|rs|json|md|proto|toml|txt|yml)")
 extra = [x for x in os.environ.get("DOC_FLAGS_DOCPATH_EXTRA", "").split(os.pathsep) if x]
 missing = {}
 for f in files + extra:
