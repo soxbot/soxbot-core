@@ -11,12 +11,14 @@
 #   nohup / tmux / launchd），仓库内不新增任何自动化平台配置。
 #
 # 用法：
-#   scripts/test-machine-loop.sh [--once] [--interval SEC] [--ref REF] [--no-fetch] [--dry-run]
+#   scripts/test-machine-loop.sh [--once] [--interval SEC] [--ref REF] [--no-fetch] [--dry-run] [--daemon]
 #     --once        只跑一轮（默认：无限循环）
 #     --interval N  两轮之间的休眠秒数（默认 600）
 #     --ref REF     轮询的分支/引用（默认 main）
 #     --no-fetch    不执行 git fetch（离线 / 只测当前 HEAD）
 #     --dry-run     只打印「会跑什么」，不执行
+#     --daemon      以脱离形态启动（setsid + 三 fd 重定向 + pidfile），启动后立即返回
+#                   —— 避免 `nohup … &` 那样让调用方一直等 stdout 管道（ADR-215）
 #
 # 每轮做三件事（全部只读仓库，只写 target/test-machine/）：
 #   ① 可选 `git fetch` + 切到 --ref（脏树则跳过并记 SKIPPED，不覆盖本地改动）；
@@ -39,9 +41,14 @@ INTERVAL=600
 REF="main"
 DO_FETCH=1
 DRY=0
+DAEMON=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+  --daemon)
+    DAEMON=1
+    shift
+    ;;
   --once)
     ONCE=1
     shift
@@ -186,6 +193,72 @@ run_round() { # $1=轮次号
 if [ "${ONCE}" -eq 1 ]; then
   run_round 1
   exit $?
+fi
+
+# ── `--daemon`：真正脱离调用方（ADR-215）──────────────────────────────────────
+#
+# 【为什么】此前启动循环用 `sh -c 'nohup bash scripts/test-machine-loop.sh … &'`：
+#   `nohup … &` **没有两层脱离** —— 循环体仍是 `sh -c` 的子进程，而 macOS 的
+#   `/bin/sh` 在退出前会一直等它 ⇒ `sh -c` 不退出 ⇒ 它仍持有调用方的 **stdout 管道**
+#   ⇒ 调用方（Agent 的工具壳）等 EOF，**挂了 2 小时**（实测，pid 50201 存活 2h00m）。
+#   `nohup` 只挡 SIGHUP，不解决「父壳等子进程」与「子进程持有 fd 1/2」。
+#
+# 做法：`setsid` 起一个**新会话**（脱离控制终端与进程组）＋ `nohup`（挡 SIGHUP）
+#   ＋ **三个 fd 全部重定向**（0/1/2 → /dev/null 或日志）⇒ 调用方立刻能收 EOF。
+#   写 pidfile → 运维可 `kill -TERM $(cat …)`。
+# 幂等：已有存活 pidfile ⇒ 拒绝再起（避免两条循环抢同一个 target/ 与工作树）。
+if [ "${DAEMON}" -eq 1 ]; then
+  if [ "${DRY}" -eq 1 ]; then
+    printf 'DRY-RUN: --daemon 会 setsid 脱离并写 pidfile %s/test-machine.pid\n' "${LOG_DIR}"
+    exit 0
+  fi
+  PID_FILE="${LOG_DIR}/test-machine.pid"
+  OUT_FILE="${LOG_DIR}/test-machine.out"
+  if [ -f "${PID_FILE}" ]; then
+    old_pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
+    if [ -n "${old_pid}" ] && kill -0 "${old_pid}" 2>/dev/null; then
+      printf 'test-machine: 已在运行（pid=%s，pidfile=%s）\n' "${old_pid}" "${PID_FILE}" >&2
+      exit 2
+    fi
+  fi
+  # 重新以 daemon 形态 exec 自己（不带 --daemon，免递归）；先彻底脱离调用方的 fd。
+  #   `setsid` 在 macOS 内置（/usr/bin/setsid 自 Catalina 起）；缺失时回落 `nohup` + `&`
+  #   （此时仍重定向三 fd ⇒ 调用方不会挂，只是可能跟调用方同会话）。
+  #
+  # ★ 子进程参数**从解析后的变量重建**（不是 `"$@"`）—— 参数已被 shift 消费干净，
+  #   直接传 `"$@"` 会得到一个无参数的子进程（丢 --interval/--ref/--no-fetch）。
+  #   ★ 不用数组追加（`arr+=(x)` 是 bash 4 特性）—— 本仓要求 bash 3.2 兼容。
+  child_args=""
+  [ "${INTERVAL}" != "600" ] && child_args="${child_args} --interval ${INTERVAL}"
+  [ "${REF}" != "main" ] && child_args="${child_args} --ref ${REF}"
+  [ "${DO_FETCH}" -eq 0 ] && child_args="${child_args} --no-fetch"
+  reap_and_launch() {
+    local how="nohup"
+    command -v setsid >/dev/null 2>&1 && how="setsid"
+    if [ "${how}" = "nohup" ] && command -v python3 >/dev/null 2>&1; then
+      how="python3"
+    fi
+    if [ "${how}" = "setsid" ]; then
+      # shellcheck disable=SC2086
+      setsid nohup "$0" $1 </dev/null >"${OUT_FILE}" 2>&1 &
+    elif [ "${how}" = "python3" ]; then
+      # macOS 无 setsid 命令：用 python3 的 os.setsid() 起**新会话**再 exec 自己。
+      # 不这么做的话 daemon 留在调用方的进程组里 —— 调用方整组终止（超时包装就是
+      # 这么干的）会把 daemon 一起带走（实测 setsid=0 时 pgid 仍是父壳的）。
+      # python3 也用不上 ⇒ 退到纯 nohup（仍重定向三 fd，调用方不会挂）。
+      # shellcheck disable=SC2086
+      python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+        "$0" $1 </dev/null >"${OUT_FILE}" 2>&1 &
+    else
+      # shellcheck disable=SC2086
+      nohup "$0" $1 </dev/null >"${OUT_FILE}" 2>&1 &
+    fi
+    printf '%s\n' "$!" >"${PID_FILE}"
+    printf 'test-machine: 已脱离启动 pid=%s（方式=%s；输出 %s；pidfile %s）\n' \
+      "$!" "${how}" "${OUT_FILE}" "${PID_FILE}"
+  }
+  reap_and_launch "${child_args}"
+  exit 0
 fi
 
 printf 'test-machine: 循环启动（ref=%s interval=%ss 日志 %s）\n' "${REF}" "${INTERVAL}" "${LOG_DIR}"
