@@ -8,7 +8,7 @@
 
 `docs/principles/red-lines.md`（入库，2026-09-13，**标准同步映射第 9 行**）被项目根 `AGENTS.md` 引用为
 
-> 判定证据与展开：[red-lines.md](docs/principles/red-lines.md)
+> 判定证据与展开：`docs/principles/red-lines.md`
 
 但它的 **§1 流程红线 R1–R13** 与 `AGENTS.md` §4 现行的 **R1–R6** 是**两套完全不同的编号**，且多条与现行双轨模型直接冲突：
 

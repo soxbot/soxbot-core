@@ -2,7 +2,7 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据（七条）
+# 判据（八条）
 # ----
 # ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
 #    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
@@ -44,6 +44,13 @@
 #    理由：第 15 轮自查实测 4 处漏列（schema/README 漏 10 篇、product/README 漏
 #    `roadmap.md`、schema/protocol/README 漏 `intercom.md`、design/README 漏
 #    `e2e-walkthrough.md` 与 `eval-harness-design.md`）。
+#
+# ⑧ **self-sha256 自锚完整性**（2027-01 追加）：含 `self-sha256 = <64hex>` 的已跟踪 md，
+#    按 threat-matrix.md §2 第 7 条的同一算法（把该行 64 位 hex 换 64 个 0 后对全文算
+#    SHA-256）必须等于原值。
+#    理由：实测 e977752b（2026-12-27）追加 §5 却没重算自锚 ⇒ MISMATCH；而固化该判定的
+#    `negative-tests.sh` TC-26 整段被开源检出守卫（INTERNAL_DOCS_PRESENT=0）na 掉 ⇒
+#    自锚在开源检出上无人拦。挪到本门禁后轻轨也能拦。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -378,6 +385,52 @@ print("__DIRREADME__%d__SCANNED__%d__" % (len(bad), scanned))
 PYDIRR
 }
 
+# ⑧ 自校验锚（`self-sha256`）的完整性（2027-01 追加）。
+#
+# 为什么：`docs/principles/threat-matrix.md` §1 有 `self-sha256 = <64hex>` 自锚
+#   （§2 第 7 条：把该行 64 位十六进制替换为 64 个 `0` 后对全文算 SHA-256 必须等于原值）。
+#   实测 e977752b（2026-12-27）追加 §5 内容却**没重算自锚** ⇒ MISMATCH。
+#   而固化了该判定的 `negative-tests.sh` TC-26 整段被**开源检出守卫**（`INTERNAL_DOCS_PRESENT=0`）
+#   `na` 掉 ⇒ 实测测试机 negative 日志 grep 不到 TC-26 ⇒ 自锚在开源检出上**无人拦**。
+#   故把它挪到本门禁（`doc-flags` 在轻轨/开源检出都跑）。
+# 判据：每个含 `self-sha256 = <64hex>` 的已跟踪 md，按同算法复算必须相等；
+#   无此类文件 ⇒ 不报（不 fail-closed 说「必须存在」——它只是一条可选自锚）。
+self_anchor_check() {
+  python3 - <<"PYSELF"
+import hashlib, os, re, subprocess
+out = subprocess.run(["git", "ls-files", "*.md"], capture_output=True, text=True).stdout.split()
+out = out + [x for x in os.environ.get("DOC_FLAGS_SELFANCHOR_EXTRA", "").split(os.pathsep) if x]
+if not out:
+    print("__EMPTY_SELFANCHOR__")
+    raise SystemExit(2)
+pat = re.compile(r"self-sha256 = ([0-9a-f]{64})")
+bad = []
+checked = 0
+for f in out:
+    try:
+        t = open(f, encoding="utf-8", errors="ignore").read()
+    except OSError:
+        continue
+    m = pat.search(t)
+    if not m:
+        continue
+    checked += 1
+    claim = m.group(1)
+    # 与 §2 第 7 条同算法：仅把该行的 64 位 hex 换成 64 个 0（按行 sed 等价）。
+    lines = t.split("\n")
+    t2 = "\n".join(
+        ln.replace(claim, "0" * 64) if "self-sha256 = " in ln and claim in ln else ln
+        for ln in lines
+    )
+    calc = hashlib.sha256(t2.encode("utf-8")).hexdigest()
+    if calc != claim:
+        bad.append("%s: declared=%s computed=%s" % (f, claim[:12], calc[:12]))
+for b in bad:
+    print("selfanchor: " + b)
+print("__SELFANCHOR__%d__CHECKED__%d__" % (len(bad), checked))
+PYSELF
+}
+
 run_check() { # $1 = args.rs 路径
   local kf tmp out rc violations nfiles nflags nhits count
   kf="$(mktemp -t docflags)"
@@ -528,6 +581,23 @@ run_check() { # $1 = args.rs 路径
     printf 'doc-flags: 目录 README 清单漏列=%s（扫 %s 篇）\n' "${dirmiss:-0}" "${dirscanned:-?}"
   fi
 
+  # 自校验锚完整性（第八判据，见 self_anchor_check）——`DOC_FLAGS_SKIP_SELFANCHOR=1` 可隔离。
+  local selfbad=0 selfchecked=?
+  if [ "${DOC_FLAGS_SKIP_SELFANCHOR:-0}" != "1" ]; then
+    local selfout
+    selfout="$(self_anchor_check 2>&1)"
+    case "$selfout" in
+      *__EMPTY_SELFANCHOR__*) printf 'doc-flags: 未发现任何已跟踪 .md → fail-closed\n'; return 2 ;;
+    esac
+    selfbad="$(printf '%s\n' "$selfout" | sed -n 's/.*__SELFANCHOR__\([0-9]*\)__.*/\1/p' | head -1)"
+    selfchecked="$(printf '%s\n' "$selfout" | sed -n 's/.*__CHECKED__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${selfbad:-0}" -gt 0 ]; then
+      printf 'doc-flags: self-sha256 自锚不符（%s 个）：\n' "$selfbad"
+      printf '%s\n' "$selfout" | grep '^selfanchor: ' | sed 's/^selfanchor: /  /'
+    fi
+    printf 'doc-flags: self-sha256 自锚校验失败=%s（扫 %s 个带锚文件）\n' "${selfbad:-0}" "${selfchecked:-?}"
+  fi
+
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
   [ "${adrdead:-0}" -eq 0 ] || return 1
@@ -536,6 +606,7 @@ run_check() { # $1 = args.rs 路径
   [ "${protorc:-0}" -eq 0 ] || return 1
   [ "${badidents:-0}" -eq 0 ] || return 1
   [ "${dirmiss:-0}" -eq 0 ] || return 1
+  [ "${selfbad:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -693,7 +764,37 @@ if [ "$MODE" = "--self-negative" ]; then
     printf 'doc-flags 负例自检失效：目录 README 漏列却未被 dir_readme_check 检出\n%s\n' "$dir_neg"
     exit 1
   fi
-  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 + 目录 README 漏列 均被检出；已知旗标/合法子命令/真实标识符/已列文档不误报）\n'
+  # ⑬ self-sha256 自锚判据的反假：注入一个「锚写错」的 md ⇒ 必须报 selfanchor；
+  #    注入一个「锚写对」的 md ⇒ 不得误报（双向）。用 DOC_FLAGS_SELFANCHOR_EXTRA 注入，
+  #    不碰真树、不碰 git index。
+  probe6="$TMPD/probe-selfanchor-bad.md"
+  printf '# bad anchor\n\nself-sha256 = %064d\n' 0 > "$probe6"
+  self_neg="$(DOC_FLAGS_SELFANCHOR_EXTRA="$probe6" self_anchor_check 2>&1 || true)"
+  if ! printf '%s\n' "$self_neg" | grep -q 'probe-selfanchor-bad.md'; then
+    printf 'doc-flags 负例自检失效：自锚写错的文件未被 self_anchor_check 检出\n%s\n' "$self_neg"
+    exit 1
+  fi
+  case "$self_neg" in
+    *__SELFANCHOR__1__*) : ;;
+    *) printf 'doc-flags 负例自检失效：注入 1 个坏自锚但计数不是 1\n%s\n' "$self_neg"; exit 1 ;;
+  esac
+  # 正向对照：算对锚的文件不得被误报。
+  probe7="$TMPD/probe-selfanchor-good.md"
+  printf '# good anchor\n\nbody line\n' > "$probe7"
+  good_hex="$(python3 - "$probe7" <<'PYGOOD'
+import hashlib, sys
+t = open(sys.argv[1], encoding="utf-8").read()
+t = t + "self-sha256 = " + "0" * 64 + "\n"
+print(hashlib.sha256(t.encode()).hexdigest())
+PYGOOD
+)"
+  printf 'self-sha256 = %s\n' "$good_hex" >> "$probe7"
+  self_pos="$(DOC_FLAGS_SELFANCHOR_EXTRA="$probe7" self_anchor_check 2>&1 || true)"
+  if printf '%s\n' "$self_pos" | grep -q 'probe-selfanchor-good.md'; then
+    printf 'doc-flags 负例自检失效：自锚正确的文件被误报\n%s\n' "$self_pos"
+    exit 1
+  fi
+  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 + 目录 README 漏列 + 坏 self-sha256 均被检出；已知旗标/合法子命令/真实标识符/已列文档/好自锚不误报）\n'
   exit 0
 fi
 
