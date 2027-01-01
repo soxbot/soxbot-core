@@ -2,7 +2,7 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据（九条）
+# 判据（十条）
 # ----
 # ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
 #    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
@@ -57,6 +57,11 @@
 #    理由：ADR-017 第 7 条要求「每引入一个外部 crate 须追加一行」，但同文件第 15 行
 #    自述 `check-deps.sh` 只查 workspace 内部边 ⇒ 外部 crate 无机械闸门（ADR-187 一次
 #    性查出台账漏登 getrandom / unicode-segmentation；ADR-193 把这条列为未尽事项）。
+#
+# ⑩ **威胁矩阵语义锚 ⇄ `sync-standard.sh`**（2027-01 追加）：调用
+#    `scripts/check-threat-matrix.sh`（从 negative-tests.sh 的 TC-26-1 逐字抽出）。
+#    理由：TC-26 整段在**开源检出**被 `na` 掉，而它校验的 `threat-matrix.md` 与
+#    `sync-standard.sh` 都是在库文件 ⇒ 开源检出上无人拦（ADR-189/193 未尽事项）。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -485,6 +490,22 @@ print("__DEPLEDGER__%d__TOTAL__%d__" % (len(missing), len(ext)))
 PYDEPS
 }
 
+# ⑩ 威胁矩阵语义锚 ⇄ `sync-standard.sh`（2027-01 追加）。
+#
+# 为什么：`negative-tests.sh` 的 TC-26-1/26-2 固定了这项校验，但 TC-26 整段被
+#   **开源检出守卫**（`INTERNAL_DOCS_PRESENT=0`）`na` 掉 —— 而它校验的
+#   `docs/principles/threat-matrix.md` 与 `scripts/sync-standard.sh` **都是在库文件**
+#   ⇒ 开源检出上无人拦（ADR-189/193 已把这条列为未尽事项）。
+#   ADR-195 把它抽成独立脚本 `scripts/check-threat-matrix.sh`（判据逐字照搬 TC-26-1），
+#   此处调用。
+threat_matrix_check() {
+  local out rc
+  out="$(bash "$ROOT_DIR/scripts/check-threat-matrix.sh" 2>&1)"
+  rc=$?
+  printf '%s\n' "$out"
+  printf '__THREATMATRIX__%s__\n' "$rc"
+}
+
 run_check() { # $1 = args.rs 路径
   local kf tmp out rc violations nfiles nflags nhits count
   kf="$(mktemp -t docflags)"
@@ -670,6 +691,19 @@ run_check() { # $1 = args.rs 路径
     printf 'doc-flags: 外部依赖台账未登记=%s（外部直接依赖 %s 个）\n' "${depmiss:-0}" "${deptotal:-?}"
   fi
 
+  # 威胁矩阵语义锚（第十判据，见 threat_matrix_check）。
+  local tmrc=0
+  if [ "${DOC_FLAGS_SKIP_THREATMATRIX:-0}" != "1" ]; then
+    local tmout
+    tmout="$(threat_matrix_check 2>&1)"
+    tmrc="$(printf '%s\n' "$tmout" | sed -n 's/.*__THREATMATRIX__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${tmrc:-0}" -ne 0 ]; then
+      printf 'doc-flags: 威胁矩阵语义锚与 sync-standard.sh 不符（%s）\n' "$tmout"
+    else
+      printf 'doc-flags: 威胁矩阵语义锚 OK（%s）\n' "$(printf '%s\n' "$tmout" | head -1)"
+    fi
+  fi
+
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
   [ "${adrdead:-0}" -eq 0 ] || return 1
@@ -680,6 +714,7 @@ run_check() { # $1 = args.rs 路径
   [ "${dirmiss:-0}" -eq 0 ] || return 1
   [ "${selfbad:-0}" -eq 0 ] || return 1
   [ "${depmiss:-0}" -eq 0 ] || return 1
+  [ "${tmrc:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -885,6 +920,14 @@ PYD2
     printf 'doc-flags 负例自检失效：ADR-017 台账读不到（%s）\n' "$dep_probe2"
     exit 1
   fi
+  # ⑮ 威胁矩阵锚校验的反假：拷贝一份「锚被改错」的矩阵 ⇒ 必须非 0（防恒真）。
+  tm_neg="$(bash -c 'd=$(mktemp -d); sed "s/⟦nlink \"\$D\"#1⟧/⟦nlink \"\$D\"#2⟧/" docs/principles/threat-matrix.md > "$d/bad.md"; cp docs/principles/threat-matrix.md "$d/keep.md"; cp "$d/bad.md" docs/principles/threat-matrix.md; bash scripts/check-threat-matrix.sh; rc=$?; cp "$d/keep.md" docs/principles/threat-matrix.md; rm -rf "$d"; exit $rc' 2>&1 || true)"
+  if printf '%s\n' "$tm_neg" | grep -q 'MISMATCH=0 UNCOVERED=0 STALE=0 BASE=1'; then
+    printf 'doc-flags 负例自检失效：篡改锚后威胁矩阵校验仍判全零\n%s\n' "$tm_neg"; exit 1
+  fi
+  printf '%s\n' "$tm_neg" | grep -q 'MISMATCH=' || {
+    printf 'doc-flags 负例自检失效：威胁矩阵反假臂无输出\n%s\n' "$tm_neg"; exit 1
+  }
   printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 + 目录 README 漏列 + 坏 self-sha256 + 依赖台账不可读 均被检出；已知旗标/合法子命令/真实标识符/已列文档/好自锚不误报）\n'
   exit 0
 fi
