@@ -83,3 +83,21 @@ break 'outer;                      // ← 同上
 
 **新的机械扫描结果：0 处剩余**（`sb.push` + 6 行内 `break 'outer` 只有这三处，
 已全部改为 `pending_exit`）。
+
+## 7. 测试机验证（round 4，head=`c46ea772`）
+
+ADR-223 落盘时标的诚实边界是「**本机没能复现修前必红**」⇒ 缺「修后绿」的在机证据。
+**本轮补上了**：
+
+```
+TEST-MACHINE SUMMARY round=4 head=c46ea772 gate_all=0 negative=0 verdict=PASS
+NEGATIVE TESTS SUMMARY  passed=103 failed=0 skipped=0
+```
+
+- `gate.sh all` **11/11 PASS**（0 个 `[FAIL]` 行）
+- 那条曾经红的测试 **BEFORE/AFTER 各 ok 一次**：
+  `test tui_session::tests::s2_exit_gate_blocks_quit_until_handoff_written ... ok`（×2）
+- 本机加固：该测试连跑 **30 次 30 通过**
+
+⇒ 「修后绿」有了**在测试机（高负载、并发全量）**的证据；「修前必红」仍只有
+代码路径分析（无法回退到旧代码在测试机上复跑）。
