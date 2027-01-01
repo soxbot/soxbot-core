@@ -27,6 +27,38 @@
 
 use std::process::Command;
 
+/// `runtime start` 常驻子进程的 RAII 守卫（同 `cli_entry.rs` 的同名类型，ADR-213）。
+///
+/// 集成测试各自独立链接库，看不到彼此 helper ⇒ 自足副本。
+/// 为什么需要：清理若写在函数末尾，中途 `assert!` panic 会跳过它 ⇒ daemon 变 ppid=1
+/// 孤儿继续空转（实测清扫抓到 11 个，最长存活 4 天 5 小时）。
+struct DaemonGuard {
+    child: std::process::Child,
+    socket: std::path::PathBuf,
+}
+
+impl DaemonGuard {
+    fn new(child: std::process::Child, socket: std::path::PathBuf) -> Self {
+        Self { child, socket }
+    }
+
+    fn shutdown(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.socket);
+    }
+
+    fn finish(mut self) {
+        self.shutdown();
+    }
+}
+
+impl Drop for DaemonGuard {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 /// 被测二进制（钉住语言，同 `cli_entry.rs` 的口径）。
 fn bin() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_soxbot"));
@@ -131,13 +163,17 @@ data: [DONE]\n\n";
     let port = spawn_canned_sse_provider(CANNED);
     write_mock_home(home, port);
 
-    let mut child = bin()
-        .args(["runtime", "start"])
-        .env("SOXBOT_HOME", home)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn runtime start 失败");
+    // RAII 守卫：panic 路径也会 kill+wait（ADR-213）。
+    let guard = DaemonGuard::new(
+        bin()
+            .args(["runtime", "start"])
+            .env("SOXBOT_HOME", home)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn runtime start 失败"),
+        home.join("runtime.sock"),
+    );
     let socket = home.join("runtime.sock");
     for _ in 0..100 {
         if socket.exists() {
@@ -241,8 +277,6 @@ data: [DONE]\n\n";
     );
 
     drop(b);
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = std::fs::remove_file(&socket);
+    guard.finish();
     let _ = sid;
 }

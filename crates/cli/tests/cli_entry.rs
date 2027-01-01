@@ -6,6 +6,47 @@
 
 use std::process::Command;
 
+/// `runtime start` 常驻子进程的 **RAII 守卫**（ADR-213）。
+///
+/// 【为什么】此前各测试把 `child.kill(); child.wait();` 写在函数**末尾** —— 一旦中途
+/// 某个 `assert!` panic，清理被跳过 ⇒ **daemon 变成 ppid=1 的孤儿继续空转**（实测一次
+/// 清扫抓到 11 个 `runtime start` 孤儿，最长存活 4 天 5 小时，各占一批 loopback 端口）。
+/// `Drop` 在 panic 展开时也会跑 ⇒ 守卫把「清理」从「末尾的语句」变成「作用域的属性」。
+///
+/// 同时顺手删 socket 文件（SIGKILL 无清理路径；残留 socket 会让后续 `-p` 走 attach 臂）。
+struct DaemonGuard {
+    child: std::process::Child,
+    socket: std::path::PathBuf,
+}
+
+impl DaemonGuard {
+    fn new(child: std::process::Child, socket: std::path::PathBuf) -> Self {
+        Self { child, socket }
+    }
+
+    /// 供测试在收尾前显式取用（例如先 `join` 再杀）。
+    fn child_mut(&mut self) -> &mut std::process::Child {
+        &mut self.child
+    }
+
+    /// 显式收尾（正常路径用；`Drop` 兜底，幂等）。
+    fn finish(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+impl Drop for DaemonGuard {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 /// 被测二进制（**钉住语言**）。
 ///
 /// # #169 T3：为什么必须钉 `LC_ALL`
@@ -395,7 +436,7 @@ fn run_daemon_start_locked(home: &std::path::Path, lc_all: Option<&str>) -> Stri
         lc_val = lc.to_string();
         binding.env("LC_ALL", &lc_val);
     }
-    let mut child = binding.spawn().expect("spawn runtime start 失败");
+    let child = binding.spawn().expect("spawn runtime start 失败");
     let socket = home.join("runtime.sock");
     let mut ready = false;
     for _ in 0..100 {
@@ -405,16 +446,17 @@ fn run_daemon_start_locked(home: &std::path::Path, lc_all: Option<&str>) -> Stri
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    // 守卫兜底：即便下面 `assert!(ready)` panic，daemon 也会被回收（ADR-213）。
+    let mut guard = DaemonGuard::new(child, socket.clone());
+    guard.shutdown();
     // SIGKILL 无清理路径 ⇒ 残留 socket 文件会让后续 `-p`（Auto：socket 存在 ⇒ attach）
     // 走 attach 臂连接拒绝——测试环境清理掉（生产 stale 清理属 lifecycle::start 面）。
-    let _ = std::fs::remove_file(&socket);
+    // （`DaemonGuard::shutdown` 已删 socket，此处保留原注释以便追溯。）
     let mut out = String::new();
-    if let Some(mut so) = child.stdout.take() {
+    if let Some(mut so) = guard.child_mut().stdout.take() {
         let _ = std::io::Read::read_to_string(&mut so, &mut out);
     }
-    if let Some(mut se) = child.stderr.take() {
+    if let Some(mut se) = guard.child_mut().stderr.take() {
         let _ = std::io::Read::read_to_string(&mut se, &mut out);
     }
     assert!(
@@ -781,13 +823,17 @@ fn attach_client_end_to_end_session_and_run() {
         .env("SOXBOT_HOME", home)
         .output()
         .expect("init 失败");
-    let mut child = bin()
-        .args(["runtime", "start"])
-        .env("SOXBOT_HOME", home)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn runtime start 失败");
+    // RAII 守卫：panic 路径也会 kill+wait（ADR-213）。
+    let guard = DaemonGuard::new(
+        bin()
+            .args(["runtime", "start"])
+            .env("SOXBOT_HOME", home)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn runtime start 失败"),
+        home.join("runtime.sock"),
+    );
     let socket = home.join("runtime.sock");
     for _ in 0..100 {
         if socket.exists() {
@@ -817,9 +863,7 @@ fn attach_client_end_to_end_session_and_run() {
 
     // Drop 断连（AttachClient 无显式 shutdown——连接生命周期即客户端生命周期）。
     drop(client);
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = std::fs::remove_file(&socket);
+    guard.finish();
 }
 
 /// **#195 M7 T1**：`session_list` 真实往返——连接验证不只握手成功，
@@ -833,13 +877,17 @@ fn attach_client_session_list_roundtrip() {
         .env("SOXBOT_HOME", home)
         .output()
         .expect("init 失败");
-    let mut child = bin()
-        .args(["runtime", "start"])
-        .env("SOXBOT_HOME", home)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn runtime start 失败");
+    // RAII 守卫：panic 路径也会 kill+wait（ADR-213）。
+    let guard = DaemonGuard::new(
+        bin()
+            .args(["runtime", "start"])
+            .env("SOXBOT_HOME", home)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn runtime start 失败"),
+        home.join("runtime.sock"),
+    );
     let socket = home.join("runtime.sock");
     for _ in 0..100 {
         if socket.exists() {
@@ -867,9 +915,7 @@ fn attach_client_session_list_roundtrip() {
     );
 
     drop(client);
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = std::fs::remove_file(&socket);
+    guard.finish();
 }
 
 // ───────────────────────── #194 T3：spawn 模式端到端钉板 ─────────────────────────
@@ -940,13 +986,17 @@ fn attach_watch_e2e_streams_and_reports_eof() {
         .env("SOXBOT_HOME", home)
         .output()
         .expect("init 失败");
-    let mut child = bin()
-        .args(["runtime", "start"])
-        .env("SOXBOT_HOME", home)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn runtime start 失败");
+    // RAII 守卫：panic 路径也会 kill+wait（ADR-213）。
+    let guard = DaemonGuard::new(
+        bin()
+            .args(["runtime", "start"])
+            .env("SOXBOT_HOME", home)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn runtime start 失败"),
+        home.join("runtime.sock"),
+    );
     let socket = home.join("runtime.sock");
     for _ in 0..100 {
         if socket.exists() {
@@ -989,9 +1039,7 @@ fn attach_watch_e2e_streams_and_reports_eof() {
     assert!(saw_state, "10s 内应收到 RunStateChanged 投影行（AC-2）");
 
     // AC-5：daemon 死亡 ⇒ drain Err（收口路径可见，不悬挂）。
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = std::fs::remove_file(&socket);
+    guard.finish();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         match watch.drain() {
@@ -1226,13 +1274,17 @@ fn attach_watch_approval_answer_roundtrip() {
     doc["defaultModel"] = serde_json::json!("m");
     std::fs::write(&cfg, serde_json::to_string(&doc).expect("serialize")).expect("write config");
 
-    let mut child = bin()
-        .args(["runtime", "start"])
-        .env("SOXBOT_HOME", home)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn runtime start 失败");
+    // RAII 守卫：panic 路径也会 kill+wait（ADR-213）。
+    let mut guard = DaemonGuard::new(
+        bin()
+            .args(["runtime", "start"])
+            .env("SOXBOT_HOME", home)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn runtime start 失败"),
+        home.join("runtime.sock"),
+    );
     let socket = home.join("runtime.sock");
     for _ in 0..100 {
         if socket.exists() {
@@ -1312,10 +1364,8 @@ fn attach_watch_approval_answer_roundtrip() {
     // 先收 daemon 再 join：canned 流恒回 bash tool_call + run 发起方 stdin EOF
     // 自动 deny ⇒ run 是"请求→拒绝→再请求"的活环（本测试刻意形态），
     // 不先断 provider 则 join 永不返回。daemon 死 ⇒ run 以连接错误诚实收尾。
-    let _ = child.kill();
-    let _ = child.wait();
+    guard.shutdown();
     let _ = run_handle.join();
-    let _ = std::fs::remove_file(&socket);
 }
 
 // ══════════════════ backlog-model-auto-toggle S5：`--model auto` 旗标 ══════════════════
