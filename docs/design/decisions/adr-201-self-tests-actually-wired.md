@@ -75,6 +75,7 @@ capability-matrix: checked=11 violations=0 → PASS             # 无自检行
 - `GATE_SELF_TEST=0` 是逃生口：关掉它时门禁仍绿，但**判据退化成恒真也不会被发现**
   ——调用方要自己知道这个代价。
 - `check-locale-robust.sh` 的负例默认跑（既有形态），本轮未动。
-- `check-contract-compat.sh --self-test`、`classify-change.sh --self-test`、
-  `test-scoped.sh --self-test` 仍由调用方显式调用（前者在 `contract_check=1` 流程里、
-  后两者是判定器/局部测试本体）——本轮未把它们接进自动路径。
+- ~~`check-contract-compat.sh --self-test`、`classify-change.sh --self-test`、
+  `test-scoped.sh --self-test` 仍由调用方显式调用~~ → **已接**：`test-scoped.sh` 在
+  ADR-200、`classify-change.sh` 与 `check-contract-compat.sh` 在 ADR-203（均为
+  「改动含自身脚本时先跑自检」形态）；`release-gate.sh --self-test` 在 ADR-204。

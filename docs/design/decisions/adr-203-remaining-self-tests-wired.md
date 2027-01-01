@@ -60,5 +60,5 @@ $ bash scripts/check-contract-compat.sh --files scripts/check-contract-compat.sh
   代价：**判据退化而无人改动它时，自检不会自己发现**（要靠测试机 `gate.sh all` 或人工
   显式跑 `--self-test`）。与 ADR-201 的「判定通过后必跑」不同，这里用的是 ADR-200 的
   「自身改动时跑」形态。
-- `release-gate.sh --self-test` 是**发布门自己的**三态判定矩阵自检（不是判据脚本的），
-  由发布流程显式调用，本轮不动。
+- ~~`release-gate.sh --self-test` 是**发布门自己的**三态判定矩阵自检（不是判据脚本的），
+  由发布流程显式调用，本轮不动。~~ → **已接**（ADR-204）：发布门每次运行先跑自检。
