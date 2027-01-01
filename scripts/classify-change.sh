@@ -665,6 +665,12 @@ if [ "${MODE}" = "run" ]; then
     PUB_USE_SET="$(filter_crate_src_rs "$(collect_pub_use_paths "${BASE_REF}")")"
   fi
   decide "${LIST}"
+  # 自身改动 ⇒ 先跑自检（ADR-203）：改判定器而不跑它的自检，等于改完没有验证
+  #   （同 ADR-200 的 test-scoped.sh 形态）。0.7s，可 `GATE_SELF_TEST=0` 关。
+  if [ "${GATE_SELF_TEST:-1}" = "1" ] \
+    && printf '%s\n' "${LIST}" | grep -qx 'scripts/classify-change.sh'; then
+    bash "${ROOT_DIR}/scripts/classify-change.sh" --self-test >&2 || exit 1
+  fi
   exit 0
 fi
 

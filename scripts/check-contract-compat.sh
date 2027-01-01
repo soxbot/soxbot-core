@@ -624,6 +624,12 @@ else
 fi
 
 printf 'CONTRACT COMPAT SUMMARY  passed=%s failed=%s warned=%s\n' "${PASSED}" "${FAILED}" "${WARNED}"
+# 自身改动 ⇒ 先跑自检（ADR-203）：改判定器而不跑它的自检等于改完没验证。
+#   0.2s，可 `GATE_SELF_TEST=0` 关。
+if [ "${GATE_SELF_TEST:-1}" = "1" ] \
+  && printf '%s\n' "${LIST}" | grep -qx 'scripts/check-contract-compat.sh'; then
+  bash "${ROOT_DIR}/scripts/check-contract-compat.sh" --self-test >&2 || exit 1
+fi
 if [ "${FAILED}" -eq 0 ]; then
   exit 0
 fi
