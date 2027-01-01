@@ -2,7 +2,7 @@
 # ============================================================================
 # check-doc-flags.sh —— 文档履约门禁：文档里承诺的旗标必须真的存在（2026-12）
 #
-# 判据（十条）
+# 判据（十一条）
 # ----
 # ① **旗标存在性**：已跟踪的 `*.md` 中，凡以 `soxbot <flag>` 形态出现的长旗标
 #    （`--x`），都必须能在 CLI 解析器（`crates/cli/src/args.rs` 的**非测试段**）
@@ -62,6 +62,13 @@
 #    `scripts/check-threat-matrix.sh`（从 negative-tests.sh 的 TC-26-1 逐字抽出）。
 #    理由：TC-26 整段在**开源检出**被 `na` 掉，而它校验的 `threat-matrix.md` 与
 #    `sync-standard.sh` 都是在库文件 ⇒ 开源检出上无人拦（ADR-189/193 未尽事项）。
+#
+# ⑪ **文档承诺的脚本路径必须存在**（2027-01 追加）：已跟踪 `*.md` 的**散文**里出现
+#    `scripts/…` / `evals/…` / `bench/…` 的 `.sh`/`.py`/`.rs`/`.json` 路径 ⇒ 该文件必须存在。
+#    ★ 必须先剥 fenced code block 与行内 code span（那里面是示例/命令，如
+#    `scripts/foo.sh`）—— 实测不剥会误报 2 个占位名。
+#    理由：ADR-218 抓到 `check-eval-thresholds.sh` 被**三处**引用却根本不存在
+#    （人工扫出来的）；同族会复发，故做成机械判据。
 #
 # 为什么需要它（业主 2026-12 实测）
 # -------------------------------
@@ -506,6 +513,45 @@ threat_matrix_check() {
   printf '__THREATMATRIX__%s__\n' "$rc"
 }
 
+# ⑪ 文档承诺的脚本路径必须存在（2027-01 追加，ADR-219）。
+#
+# 为什么：ADR-218 抓到 `check-eval-thresholds.sh` 被**三处**引用（`evals/thresholds.json`
+#   的 notes、设计定稿 §5、`evals/src/main.rs:110`）却**根本不存在** —— 这是人工扫出来的。
+#   同一形态会复发（文档写「某脚本机械断言 X」而脚本没写），故做成机械判据。
+#
+# 判据：已跟踪 `.md` 的**散文**里出现 `scripts/…` / `evals/…` / `bench/…` 的
+#   `.sh`/`.py`/`.rs`/`.json` 路径 ⇒ 该文件必须存在。
+# ★ 剥掉 fenced code block（```…```）与行内 code span（`…`）后再扫 —— 那里面是
+#   **示例/命令**（`scripts/foo.sh`、`scripts/check-foo.sh` 这类占位名），不是承诺。
+#   实测：不剥会误报 2 个（foo.sh / check-foo.sh 各在 ADR-199/200/203 的示例块里）。
+doc_path_check() {
+  python3 - <<"PYDOCPATH"
+import os, re, subprocess
+files = subprocess.run(["git", "ls-files", "*.md"], capture_output=True, text=True).stdout.split()
+if not files:
+    print("__EMPTY_DOCPATH__")
+    raise SystemExit(2)
+pat = re.compile(r"(?<![\w/.-])(scripts|evals|bench)/[A-Za-z0-9_./-]+\.(sh|py|rs|json)")
+extra = [x for x in os.environ.get("DOC_FLAGS_DOCPATH_EXTRA", "").split(os.pathsep) if x]
+missing = {}
+for f in files + extra:
+    try:
+        s = open(f, encoding="utf-8", errors="replace").read()
+    except OSError:
+        continue
+    # 剥 fenced block（保留行数：把非换行字符换空格）与行内 code span
+    s2 = re.sub(r"```.*?```", lambda m: re.sub(r"[^\n]", " ", m.group(0)), s, flags=re.S)
+    s2 = re.sub(r"`[^`\n]*`", lambda m: " " * len(m.group(0)), s2)
+    for m in pat.finditer(s2):
+        p = m.group(0)
+        if not os.path.exists(p):
+            missing.setdefault(p, []).append(f)
+for p, fs in sorted(missing.items()):
+    print("docpath: %s  (%s)" % (p, ", ".join(fs[:2])))
+print("__DOCPATH__%d__FILES__%d__" % (len(missing), len(files)))
+PYDOCPATH
+}
+
 run_check() { # $1 = args.rs 路径
   local kf tmp out rc violations nfiles nflags nhits count
   kf="$(mktemp -t docflags)"
@@ -704,6 +750,23 @@ run_check() { # $1 = args.rs 路径
     fi
   fi
 
+  # 文档承诺的脚本路径必须存在（第十一判据，见 doc_path_check）。
+  local badpaths=0 pathfiles=?
+  if [ "${DOC_FLAGS_SKIP_DOCPATH:-0}" != "1" ]; then
+    local pathout
+    pathout="$(doc_path_check 2>&1)"
+    case "$pathout" in
+      *__EMPTY_DOCPATH__*) printf 'doc-flags: 未发现任何已跟踪 .md → fail-closed\n'; return 2 ;;
+    esac
+    badpaths="$(printf '%s\n' "$pathout" | sed -n 's/.*__DOCPATH__\([0-9]*\)__.*/\1/p' | head -1)"
+    pathfiles="$(printf '%s\n' "$pathout" | sed -n 's/.*__FILES__\([0-9]*\)__.*/\1/p' | head -1)"
+    if [ "${badpaths:-0}" -gt 0 ]; then
+      printf 'doc-flags: 文档散文承诺了不存在的脚本路径（%s 个）：\n' "$badpaths"
+      printf '%s\n' "$pathout" | grep '^docpath: ' | sed 's/^docpath: /  /'
+    fi
+    printf 'doc-flags: 文档承诺路径缺失=%s（扫 %s 篇）\n' "${badpaths:-0}" "${pathfiles:-?}"
+  fi
+
   [ "$count" -eq 0 ] || return 1
   [ "${adrcount:-0}" -eq 0 ] || return 1
   [ "${adrdead:-0}" -eq 0 ] || return 1
@@ -715,6 +778,7 @@ run_check() { # $1 = args.rs 路径
   [ "${selfbad:-0}" -eq 0 ] || return 1
   [ "${depmiss:-0}" -eq 0 ] || return 1
   [ "${tmrc:-0}" -eq 0 ] || return 1
+  [ "${badpaths:-0}" -eq 0 ] || return 1
   return "${rc}"
 }
 
@@ -928,7 +992,22 @@ PYD2
   printf '%s\n' "$tm_neg" | grep -q 'MISMATCH=' || {
     printf 'doc-flags 负例自检失效：威胁矩阵反假臂无输出\n%s\n' "$tm_neg"; exit 1
   }
-  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 + 目录 README 漏列 + 坏 self-sha256 + 依赖台账不可读 均被检出；已知旗标/合法子命令/真实标识符/已列文档/好自锚不误报）\n'
+  # ⑯ 文档承诺路径缺失的反假（ADR-219）：注入一篇散文里写着不存在脚本的 md ⇒ 必须检出；
+  #    同一篇里 code span 内写的不存在路径**不得**误报（判据剥了 code span）。
+  dp_probe="$TMPD/docpath-probe.md"
+  printf '本脚本 scripts/no-such-script-xyz.sh 做某事。\n' >"$dp_probe"
+  dp_out="$(DOC_FLAGS_DOCPATH_EXTRA="$dp_probe" doc_path_check 2>&1 || true)"
+  if ! printf '%s\n' "$dp_out" | grep -q 'scripts/no-such-script-xyz.sh'; then
+    printf 'doc-flags 负例自检失效：注入不存在的脚本路径却未被 doc_path_check 检出\n%s\n' "$dp_out"
+    exit 1
+  fi
+  printf '`scripts/in-code-span-placeholder.sh` 只是示例。\n' >"$dp_probe"
+  dp_ok="$(DOC_FLAGS_DOCPATH_EXTRA="$dp_probe" doc_path_check 2>&1 || true)"
+  if printf '%s\n' "$dp_ok" | grep -q 'in-code-span-placeholder'; then
+    printf 'doc-flags 负例自检失效：code span 里的示例路径被误报（判据恒真/剥法失效）\n%s\n' "$dp_ok"
+    exit 1
+  fi
+  printf 'doc-flags 负例自检通过（未知旗标 + 未登记 ADR + 死链 + 文档断链 + 伪子命令 + 伪二级子命令 + 协议锚点缺失 + 伪标识符 + 目录 README 漏列 + 坏 self-sha256 + 依赖台账不可读 + 文档承诺路径 均被检出；已知旗标/合法子命令/真实标识符/已列文档/好自锚/code span 示例不误报）\n'
   exit 0
 fi
 
