@@ -99,7 +99,10 @@
 | # | 任务 | 产出 |
 |---|---|---|
 | T0 | journal sink 缺口修复 + 断言测试 | runtime/run.rs |
-| T1 | 判卷器 core::eval（四指标 + 负例自检钩子） | crates/core/src/eval/ |
+| T1 | 判卷器 core::eval（四指标 + 负例自检钩子） | `crates/core/src/eval.rs`（**单文件**，非目录） |
 | T2 | evals crate（语料 + batch runner + fixture 冒烟，不入 workspace） | evals/ |
-| T3 | thresholds.json 登记 + 时间戳判据脚本 | scripts/check-eval-thresholds.sh |
+| T3 | thresholds.json 登记 + 时间戳判据脚本 | `scripts/check-eval-thresholds.sh`（**ADR-218 补齐**——此前三处引用它但脚本不存在） |
 | T4 | /eval 命令面 | shell-tui slash.rs + i18n |
+
+> 状态（2027-01-01）：**T0–T4 均已落地**（判卷器 `crates/core/src/eval.rs`、`evals/` crate、
+> `/eval smoke` 命令面、`evals/thresholds.json`、`scripts/check-eval-thresholds.sh`）。

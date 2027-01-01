@@ -41,4 +41,13 @@ if "$EVALS" grade "$TMP" >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "check-eval-harness: PASS（AC-1 冒烟 + AC-4 负例 + AC-5 时间戳序）"
+# 3) AC-5 真实阈值面（ADR-218）：上面的时间戳序只在**夹具**上验过；真实
+#    `evals/thresholds.json` 的 `registered_at` 早于数据 mtime 这条承诺此前没有任何
+#    机械断言（`evals/thresholds.json` 的 notes 与设计定稿 §5 都指向
+#    `check-eval-thresholds.sh` —— 而那个脚本**当时并不存在**）。
+if ! sh "$ROOT/scripts/check-eval-thresholds.sh"; then
+    echo "FAIL: AC-5 时间戳序（真实 thresholds.json）未通过"
+    exit 1
+fi
+
+echo "check-eval-harness: PASS（AC-1 冒烟 + AC-4 负例 + AC-5 时间戳序（真实面））"
