@@ -28305,6 +28305,78 @@ data: [DONE]\n\n";
             backend.frames.lock().unwrap().len()
         );
     }
+
+    /// **#223（ADR-223）第二处 `pending_exit` 的确定性回归**：`ExitDecision::Abandon`
+    /// （失败态下再按退出键）那条也要把「已放弃退出交接」提示上屏。
+    ///
+    /// 路径：`/quit` + Enter 起交接 ⇒ 无 provider ⇒ 失败 ⇒ `Failed` 态 ⇒
+    /// `MockBackend` 空闲后自动回 `Key::CtrlC`（`exit_when_idle=true`）⇒ 空行 CtrlC
+    /// 走 `exit_gate!` ⇒ `exit_decision(Failed)` = `Abandon` ⇒ `pending_exit` ⇒ 上屏。
+    #[test]
+    fn s2_exit_handoff_abandon_via_ctrlc_prompt_is_painted() {
+        let (config, paths, _workspace, info, _deps_tmp) = deps();
+        let ws = tempfile::tempdir().unwrap();
+        let sessions =
+            soxbot_core::session::SessionStore::open(paths.root().join("sessions"), None)
+                .expect("开库");
+        let meta = sessions.create_session("Abandon 经 CtrlC").expect("建会话");
+        drop(sessions);
+        let store = soxbot_core::tasks::TaskStore::at_workspace(ws.path());
+        let t = store
+            .create(
+                "退出交接",
+                soxbot_core::tasks::model::TaskType::Feature,
+                vec![],
+                None,
+                vec![],
+            )
+            .expect("T-0001 就绪");
+        store.anchor(&t.id, &meta.id).expect("锚定");
+        // 只给 `/quit` + Enter：后续由 MockBackend 空闲自动回 CtrlC ⇒ 走 Abandon。
+        let keys: Vec<Key> = text_keys("/quit").into_iter().chain([Key::Enter]).collect();
+        let mut backend = MockBackend::new(keys, true).regular();
+        let (_ask_tx, ask_rx) = std::sync::mpsc::channel::<ApprovalAsk>();
+        let (ans_tx, _ans_rx) =
+            std::sync::mpsc::channel::<soxbot_core::tools::approval::PromptAnswer>();
+        let sid = meta.id.clone();
+        let runner: Arc<RunFn> = Arc::new(move |_goal, _at, _p, _c, _on_event, _ask| {
+            Ok(RunOnceOutcome {
+                session_id: sid.clone(),
+                compact_cost_tokens: 0,
+                effective_model: String::new(),
+                model_text: String::new(),
+                ok: true,
+                contract: String::new(),
+            })
+        });
+        let exit = run_tui(
+            &mut backend,
+            config,
+            paths,
+            std::sync::Arc::new(std::sync::Mutex::new(Some(meta.id.clone()))),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                soxbot_core::session::model::SessionMode::Normal,
+            )),
+            std::sync::Arc::from(ws.path().to_path_buf()),
+            info,
+            runner,
+            None,
+            &ask_rx,
+            &ans_tx,
+            None,
+            soxbot_core::prompt::SkillRoots::default(),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(exit, TuiExit::Quit, "失败态下 CtrlC 应放行退出");
+        assert!(
+            backend.frames_only_contain("已放弃退出交接"),
+            "Abandon 的提示必须上屏（活动区帧，ADR-223）；frames={:?}",
+            backend.frames.lock().unwrap().len()
+        );
+    }
 }
 // ── #124 CLI-4：会话面旗的消费侧（`SessionPlan` → 实际要跑的会话）────────────────
 //
