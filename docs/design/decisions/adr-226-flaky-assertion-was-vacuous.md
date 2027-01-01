@@ -54,3 +54,26 @@ assert!(backend.frames_only_contain("正在为锚定的 task"), "…");
 - 只改了**正向**断言的 API；反向那处（`!frames_contain`）未动（它不恒真）。
 - 同族审计：`frames_contain` 在 ≤3 处被用作**正向**断言时需逐个确认会不会碰 dump；
   本轮只核了这一处（`grep` 显示本文件只有这两处）。
+
+## 5. ⚠️ 更正（同轮自查）：**机制解释错了**
+
+ADR-226 的 §1 说「`dump` 在收尾时会把 `sb` 整个冲出来 ⇒ 断言恒真」。**实测不成立**：
+
+- 探针（在 `s2_exit_gate_blocks_quit_until_handoff_written` 里读 `backend.dumped()`）：
+  `dump_is_some=true` 但 **`docs_n=0`**（`doc` 空）⇒ `dump` 是 **`Some([])`（长度 0）**；
+- 原因：`flush_sb_to_doc(&mut sb, &mut doc, 0)` **只在 `if fullscreen` 里调用**
+  （`tui_session.rs:13757-13762`），而这条测试用 `.regular()`（`fullscreen=false`）
+  ⇒ `doc` 始终为空 ⇒ `leave_dump` 拿到的 `lines` 是空数组。
+
+⇒ **在 regular 模式下 `frames_contain` 与 `frames_only_contain` 等价**（`docs` 与 `dump`
+都空，只有 `frames` 有内容）。所以「改 API 修恒真」这个理由**站不住**。
+
+**那么这次改动还算不算数？**
+- 改 `frames_only_contain` **仍是对的**（语义更精确：这条断言要的就是「活动区帧」），
+  但它**不是**在修一个恒真缺陷 —— 只是把意图写准。
+- ADR-226 里「回退 `pending_exit` 后 `frames_contain` 仍通过」这个**实测**是对的；
+  但那次通过的原因**不是** dump 恒真，而是**本机复现不出那个时序竞态**
+  （同轮回退时 ADR-225 的新测试 `s2_exit_handoff_success_prompt_is_painted` 红了）。
+
+**结论**：ADR-226 的**改动保留**（更精确），但**理由要改成**「语义写准 + 与 ADR-225
+的新测试同口径」；「恒真」这个判定**撤回**。
