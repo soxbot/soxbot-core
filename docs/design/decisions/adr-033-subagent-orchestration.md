@@ -132,7 +132,7 @@ L2 要求的「兼容说明」即本节。
 | --- | --- | --- |
 | `delegate.maxSubagents` | 8 | 单次主 Run 累计派生上限；超限 fail-closed（错误文本入 tool_result）；`0` = 关闭（启动 stderr 告警） |
 | `delegate.maxConcurrent` | 4 | 并发上限（fanout worker 池大小）；T2 起**缺省 4**（旧缺省 1 使 fanout 实际串行，业主裁定「该用就用」）；`0` 视作 1 |
-| `delegate.timeoutSecs` | 600 | 单子 Run 墙钟上限；超时经**子 Run 专属 cancel 通道**收口（父通道不动——取消子代理不连坐父 Run）；`0` = 关闭（告警） |
+| `delegate.timeoutSecs` | 3600 | 单子 Run 墙钟上限；超时经**子 Run 专属 cancel 通道**收口（父通道不动——取消子代理不连坐父 Run）；`0` = 关闭（告警）。**2026-12-18 起缺省 3600**（`9fb8e8ad`：原 600s 对长任务是假护栏，卡住改由 `idleTimeoutSecs` 300s 判死） |
 | `delegate.maxTokens` | 0 | 单子 Run input+output 累计上限（经 `Usage` 事件聚合）；`0` = 关闭 |
 
 **实现落点**：`runtime::run::DelegateBudgetState`（`Mutex` 计数，父 Run 级共享；

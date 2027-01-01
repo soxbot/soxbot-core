@@ -126,7 +126,7 @@
 ## 子代理（`delegate`）
 
 缺省是保守护栏。可用键：`enabled`、`maxSubagents`（单 Run 累计上限，缺省 8）、
-`maxConcurrent`（缺省 1）、`timeoutSecs`（缺省 600）、`maxTokens`、`councilMembers`、
+`maxConcurrent`（缺省 4）、`timeoutSecs`（缺省 3600）、`maxTokens`、`councilMembers`、
 `chainMaxSteps`、`intercom`。
 
 ## 可选段：决策路由（`decision`）
