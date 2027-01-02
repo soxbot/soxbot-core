@@ -307,15 +307,27 @@ RELEASE_GATE_RC=0
 
 ## 8. 资产台账（发布后回填）
 
-构建基线：tag `v0.14.0`（annotated → `{hash}`）；五目标从该 tag 的临时 worktree 独立构建，
-`SOXBOT_BUILD_HASH={hash}` 注入。
+构建基线：tag `v0.14.0`（annotated → `3d4883a3`）；五目标从该 tag 的临时 worktree
+（`/tmp/soxbot-rel-0140`，detached HEAD `3d4883a3`）独立构建。`SOXBOT_BUILD_HASH=3d4883a3`
+注入，产物版本形态 `soxbot 0.14.0-3d4883a3`（完整版 `x.y.z-{hash}`，符合 §5）。
 
 | 平台 | 架构 | 资产 | 构建方式 | 大小 | SHA-256 |
 | --- | --- | --- | --- | --- | --- |
-| macOS | arm64 | `soxbot-aarch64-apple-darwin.tar.gz` | 本机 `cargo build --release -p soxbot-cli` | 待回填 | 待回填 |
-| macOS | x86_64 | `soxbot-x86_64-apple-darwin.tar.gz` | 本机交叉 `cargo build --release --target` | 待回填 | 待回填 |
-| Linux | x86_64 | `soxbot-x86_64-linux.tar.gz` | `cargo zigbuild --target x86_64-unknown-linux-gnu.2.17` | 待回填 | 待回填 |
-| Linux | aarch64 | `soxbot-aarch64-linux.tar.gz` | `cargo zigbuild --target aarch64-unknown-linux-gnu.2.17` | 待回填 | 待回填 |
-| Windows | x86_64 | `soxbot-x86_64-pc-windows-gnu.zip` | `cargo zigbuild --target x86_64-pc-windows-gnu`（macOS 交叉；`scripts/build-windows-release.sh`） | 待回填 | 待回填 |
+| macOS | arm64 | `soxbot-aarch64-apple-darwin.tar.gz` | 本机 `cargo build --release -p soxbot-cli` | 7,380,539 | `63ecc596a49a405e53db039c1b6c78e8857b3234810bd21cff2ba685c841b4fc` |
+| macOS | x86_64 | `soxbot-x86_64-apple-darwin.tar.gz` | 本机交叉 `cargo build --release --target` | 7,763,546 | `9e759dc0646e1216883d3d647e8f162bac76f071aa703a140f73e671bded127c` |
+| Linux | x86_64 | `soxbot-x86_64-linux.tar.gz` | `cargo zigbuild --target x86_64-unknown-linux-gnu.2.17` | 7,175,190 | `762f54673018026ecda7557aefa2c08e58f692f222d5b0a6d89531f149cfcd85` |
+| Linux | aarch64 | `soxbot-aarch64-linux.tar.gz` | `cargo zigbuild --target aarch64-unknown-linux-gnu.2.17` | 6,683,343 | `8aea26eb6e9b82d7cb59aa33a3e002774a78f93cd0a24304472a3ffee087fcad` |
+| Windows | x86_64 | `soxbot-x86_64-pc-windows-gnu.zip` | `cargo zigbuild --target x86_64-pc-windows-gnu`（macOS 交叉；`scripts/build-windows-release.sh`） | 9,683,829 | `35225954f3005d552968a095c89603f9e1dbf9a89cf6f47d04b6e9ab1c814eef` |
 
 校验文件 `SHA256SUMS.txt`（5 行）随 Release 上传。
+
+**验收证据（实跑，非声明）**：
+
+1. **版本形态**：本机 `aarch64-apple-darwin` 产物实跑 `./soxbot --version` → `soxbot 0.14.0-3d4883a3`。
+2. **归档形态**：`tar -tzf` 四个 tar.gz 均只有一个条目 `soxbot`；`unzip -l` Windows zip 只有一个条目 `soxbot.exe`。
+3. **二进制形态**：`file` 实测 —— arm64 Mach-O（构建实测）、x86_64 Mach-O（交叉构建）、两 Linux ELF（pie）、Windows `PE32+ executable (console) x86-64`。
+4. **glibc 上限**：`objdump -T` 实测两 Linux 目标最高 `GLIBC_2.17`，与平台矩阵「≥ 2.17」一致。
+5. **Windows 资产**：本批首个从 macOS 交叉编译的 Windows 资产（`windows-gnu`，业主决定 A）；`install.ps1` 已同步改为 `pc-windows-gnu.zip`。
+
+**未覆盖（如实记录）**：本机无 Rosetta 执行环境与容器，故 `x86_64-apple-darwin`、两个 Linux 目标与 Windows 目标
+**只做了构建与二进制形态核验**（`file` / `objdump`），未在对应架构实跑（与 v0.12.0–v0.13.0 既有口径一致）。
