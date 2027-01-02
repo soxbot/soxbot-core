@@ -64,6 +64,11 @@ pub struct Picker {
     all: Vec<Item>,
     /// 当前查询（空 ⇒ 全量）。
     query: String,
+    /// 可见候选对应的**全量下标**（`visible_indices[i]` = `all[visible_indices[i]]`
+    /// 在当前可见列表里排第 `i` 位）。过滤时按 `all` 的顺序重建；不做过滤
+    /// （空查询 / `set_items`）时是恒等映射。**调用方用这个下标取 `payloads`**，
+    /// 不得直接用可见下标——过滤后可见下标与全量下标不一致。
+    visible_indices: Vec<usize>,
     sel: usize,
     /// `Tab` 是否有效（会话列表 = 是；模型列表 = 否）。
     scope_toggle: bool,
@@ -76,11 +81,13 @@ impl Picker {
     #[must_use]
     pub fn new(title: impl Into<String>, items: Vec<Item>, scope_next: Option<String>) -> Self {
         let all = items.clone();
+        let visible_indices = (0..all.len()).collect();
         Self {
             title: title.into(),
             items,
             all,
             query: String::new(),
+            visible_indices,
             sel: 0,
             scope_toggle: scope_next.is_some(),
             scope_next,
@@ -97,6 +104,16 @@ impl Picker {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// 当前选中项在**全量候选**里的下标（调用方用它取与全量一一对应的
+    /// `payloads`）。与可见下标不同：打字过滤后可见列表是全量的子集。
+    #[must_use]
+    pub fn selected_all_index(&self) -> usize {
+        self.visible_indices
+            .get(self.sel)
+            .copied()
+            .unwrap_or(self.sel)
     }
 
     /// 当前选中项下标。
@@ -121,7 +138,8 @@ impl Picker {
     pub fn set_items(&mut self, items: Vec<Item>) {
         self.all = items.clone();
         self.query.clear();
-        self.refilter_with(items);
+        let idx: Vec<usize> = (0..items.len()).collect();
+        self.refilter_with(items, idx);
     }
 
     /// 换标题（作用域变了，标题要跟着说真话）。
@@ -206,21 +224,25 @@ impl Picker {
     /// 按当前查询重过滤（查询变化 ⇒ 选中项**归零**——过滤结果是新集合，旧下标无意义）。
     fn refilter(&mut self) {
         let q = self.query.to_lowercase();
-        let items: Vec<Item> = if q.is_empty() {
-            self.all.clone()
+        let (items, visible_indices): (Vec<Item>, Vec<usize>) = if q.is_empty() {
+            let idx: Vec<usize> = (0..self.all.len()).collect();
+            (self.all.clone(), idx)
         } else {
             // **Q1=A**：大小写不敏感的**子串包含**（`glm` 命中 `jingyuan/glm-5.3`）。
             self.all
                 .iter()
-                .filter(|it| it.label.to_lowercase().contains(&q))
-                .cloned()
-                .collect()
+                .enumerate()
+                .filter(|(_, it)| it.label.to_lowercase().contains(&q))
+                .map(|(i, it)| (it.clone(), i))
+                .unzip()
         };
-        self.refilter_with(items);
+        self.refilter_with(items, visible_indices);
     }
 
     /// 以给定集合替换可见候选（查询过滤与 `set_items` 共用；选中项归零）。
-    fn refilter_with(&mut self, items: Vec<Item>) {
+    /// `visible_indices[i]` = 可见第 `i` 项在全量 `all` 里的下标。
+    fn refilter_with(&mut self, items: Vec<Item>, visible_indices: Vec<usize>) {
+        self.visible_indices = visible_indices;
         self.items = items;
         self.sel = 0;
     }
@@ -396,6 +418,28 @@ mod tests {
         let mut e = Picker::new("空", Vec::new(), None);
         e.select(3);
         assert_eq!(e.selected_index(), 0, "空列表不 panic");
+    }
+
+    /// **过滤后 Enter 必须按全量下标取载荷**：可见第 0 项对应全量第 2 项
+    /// （`qwen4-` 只命中 `jingyuan/qwen4-35b-a3b-ultra`，不是列表首项）。
+    #[test]
+    fn filtered_accept_maps_to_all_index() {
+        let mut p = Picker::new(
+            "模型",
+            vec![
+                Item::new("jingyuan/glm-5.3"),
+                Item::new("jingyuan/glm-4.7"),
+                Item::new("jingyuan/qwen4-35b-a3b-ultra"),
+            ],
+            None,
+        );
+        for c in "qwen4-".chars() {
+            p.on_key(&Key::Char(c));
+        }
+        assert_eq!(p.len(), 1);
+        assert_eq!(p.selected_index(), 0, "可见下标");
+        assert_eq!(p.selected_all_index(), 2, "全量下标");
+        assert_eq!(p.on_key(&Key::Enter), Outcome::Accept(0));
     }
 
     /// **backlog-model-picker-search S1**：打字即过滤（大小写不敏感子串，Q1=A）。
