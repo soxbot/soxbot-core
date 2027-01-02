@@ -396,6 +396,20 @@ pub fn patch_config_json(existing: &str, provider: &str, model: &str) -> Result<
     Ok(text)
 }
 
+/// 把合并后的 `models.json` 文本落盘（评审 M-2）：既有文件先备份为
+/// `models.json.bak`，新文本走临时文件 `models.json.tmp` 再原子重命名——
+/// 中途失败不留半截文件，既有内容可回滚。
+fn write_models_atomic(models_path: &std::path::Path, text: &str) -> Result<(), String> {
+    if models_path.exists() {
+        let bak = models_path.with_extension("json.bak");
+        std::fs::copy(models_path, &bak).map_err(|e| e.to_string())?;
+    }
+    let tmp = models_path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, models_path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// 从 pi / opencode 配置文件导入 provider 段进 `~/.soxbot/models.json`（向导首步）。
 ///
 /// 失败只报原因、不中断向导；凭据明文永不导入（转换层 fail-closed）。
@@ -425,19 +439,8 @@ fn import_from(src: &std::path::Path, source_name: &str, paths: &RuntimePaths, i
             };
             match merge_imported_models(existing.as_deref(), &segs) {
                 Ok(text) => {
-                    // 评审 M-2：落盘前备份既有文件，写盘走临时文件 + 原子重命名
-                    // （中途失败不留半截 models.json；既有文件可回滚）。
-                    let write_result = (|| -> Result<(), String> {
-                        if models_path.exists() {
-                            let bak = models_path.with_extension("json.bak");
-                            std::fs::copy(&models_path, &bak).map_err(|e| e.to_string())?;
-                        }
-                        let tmp = models_path.with_extension("json.tmp");
-                        std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
-                        std::fs::rename(&tmp, &models_path).map_err(|e| e.to_string())?;
-                        Ok(())
-                    })();
-                    if let Err(e) = write_result {
+                    // 评审 M-2：备份 + 原子重命名落盘（见 write_models_atomic）。
+                    if let Err(e) = write_models_atomic(&models_path, &text) {
                         io.say(&Key::OnboardImportFailed.render(lang, &[&e]));
                     } else {
                         io.say(&Key::OnboardImportDone.render(lang, &[source_name]));
@@ -1459,6 +1462,31 @@ mod tests {
         let out = merge_imported_models(Some(ok_existing), &[("ok".to_string(), seg)])
             .expect("合法既有文件应放行");
         assert!(out.contains("\"good\"") && out.contains("\"ok\""));
+    }
+
+    /// **评审 M-2**：`write_models_atomic`——首次写无备份、覆盖写备份旧内容、
+    /// 临时文件不残留、父目录缺失 fail-closed。
+    #[test]
+    fn write_models_atomic_first_write_and_overwrite_backup() {
+        let dir = std::env::temp_dir().join(format!("soxbot-onboard-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("models.json");
+
+        // 首次写：无既有文件 ⇒ 无 .bak，内容落盘，.tmp 不残留。
+        write_models_atomic(&path, "{\"providers\":{}}").expect("首次写");
+        assert_eq!(std::fs::read_to_string(&path).expect("读回"), "{\"providers\":{}}");
+        assert!(!dir.join("models.json.bak").exists(), "首次写不应产生备份");
+        assert!(!dir.join("models.json.tmp").exists(), "临时文件应已重命名");
+
+        // 覆盖写：旧内容进 .bak，新内容落盘。
+        write_models_atomic(&path, "{\"providers\":{\"x\":{}}}").expect("覆盖写");
+        assert_eq!(std::fs::read_to_string(&dir.join("models.json.bak")).expect("读备份"), "{\"providers\":{}}");
+        assert!(std::fs::read_to_string(&path).expect("读新文件").contains("\"x\""));
+
+        // 父目录缺失：fail-closed，不静默成功。
+        assert!(write_models_atomic(&dir.join("no-such-dir/models.json"), "{}").is_err());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// config 补丁：改 defaultProvider/defaultModel 且过 runtime 复验。
