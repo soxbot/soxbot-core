@@ -400,7 +400,7 @@ pub fn patch_config_json(existing: &str, provider: &str, model: &str) -> Result<
 /// `models.json.bak`，新文本走临时文件 `models.json.tmp` 再原子重命名——
 /// 中途失败不留半截文件，既有内容可回滚。
 fn write_models_atomic(models_path: &std::path::Path, text: &str) -> Result<(), String> {
-    if models_path.exists() {
+    if models_path.is_file() {
         let bak = models_path.with_extension("json.bak");
         std::fs::copy(models_path, &bak).map_err(|e| e.to_string())?;
     }
@@ -1486,6 +1486,23 @@ mod tests {
         // 父目录缺失：fail-closed，不静默成功。
         assert!(write_models_atomic(&dir.join("no-such-dir/models.json"), "{}").is_err());
 
+        // 备份失败（`.bak` 已是目录）：fail-closed，目标文件保持旧内容。
+        std::fs::remove_file(dir.join("models.json.bak")).expect("清旧 .bak 文件");
+        std::fs::create_dir_all(dir.join("models.json.bak")).expect("建 .bak 目录");
+        assert!(write_models_atomic(&path, "{\"providers\":{\"y\":{}}}").is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("读旧文件"),
+            "{\"providers\":{\"x\":{}}}",
+            "备份失败时不得覆盖目标"
+        );
+        std::fs::remove_dir_all(dir.join("models.json.bak")).expect("清 .bak 目录");
+
+        // rename 失败（目标是非空目录）：fail-closed，不静默成功。
+        let dest_dir = dir.join("dest");
+        std::fs::create_dir_all(dest_dir.join("inner")).expect("建目标目录");
+        assert!(write_models_atomic(&dest_dir, "{}").is_err());
+        assert!(dest_dir.join("inner").exists(), "目标目录不应被破坏");
+
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1558,6 +1575,18 @@ mod tests {
             io2.said.iter().any(|l| l.contains("failed") || l.contains("error")),
             "应提示失败：{:?}",
             io2.said
+        );
+
+        // 落盘失败：models.json 是目录 ⇒ write_models_atomic 的 rename 失败，
+        // import_from 应提示失败而非 panic/静默成功。
+        std::fs::remove_file(paths.root().join("models.json")).expect("清非法文件");
+        std::fs::create_dir_all(paths.root().join("models.json")).expect("建目录");
+        let mut io3 = CollectIo { said: Vec::new() };
+        import_from(&src, "pi", &paths, &mut io3, Lang::En);
+        assert!(
+            io3.said.iter().any(|l| l.contains("Import failed")),
+            "落盘失败应提示：{:?}",
+            io3.said
         );
     }
 
