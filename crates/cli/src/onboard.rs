@@ -355,12 +355,17 @@ pub fn opencode_providers(raw: &serde_json::Value) -> Result<Vec<(String, serde_
 }
 
 /// 把导入出的 provider 段列表逐个 merge 进 `models.json` 文本（纯函数）。
+/// 合并后用 `ModelsConfig::parse` 复验最终文本（评审 M-2）：现有文件非法或
+/// 合并结果非法 ⇒ `Err`，调用方不落盘（与 `patch_config_json` 同口径）。
 pub fn merge_imported_models(existing: Option<&str>, segments: &[(String, serde_json::Value)]) -> Result<String, String> {
     let mut text = existing.map(str::to_string);
     for (id, seg) in segments {
         text = Some(merge_provider_segment(text.as_deref(), id, seg.clone())?);
     }
-    Ok(text.expect("merge_imported_models: at least one segment required"))
+    let text = text.expect("merge_imported_models: at least one segment required");
+    soxbot_core::provider::ModelsConfig::parse(&text, std::path::Path::new("models.json"))
+        .map_err(|e| format!("imported models.json failed revalidation: {e}"))?;
+    Ok(text)
 }
 
 /// 把 `defaultProvider` / `defaultModel` 写进已有的 config.json 文本（返回新文本）。
@@ -420,8 +425,20 @@ fn import_from(src: &std::path::Path, source_name: &str, paths: &RuntimePaths, i
             };
             match merge_imported_models(existing.as_deref(), &segs) {
                 Ok(text) => {
-                    if let Err(e) = std::fs::write(&models_path, text) {
-                        io.say(&Key::OnboardImportFailed.render(lang, &[&e.to_string()]));
+                    // 评审 M-2：落盘前备份既有文件，写盘走临时文件 + 原子重命名
+                    // （中途失败不留半截 models.json；既有文件可回滚）。
+                    let write_result = (|| -> Result<(), String> {
+                        if models_path.exists() {
+                            let bak = models_path.with_extension("json.bak");
+                            std::fs::copy(&models_path, &bak).map_err(|e| e.to_string())?;
+                        }
+                        let tmp = models_path.with_extension("json.tmp");
+                        std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
+                        std::fs::rename(&tmp, &models_path).map_err(|e| e.to_string())?;
+                        Ok(())
+                    })();
+                    if let Err(e) = write_result {
+                        io.say(&Key::OnboardImportFailed.render(lang, &[&e]));
                     } else {
                         io.say(&Key::OnboardImportDone.render(lang, &[source_name]));
                     }
@@ -1403,6 +1420,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **评审 M-2**：导入合并后复验最终文本——既有 `models.json` 本身非法
+    /// （明文 apiKey）时，合并不得放行（调用方不落盘，不覆盖既有文件）。
+    #[test]
+    fn merge_imported_models_rejects_illegal_existing_file() {
+        let existing = r#"{
+            "providers": {
+                "bad": {
+                    "api": "openai-completions",
+                    "baseUrl": "https://x.example",
+                    "apiKey": "sk-plaintext",
+                    "models": { "m": { "name": "m", "contextWindow": 1, "maxTokens": 1 } }
+                }
+            }
+        }"#;
+        let seg = serde_json::json!({
+            "api": "openai-completions",
+            "baseUrl": "https://ok.example",
+            "models": { "m": { "name": "m", "contextWindow": 1, "maxTokens": 1 } }
+        });
+        let e = merge_imported_models(Some(existing), &[("ok".to_string(), seg.clone())])
+            .expect_err("既有文件含明文 apiKey ⇒ 复验必须拒");
+        assert!(e.contains("revalidation"), "应报复验失败：{e}");
+
+        // 反向对照：既有文件合法时合并放行。
+        let ok_existing = r#"{
+            "providers": {
+                "good": {
+                    "api": "openai-completions",
+                    "baseUrl": "https://good.example",
+                    "apiKey": "$GOOD_KEY",
+                    "models": { "m": { "name": "m", "contextWindow": 1, "maxTokens": 1 } }
+                }
+            }
+        }"#;
+        let out = merge_imported_models(Some(ok_existing), &[("ok".to_string(), seg)])
+            .expect("合法既有文件应放行");
+        assert!(out.contains("\"good\"") && out.contains("\"ok\""));
     }
 
     /// config 补丁：改 defaultProvider/defaultModel 且过 runtime 复验。
