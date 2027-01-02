@@ -277,7 +277,7 @@ bash scripts/release-gate.sh --version 0.14.0
 
 | 项 | 内容 |
 | --- | --- |
-| 主要风险 | 196 笔提交批次大；Windows 资产首次尝试从 macOS 用 `cargo zigbuild` 交叉编译 `x86_64-pc-windows-msvc`（未验证路径；不通则回落原生 Windows 主机构建） |
+| 主要风险 | 196 笔提交批次大；Windows 资产首次从 macOS 用 `cargo zigbuild` 交叉编译——`x86_64-pc-windows-msvc` 实测失败（zig 缺 MSVC 头文件，`stdlib.h` 不存在），已改用 `x86_64-pc-windows-gnu`（实测成功，PE32+）；资产名与安装器已同步改为 gnu 口径 |
 | 早期信号 | 发布门 `failed>0`；Windows 试编失败；五平台资产 SHA-256 与 `SHA256SUMS.txt` 不符 |
 | 回滚方案 | tag `v0.14.0` 之前为 `v0.13.0`（`3c6a47a6`）；回滚 = 检出 `v0.13.0` 重新构建分发；配置面新增键在旧版本被忽略，无迁移残留 |
 
@@ -302,6 +302,6 @@ bash scripts/release-gate.sh --version 0.14.0
 | macOS | x86_64 | `soxbot-x86_64-apple-darwin.tar.gz` | 本机交叉 `cargo build --release --target` | 待回填 | 待回填 |
 | Linux | x86_64 | `soxbot-x86_64-linux.tar.gz` | `cargo zigbuild --target x86_64-unknown-linux-gnu.2.17` | 待回填 | 待回填 |
 | Linux | aarch64 | `soxbot-aarch64-linux.tar.gz` | `cargo zigbuild --target aarch64-unknown-linux-gnu.2.17` | 待回填 | 待回填 |
-| Windows | x86_64 | `soxbot-x86_64-pc-windows-msvc.zip` | `cargo zigbuild --target x86_64-pc-windows-msvc`（macOS 交叉）或原生 Windows | 待回填 | 待回填 |
+| Windows | x86_64 | `soxbot-x86_64-pc-windows-gnu.zip` | `cargo zigbuild --target x86_64-pc-windows-gnu`（macOS 交叉；`scripts/build-windows-release.sh`） | 待回填 | 待回填 |
 
 校验文件 `SHA256SUMS.txt`（5 行）随 Release 上传。

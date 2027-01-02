@@ -6,8 +6,8 @@
 # that directory to your user PATH.
 #
 # 启用状态（#223 M4+M5，2026-12-30）：**已启用**——发布资产
-# `soxbot-x86_64-pc-windows-msvc.zip` + `SHA256SUMS.txt` 由
-# `scripts/build-windows-release.sh` 产出并挂到 Release。
+# `soxbot-x86_64-pc-windows-gnu.zip` + `SHA256SUMS.txt` 由
+# `scripts/build-windows-release.sh`（cargo zigbuild 交叉编译）产出并挂到 Release。
 # ARM64 资产尚未产出（本脚本的 arch 分支保留，缺资产时下载会 fail-loud）。
 #
 # Env overrides:
@@ -31,7 +31,7 @@ switch ($env:PROCESSOR_ARCHITECTURE) {
     default { Write-Err "unsupported architecture: $($env:PROCESSOR_ARCHITECTURE)" }
 }
 
-$asset = "${Bin}-${arch}-pc-windows-msvc.zip"
+$asset = "${Bin}-${arch}-pc-windows-gnu.zip"
 
 # --- 2. resolve version -----------------------------------------------------
 $version = $env:SOXBOT_VERSION
