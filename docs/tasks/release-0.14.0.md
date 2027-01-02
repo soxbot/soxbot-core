@@ -301,9 +301,9 @@ RELEASE_GATE_RC=0
 - [x] 独立评审完成且无未决 finding（2 major 已修复并经 r7 验证；2 minor 已登记待后续批次）
 - [x] `not_implemented` 已由业主明示接受（或本批无）—— **本批无**（r7 `not_implemented=0`）
 - [x] 版本号已按规则递增并提交（0.13.0 → 0.14.0，`y` 段，Epic 级批次）
-- [ ] 五平台资产（4 Unix + Windows）从 tag 树构建并上传
-- [ ] tag 已创建并推送
-- [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
+- [x] 五平台资产（4 Unix + Windows）从 tag 树构建并上传（GitHub Release `v0.14.0`，6 资产含 `SHA256SUMS.txt`，大小逐一实测相符，`releases/latest` → `v0.14.0`）
+- [x] tag 已创建并推送（`v0.14.0`，annotated，指向 `3d4883a3`）
+- [x] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
 
 ## 8. 资产台账（发布后回填）
 
