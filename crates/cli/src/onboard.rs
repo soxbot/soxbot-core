@@ -1505,6 +1505,62 @@ mod tests {
         assert!(cfg.use_keychain, "反序列化后 use_keychain 必须为 true");
     }
 
+    /// **评审 M-2**：`import_from` 端到端——合法 pi 源导入后 `models.json` 落盘
+    /// 且含导入段；既有非法 `models.json` 时复验拒绝且既有文件不被覆盖。
+    #[test]
+    fn import_from_writes_models_json_and_refuses_illegal_existing() {
+        struct CollectIo {
+            said: Vec<String>,
+        }
+        impl OnboardIo for CollectIo {
+            fn say(&mut self, line: &str) {
+                self.said.push(line.to_string());
+            }
+            fn read_line(&mut self, _echo: bool) -> Option<String> {
+                None
+            }
+        }
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let src = dir.path().join("pi-models.json");
+        std::fs::write(
+            &src,
+            r#"{
+                "providers": {
+                    "jingyuan": {
+                        "baseUrl": "https://gateway.jingyuan.ai/v1",
+                        "api": "openai-completions",
+                        "apiKey": "$JINGYUAN_KEY",
+                        "models": [ { "id": "glm-5.3", "name": "Glm 5.3", "contextWindow": 300000, "maxTokens": 4096 } ]
+                    }
+                }
+            }"#,
+        )
+        .expect("写源文件");
+        let paths = RuntimePaths::from_root(dir.path().join("root"));
+        std::fs::create_dir_all(paths.root()).expect("建 root");
+        let mut io = CollectIo { said: Vec::new() };
+        import_from(&src, "pi", &paths, &mut io, Lang::En);
+        let written = std::fs::read_to_string(paths.root().join("models.json")).expect("应落盘");
+        assert!(written.contains("jingyuan"), "导入段应落盘：{written}");
+        assert!(io.said.iter().any(|l| l.contains("Imported config from pi")), "应提示导入成功：{:?}", io.said);
+
+        // 既有非法文件：复验拒绝，不覆盖既有内容。
+        let bad = r#"{"providers":{"bad":{"api":"openai-completions","baseUrl":"https://x.example","apiKey":"sk-plaintext","models":{"m":{"name":"m","contextWindow":1,"maxTokens":1}}}}}"#;
+        std::fs::write(paths.root().join("models.json"), bad).expect("写非法既有文件");
+        let mut io2 = CollectIo { said: Vec::new() };
+        import_from(&src, "pi", &paths, &mut io2, Lang::En);
+        assert_eq!(
+            std::fs::read_to_string(paths.root().join("models.json")).expect("读既有文件"),
+            bad,
+            "非法既有文件不得被覆盖"
+        );
+        assert!(
+            io2.said.iter().any(|l| l.contains("failed") || l.contains("error")),
+            "应提示失败：{:?}",
+            io2.said
+        );
+    }
+
     /// 引导主流程（注入 IO + MemoryKeychain）：走完三步写盘，明文 key 不进 models.json。
     #[test]
     fn run_onboard_e2e_with_injected_io() {
