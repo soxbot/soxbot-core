@@ -21,6 +21,11 @@ use crate::error::RuntimeError;
 /// 默认每客户端未投递上限（ring 容量；总内存界 ≤ 2×cap：ring + channel）。
 pub const DEFAULT_EVENT_CAPACITY: usize = 256;
 
+/// 容量上限（评审 M-1）：`VecDeque::with_capacity` 与每客户端 `mpsc::channel` 都按此值
+/// 预分配，超大配置值会触发容量溢出 panic 或 OOM abort。`validate` 与
+/// `resolved_event_capacity` 与 `with_backpressure` 三处收口同一常量。
+pub const MAX_EVENT_CAPACITY: usize = 1_000_000;
+
 /// 背压策略（AC-6：慢消费者不拖垮服务端；F7 策略可配置）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackpressurePolicy {
@@ -132,15 +137,16 @@ impl EventBus {
         Self::with_backpressure(DEFAULT_EVENT_CAPACITY, BackpressurePolicy::DropOldest)
     }
 
-    /// 指定背压参数构造（F7：策略可配置；容量下限 1）。
+    /// 指定背压参数构造（F7：策略可配置；容量下限 1、上限 [`MAX_EVENT_CAPACITY`]）。
     #[must_use]
     pub fn with_backpressure(capacity: usize, policy: BackpressurePolicy) -> Self {
+        let capacity = capacity.max(1).min(crate::dispatch::MAX_EVENT_CAPACITY);
         Self {
             seq: Mutex::new(EventSeq::new()),
-            history: Mutex::new(VecDeque::with_capacity(capacity.max(1))),
+            history: Mutex::new(VecDeque::with_capacity(capacity)),
             clients: Mutex::new(Vec::new()),
             policy,
-            capacity: capacity.max(1),
+            capacity,
             dropped_total: AtomicUsize::new(0),
             disconnect_total: AtomicUsize::new(0),
         }

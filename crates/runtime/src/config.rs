@@ -263,14 +263,14 @@ impl RunSupervisionConfig {
     /// **#232 T7（AC-6）**：生效的事件总线容量（`EventsResume` 历史窗口同此值）。
     ///
     /// 唯一折算点（同 `resolved_*` 判例）：`None` ⇒ 缺省 256；`Some(n)` ⇒ `n`
-    /// （`validate` 已保证正数；`usize` 溢出时回落缺省——不 panic）。
+    /// （`validate` 已保证 1..=MAX；`usize` 溢出或越界时回落缺省——不 panic）。
     #[must_use]
     pub fn resolved_event_capacity(&self) -> usize {
         match self.event_capacity {
             None => crate::dispatch::DEFAULT_EVENT_CAPACITY,
             Some(v) => usize::try_from(v)
                 .ok()
-                .filter(|n| *n > 0)
+                .filter(|n| *n > 0 && *n <= crate::dispatch::MAX_EVENT_CAPACITY)
                 .unwrap_or(crate::dispatch::DEFAULT_EVENT_CAPACITY),
         }
     }
@@ -1233,16 +1233,19 @@ impl Config {
                     domain: ">= 0 (0 disables the wall-clock budget)".to_string(),
                 }));
             }
-            // **#232 T7（AC-6）**：`run.eventCapacity` 值域（必须 >= 1；容量 0 会让
-            // 历史窗口恒空 ⇒ `EventsResume` 永远补不齐）。负值 / 0 都 fail-closed。
+            // **#232 T7（AC-6）**：`run.eventCapacity` 值域（1..=MAX；容量 0 会让
+            // 历史窗口恒空 ⇒ `EventsResume` 永远补不齐；超 MAX 会让 ring 与每客户端
+            // channel 预分配撑爆 ⇒ OOM/panic，评审 M-1）。负值 / 0 / 超上限都 fail-closed。
             if let Some(v) = self.run.event_capacity
-                && v < 1
+                && !(1..=crate::dispatch::MAX_EVENT_CAPACITY as i64).contains(&v)
             {
                 return Err(RuntimeError::config(ConfigKind::CompactValueInvalid {
                     field: "run.eventCapacity".to_string(),
                     got: v.to_string(),
-                    domain: ">= 1 (event bus capacity / EventsResume history window)"
-                        .to_string(),
+                    domain: format!(
+                        "1..={} (event bus capacity / EventsResume history window)",
+                        crate::dispatch::MAX_EVENT_CAPACITY
+                    ),
                 }));
             }
             // **#232 T7（AC-6）**：`run.eventBackpressure` 值域 fail-closed
@@ -3506,6 +3509,40 @@ mod tests {
         );
         cfg.run.event_capacity = Some(7);
         assert_eq!(cfg.run.resolved_event_capacity(), 7);
+    }
+
+    /// **评审 M-1**：`run.eventCapacity` 超上限 fail-closed（`validate` 拒、
+    /// `resolved_*` 绕过 validate 时回落缺省、`with_backpressure` 钳制）——
+    /// 三处收口同一 [`MAX_EVENT_CAPACITY`]，超大值不得触发预分配 OOM/panic。
+    #[test]
+    fn event_capacity_over_max_is_rejected_and_clamped() {
+        let over = crate::dispatch::MAX_EVENT_CAPACITY as i64 + 1;
+        let json = GOLDEN.replace(
+            "\"logging\":",
+            &format!("\"run\": {{\"eventCapacity\": {over}}}, \"logging\":"),
+        );
+        let e = Config::from_json(&json)
+            .expect("解析应成功（校验在 validate）")
+            .validate()
+            .expect_err("超上限必须拒");
+        assert!(e.to_string().contains("run.eventCapacity"), "未定位字段：{e}");
+
+        let mut cfg = Config::from_json_validated(GOLDEN).expect("黄金配置");
+        cfg.run.event_capacity = Some(over);
+        assert_eq!(
+            cfg.run.resolved_event_capacity(),
+            crate::dispatch::DEFAULT_EVENT_CAPACITY,
+            "绕过 validate 的超上限值也必须回落缺省"
+        );
+
+        let bus = crate::dispatch::EventBus::with_backpressure(over as usize, Default::default());
+        let rx = bus.attach();
+        drop(rx);
+        assert_eq!(
+            bus.capacity(),
+            crate::dispatch::MAX_EVENT_CAPACITY,
+            "with_backpressure 必须钳制到上限"
+        );
     }
 
     /// **#232 AC-6 端到端**：从 `config.run.{eventCapacity,eventBackpressure}` 出来的两个值

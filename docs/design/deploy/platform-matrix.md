@@ -11,7 +11,7 @@
 | macOS x86_64 | `x86_64-apple-darwin` | **P1（已发 v0.11.1 资产；本机交叉构建，未在 x86 macOS 实跑）** | 同上 |
 | Linux x86_64 | `x86_64-unknown-linux-gnu` | **P1（已发 v0.11.1 资产；zigbuild，glibc ≥ 2.17）** | 同上 |
 | Linux aarch64 | `aarch64-unknown-linux-gnu` | **P2（已发 v0.11.1 资产；zigbuild，glibc ≥ 2.17）** | 同上 |
-| Windows | `x86_64-pc-windows-msvc` | **已支持（已发 v0.13.0 资产 + 一键安装器端到端实测，ADR-130）** | 一键安装器 `irm https://sox.bot/install.ps1 \| iex`（下载释放二进制 + SHA-256 校验）/ `scripts/build-windows-release.sh`（Windows 上构建 + 打包） |
+| Windows | `x86_64-pc-windows-gnu`（自 0.14.0） | **已支持（v0.13.0 发过 msvc 资产 + 安装器端到端实测，ADR-130；0.14.0 改 zigbuild 交叉编译 gnu 资产）** | 一键安装器 `irm https://sox.bot/install.ps1 \| iex`（下载释放二进制 + SHA-256 校验）/ `scripts/build-windows-release.sh`（`cargo zigbuild --target x86_64-pc-windows-gnu`，macOS 亦可交叉编译） |
 
 产物 = **单个 bin**：`soxbot`（crates/cli `[[bin]]`；其余 crate 均为 lib，无产物面）。
 

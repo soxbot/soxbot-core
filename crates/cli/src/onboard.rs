@@ -355,12 +355,17 @@ pub fn opencode_providers(raw: &serde_json::Value) -> Result<Vec<(String, serde_
 }
 
 /// 把导入出的 provider 段列表逐个 merge 进 `models.json` 文本（纯函数）。
+/// 合并后用 `ModelsConfig::parse` 复验最终文本（评审 M-2）：现有文件非法或
+/// 合并结果非法 ⇒ `Err`，调用方不落盘（与 `patch_config_json` 同口径）。
 pub fn merge_imported_models(existing: Option<&str>, segments: &[(String, serde_json::Value)]) -> Result<String, String> {
     let mut text = existing.map(str::to_string);
     for (id, seg) in segments {
         text = Some(merge_provider_segment(text.as_deref(), id, seg.clone())?);
     }
-    Ok(text.expect("merge_imported_models: at least one segment required"))
+    let text = text.expect("merge_imported_models: at least one segment required");
+    soxbot_core::provider::ModelsConfig::parse(&text, std::path::Path::new("models.json"))
+        .map_err(|e| format!("imported models.json failed revalidation: {e}"))?;
+    Ok(text)
 }
 
 /// 把 `defaultProvider` / `defaultModel` 写进已有的 config.json 文本（返回新文本）。
@@ -389,6 +394,20 @@ pub fn patch_config_json(existing: &str, provider: &str, model: &str) -> Result<
     text.push('\n');
     soxbot_runtime::config::Config::from_json_validated(&text).map_err(|e| e.to_string())?;
     Ok(text)
+}
+
+/// 把合并后的 `models.json` 文本落盘（评审 M-2）：既有文件先备份为
+/// `models.json.bak`，新文本走临时文件 `models.json.tmp` 再原子重命名——
+/// 中途失败不留半截文件，既有内容可回滚。
+fn write_models_atomic(models_path: &std::path::Path, text: &str) -> Result<(), String> {
+    if models_path.is_file() {
+        let bak = models_path.with_extension("json.bak");
+        std::fs::copy(models_path, &bak).map_err(|e| e.to_string())?;
+    }
+    let tmp = models_path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, models_path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// 从 pi / opencode 配置文件导入 provider 段进 `~/.soxbot/models.json`（向导首步）。
@@ -420,8 +439,9 @@ fn import_from(src: &std::path::Path, source_name: &str, paths: &RuntimePaths, i
             };
             match merge_imported_models(existing.as_deref(), &segs) {
                 Ok(text) => {
-                    if let Err(e) = std::fs::write(&models_path, text) {
-                        io.say(&Key::OnboardImportFailed.render(lang, &[&e.to_string()]));
+                    // 评审 M-2：备份 + 原子重命名落盘（见 write_models_atomic）。
+                    if let Err(e) = write_models_atomic(&models_path, &text) {
+                        io.say(&Key::OnboardImportFailed.render(lang, &[&e]));
                     } else {
                         io.say(&Key::OnboardImportDone.render(lang, &[source_name]));
                     }
@@ -1405,6 +1425,87 @@ mod tests {
         }
     }
 
+    /// **评审 M-2**：导入合并后复验最终文本——既有 `models.json` 本身非法
+    /// （明文 apiKey）时，合并不得放行（调用方不落盘，不覆盖既有文件）。
+    #[test]
+    fn merge_imported_models_rejects_illegal_existing_file() {
+        let existing = r#"{
+            "providers": {
+                "bad": {
+                    "api": "openai-completions",
+                    "baseUrl": "https://x.example",
+                    "apiKey": "sk-plaintext",
+                    "models": { "m": { "name": "m", "contextWindow": 1, "maxTokens": 1 } }
+                }
+            }
+        }"#;
+        let seg = serde_json::json!({
+            "api": "openai-completions",
+            "baseUrl": "https://ok.example",
+            "models": { "m": { "name": "m", "contextWindow": 1, "maxTokens": 1 } }
+        });
+        let e = merge_imported_models(Some(existing), &[("ok".to_string(), seg.clone())])
+            .expect_err("既有文件含明文 apiKey ⇒ 复验必须拒");
+        assert!(e.contains("revalidation"), "应报复验失败：{e}");
+
+        // 反向对照：既有文件合法时合并放行。
+        let ok_existing = r#"{
+            "providers": {
+                "good": {
+                    "api": "openai-completions",
+                    "baseUrl": "https://good.example",
+                    "apiKey": "$GOOD_KEY",
+                    "models": { "m": { "name": "m", "contextWindow": 1, "maxTokens": 1 } }
+                }
+            }
+        }"#;
+        let out = merge_imported_models(Some(ok_existing), &[("ok".to_string(), seg)])
+            .expect("合法既有文件应放行");
+        assert!(out.contains("\"good\"") && out.contains("\"ok\""));
+    }
+
+    /// **评审 M-2**：`write_models_atomic`——首次写无备份、覆盖写备份旧内容、
+    /// 临时文件不残留、父目录缺失 fail-closed。
+    #[test]
+    fn write_models_atomic_first_write_and_overwrite_backup() {
+        let dir = std::env::temp_dir().join(format!("soxbot-onboard-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("models.json");
+
+        // 首次写：无既有文件 ⇒ 无 .bak，内容落盘，.tmp 不残留。
+        write_models_atomic(&path, "{\"providers\":{}}").expect("首次写");
+        assert_eq!(std::fs::read_to_string(&path).expect("读回"), "{\"providers\":{}}");
+        assert!(!dir.join("models.json.bak").exists(), "首次写不应产生备份");
+        assert!(!dir.join("models.json.tmp").exists(), "临时文件应已重命名");
+
+        // 覆盖写：旧内容进 .bak，新内容落盘。
+        write_models_atomic(&path, "{\"providers\":{\"x\":{}}}").expect("覆盖写");
+        assert_eq!(std::fs::read_to_string(&dir.join("models.json.bak")).expect("读备份"), "{\"providers\":{}}");
+        assert!(std::fs::read_to_string(&path).expect("读新文件").contains("\"x\""));
+
+        // 父目录缺失：fail-closed，不静默成功。
+        assert!(write_models_atomic(&dir.join("no-such-dir/models.json"), "{}").is_err());
+
+        // 备份失败（`.bak` 已是目录）：fail-closed，目标文件保持旧内容。
+        std::fs::remove_file(dir.join("models.json.bak")).expect("清旧 .bak 文件");
+        std::fs::create_dir_all(dir.join("models.json.bak")).expect("建 .bak 目录");
+        assert!(write_models_atomic(&path, "{\"providers\":{\"y\":{}}}").is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("读旧文件"),
+            "{\"providers\":{\"x\":{}}}",
+            "备份失败时不得覆盖目标"
+        );
+        std::fs::remove_dir_all(dir.join("models.json.bak")).expect("清 .bak 目录");
+
+        // rename 失败（目标是非空目录）：fail-closed，不静默成功。
+        let dest_dir = dir.join("dest");
+        std::fs::create_dir_all(dest_dir.join("inner")).expect("建目标目录");
+        assert!(write_models_atomic(&dest_dir, "{}").is_err());
+        assert!(dest_dir.join("inner").exists(), "目标目录不应被破坏");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// config 补丁：改 defaultProvider/defaultModel 且过 runtime 复验。
     #[test]
     fn patch_config_json_sets_defaults_and_validates() {
@@ -1419,6 +1520,74 @@ mod tests {
         soxbot_runtime::config::Config::from_json_validated(&out).expect("复验");
         let cfg = soxbot_runtime::config::Config::from_json_validated(&out).expect("parse");
         assert!(cfg.use_keychain, "反序列化后 use_keychain 必须为 true");
+    }
+
+    /// **评审 M-2**：`import_from` 端到端——合法 pi 源导入后 `models.json` 落盘
+    /// 且含导入段；既有非法 `models.json` 时复验拒绝且既有文件不被覆盖。
+    #[test]
+    fn import_from_writes_models_json_and_refuses_illegal_existing() {
+        struct CollectIo {
+            said: Vec<String>,
+        }
+        impl OnboardIo for CollectIo {
+            fn say(&mut self, line: &str) {
+                self.said.push(line.to_string());
+            }
+            fn read_line(&mut self, _echo: bool) -> Option<String> {
+                None
+            }
+        }
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let src = dir.path().join("pi-models.json");
+        std::fs::write(
+            &src,
+            r#"{
+                "providers": {
+                    "jingyuan": {
+                        "baseUrl": "https://gateway.jingyuan.ai/v1",
+                        "api": "openai-completions",
+                        "apiKey": "$JINGYUAN_KEY",
+                        "models": [ { "id": "glm-5.3", "name": "Glm 5.3", "contextWindow": 300000, "maxTokens": 4096 } ]
+                    }
+                }
+            }"#,
+        )
+        .expect("写源文件");
+        let paths = RuntimePaths::from_root(dir.path().join("root"));
+        std::fs::create_dir_all(paths.root()).expect("建 root");
+        let mut io = CollectIo { said: Vec::new() };
+        import_from(&src, "pi", &paths, &mut io, Lang::En);
+        let written = std::fs::read_to_string(paths.root().join("models.json")).expect("应落盘");
+        assert!(written.contains("jingyuan"), "导入段应落盘：{written}");
+        assert!(io.said.iter().any(|l| l.contains("Imported config from pi")), "应提示导入成功：{:?}", io.said);
+
+        // 既有非法文件：复验拒绝，不覆盖既有内容。
+        let bad = r#"{"providers":{"bad":{"api":"openai-completions","baseUrl":"https://x.example","apiKey":"sk-plaintext","models":{"m":{"name":"m","contextWindow":1,"maxTokens":1}}}}}"#;
+        std::fs::write(paths.root().join("models.json"), bad).expect("写非法既有文件");
+        let mut io2 = CollectIo { said: Vec::new() };
+        import_from(&src, "pi", &paths, &mut io2, Lang::En);
+        assert_eq!(
+            std::fs::read_to_string(paths.root().join("models.json")).expect("读既有文件"),
+            bad,
+            "非法既有文件不得被覆盖"
+        );
+        assert!(
+            io2.said.iter().any(|l| l.contains("failed") || l.contains("error")),
+            "应提示失败：{:?}",
+            io2.said
+        );
+
+        // 落盘失败：models.json 是目录 ⇒ write_models_atomic 的 rename 失败，
+        // import_from 应提示失败而非 panic/静默成功。
+        std::fs::remove_file(paths.root().join("models.json")).expect("清非法文件");
+        std::fs::create_dir_all(paths.root().join("models.json")).expect("建目录");
+        let mut io3 = CollectIo { said: Vec::new() };
+        import_from(&src, "pi", &paths, &mut io3, Lang::En);
+        assert!(
+            io3.said.iter().any(|l| l.contains("Import failed")),
+            "落盘失败应提示：{:?}",
+            io3.said
+        );
     }
 
     /// 引导主流程（注入 IO + MemoryKeychain）：走完三步写盘，明文 key 不进 models.json。
