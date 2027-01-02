@@ -4448,9 +4448,21 @@ fn model_arg_candidates(
         }
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
+    // **全文检索**：查询命中全名（`jingyuan/qwen4-35b`）或模型名（`qwen4-35b`）
+    // 任一子串即出现——只认全名前缀时，敲 `qwen4-` 永远等不到 `jingyuan/qwen4-…`。
+    // 子串包含（大小写不敏感）；空查询 ⇒ 全给。
+    let q = prefix.to_lowercase();
+    let hit = |full: &str| {
+        q.is_empty()
+            || full.to_lowercase().contains(&q)
+            || full
+                .rsplit_once('/')
+                .map(|(_, id)| id.to_lowercase().contains(&q))
+                .unwrap_or(false)
+    };
     out.extend(
         rows.into_iter()
-            .filter(|(full, _)| prefix.is_empty() || full.starts_with(prefix))
+            .filter(|(full, _)| hit(full))
             .map(|(full, d)| Candidate {
                 insert: format!("/model {full}"),
                 label: full,
@@ -8836,6 +8848,9 @@ pub fn run_tui(
                 });
                 match op.picker.on_key(&key) {
                     PickOutcome::Accept(i) => {
+                        // `i` 是**可见**下标（打字过滤后 ≠ 全量下标）——
+                        // 载荷必须按全量下标取，否则过滤后 Enter 会选错项。
+                        let i = op.picker.selected_all_index();
                         let kind = op.kind;
                         let payload = op.payloads.get(i).cloned();
                         let setting_key = op.setting_key.clone();
@@ -20557,7 +20572,8 @@ mod tests {
                 // #149 P2：无参 `/model` 打开选择器 ⇒ Esc 关（本测只断言校验臂）。
                 .chain([Key::Enter, Key::Esc])
                 .chain(text_keys("/model glm-4.7"))
-                .chain([Key::Enter])
+                // 补全菜单开着：首 Enter 接受候选（改写为全名），再 Enter 才提交。
+                .chain([Key::Enter, Key::Enter])
                 .chain(text_keys("/quit"))
                 .chain([Key::Enter])
                 .collect(),
@@ -29345,6 +29361,20 @@ mod session_cli_tests {
             .map(|c| c.insert.clone())
             .collect();
         assert_eq!(q, ["/model local-qwen4/qwen4-35b"]);
+        // **全文检索**：只敲模型名片段 `qwen4-` 也命中带 provider 前缀的全名；
+        // 大小写不敏感（`QWEN4-` 同样命中）。
+        let by_model: Vec<String> = src
+            .args_for("/model", "qwen4-")
+            .iter()
+            .map(|c| c.insert.clone())
+            .collect();
+        assert_eq!(by_model, ["/model local-qwen4/qwen4-35b"]);
+        let by_model_ci: Vec<String> = src
+            .args_for("/model", "QWEN4-")
+            .iter()
+            .map(|c| c.insert.clone())
+            .collect();
+        assert_eq!(by_model_ci, ["/model local-qwen4/qwen4-35b"]);
     }
 
     /// **backlog-model-picker-search S2（Q3=A）**：文本 `/model <provider>/<model>`
@@ -29462,13 +29492,15 @@ mod session_cli_tests {
             models[0].desc.as_deref().unwrap().contains("ctx 32000"),
             "{models:?}"
         );
-        // 前缀过滤作用于 `provider/model` 全名（`jingyuan/glm-5` 命中 1 条；裸 `glm-5`
-        // 不再命中——Q3=A 形态变更后如实）。
+        // 子串检索作用于全名与模型名：`jingyuan/glm-5` 与裸 `glm-5` 都命中 1 条。
         assert_eq!(
             ins(&src.args_for("/model", "jingyuan/glm-5")),
             ["/model jingyuan/glm-5.3"]
         );
-        assert!(src.args_for("/model", "glm-5").is_empty());
+        assert_eq!(
+            ins(&src.args_for("/model", "glm-5")),
+            ["/model jingyuan/glm-5.3"]
+        );
         // 无 models.json ⇒ 空（不弹错候选）。
         let no_cfg = TuiArgCompletions {
             paths: &RuntimePaths::from_root(std::path::PathBuf::from("/nonexistent-dir")),
@@ -30519,13 +30551,20 @@ mod session_cli_tests {
             "auto 行应带说明：{:?}",
             got[0]
         );
-        // 前缀过滤仍生效（输入 `a` 只留 auto）。
+        // 子串检索：输入 `a` 命中全部三条（`auto`、`glm-4.7`、含 `a` 的 `jingyuan/glm-5.3`）。
         let ins_a: Vec<String> = ready
             .args_for("/model", "a")
             .iter()
             .map(|c| c.insert.clone())
             .collect();
-        assert_eq!(ins_a, vec!["/model auto".to_string()]);
+        assert_eq!(
+            ins_a,
+            vec![
+                "/model auto".to_string(),
+                "/model jingyuan/glm-4.7".to_string(),
+                "/model jingyuan/glm-5.3".to_string()
+            ]
+        );
         // 未齐备 ⇒ 不含 auto（与改动前一致）。
         let not_ready = TuiArgCompletions {
             paths: &paths,
