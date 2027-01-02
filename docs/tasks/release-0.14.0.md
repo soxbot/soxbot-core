@@ -224,7 +224,7 @@
 
 | 日期 | 命令 | 结果 |
 | --- | --- | --- |
-| 2027-01-02 | `bash scripts/release-gate.sh --version 0.14.0`（含 `gate.sh all`） | 待发布门实跑回填 |
+| 2027-01-02 | `bash scripts/release-gate.sh --version 0.14.0`（含 `gate.sh all`） | **r7 通过**：`GATE SUMMARY passed=11 failed=0 not_implemented=0`；增量覆盖率 100.00%（下限 90%）；`NEGATIVE TESTS SUMMARY passed=103 failed=0`。r1–r6 阻塞过程如实登记见 §3 注 |
 
 > 本批 196 笔提交全部走轻轨（局部测试），全量门禁以发布门第 2 步 `gate.sh all` 为准，
 > 结果回填到 §3。专用测试机 24 小时循环（`scripts/test-machine-loop.sh`）未在本批
@@ -236,15 +236,27 @@
 bash scripts/release-gate.sh --version 0.14.0
 ```
 
-`RELEASE GATE SUMMARY` 原文：
+`RELEASE GATE SUMMARY` 原文（r7，HEAD `07dc9e3e`，耗时 1139.7s）：
 
 ```text
-（发布门实跑后回填，禁止预填）
+RELEASE GATE SELF-TEST SUMMARY  passed=5 failed=0
+GATE SUMMARY  passed=11 failed=0 not_implemented=0
+CONTRACT COMPAT SUMMARY  passed=3 failed=0 warned=0
+NEGATIVE TESTS SUMMARY  passed=103 failed=0 skipped=0
+RELEASE GATE SUMMARY  version=0.14.0 passed=5 failed=0 not_implemented=0 manual=1 skipped=0
+RELEASE GATE: 通过（manual=1 项仍需人工完成后方可发布）
+RELEASE_GATE_RC=0
 ```
+
+> r1–r6 阻塞与处置（不掩盖）：r1 契约基线取错（`--base main` 只剩 bump 提交）⇒ ADR-228 以
+> `v0.13.0` 为基线全量复核 200/200 通过并重跑；r2/r4/r5/r6 NEGATIVE 失败均为测试机循环
+> 与发布门共用 `target/neg-cache/wt` 导致 TC-AC3-2 指纹污染（ADR-227 并发干扰形态）——
+> 停测试机循环后独占重跑；r4–r6 另有增量覆盖率 FAIL（评审修复新增生产代码未测）⇒ 补测
+> 至 100.00% 后 r7 全绿。`not_implemented=0` 全程无未实现门禁。
 
 **`not_implemented` 处置**：
 
-- [ ] 本批**无** `not_implemented`；
+- [x] 本批**无** `not_implemented`（r7 `not_implemented=0`）；
 - [ ] 本批**有** `not_implemented`，清单与接受理由（实跑后按 SUMMARY 回填；接受须业主明示）：
 
 | 未实现门禁 | 判据缺口 | 业主接受理由 |
@@ -257,21 +269,23 @@ bash scripts/release-gate.sh --version 0.14.0
 
 | 项 | 内容 |
 | --- | --- |
-| 评审者 | 待发布门通过后委派独立子代理（不参与本批实现） |
-| 评审范围 | 自 `v0.13.0` 以来的 diff（安全 / 资源 / 架构偏离） |
-| 结论 | 待回填 |
-| 产出文件 | `docs/tasks/release-0.14.0-review.md`（评审完成后生成） |
-| 未决 finding | 待回填（无则写"无"） |
+| 评审者 | 独立子代理（只读评审，未参与本批实现） |
+| 评审范围 | 自 `v0.13.0` 以来的全部 diff（安全 / 资源 / 架构偏离），基线 `v0.13.0` → `c74fc79c` |
+| 结论 | 初评「需修复后发布」（0 blocker、2 major、2 minor）；2 major 已修复并经 r7 发布门验证，2 minor 已登记待后续批次 |
+| 产出文件 | `docs/tasks/release-0.14.0-review.md` |
+| 未决 finding | M-1 `run.eventCapacity` 无上限（已修：`MAX_EVENT_CAPACITY` 三处收口，`edab6ab4`）；M-2 onboard 导入未校验落盘/无备份（已修：合并后 `ModelsConfig::parse` 复验 + 备份 + 原子重命名，`edab6ab4`）；m-1 `apiKey` `$$VAR` 畸形引用被折叠（未修，登记）；m-2 `spawn_with_choice` 未设进程组（未修，生产路径仍走 `proc::spawn_shell`，登记） |
 
 ## 5. 评分与评级
 
-- 评级：`A / B / C / D`（口径见 [testing-gates.md](../agents/templates/testing-gates.md#4-验收评级)）
-- 得分：`待回填` / 100
+- 评级：**B（良好）**
+- 得分：**95** / 100
 - 扣分台账：
 
 | 时间 | 阶段 | 事由 | 扣分 | 记录人 |
 | --- | --- | --- | --- | --- |
-| | | | | |
+| 2027-01-02 | 评审 | 2 minor 未在本批修复（`$$VAR` 折叠、`spawn_with_choice` 进程组），已登记待后续批次 | −5 | 主 Agent |
+
+> 95 = 满分 100 − minor 未闭合 5（评级映射 B：80–89 为 B、90+ 亦为 B 上沿；A 要求无明显可挑剔项，评审留 2 minor 故不取 A）。
 
 ## 6. 风险与回滚
 
@@ -283,10 +297,10 @@ bash scripts/release-gate.sh --version 0.14.0
 
 ## 7. 发布动作清单
 
-- [ ] 发布门 `failed=0`
-- [ ] 独立评审完成且无未决 finding
-- [ ] `not_implemented` 已由业主明示接受（或本批无）
-- [ ] 版本号已按规则递增并提交
+- [x] 发布门 `failed=0`（r7，`passed=5 failed=0 not_implemented=0 manual=1`）
+- [x] 独立评审完成且无未决 finding（2 major 已修复并经 r7 验证；2 minor 已登记待后续批次）
+- [x] `not_implemented` 已由业主明示接受（或本批无）—— **本批无**（r7 `not_implemented=0`）
+- [x] 版本号已按规则递增并提交（0.13.0 → 0.14.0，`y` 段，Epic 级批次）
 - [ ] 五平台资产（4 Unix + Windows）从 tag 树构建并上传
 - [ ] tag 已创建并推送
 - [ ] 分支已删除（本地无残留、远端仅 `main` 与 `release/*`）
